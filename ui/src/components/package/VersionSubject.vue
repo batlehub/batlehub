@@ -115,7 +115,9 @@ function upstreamBadgeKey(row: UpstreamRow): string {
             <span class="text-foreground tabular-nums">{{
               selectedRow.download_count === null || selectedRow.download_count === undefined
                 ? t("common.unknown")
-                : formatCount(selectedRow.download_count)
+                : formatCount(selectedRow.download_count, {
+                    capped: selectedRow.download_count_capped,
+                  })
             }}</span>
           </span>
           <span>{{ selectedRow.license ?? t("packageDetailPage.licenseUnknown") }}</span>

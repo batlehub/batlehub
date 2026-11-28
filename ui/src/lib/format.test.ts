@@ -77,4 +77,10 @@ describe("formatCount", () => {
     expect(formatCount(null)).toBe("—");
     expect(formatCount(undefined, { fallback: "n/a" })).toBe("n/a");
   });
+
+  it("marks a count the server stopped at with a +", () => {
+    expect(formatCount(10000, { capped: true })).toBe(`${(10000).toLocaleString()}+`);
+    expect(formatCount(10000, { capped: false })).toBe((10000).toLocaleString());
+    expect(formatCount(null, { capped: true })).toBe("—");
+  });
 });

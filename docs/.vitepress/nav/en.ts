@@ -396,6 +396,19 @@ export const sidebar = {
       ],
     },
     {
+      text: "Ready to build",
+      items: [
+        {
+          text: "0052 — GitHub attestations",
+          link: "/rfc/0052-github-attestations",
+        },
+        {
+          text: "0053 — mise bootstrap rules",
+          link: "/rfc/0053-mise-bootstrap-url-replacements",
+        },
+      ],
+    },
+    {
       text: "Settled",
       items: [
         {

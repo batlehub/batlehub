@@ -21,7 +21,7 @@ import { useApi, extractMessage } from "@/composables/useApi";
 import { DestructiveConfirm } from "@/components/ui/destructive-confirm";
 import { useAuth } from "@/composables/useAuth";
 import { useAuthFetch } from "@/composables/useAuthFetch";
-import { formatDate as fmtDate } from "@/lib/format";
+import { formatCount, formatDate as fmtDate } from "@/lib/format";
 import { API_BASE_URL } from "@/config";
 import { AsyncState } from "@/components/ui/async-state";
 import { Button } from "@/components/ui/button";
@@ -61,6 +61,8 @@ interface AdminPackageSummary {
   last_accessed: string | null;
   last_accessed_by: string | null;
   access_count: number;
+  /** The server stopped counting at `access_count`. */
+  access_count_capped?: boolean;
   /** RFC 0044: absent without `[security]` or without quarantine:read. */
   scan_status?: ScanStatusDto | null;
 }
@@ -711,7 +713,7 @@ async function runPending(): Promise<void> {
                   {{ fmtDate(pkg.last_accessed) }}
                 </TableCell>
                 <TableCell class="text-right tabular-nums">
-                  {{ pkg.access_count }}
+                  {{ formatCount(pkg.access_count, { capped: pkg.access_count_capped }) }}
                 </TableCell>
                 <TableCell class="text-right">
                   <div class="flex gap-1 justify-end">

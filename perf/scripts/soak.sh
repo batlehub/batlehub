@@ -510,6 +510,19 @@ else
   warm_up
 fi
 
+# culprit_scan.sh ranks statements by their share of database time, so the
+# window it reads starts here, with the measured one: without this the server's
+# start-up (the security rollup upserting every registry's day, the migrations)
+# ranks above anything the steady load does. Opt-in, and never a failure: the
+# extension is the workflow's to load, and a soak without it is still a soak.
+if [[ "${SOAK_RESET_PG_STATS:-0}" == 1 ]]; then
+  if psql "$DATABASE_URL" -qAtc 'SELECT pg_stat_statements_reset()' >/dev/null 2>&1; then
+    log "pg_stat_statements reset: culprit reads the steady phase only"
+  else
+    log "WARNING: could not reset pg_stat_statements; culprit's window includes start-up"
+  fi
+fi
+
 mark steady_start
 scrape_metrics steady-start
 set +e

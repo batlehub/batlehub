@@ -315,6 +315,9 @@ pub struct ExploreVersionDto {
     /// downloaded it, and the row exists precisely because this instance has
     /// never held the version (RFC 0007 §4.2).
     pub download_count: Option<u64>,
+    /// More downloads than `download_count` says: it stopped counting there.
+    #[serde(default)]
+    pub download_count_capped: bool,
     pub last_accessed: Option<String>,
     pub published_at: Option<String>,
     pub is_prerelease: bool,
@@ -836,6 +839,7 @@ fn held_version_rows(
             source: "proxied".to_string(),
             firewall,
             download_count: Some(summary.access_count),
+            download_count_capped: summary.access_count_capped,
             last_accessed: summary.last_accessed.map(format_dt),
             published_at: None,
             // Filled by `enrich_page`, for the rows that survive to the answer.
@@ -886,6 +890,7 @@ fn held_version_rows(
             source: "local".to_string(),
             firewall,
             download_count: Some(0),
+            download_count_capped: false,
             last_accessed: None,
             published_at: Some(pkg.published_at.to_rfc3339()),
             vulnerabilities: Vec::new(),
@@ -954,6 +959,7 @@ fn merge_upstream_rows(
                 source: "upstream".to_owned(),
                 firewall,
                 download_count: None,
+                download_count_capped: false,
                 last_accessed: None,
                 published_at: candidate.published_at.map(|t| t.to_rfc3339()),
                 is_prerelease: candidate.is_prerelease,

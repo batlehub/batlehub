@@ -798,6 +798,7 @@ mod tests {
                 artifact: None,
                 status: crate::api::package::PackageStatus::Available,
                 access_count: 0,
+                access_count_capped: false,
             }]);
         app.screen = Screen::PackageDetail {
             registry: "npm-local".to_owned(),

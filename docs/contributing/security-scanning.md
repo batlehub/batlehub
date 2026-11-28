@@ -86,6 +86,7 @@ the source never rates (RUSTSEC). **Fixable** means a version without the findin
 | gitleaks | secret | all | block | any |
 | clippy | lint | code | block | any warning |
 | SonarCloud | quality gate | code | block | *Sonar way* on new code |
+| culprit-sql (after a soak) | database finding, migration lint | builds | report | — |
 
 Two rules explain every row, and a new scanner is placed by them:
 

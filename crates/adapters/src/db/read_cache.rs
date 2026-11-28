@@ -166,6 +166,9 @@ pub struct ReadCaches {
     live: AtomicBool,
     /// `package_statuses`: the covering block reason, `None` included.
     pub blocks: ReadCache<BlockKey, Option<String>>,
+    /// `package_statuses`: the blocked versions of `(registry, name)`, empty
+    /// included — what every listing strips, read once per listing request.
+    pub blocked_versions: ReadCache<(String, String), Vec<String>>,
     /// `package_flags`: every unrevoked flag of `(registry, name)`; expiry is
     /// re-checked on read.
     pub flags: ReadCache<(String, String), Vec<PackageFlag>>,
@@ -195,6 +198,7 @@ impl ReadCaches {
 
     pub fn clear_all(&self) {
         self.blocks.clear();
+        self.blocked_versions.clear();
         self.flags.clear();
         self.visibility.clear();
         self.tokens.clear();
@@ -205,7 +209,10 @@ impl ReadCaches {
     /// Clear what a notification from `table` may have made stale.
     pub fn invalidate(&self, table: &str) {
         match table {
-            "package_statuses" => self.blocks.clear(),
+            "package_statuses" => {
+                self.blocks.clear();
+                self.blocked_versions.clear();
+            }
             "package_flags" => self.flags.clear(),
             "local_packages" => self.visibility.clear(),
             "user_tokens" => self.tokens.clear(),
@@ -224,6 +231,7 @@ impl ReadCaches {
 pub static CACHES: LazyLock<ReadCaches> = LazyLock::new(|| ReadCaches {
     live: AtomicBool::new(false),
     blocks: ReadCache::new(),
+    blocked_versions: ReadCache::new(),
     flags: ReadCache::new(),
     visibility: ReadCache::new(),
     tokens: ReadCache::new(),
@@ -384,10 +392,20 @@ mod tests {
         let tb = CACHES.blocks.ticket();
         let key: BlockKey = ("r".into(), "n".into(), "1".into(), None);
         CACHES.blocks.put(tb, key.clone(), None);
+        let tv = CACHES.blocked_versions.ticket();
+        let pkg = ("r".to_string(), "n".to_string());
+        CACHES.blocked_versions.put(tv, pkg.clone(), vec![]);
         CACHES.invalidate("user_tokens");
+        assert_eq!(CACHES.blocked_versions.get(&pkg), Some(vec![]));
         assert_eq!(CACHES.blocks.get(&key), Some(None));
         CACHES.invalidate("artifact_storage");
         assert_eq!(CACHES.blocks.get(&key), Some(None));
+        // A block notification clears the blocked-version lists with the reasons.
+        CACHES.invalidate("package_statuses");
+        assert_eq!(CACHES.blocked_versions.get(&pkg), None);
+        assert_eq!(CACHES.blocks.get(&key), None);
+        let tb = CACHES.blocks.ticket();
+        CACHES.blocks.put(tb, key.clone(), None);
         CACHES.invalidate("some_future_table");
         assert_eq!(
             CACHES.blocks.get(&key),

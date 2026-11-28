@@ -127,7 +127,7 @@ pub fn render(f: &mut Frame, app: &App, registry: &str) {
                 ),
                 Span::styled(status_str, Style::default().fg(status_color)),
                 Span::styled(
-                    format!("  {:>6} downloads", p.access_count),
+                    format!("  {:>6} downloads", p.downloads()),
                     Style::default().fg(Color::DarkGray),
                 ),
             ]);
@@ -180,6 +180,7 @@ mod tests {
             artifact: None,
             status: PackageStatus::Available,
             access_count: 0,
+            access_count_capped: false,
         }
     }
 

@@ -234,6 +234,12 @@ impl PackageStatus {
     }
 }
 
+/// Where a listing stops counting a version's downloads. Counting walks one
+/// index entry per download, so an exact count makes the listing as slow as the
+/// most-downloaded version it shows (2.5 ms and 677 pages for one row after a
+/// ten-minute soak); past this, the row says `access_count_capped`.
+pub const ACCESS_COUNT_CAP: u64 = 10_000;
+
 /// Lightweight summary used in listing endpoints.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PackageSummary {
@@ -243,7 +249,11 @@ pub struct PackageSummary {
     pub last_accessed: Option<DateTime<Utc>>,
     /// User who last successfully downloaded this package. `None` means anonymous.
     pub last_accessed_by: Option<String>,
+    /// Downloads, counted up to 10 000 (`ACCESS_COUNT_CAP`).
     pub access_count: u64,
+    /// More downloads than `access_count` says: it stopped counting there.
+    #[serde(default)]
+    pub access_count_capped: bool,
 }
 
 /// Filter for listing packages.

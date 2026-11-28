@@ -13,7 +13,7 @@ use batlehub_core::{
     entities::{
         AccessAction, AccessEvent, AccessResult, EventFilter, ExploreEntry, ExploreFilter,
         ExploreSortBy, ExploreViewer, PackageFilter, PackageId, PackageSource, PackageStatus,
-        PackageSummary, RegistryStat, Role,
+        PackageSummary, RegistryStat, Role, ACCESS_COUNT_CAP,
     },
     error::CoreError,
     ports::{PackageRepository, RecentErrorRecord},
@@ -63,7 +63,8 @@ pub(super) fn map_package_summary(r: PgRow) -> PackageSummary {
         status: map_package_status(&r),
         last_accessed: r.get("last_accessed"),
         last_accessed_by: r.get("last_accessed_by"),
-        access_count: r.get::<i64, _>("access_count") as u64,
+        access_count: (r.get::<i64, _>("access_count") as u64).min(ACCESS_COUNT_CAP),
+        access_count_capped: r.get::<i64, _>("access_count") as u64 > ACCESS_COUNT_CAP,
     }
 }
 
@@ -432,7 +433,15 @@ impl PackageRepository for PgPackageRepository {
     }
 
     async fn blocked_versions(&self, registry: &str, name: &str) -> Result<Vec<String>, CoreError> {
-        crud::blocked_versions_impl(&self.pool, registry, name).await
+        // Every listing asks, and almost always gets nothing back: the
+        // 2026-11-28 soak ran this 24K times in 11 minutes, mostly empty.
+        crate::db::read_cache::CACHES
+            .blocked_versions
+            .get_or_try(
+                (registry.to_owned(), name.to_owned()),
+                crud::blocked_versions_impl(&self.pool, registry, name),
+            )
+            .await
     }
 
     async fn blocked_in_registry(
@@ -454,12 +463,14 @@ impl PackageRepository for PgPackageRepository {
         let r = crud::set_status_impl(&self.pool, pkg, status).await;
         // This replica's next read must not wait for its own notification.
         crate::db::read_cache::CACHES.blocks.clear();
+        crate::db::read_cache::CACHES.blocked_versions.clear();
         r
     }
 
     async fn delete_package(&self, pkg: &PackageId) -> Result<bool, CoreError> {
         let r = crud::delete_package_impl(&self.pool, pkg).await;
         crate::db::read_cache::CACHES.blocks.clear();
+        crate::db::read_cache::CACHES.blocked_versions.clear();
         r
     }
 

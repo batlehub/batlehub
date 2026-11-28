@@ -13,7 +13,7 @@ import {
 } from "@/client/sdk.gen";
 import type { PackageVersionDetail } from "@/client/types.gen";
 import { extractMessage } from "@/composables/useApi";
-import { formatDate as fmtDate } from "@/lib/format";
+import { formatCount, formatDate as fmtDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import BulkActionBar from "@/components/admin/BulkActionBar.vue";
 import { useRowSelection } from "@/composables/useRowSelection";
@@ -535,7 +535,9 @@ async function bulkUnblock() {
               </p>
               <p class="text-xs text-muted-foreground font-mono mt-1">{{ v.storage_key }}</p>
             </TableCell>
-            <TableCell class="text-right tabular-nums">{{ v.access_count }}</TableCell>
+            <TableCell class="text-right tabular-nums">{{
+              formatCount(v.access_count, { capped: v.access_count_capped })
+            }}</TableCell>
             <TableCell>
               <Badge v-if="v.storage_backend" variant="outline" class="text-xs font-mono">{{
                 v.storage_backend

@@ -137,6 +137,11 @@ jobs:
       # partly a property of the load generator, and an unannounced k6 upgrade
       # changing a number should name itself here.
       K6_VERSION: "2.2.0"
+      # culprit-sql's CLI, run after the load (perf/scripts/culprit_scan.sh,
+      # report-only). The digest is the release's SHA256SUMS.txt line for
+      # culprit-cli-linux-x86_64: a bump changes both.
+      CULPRIT_VERSION: "0.6.4"
+      CULPRIT_SHA256: "28c85b054db2e5cef9d6945317a9e2b690bd8b9c89dc4cfc4b1861ccf163c85c"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -157,10 +162,28 @@ jobs:
             | tar -xz -C /tmp
           sudo install "/tmp/k6-v${K6_VERSION}-linux-amd64/k6" /usr/local/bin/k6
           k6 version
+      # A service container's command cannot be set, so the preload is an
+      # ALTER SYSTEM and a restart. Never fatal: without it the soak still
+      # measures what it always did, and culprit's section says what it lacked.
+      # The `culprit` login holds pg_monitor only, so the scan cannot write.
+      - name: Load pg_stat_statements (for culprit)
+        continue-on-error: true
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG" psql -U postgres -q \
+            -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'" \
+            -c "ALTER SYSTEM SET track_io_timing = on"
+          docker restart "$PG"
+          for _ in $(seq 60); do docker exec "$PG" pg_isready -U postgres -q && break; sleep 1; done
+          docker exec "$PG" psql -U postgres -q \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" \
+            -c "CREATE ROLE culprit LOGIN PASSWORD 'culprit' IN ROLE pg_monitor"
       - name: Soak
         env:
           DURATION: ${{ inputs.duration || '10m' }}
           RATE: ${{ inputs.rate || '100' }}
+          SOAK_RESET_PG_STATS: "1"
         run: |
           # No --warmup: the script's default is what fills the mix, and a
           # literal here is a second place to forget when a registry kind is
@@ -169,6 +192,19 @@ jobs:
             --duration "$DURATION" \
             --rate "$RATE" \
             --settle 60
+      # What culprit-sql finds in the database the load just exercised, and
+      # `lint-sql` on the migrations this branch changes. Report-only: the
+      # script exits 0 and its section goes into the comment below.
+      - name: Database findings (culprit, report-only)
+        if: always()
+        continue-on-error: true
+        env:
+          CULPRIT_LOGIN_URL: postgresql://culprit@localhost:5432/postgres
+          CULPRIT_PGPASSWORD: culprit
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
+          CULPRIT_BASE="origin/${BASE_REF}" bash perf/scripts/culprit_scan.sh
       # `always()`: the samples are most worth keeping when the verdict is red,
       # and a failing step would otherwise take the evidence with it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -288,7 +324,7 @@ jobs:
             # markers are stripped: one comment carries one marker, and a second
             # `<!-- soak-report -->` inside the body would make the next run's
             # upsert match its own text.
-            for f in artifacts/soak.md artifacts/soak-heavy.md; do
+            for f in artifacts/soak.md artifacts/soak-heavy.md artifacts/culprit.md; do
               if [ -f "$f" ]; then
                 echo "---"
                 echo

@@ -393,6 +393,7 @@ pub(super) async fn list_packages_impl(
     // matching the WHERE clause. Safe because ORDER BY only references `page`
     // (i.e. `ps`) columns, never the joined access_events aggregates.
     let visibility = viewer_predicate("$8", "$9", "$10");
+    let count_limit = batlehub_core::entities::ACCESS_COUNT_CAP + 1;
     let sql = format!(
         r#"
         WITH page AS (
@@ -427,16 +428,31 @@ pub(super) async fn list_packages_impl(
             page.blocked_by,
             page.blocked_at,
             COALESCE(ae_counts.access_count, 0) AS access_count,
-            ae_counts.last_accessed,
+            ae_last.last_accessed,
             ae_user.last_accessed_by
         FROM page
+        -- Counted up to one past the cap (ACCESS_COUNT_CAP), so a row costs at
+        -- most that many index entries however often the version was pulled.
         LEFT JOIN LATERAL (
-            SELECT COUNT(*) AS access_count, MAX(ae.created_at) AS last_accessed
+            SELECT COUNT(*) AS access_count FROM (
+                SELECT 1
+                FROM access_events ae
+                WHERE ae.registry       = page.registry
+                  AND ae.package_name   = page.package_name
+                  AND ae.package_version = page.package_version
+                LIMIT {count_limit}
+            ) capped
+        ) ae_counts ON true
+        -- The first entry of idx_access_events_pkg (… created_at DESC).
+        LEFT JOIN LATERAL (
+            SELECT ae.created_at AS last_accessed
             FROM access_events ae
             WHERE ae.registry       = page.registry
               AND ae.package_name   = page.package_name
               AND ae.package_version = page.package_version
-        ) ae_counts ON true
+            ORDER BY ae.created_at DESC
+            LIMIT 1
+        ) ae_last ON true
         LEFT JOIN LATERAL (
             SELECT ae2.user_id AS last_accessed_by
             FROM access_events ae2

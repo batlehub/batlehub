@@ -125,9 +125,15 @@ export function formatEvery(secs: number): string {
   return t("verdictPanel.nextRescanEverySeconds", { n: secs });
 }
 
-/** Formats a count using the app locale's thousands separators, e.g. `1,234`. */
-export function formatCount(n: number | null | undefined, opts?: { fallback?: string }): string {
+/**
+ * Formats a count using the app locale's thousands separators, e.g. `1,234`.
+ * `capped`: the server stopped counting at `n`, so it reads `10,000+`.
+ */
+export function formatCount(
+  n: number | null | undefined,
+  opts?: { fallback?: string; capped?: boolean },
+): string {
   const fallback = opts?.fallback ?? "—";
   if (n === null || n === undefined || Number.isNaN(n)) return fallback;
-  return n.toLocaleString(activeLocale());
+  return n.toLocaleString(activeLocale()) + (opts?.capped ? "+" : "");
 }
