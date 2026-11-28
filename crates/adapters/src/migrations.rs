@@ -295,6 +295,11 @@ pub fn embedded_migrator() -> Migrator {
             "local packages lower name",
             "../migrations/073_local_packages_lower_name.sql"
         ),
+        mig!(
+            74,
+            "drop redundant indexes",
+            "../migrations/074_drop_redundant_indexes.sql"
+        ),
     ])
 }
 
