@@ -100,6 +100,9 @@ fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+# The curl write-out that prints only the status code.
+readonly CURL_STATUS='%{http_code}'
+
 heavy_init authz 8089 8099
 heavy_need python3 "python3"
 heavy_need curl "curl"
@@ -237,7 +240,7 @@ authz_note_verb() {
 authz_status() {
   local method="$1" token="$2" path="$3"
   shift 3
-  local args=(-s -o /dev/null -w '%{http_code}' -X "$method")
+  local args=(-s -o /dev/null -w "$CURL_STATUS" -X "$method")
   if [[ "$token" != "-" ]]; then
     args+=(-H "Authorization: Bearer $token")
   fi
@@ -1357,7 +1360,7 @@ outside its own subtree"
     set -e
     [[ $rc -eq 5 ]] || { cat "$HEAVY_WORK/why-$name.err" >&2; heavy_fail \
       "why $NPM/$name@1.0.0 as the denied user exited $rc; expected 5 (not found), for a package that exists and one that does not alike"; }
-    code="$(curl -s -o "$HEAVY_WORK/why-$name.api" -w '%{http_code}' -H "Authorization: Bearer $T_DENIED" \
+    code="$(curl -s -o "$HEAVY_WORK/why-$name.api" -w "$CURL_STATUS" -H "Authorization: Bearer $T_DENIED" \
       "$HEAVY_TAP_BASE/api/v1/packages/access?registry=$NPM&name=$name&version=1.0.0")"
     [[ "$code" == 404 ]] || { cat "$HEAVY_WORK/why-$name.api" >&2; heavy_fail \
       "/api/v1/packages/access answered the denied user $code for $name; expected 404 for a package that exists and one that does not alike"; }
@@ -2265,7 +2268,7 @@ phase_helm() {
 
   heavy_mark "helm-publish"
   local code
-  code="$(curl -sS -o "$HEAVY_WORK/helm-publish.json" -w '%{http_code}' \
+  code="$(curl -sS -o "$HEAVY_WORK/helm-publish.json" -w "$CURL_STATUS" \
     --data-binary "@$src/authzchart-9.8.7.tgz" \
     -H "Authorization: Bearer $T_ADMIN" "$repo/api/charts")"
   [[ "$code" == 201 ]] \
@@ -4651,9 +4654,10 @@ phase_allowlist() {
   export NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false NPM_CONFIG_UPDATE_NOTIFIER=false
 
   said() {  # file, ere, explanation — fails, unlike heavy_client_said
-    grep -qiE -- "$2" "$1" 2>/dev/null && return 0
-    tail -n 40 "$1" >&2
-    heavy_fail "$3 (nothing matching /$2/)"
+    local file="$1" ere="$2" why="$3"
+    grep -qiE -- "$ere" "$file" 2>/dev/null && return 0
+    tail -n 40 "$file" >&2
+    heavy_fail "$why (nothing matching /$ere/)"
   }
   npmrc_allow() {  # token, base, suffix -> echoes the file path
     local token="$1" base="$2" suffix="$3" key
@@ -4663,8 +4667,9 @@ phase_allowlist() {
     echo "$file"
   }
   upstream_samples() {  # registry -> the upstream histogram's sample count
+    local registry="$1"
     curl -fsS "$HEAVY_BASE/metrics" \
-      | awk -v r="registry=\"$1\"" '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) { n += $NF } END { print n + 0 }'
+      | awk -v r="registry=\"$registry\"" '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) { n += $NF } END { print n + 0 }'
   }
 
   # ── seed: both names publish ──
@@ -4735,14 +4740,14 @@ phase_allowlist() {
     "the upstream histogram moved ($before -> $after) for a name the allowlist refuses"
   # The contrast: a listed name on the same registry is dialled, and fails as an
   # upstream failure — not as a 403.
-  code="$(curl -s -o "$HEAVY_WORK/allow-react.body" -w '%{http_code}' \
+  code="$(curl -s -o "$HEAVY_WORK/allow-react.body" -w "$CURL_STATUS" \
     -H "Authorization: Bearer $T_READER" "${pbase}react")"
   heavy_log "a listed name on the unreachable upstream answers $code"
   [[ "$code" != 403 ]] || { cat "$HEAVY_WORK/allow-react.body" >&2; heavy_fail \
     "a listed name was refused — the allowlist is refusing more than it lists"; }
 
   # ── 4. a whole-registry document keeps working ──
-  code="$(curl -s -o "$HEAVY_WORK/allow-search.body" -w '%{http_code}' \
+  code="$(curl -s -o "$HEAVY_WORK/allow-search.body" -w "$CURL_STATUS" \
     -H "Authorization: Bearer $T_READER" "${lbase}-/v1/search?text=authz")"
   [[ "$code" == 200 ]] || { cat "$HEAVY_WORK/allow-search.body" >&2; heavy_fail \
     "npm search answered $code under an allowlist; a whole-registry document is not judged by it"; }

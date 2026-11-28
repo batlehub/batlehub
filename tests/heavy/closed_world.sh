@@ -69,6 +69,9 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+# What provides npm and node, for heavy_need's hint.
+readonly NODEJS=nodejs
+
 heavy_init closed_world 8155 8156
 heavy_need curl "curl"
 heavy_need python3 "python3 (the wire tap)"
@@ -552,8 +555,8 @@ EOF
 # turn into a failed install for a reason unrelated to the claim.
 
 phase_node() {
-  heavy_need npm "nodejs"
-  heavy_need node "nodejs"
+  heavy_need npm "$NODEJS"
+  heavy_need node "$NODEJS"
   local dir="$HEAVY_WORK/node" out
   out="$(cw_out node)"
   mkdir -p "$dir/src"
@@ -2499,8 +2502,8 @@ EOF
 # served, opened, is the one that was asked for.
 
 phase_ovsx() {
-  heavy_need npm "nodejs"
-  heavy_need node "nodejs"
+  heavy_need npm "$NODEJS"
+  heavy_need node "$NODEJS"
   heavy_need unzip "unzip"
   local out dir="$HEAVY_WORK/ovsx" ns name
   out="$(cw_out ovsx)"
@@ -3598,18 +3601,20 @@ phase_mise-versions() {
 # before any dial are `authz.sh allowlist`, against an upstream that does not
 # resolve; this half needs the real npmjs and pypi.org for its positive arms.
 phase_allowlist() {
-  heavy_need npm "nodejs"
+  heavy_need npm "$NODEJS"
   heavy_need python3 "python3 with venv"
   local reg="npm-allow-$HEAVY_RUN" lo="npm-allowlo-$HEAVY_RUN" py="pypi-allow-$HEAVY_RUN"
   local out rc before after
   out="$(cw_out allowlist)"
   said() {  # file, ere, explanation — fails, unlike heavy_client_said
-    grep -qiE -- "$2" "$1" 2>/dev/null && return 0
-    tail -n 40 "$1" >&2
-    heavy_fail "allowlist: $3 (nothing matching /$2/)"
+    local file="$1" ere="$2" why="$3"
+    grep -qiE -- "$ere" "$file" 2>/dev/null && return 0
+    tail -n 40 "$file" >&2
+    heavy_fail "allowlist: $why (nothing matching /$ere/)"
   }
   fetches() {  # registry -> artifact fetches the upstream histogram has seen
-    curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$1\"" \
+    local registry="$1"
+    curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$registry\"" \
       '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) && index($0, "operation=\"fetch_artifact\"") { n += $NF } END { print n + 0 }'
   }
   npm_in() {  # registry, token-or-empty, spec, dir -> rc
