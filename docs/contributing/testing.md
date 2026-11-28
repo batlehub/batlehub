@@ -983,6 +983,36 @@ branch, or takes the `pr` input. With no pull request to find, the report is in
 the job summary and the run stays green: the verdict is the soak's to deliver,
 and a comment that could not be posted is not a leak.
 
+### What the database looked like after the load (culprit)
+
+After the k6 soak, `perf/scripts/culprit_scan.sh` runs
+[culprit-sql](https://github.com/culpritsql/culprit-sql-studio)'s CLI against
+the database the load just exercised and adds a **Database (culprit)** section
+to the soak comment. It is report-only: the step never fails the run.
+
+- **The window is the steady phase.** The workflow preloads
+  `pg_stat_statements` in the service container, and `soak.sh` resets it at the
+  end of the warm-up (`SOAK_RESET_PG_STATS=1`), so the server's start-up does
+  not rank above the load.
+- **A finding is new or known** against `perf/culprit-baseline.txt`, one id per
+  line with its reason. Query findings are listed as the heaviest statements
+  and never compared: their id hashes relation OIDs, which change in every fresh
+  database.
+- **`lint-sql` checks the migrations the branch changes** against the post-soak
+  snapshot. It runs here and not on every pull request because its blocking-DDL
+  checks are weighed against table sizes and recorded workload: on an empty CI
+  schema it passed a plain `CREATE INDEX` and caught only a `DROP COLUMN`.
+- **The binary is pinned by digest** (`CULPRIT_VERSION`, `CULPRIT_SHA256` in
+  `soak.yaml`) and connects as a `pg_monitor` login, so it cannot write.
+
+Locally, after `task perf:soak`, with a `pg_monitor` role on the same database:
+
+```bash
+CULPRIT_VERSION=0.6.4 CULPRIT_SHA256=<line from SHA256SUMS.txt> \
+CULPRIT_LOGIN_URL=postgresql://culprit@localhost:5432/batlehub CULPRIT_PGPASSWORD=… \
+  bash perf/scripts/culprit_scan.sh   # writes perf/results/culprit.md
+```
+
 ### `task test:soak-heavy` — a real client, in a loop
 
 `tests/heavy/soak.sh` is the same shape driven by **npm**: a round is

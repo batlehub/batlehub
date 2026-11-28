@@ -102,6 +102,8 @@ perf/results/soak.md
 perf/results/soak-samples.csv
 perf/results/soak-marks.txt
 perf/results/soak-chart.svg
+# culprit_scan.sh's output after a soak (findings, lint-sql, the comment section).
+perf/results/culprit*
 # A profile run (`task perf:profile`): per-run output, tens of MB of stacks.
 perf/results/profile/
 # Written by soak.sh where soak_verdict.py reads them (no path is passed between

@@ -1,0 +1,11 @@
+# Findings culprit-sql reports after a soak that are accepted, one id per line,
+# each with its reason. Read by .github/scripts/culprit_report.py: a finding
+# listed here is "known", one that is not is reported as new in the soak
+# comment. Remove a line once the finding is fixed (the report names stale ones).
+#
+# Query findings (`heavy-query:…`) never go here: their id hashes relation OIDs,
+# which differ in every fresh database.
+
+# The soak's Postgres is a service container on localhost with no TLS; every
+# real deployment's TLS is the operator's, not this repository's.
+unencrypted-connections:postgres
