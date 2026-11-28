@@ -1628,7 +1628,7 @@ jobs:
       # one (`forgejo`), a GitLab one (`gitlab`) and its own versions host
       # (`mise-versions`). Same binary, four backends.
       - name: Install mise
-        if: matrix.phase == 'mise' || matrix.phase == 'mise-versions' || matrix.phase == 'godist' || matrix.phase == 'mise-java' || matrix.phase == 'mise-core' || matrix.phase == 'mise-http' || matrix.phase == 'mise-backends' || matrix.phase == 'forgejo' || matrix.phase == 'gitlab'
+        if: matrix.phase == 'mise' || matrix.phase == 'mise-versions' || matrix.phase == 'godist' || matrix.phase == 'mise-java' || matrix.phase == 'mise-core' || matrix.phase == 'mise-http' || matrix.phase == 'mise-backends' || matrix.phase == 'mise-bootstrap' || matrix.phase == 'forgejo' || matrix.phase == 'gitlab'
         run: |
           curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/mise.tar.gz \
             "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64.tar.gz"

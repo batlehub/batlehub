@@ -219,7 +219,10 @@ setup() {
   shift
   machine "$home"
   SETUP_CODE=0
-  "${MENV[@]}" "$CLI" --server "${MSERVER:-$HEAVY_TAP_BASE}" setup "$@" >"$SETUP_OUT" 2>&1 || SETUP_CODE=$?
+  # From the machine's own home: run from the checkout, the repository's
+  # mise.toml would declare node, python, go… and `setup` would count their
+  # clients as installed (RFC 0053 §4.2 rule 5) on a machine that has none.
+  (cd "$home" && "${MENV[@]}" "$CLI" --server "${MSERVER:-$HEAVY_TAP_BASE}" setup "$@") >"$SETUP_OUT" 2>&1 || SETUP_CODE=$?
 }
 
 expect_code() {  # <code> <what>
