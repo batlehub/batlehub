@@ -252,6 +252,10 @@ fn every_live_claim_names_a_phase_that_exists() {
     // `mise-backends` drives conda and nuget through mise (RFC 0047 phase 3);
     // both kinds are claimed above.
     claimed.insert("mise-backends".to_owned());
+    // `mise-bootstrap` proves where a platform's mise rule goes and which
+    // clients `setup` configures from mise config (RFC 0053), through
+    // mise-versions, github and npm, each claimed above.
+    claimed.insert("mise-bootstrap".to_owned());
     // `allowlist` drives RFC 0051's package allowlist with npm and pip, both
     // kinds claimed above; it proves a rule across kinds, not a kind.
     claimed.insert("allowlist".to_owned());

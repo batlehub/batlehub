@@ -1517,8 +1517,9 @@ batlehub-cli setup env    [--shell sh|fish] [--only …] [--skip …] [--pick �
 ```
 
 `detect` prints snippets for a project; `apply` writes them for a machine. It
-asks the server which registries exist, finds which clients are on `PATH`, and
-writes each one's **user-level** configuration
+asks the server which registries exist, finds which clients are on `PATH` or
+declared in mise's config (below), and writes each one's **user-level**
+configuration
 ([RFC 0038](../rfc/0038-client-setup-apply.md)). The server URL is the only
 thing to provision — `--server`, `BATLEHUB_SERVER` or the profile — so a dev
 environment hook can be one line:
@@ -1553,6 +1554,25 @@ refuse, and `detect` prints the snippets instead.
 | helm | nothing | helm rewrites `repositories.yaml` itself and drops comments, so no block would survive: `status` reads the file and reports `manual` with the `helm repo add` to run, until a repository there has the registry's URL |
 | apt, dnf/yum, pacman, apk, devfile | nothing | `print`: the snippet, because the file is root's (or the cluster's, for a Che devfile registry) |
 
+- **A client mise is about to install counts as installed** (RFC 0053), so
+  its file is in place before `mise install` runs its package manager. The
+  tools are read from `[tools]` of `mise.toml`, `mise.local.toml`,
+  `.mise.toml`, `.mise.local.toml`, `.config/mise.toml`,
+  `.config/mise/config.toml` and `.tool-versions` in the current directory and
+  each parent up to `$HOME` (excluded), then the global config
+  (`config.toml`, `config.local.toml`, `conf.d/*.toml`, `~/.tool-versions`)
+  and the system one (`$MISE_SYSTEM_CONFIG_DIR`, else `/etc/mise`). The files
+  are parsed, mise is never run. `node` and `npm:*` count as npm, `pnpm`,
+  `bun` and `uv` as themselves, `python` and `pypi:*` as pip, `go` and `go:*`
+  as go, `rust` and `cargo:*` as cargo, `maven` as maven, `ruby` and `gem:*` as gem,
+  `dotnet` and `dotnet:*` as nuget, `terraform` and `opentofu`, `helm`,
+  `conda` and `micromamba`, `php` and `composer`, `ansible` as galaxy; a
+  backend prefix (`aqua:pnpm/pnpm`) is read by its last segment. yarn is
+  never counted this way, since its file depends on a major version only
+  `yarn` can say. rustup (`rust`) counts from the global and system files
+  only, so `env.sh` does not change with the directory a shell starts in. A
+  file written this way says so: `(mise: node, npm:prettier)` on its line,
+  `installed_by` in `--json`.
 - **Without `--yes`, nothing is written**: the diff of every file is printed.
 - **Only what is between the markers is ever touched.** A block starts with
   `# >>> batlehub-cli setup … >>>` and ends with `# <<< batlehub-cli setup <<<`; files

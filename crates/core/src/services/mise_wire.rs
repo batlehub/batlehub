@@ -207,7 +207,24 @@ pub struct WireRegistry<'a> {
     /// `mise-java` only: its `vendor_hosts`, one download rule each
     /// (RFC 0048 §4.1). Empty for every other kind.
     pub vendor_hosts: &'a [String],
+    /// `github` only: the server reports `attestations: true` for it, so the
+    /// classic block routes mise's attestation base URL to it (RFC 0052
+    /// §4.2 rule 8). Read in [`Mode::Classic`] only.
+    pub attestations: bool,
 }
+
+/// mise rewrites the attestation API **base** URL and appends
+/// `/repos/{repo}/attestations/{digest}` afterwards (RFC 0052 §5.1), so the
+/// classic rule matches the bare base and no real request URL. Outside
+/// [`typed_rules`]: as a wired prefix it would claim the whole host.
+pub const GITHUB_ATTESTATION_BASE_RULE: Rule = (r"^https://api\.github\.com/?$", "{proxy}");
+
+/// The wire's attestation rule, before `/repos/(.+)`, which would strip the
+/// `repos/` the route carries (RFC 0052 §4.2 rule 8).
+pub const GITHUB_ATTESTATION_WIRE_RULE: Rule = (
+    r"^https://api\.github\.com/repos/([^/]+)/([^/]+)/attestations/(.+)",
+    "{proxy}/repos/$1/$2/attestations/$3",
+);
 
 /// Who calls the selection: the two differ on one point only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +435,16 @@ fn registry_rules(r: &WireRegistry<'_>, mode: Mode) -> Result<Vec<(String, Strin
             .collect::<Vec<_>>()
     };
     match foreign_upstream(r.kind, r) {
+        None if r.kind == RegistryKind::Github => {
+            let own = |(p, rep): Rule| (p.to_owned(), rep.to_owned());
+            let mut rules = owned();
+            match mode {
+                Mode::Wire => rules.insert(0, own(GITHUB_ATTESTATION_WIRE_RULE)),
+                Mode::Classic if r.attestations => rules.push(own(GITHUB_ATTESTATION_BASE_RULE)),
+                Mode::Classic => {}
+            }
+            Ok(rules)
+        }
         None => Ok(owned()),
         // The wire knows which forge a forgejo registry fronts: codeberg's
         // rules, rebased onto the registry's own upstream and path.
@@ -858,7 +885,63 @@ mod tests {
             upstreams: &[],
             path_routing: true,
             vendor_hosts: &[],
+            attestations: false,
         }
+    }
+
+    const ATTESTED: &str =
+        "repos/cli/cli/attestations/sha256:a476449f0000000000000000000000000000000000000000000000000000a033";
+
+    #[test]
+    fn the_wire_sends_an_attestation_lookup_to_the_route_with_repos_kept() {
+        let (t, _) = WireTable::build(
+            &[reg(
+                "gh",
+                RegistryKind::Github,
+                Some("https://api.github.com"),
+            )],
+            None,
+        );
+        assert_eq!(
+            t.target("api.github.com", ATTESTED, false),
+            WireOutcome::Rewrite(format!("/proxy/gh/{ATTESTED}"))
+        );
+        // The release API keeps its own rule, `repos/` stripped.
+        assert_eq!(
+            t.target("api.github.com", "repos/cli/cli/releases", false),
+            WireOutcome::Rewrite("/proxy/gh/cli/cli/releases".into())
+        );
+    }
+
+    #[test]
+    fn the_attestation_base_rule_is_classic_only_behind_the_flag_and_last() {
+        let patterns = |attestations: bool, mode: Mode| -> Vec<String> {
+            let r = WireRegistry {
+                attestations,
+                ..reg("gh", RegistryKind::Github, Some("https://api.github.com"))
+            };
+            select(&[r], mode)
+                .rules
+                .into_iter()
+                .map(|r| r.pattern)
+                .collect()
+        };
+        let base = GITHUB_ATTESTATION_BASE_RULE.0.to_owned();
+        let wire = GITHUB_ATTESTATION_WIRE_RULE.0.to_owned();
+        let classic = patterns(true, Mode::Classic);
+        assert_eq!(classic.last(), Some(&base), "after /repos/(.+)");
+        assert!(!classic.contains(&wire));
+        assert!(!patterns(false, Mode::Classic).contains(&base));
+        let wired = patterns(true, Mode::Wire);
+        assert!(
+            !wired.contains(&base),
+            "the base rule would claim the whole host"
+        );
+        assert_eq!(wired.first(), Some(&wire));
+        // Anchored: it matches the base mise rewrites and no request URL.
+        let re = Regex::new(GITHUB_ATTESTATION_BASE_RULE.0).unwrap();
+        assert!(re.is_match("https://api.github.com/") && re.is_match("https://api.github.com"));
+        assert!(!re.is_match(&format!("https://api.github.com/{ATTESTED}")));
     }
 
     #[test]
@@ -890,6 +973,7 @@ mod tests {
             upstreams: &up,
             path_routing: true,
             vendor_hosts: &[],
+            attestations: false,
         }];
         let (t, _) = WireTable::build(&regs, None);
         assert_eq!(

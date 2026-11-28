@@ -74,6 +74,12 @@ pub struct RegistryInfo {
     /// `batlehub_core::services::authz::installable_registries` from
     /// `RegistryKind::install_actions`.
     pub installable: bool,
+    /// Whether this registry serves GitHub's attestation lookups to the
+    /// credential-less client mise is on that call (RFC 0052 §4.4): a
+    /// `github` registry with `[registries.upstream_auth]` that grants
+    /// anonymous `releases:read`. `batlehub-cli setup apply` writes the mise
+    /// rule for it only when this is `true`.
+    pub attestations: bool,
 }
 
 /// List configured registries visible to the current user.
@@ -145,6 +151,21 @@ pub async fn list_registries(
             }
         }
     }
+    let mut attesting = std::collections::HashSet::new();
+    if let Some(svc) = svc.as_ref() {
+        let candidates = svc.hot.read().await.attestation_registries.clone();
+        for name in candidates {
+            if batlehub_core::services::authz::anonymous_holds(
+                &svc.hot,
+                &name,
+                batlehub_core::entities::Action::ReleasesRead,
+            )
+            .await
+            {
+                attesting.insert(name);
+            }
+        }
+    }
     let mut registries: Vec<RegistryInfo> = map
         .entries()
         .into_iter()
@@ -180,6 +201,7 @@ pub async fn list_registries(
                     .collect(),
                 signed_downloads: signed.get(&name).copied().unwrap_or(false),
                 installable: access.installable,
+                attestations: attesting.contains(&name),
                 name,
                 registry_type,
             }

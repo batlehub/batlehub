@@ -16901,6 +16901,118 @@
         ]
       }
     },
+    "/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}": {
+      "get": {
+        "tags": [
+          "proxy/github"
+        ],
+        "summary": "GitHub's attestations for one asset digest, every bundle inlined.",
+        "description": "mise sends no credential on this call, so it is read as anonymous\n`releases:read`. A `404` is GitHub's, for a repository the registry can\nsee; every other failure is a `403`, `502` or `503`, never a `404`.",
+        "operationId": "github_attestations",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "Repository owner",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "digest",
+            "in": "path",
+            "description": "`sha256:` + 64 hex, or `sha512:` + 128 hex",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "predicate_type",
+            "in": "query",
+            "description": "The predicate type filter, a URI of at most 256 characters.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "64",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GitHub's attestations document, bundles inlined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter out of bounds, or not a repository name"
+          },
+          "403": {
+            "description": "`releases:read` refused"
+          },
+          "404": {
+            "description": "GitHub has no attestations for this digest"
+          },
+          "502": {
+            "description": "GitHub or its blob host failed, or the repository is not visible to the registry"
+          },
+          "503": {
+            "description": "Not a github registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/rpm/upload": {
       "put": {
         "tags": [
@@ -30476,9 +30588,14 @@
           "type",
           "mode",
           "signed_downloads",
-          "installable"
+          "installable",
+          "attestations"
         ],
         "properties": {
+          "attestations": {
+            "type": "boolean",
+            "description": "Whether this registry serves GitHub's attestation lookups to the\ncredential-less client mise is on that call (RFC 0052 §4.4): a\n`github` registry with `[registries.upstream_auth]` that grants\nanonymous `releases:read`. `batlehub-cli setup apply` writes the mise\nrule for it only when this is `true`."
+          },
           "installable": {
             "type": "boolean",
             "description": "Whether the caller holds, at registry level, every permission a package\nmanager needs to resolve and download from this registry (version\nlisting, metadata, and the artifact — `source:read` where the artifact\nis a source archive), decided by the grants that enforce reads.\n`batlehub-cli setup apply` writes a client config only where this is\n`true` (RFC 0038 §4.4).\n\nA registry-level ceiling: a sealing namespace or a private package can\nstill refuse one package, and a package-level grant can open one package\non a registry answered `false`. Computed by\n`batlehub_core::services::authz::installable_registries` from\n`RegistryKind::install_actions`."

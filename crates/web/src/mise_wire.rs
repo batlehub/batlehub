@@ -125,6 +125,7 @@ impl MiseWire {
                     upstreams: all,
                     path_routing: *path_routing,
                     vendor_hosts,
+                    attestations: false,
                 },
             )
             .collect();

@@ -34,8 +34,8 @@ pub use banner::BannerPort;
 pub use cluster::{ClusterStatePort, ReplicaConfig};
 pub use config_change::{ConfigChangeRecord, ConfigChangeRepository};
 pub use forge::{
-    budget_allows, token_fingerprint, BudgetRole, ForgeCommit, ForgeRegistry, ForgeTag,
-    RateLimitBudget, RateLimitObservation, RefResolutionRepository, ResolvedTarget,
+    budget_allows, token_fingerprint, AttestationQuery, BudgetRole, ForgeCommit, ForgeRegistry,
+    ForgeTag, RateLimitBudget, RateLimitObservation, RefResolutionRepository, ResolvedTarget,
     StoredRefResolution,
 };
 pub use governance::{

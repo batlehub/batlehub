@@ -235,6 +235,7 @@ export const sidebar = {
         { text: "Refused downloads", link: "/use/refused-downloads" },
         { text: "Vulnerability proxy", link: "/use/vulnerability-proxy" },
         { text: "mise", link: "/use/mise" },
+        { text: "Workspace platforms", link: "/use/workspaces" },
         { text: "Troubleshooting", link: "/use/troubleshooting" },
       ],
     },

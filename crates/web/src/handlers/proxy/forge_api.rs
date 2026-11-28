@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use actix_web::{get, web, Responder};
-use serde::Serialize;
-use utoipa::ToSchema;
+use actix_web::{get, web, HttpResponse, Responder};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 
 use batlehub_core::{
     entities::{Action, ApiReadFamily, PackageId},
@@ -116,6 +116,18 @@ async fn forge_for(
             family.as_str()
         )));
     }
+    authorize_repo_read(svc, identity, client, registry, owner_repo).await
+}
+
+/// `forge_for`'s steps after the `api_reads` gate: a forge, and a caller who
+/// may read the repository's releases (RFC 0052 §4.2 rule 2 reuses them).
+async fn authorize_repo_read(
+    svc: &web::Data<Arc<ProxyService>>,
+    identity: &AuthIdentity,
+    client: Arc<dyn batlehub_core::ports::RegistryClient>,
+    registry: &str,
+    owner_repo: &str,
+) -> Result<Arc<dyn batlehub_core::ports::RegistryClient>, AppError> {
     if client.forge().is_none() {
         return Err(AppError::not_found(format!(
             "registry '{registry}' is not a git forge"
@@ -301,4 +313,130 @@ pub async fn forge_branch(
         committed_at: resolved.object_date.map(|d| d.to_rfc3339()),
         committer: resolved.publisher,
     }))
+}
+
+// ── RFC 0052: GitHub artifact attestations ──────────────────────────────────
+
+/// The two query parameters mise sends, forwarded upstream once bounded.
+#[derive(Deserialize, IntoParams)]
+pub struct AttestationParams {
+    /// Page size, at most 100.
+    pub per_page: Option<String>,
+    /// The predicate type filter, a URI of at most 256 characters.
+    pub predicate_type: Option<String>,
+}
+
+impl AttestationParams {
+    fn bounded(self) -> Result<batlehub_core::ports::AttestationQuery, AppError> {
+        let per_page = self
+            .per_page
+            .map(|n| match n.parse::<u32>() {
+                Ok(n @ 1..=100) => Ok(n),
+                _ => Err(AppError::bad_request("per_page is a number from 1 to 100")),
+            })
+            .transpose()?;
+        let predicate_type = self
+            .predicate_type
+            .map(|t| {
+                let uri =
+                    t.len() <= 256 && t.contains(':') && t.bytes().all(|b| b.is_ascii_graphic());
+                if uri {
+                    Ok(t)
+                } else {
+                    Err(AppError::bad_request(
+                        "predicate_type is a URI of at most 256 characters",
+                    ))
+                }
+            })
+            .transpose()?;
+        Ok(batlehub_core::ports::AttestationQuery {
+            per_page,
+            predicate_type,
+        })
+    }
+}
+
+/// Anything that would be a `404` on this path and is not GitHub's own: mise
+/// reads a `404` as "no attestations" and skips its check (RFC 0052 §4.2
+/// rule 5), so it becomes `status` instead.
+fn never_404(e: AppError, status: fn(String) -> AppError) -> AppError {
+    if e.status == actix_web::http::StatusCode::NOT_FOUND {
+        status(e.message)
+    } else {
+        e
+    }
+}
+
+/// GitHub's attestations for one asset digest, every bundle inlined.
+///
+/// mise sends no credential on this call, so it is read as anonymous
+/// `releases:read`. A `404` is GitHub's, for a repository the registry can
+/// see; every other failure is a `403`, `502` or `503`, never a `404`.
+#[utoipa::path(
+    get,
+    path = "/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}",
+    tag = "proxy/github",
+    params(
+        ("registry" = String, Path, description = "Registry name"),
+        ("owner"    = String, Path, description = "Repository owner"),
+        ("repo"     = String, Path, description = "Repository name"),
+        ("digest"   = String, Path, description = "`sha256:` + 64 hex, or `sha512:` + 128 hex"),
+        AttestationParams,
+    ),
+    responses(
+        (status = 200, description = "GitHub's attestations document, bundles inlined", body = crate::handlers::schemas::UpstreamDocument),
+        (status = 400, description = "A query parameter out of bounds, or not a repository name"),
+        (status = 403, description = "`releases:read` refused"),
+        (status = 404, description = "GitHub has no attestations for this digest"),
+        (status = 502, description = "GitHub or its blob host failed, or the repository is not visible to the registry"),
+        (status = 503, description = "Not a github registry"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest:sha(?:256:[0-9a-f]{64}|512:[0-9a-f]{128})}")]
+pub async fn github_attestations(
+    path: web::Path<(String, String, String, String)>,
+    query: web::Query<AttestationParams>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+) -> Result<HttpResponse, AppError> {
+    let (registry, owner, repo, digest) = path.into_inner();
+    let owner_repo = format!("{owner}/{repo}");
+    let query = query.into_inner().bounded()?;
+    batlehub_core::services::validate_package_name(&owner_repo).map_err(AppError::from)?;
+    validate_forge_repo(&owner_repo)?;
+    let client = svc.hot.read().await.registries.get(&registry).cloned();
+    let Some(client) = client else {
+        return Err(AppError::service_unavailable(format!(
+            "unknown registry: {registry}"
+        )));
+    };
+    authorize_repo_read(&svc, &identity, client, &registry, &owner_repo)
+        .await
+        .map_err(|e| never_404(e, AppError::forbidden))?;
+    let ttl = super::upstream::passthrough_ttl(&svc, &registry).await;
+    let answer = svc
+        .forge_attestations(&registry, &owner_repo, &digest, &query, ttl)
+        .await
+        .map_err(|e| never_404(AppError::from(e), AppError::bad_gateway))?;
+    Ok(match answer {
+        Some(body) => HttpResponse::Ok()
+            .content_type("application/json")
+            .body(body),
+        None => HttpResponse::NotFound()
+            .content_type("application/json")
+            .body(r#"{"message":"Not Found"}"#),
+    })
+}
+
+/// The same path on any registry that is not `github` (another kind, or no
+/// registry at all): `503`, never the scope's route-not-found `404`, which
+/// mise would read as "no attestations" (RFC 0052 §4.2 rule 5).
+pub async fn attestations_unavailable(
+    path: web::Path<(String, String, String, String)>,
+) -> Result<HttpResponse, AppError> {
+    let (registry, ..) = path.into_inner();
+    Err(AppError::service_unavailable(format!(
+        "registry '{registry}' does not serve GitHub attestations"
+    )))
 }

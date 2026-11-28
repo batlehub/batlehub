@@ -661,6 +661,24 @@ pub async fn installable_registries(
         .collect()
 }
 
+/// Whether an anonymous caller holds `action` at registry level on
+/// `registry`: what a client that sends no credential can do there (RFC 0052
+/// decision 6). A registry with no hierarchy lets every read through, as
+/// [`authorize_grants`] does.
+pub async fn anonymous_holds(hot: &HotConfigLock, registry: &str, action: Action) -> bool {
+    let (instance, grants) = {
+        let hot = hot.read().await;
+        (hot.instance.clone(), hot.grants.get(registry).cloned())
+    };
+    let Some(grants) = grants else {
+        return true;
+    };
+    let mut path: Vec<crate::entities::Node> = instance.iter().map(|n| (**n).clone()).collect();
+    path.push(grants.registry.clone());
+    let subject = crate::entities::Subject::Identity(Identity::anonymous());
+    crate::entities::resolve(&path, &subject).holds(action)
+}
+
 /// Whether `identity` holds each of `actions` over each coordinate's
 /// **config** tiers (instance, registry, matching namespaces), resolved
 /// without a shadow — what a list page decides a scan status's tier from

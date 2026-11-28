@@ -325,6 +325,7 @@ GET /proxy/{registry}/pypi/{package}/json	skip: no arm yet
 GET /proxy/{registry}/quick/Marshal.4.8/{filename}	skip: no arm yet
 GET /proxy/{registry}/registry/config.json	skip: no arm yet
 GET /proxy/{registry}/registry/{path}	profiled
+GET /proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}	skip: no arm yet
 PUT /proxy/{registry}/rpm/upload	skip: no arm yet
 GET /proxy/{registry}/rpm/{path}	profiled
 GET /proxy/{registry}/rustup/dist/{date}/{file}	profiled

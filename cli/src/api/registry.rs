@@ -23,6 +23,10 @@ pub struct RegistryInfo {
     /// install from this registry; absent on servers older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installable: Option<bool>,
+    /// The server serves GitHub attestation lookups on this registry
+    /// (RFC 0052 §4.4); `false` on older servers, which write no rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attestations: bool,
     /// Every upstream a path-addressed registry (`generic`, …) mirrors, path
     /// for path; empty for the other kinds and on older servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -136,6 +140,7 @@ mod tests {
             public_url: public_url.map(str::to_owned),
             upstream: None,
             installable: None,
+            attestations: false,
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),

@@ -6,6 +6,7 @@ pub mod client_setup;
 pub mod ide;
 pub mod journeys;
 pub mod mise_plan;
+pub mod mise_tools;
 pub mod owner;
 pub mod package;
 pub mod publish;

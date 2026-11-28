@@ -1776,6 +1776,9 @@ impl SuggestedRegistry {
                 upstreams: &self.upstreams,
                 path_routing: true,
                 vendor_hosts: &vendor_hosts,
+                // No server asked: `registry suggest` writes no rule it
+                // cannot know is backed (RFC 0052 §4.2 rule 8).
+                attestations: false,
             };
             return mise_wire::select(&[wired], mise_wire::Mode::Classic)
                 .rules

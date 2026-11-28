@@ -37,6 +37,16 @@ rather than embedding a token in the URL. mise reads it, and the token stays
 out of shell history, CI logs and `mise doctor` output.
 :::
 
+::: warning One table wins whole
+mise takes all of `url_replacements` from the single source with the highest
+precedence: `MISE_URL_REPLACEMENTS` over every file, a project `mise.toml` over
+the global config, the global config over `/etc/mise`. Rules are never merged
+across them. A platform that needs a rule before `batlehub-cli` is installed
+puts it in `/etc/mise/conf.d/`, where `setup apply`'s file replaces it, never
+in the variable, which would shadow every rule `setup` writes
+([Workspace platforms](/use/workspaces#mise-bootstrap)).
+:::
+
 ### 1.1 The versions host
 
 For a tool whose backend is the registry default — `jq`, `node`,
@@ -154,6 +164,40 @@ version still installs. The search answer lists the one version each hit
 names, so `mise ls-remote dotnet:…` through BatleHub shows that version, not
 the whole history; an exact version (`dotnet:tool@4.6.4`) is not listed at
 all, and installs from the feed.
+
+### 1.4 GitHub artifact attestations {#github-attestations}
+
+mise verifies a `github:` or `aqua:` tool's GitHub artifact attestations by
+default, with a call to `api.github.com` that is not the download. A `github`
+registry answers that call (RFC 0052): `setup apply` writes one more rule,
+
+```toml
+"regex:^https://api\\.github\\.com/?$" = "https://hub.example.com/proxy/github"
+```
+
+anchored on the bare API base, because mise rewrites the base URL and appends
+`/repos/{repo}/attestations/{digest}` afterwards. It is written only for a
+registry the server reports with `attestations: true` in `GET
+/api/v1/registries`: a `github` registry with `[registries.upstream_auth]`
+that lets anonymous callers read releases, since mise sends no credential on
+this call. For any other, `setup` warns that mise will reach `api.github.com`
+for them, and keeps `github_attestations` working the way it did.
+
+mise verifies every bundle against the Sigstore roots it carries; BatleHub
+only relays them. With the rule in place, remove the
+`MISE_GITHUB_ATTESTATIONS=false`, `MISE_GITHUB_GITHUB_ATTESTATIONS=false` and
+`MISE_AQUA_GITHUB_ATTESTATIONS=false` workarounds once `mise install
+github:cli/cli` prints `✓ GitHub artifact attestations verified`.
+
+- **After a server downgrade, run `setup apply` again.** A server older than
+  the route answers its own route-not-found `404`, which mise reads as "no
+  attestations" and skips the check. Recording provenance in `mise.lock`
+  turns that into a hard error ("downgrade attack").
+- **`provenance_api_failures_fatal`** (default `true`) is what makes a `502`
+  from the registry fail the install; setting it `false` is an opt-out of the
+  check, not a fix.
+- **Air gap:** no bundle is carried, so `github_attestations` stays off on the
+  disconnected side ([§5](#_5-what-will-not-work)).
 
 ## 2. What an air gap needs
 
@@ -377,6 +421,7 @@ would be undoing the block by accident.
   | --- | --- |
   | `conda:` (rattler's `url_replacements` middleware) | 2026.9.5 |
   | `dotnet.registry_url` | 2026.9.5 |
+  | the GitHub attestation base rule ([§1.4](#github-attestations)) | 2026.11.12 |
   | every other rule on this page | 2026.11.3 |
 
   2026.11.3 is the release the heavy suites pin; nothing older than

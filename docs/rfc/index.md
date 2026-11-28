@@ -47,7 +47,7 @@ review, two are drafts, one is rejected and one is superseded.
 | RFC | Status | What it settles |
 | --- | --- | --- |
 | [0052 — GitHub attestations](/rfc/0052-github-attestations) | Accepted | How mise verifies a `github:` or `aqua:` tool's GitHub artifact attestations when the only host it can reach is BatleHub |
-| [0053 — mise bootstrap rules](/rfc/0053-mise-bootstrap-url-replacements) | Accepted | Where a workspace platform puts the mise rule it needs before `batlehub-cli setup` has run, so that `setup`'s rules still apply afterwards |
+| [0053 — mise bootstrap rules](/rfc/0053-mise-bootstrap-url-replacements) | Accepted | Where a workspace platform puts the mise rule it needs before `batlehub-cli setup` has run, so that `setup`'s rules still apply afterwards, and which clients `setup` configures for tools mise has not installed yet |
 
 **Settled** — forty-nine implemented, rejected or superseded: history rather than proposals.
 

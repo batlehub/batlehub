@@ -1536,6 +1536,9 @@ jobs:
           # RFC 0047 phase 3: conda-forge and bioconda through their own
           # registries, a `dotnet:` tool through nuget, and `mise plan`.
           - phase: mise-backends
+          # RFC 0053: the bootstrap rule in /etc/mise, replaced by setup's
+          # table; the variable refused; npm configured from mise.toml.
+          - phase: mise-bootstrap
           # The tool installers and the galleries. `jbplugin` downloads a
           # ~1.5 GB IDE and `vscode` a ~300 MB editor, both cached below.
           - phase: nvm
