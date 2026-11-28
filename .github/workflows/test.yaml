@@ -1140,8 +1140,8 @@ jobs:
         env:
           # The version and digest Containerfile.worker pins, so step 9 runs
           # the `yr` the worker image ships (RFC 0036 §6.6).
-          YARA_X_VERSION: "1.20.0"
-          YARA_X_SHA256: cabb8df46492fff59c51261302c71ed9cb2cef393d3f0ca560801a34a8e24cbe
+          YARA_X_VERSION: "1.25.0"
+          YARA_X_SHA256: d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3cd8
         run: |
           set -euo pipefail
           asset="yara-x-v${YARA_X_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
