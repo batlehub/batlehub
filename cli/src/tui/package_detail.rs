@@ -83,7 +83,7 @@ pub fn render(f: &mut Frame, app: &App, registry: &str, name: &str) {
                 Span::styled(status_str, Style::default().fg(status_color)),
                 Span::styled(reason_suffix, Style::default().fg(Color::DarkGray)),
                 Span::styled(
-                    format!("   {:>8} dl", p.access_count),
+                    format!("   {:>8} dl", p.downloads()),
                     Style::default().fg(Color::DarkGray),
                 ),
             ]);
@@ -126,6 +126,7 @@ mod tests {
             artifact: None,
             status,
             access_count: 0,
+            access_count_capped: false,
         }
     }
 

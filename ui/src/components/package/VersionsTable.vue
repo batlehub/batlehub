@@ -323,7 +323,7 @@ const shortSha = (version: string) => props.refShas[version]?.slice(0, 7) ?? nul
               {{
                 ver.download_count === null || ver.download_count === undefined
                   ? t("common.unknown")
-                  : formatCount(ver.download_count)
+                  : formatCount(ver.download_count, { capped: ver.download_count_capped })
               }}
             </TableCell>
             <TableCell

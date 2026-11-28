@@ -47,6 +47,8 @@ pub struct PackageSummaryDto {
     pub artifact: Option<String>,
     pub status: PackageStatusDto,
     pub access_count: u64,
+    /// More downloads than `access_count` says: it stopped counting there.
+    pub access_count_capped: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -175,6 +177,7 @@ pub async fn list_packages(
                 PackageStatus::Blocked { reason, .. } => PackageStatusDto::Blocked { reason },
             },
             access_count: p.access_count,
+            access_count_capped: p.access_count_capped,
         })
         .collect();
 

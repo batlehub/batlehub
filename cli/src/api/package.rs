@@ -20,6 +20,17 @@ pub struct PackageSummary {
     pub artifact: Option<String>,
     pub status: PackageStatus,
     pub access_count: u64,
+    /// The server stopped counting at `access_count` (absent from older servers).
+    #[serde(default)]
+    pub access_count_capped: bool,
+}
+
+impl PackageSummary {
+    /// `access_count`, with a `+` when the server stopped counting there.
+    pub fn downloads(&self) -> String {
+        let plus = if self.access_count_capped { "+" } else { "" };
+        format!("{}{plus}", self.access_count)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,5 +166,26 @@ impl BatleHubClient {
             percent_encode(name)
         );
         self.get_with_params(&path, &query).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capped_count_reads_with_a_plus_and_an_old_server_parses() {
+        let old: PackageSummary = serde_json::from_str(
+            r#"{"registry":"r","name":"n","version":"1","artifact":null,
+                "status":{"status":"available"},"access_count":7}"#,
+        )
+        .unwrap();
+        assert_eq!(old.downloads(), "7");
+        let capped = PackageSummary {
+            access_count: 10_000,
+            access_count_capped: true,
+            ..old
+        };
+        assert_eq!(capped.downloads(), "10000+");
     }
 }

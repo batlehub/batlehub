@@ -2315,6 +2315,7 @@ mod search_rungs {
                     last_accessed: None,
                     last_accessed_by: None,
                     access_count: 0,
+                    access_count_capped: false,
                 })
                 .collect())
         }

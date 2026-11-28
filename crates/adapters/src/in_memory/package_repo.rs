@@ -177,6 +177,7 @@ impl PackageRepository for InMemoryPackageRepository {
                         last_accessed: None,
                         last_accessed_by: None,
                         access_count: 0,
+                        access_count_capped: false,
                     });
                 entry.access_count += 1;
                 entry.last_accessed = Some(event.timestamp);
@@ -226,6 +227,7 @@ impl PackageRepository for InMemoryPackageRepository {
                 last_accessed: None,
                 last_accessed_by: None,
                 access_count: 0,
+                access_count_capped: false,
             });
         entry.status = status;
         Ok(())

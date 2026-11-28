@@ -13,7 +13,7 @@ use batlehub_core::{
     entities::{
         AccessAction, AccessEvent, AccessResult, EventFilter, ExploreEntry, ExploreFilter,
         ExploreSortBy, ExploreViewer, PackageFilter, PackageId, PackageSource, PackageStatus,
-        PackageSummary, RegistryStat, Role,
+        PackageSummary, RegistryStat, Role, ACCESS_COUNT_CAP,
     },
     error::CoreError,
     ports::{PackageRepository, RecentErrorRecord},
@@ -63,7 +63,8 @@ pub(super) fn map_package_summary(r: PgRow) -> PackageSummary {
         status: map_package_status(&r),
         last_accessed: r.get("last_accessed"),
         last_accessed_by: r.get("last_accessed_by"),
-        access_count: r.get::<i64, _>("access_count") as u64,
+        access_count: (r.get::<i64, _>("access_count") as u64).min(ACCESS_COUNT_CAP),
+        access_count_capped: r.get::<i64, _>("access_count") as u64 > ACCESS_COUNT_CAP,
     }
 }
 

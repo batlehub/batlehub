@@ -26361,6 +26361,10 @@
             "description": "`null` on an upstream-only row — **not** `0`.\n\n`0` would be a definite answer with nothing behind it: nobody has\ndownloaded it *through here*, which is not the same as nobody having\ndownloaded it, and the row exists precisely because this instance has\nnever held the version (RFC 0007 §4.2).",
             "minimum": 0
           },
+          "download_count_capped": {
+            "type": "boolean",
+            "description": "More downloads than `download_count` says: it stopped counting there."
+          },
           "firewall": {
             "$ref": "#/components/schemas/FirewallDto"
           },
@@ -29189,7 +29193,12 @@
           "access_count": {
             "type": "integer",
             "format": "int64",
+            "description": "Downloads, counted up to 10 000 (`ACCESS_COUNT_CAP`).",
             "minimum": 0
+          },
+          "access_count_capped": {
+            "type": "boolean",
+            "description": "More downloads than `access_count` says: it stopped counting there."
           },
           "id": {
             "type": "string",
@@ -29224,13 +29233,18 @@
           "name",
           "version",
           "status",
-          "access_count"
+          "access_count",
+          "access_count_capped"
         ],
         "properties": {
           "access_count": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "access_count_capped": {
+            "type": "boolean",
+            "description": "More downloads than `access_count` says: it stopped counting there."
           },
           "artifact": {
             "type": [
@@ -29261,6 +29275,7 @@
           "storage_key",
           "cached",
           "access_count",
+          "access_count_capped",
           "vulnerabilities"
         ],
         "properties": {
@@ -29268,6 +29283,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "access_count_capped": {
+            "type": "boolean",
+            "description": "More downloads than `access_count` says: it stopped counting there."
           },
           "artifact": {
             "type": [

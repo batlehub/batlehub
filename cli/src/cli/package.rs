@@ -383,7 +383,7 @@ fn print_packages_table(items: &[crate::api::package::PackageSummary], total: us
             Cell::new(&p.name),
             Cell::new(&p.version),
             render_status_cell(&p.status),
-            Cell::new(p.access_count),
+            Cell::new(p.downloads()),
         ]);
     }
     println!("{table}");

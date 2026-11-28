@@ -63,6 +63,7 @@ pub use notification::{
 };
 pub use package::{
     CoordinateRole, PackageFilter, PackageId, PackageMetadata, PackageStatus, PackageSummary,
+    ACCESS_COUNT_CAP,
 };
 pub use permission::{
     expand_pattern, expand_pattern_for, expand_patterns, expand_patterns_for, known_prefixes,

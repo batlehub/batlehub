@@ -61,6 +61,8 @@ pub struct PackageVersionDetail {
     /// When the artifact was first stored in the cache (null if not yet cached or pre-migration).
     pub cached_at: Option<DateTime<Utc>>,
     pub access_count: u64,
+    /// More downloads than `access_count` says: it stopped counting there.
+    pub access_count_capped: bool,
     pub last_accessed: Option<DateTime<Utc>>,
     pub last_accessed_by: Option<String>,
     /// Known vulnerabilities for this version (from the periodic SBOM re-scan).
@@ -195,6 +197,7 @@ async fn version_detail(
         storage_backend,
         cached_at,
         access_count: s.access_count,
+        access_count_capped: s.access_count_capped,
         last_accessed: s.last_accessed,
         last_accessed_by: s.last_accessed_by,
         vulnerabilities,
