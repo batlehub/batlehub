@@ -74,6 +74,17 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
 
     assert_eq!(repo.covering_block(&pkg).await.unwrap(), None);
     assert_eq!(CACHES.blocks.get(&key), Some(None), "the miss is cached");
+    let listing = (reg.clone(), "left-pad".to_string());
+    assert!(repo
+        .blocked_versions(&reg, "left-pad")
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        CACHES.blocked_versions.get(&listing),
+        Some(vec![]),
+        "an empty listing is cached"
+    );
     assert!(!users.is_blocked(&user).await.unwrap());
 
     // The access-event write's `available` row is not a block: no notification.
@@ -103,6 +114,10 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
     .unwrap();
     until("block seen through the cache", async || {
         repo.covering_block(&pkg).await.unwrap().as_deref() == Some("malware")
+    })
+    .await;
+    until("blocked version seen through the cache", async || {
+        repo.blocked_versions(&reg, "left-pad").await.unwrap() == ["1.0.0"]
     })
     .await;
 

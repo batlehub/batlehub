@@ -432,7 +432,15 @@ impl PackageRepository for PgPackageRepository {
     }
 
     async fn blocked_versions(&self, registry: &str, name: &str) -> Result<Vec<String>, CoreError> {
-        crud::blocked_versions_impl(&self.pool, registry, name).await
+        // Every listing asks, and almost always gets nothing back: the
+        // 2026-11-28 soak ran this 24K times in 11 minutes, mostly empty.
+        crate::db::read_cache::CACHES
+            .blocked_versions
+            .get_or_try(
+                (registry.to_owned(), name.to_owned()),
+                crud::blocked_versions_impl(&self.pool, registry, name),
+            )
+            .await
     }
 
     async fn blocked_in_registry(
@@ -454,12 +462,14 @@ impl PackageRepository for PgPackageRepository {
         let r = crud::set_status_impl(&self.pool, pkg, status).await;
         // This replica's next read must not wait for its own notification.
         crate::db::read_cache::CACHES.blocks.clear();
+        crate::db::read_cache::CACHES.blocked_versions.clear();
         r
     }
 
     async fn delete_package(&self, pkg: &PackageId) -> Result<bool, CoreError> {
         let r = crud::delete_package_impl(&self.pool, pkg).await;
         crate::db::read_cache::CACHES.blocks.clear();
+        crate::db::read_cache::CACHES.blocked_versions.clear();
         r
     }
 
