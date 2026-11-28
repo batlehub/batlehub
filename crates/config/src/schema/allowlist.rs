@@ -471,10 +471,8 @@ mod tests {
 
     #[test]
     fn warming_an_unlisted_package_warns() {
-        let extra = format!(
-            "[[registries]]\nname = \"reg\"\ntype = \"npm\"\n[registries.cache]\nwarm_packages = [\"react\", \"left-pad@1.3.0\", \"lodash@4.17.20\"]\n\n[[registries.rules]]\nkind = \"package_allowlist\"\npackages = [\"react\", {{ name = \"lodash\", versions = [\">=4.17.21\"] }}]\n"
-        );
-        let cfg = parse(&extra).expect("parses");
+        let extra = "[[registries]]\nname = \"reg\"\ntype = \"npm\"\n[registries.cache]\nwarm_packages = [\"react\", \"left-pad@1.3.0\", \"lodash@4.17.20\"]\n\n[[registries.rules]]\nkind = \"package_allowlist\"\npackages = [\"react\", { name = \"lodash\", versions = [\">=4.17.21\"] }]\n";
+        let cfg = parse(extra).expect("parses");
         cfg.validate().expect("valid");
         let warned: Vec<String> = cfg
             .warnings()
