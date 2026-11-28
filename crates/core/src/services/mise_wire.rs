@@ -219,6 +219,17 @@ pub struct WireRegistry<'a> {
 /// [`typed_rules`]: as a wired prefix it would claim the whole host.
 pub const GITHUB_ATTESTATION_BASE_RULE: Rule = (r"^https://api\.github\.com/?$", "{proxy}");
 
+/// Sigstore's public-good TUF repository, from which mise refreshes its trust
+/// root before verifying an attestation (RFC 0052 decision 8).
+pub const SIGSTORE_TUF_UPSTREAM: &str = "https://tuf-repo-cdn.sigstore.dev";
+
+/// mise rewrites the TUF repository's **base** URL and appends each file's
+/// path afterwards (`mise-util` `routed_tuf_url`), so a generic registry's
+/// `^{upstream}/(.+)` rule never sees it. Classic only, as for
+/// [`GITHUB_ATTESTATION_BASE_RULE`]; the trailing `/` keeps the last segment
+/// when the TUF client joins a file name onto it.
+pub const SIGSTORE_TUF_BASE_RULE: Rule = (r"^https://tuf-repo-cdn\.sigstore\.dev/?$", "{proxy}/");
+
 /// The wire's attestation rule, before `/repos/(.+)`, which would strip the
 /// `repos/` the route carries (RFC 0052 §4.2 rule 8).
 pub const GITHUB_ATTESTATION_WIRE_RULE: Rule = (
@@ -365,7 +376,7 @@ fn registry_rules(r: &WireRegistry<'_>, mode: Mode) -> Result<Vec<(String, Strin
         // A 1:1 path mirror: each upstream maps onto it. A bad one is skipped
         // alone, so the rules list and the skip list are both returned through
         // `Ok` — see `select`.
-        return Ok(r
+        let mut rules: Vec<(String, String)> = r
             .upstreams
             .iter()
             .map(|u| match check_upstream(u) {
@@ -378,7 +389,16 @@ fn registry_rules(r: &WireRegistry<'_>, mode: Mode) -> Result<Vec<(String, Strin
                     format!("generic registry {} ({why})", r.name),
                 ),
             })
-            .collect());
+            .collect();
+        let tuf = r
+            .upstreams
+            .iter()
+            .any(|u| check_upstream(u) == Ok(SIGSTORE_TUF_UPSTREAM));
+        if tuf && mode == Mode::Classic {
+            let (p, rep) = SIGSTORE_TUF_BASE_RULE;
+            rules.push((p.to_owned(), rep.to_owned()));
+        }
+        return Ok(rules);
     }
     if r.kind == RegistryKind::Conda {
         // Derived from the channel the registry fronts (RFC 0047 §6.1): two
@@ -942,6 +962,37 @@ mod tests {
         let re = Regex::new(GITHUB_ATTESTATION_BASE_RULE.0).unwrap();
         assert!(re.is_match("https://api.github.com/") && re.is_match("https://api.github.com"));
         assert!(!re.is_match(&format!("https://api.github.com/{ATTESTED}")));
+    }
+
+    #[test]
+    fn a_generic_mirror_of_sigstore_tuf_gets_the_anchored_base_rule_in_classic_only() {
+        let up = [format!("{SIGSTORE_TUF_UPSTREAM}/")];
+        let r = WireRegistry {
+            upstreams: &up,
+            ..reg("tuf", RegistryKind::Generic, Some(SIGSTORE_TUF_UPSTREAM))
+        };
+        let patterns = |mode| -> Vec<(String, String)> {
+            select(std::slice::from_ref(&r), mode)
+                .rules
+                .into_iter()
+                .map(|r| (r.pattern, r.replacement))
+                .collect()
+        };
+        let base = (SIGSTORE_TUF_BASE_RULE.0.to_owned(), "{proxy}/".to_owned());
+        assert!(patterns(Mode::Classic).contains(&base));
+        assert!(!patterns(Mode::Wire).contains(&base));
+        let re = Regex::new(SIGSTORE_TUF_BASE_RULE.0).unwrap();
+        // `Url::parse` serialises the bare base with its `/`; a file URL is the
+        // generic rule's, not this one's.
+        assert!(re.is_match("https://tuf-repo-cdn.sigstore.dev/"));
+        assert!(!re.is_match("https://tuf-repo-cdn.sigstore.dev/17.root.json"));
+        // Another generic upstream gets no such rule.
+        let other = ["https://example.com".to_owned()];
+        let o = WireRegistry {
+            upstreams: &other,
+            ..reg("g", RegistryKind::Generic, Some("https://example.com"))
+        };
+        assert_eq!(select(&[o], Mode::Classic).rules.len(), 1);
     }
 
     #[test]

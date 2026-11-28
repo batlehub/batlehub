@@ -104,7 +104,7 @@ never add is a `404` of its own.
 
 **Non-goals**
 
-- **Mirroring the Sigstore TUF repository.** mise routes
+- **Mirroring the Sigstore TUF repository** (reversed by decision 8). mise routes
   `https://tuf-repo-cdn.sigstore.dev` through `url_replacements` too, but pins
   the embedded production root (`mise-sigstore/src/trust.rs`); SLSA and cosign
   already pass without a rule (survey, `aqua:jqlang/jq`).
@@ -531,17 +531,30 @@ behaviour). Three changes users will notice:
    against GitHub with their own budget until the registry has a token to offer
    them (raised by the last review, 2026-11-28, as recommended).
 
-8. **No mirror of Sigstore's TUF repository; the mise floor is what
-   settles it** (2026-11-28, measured; the first non-goal stands). The first
-   CI run of §6.P observation 1, on mise 2026.11.3, reached the route
+8. **Sigstore's TUF repository goes through a `generic` registry, reached by
+   an anchored rule on its base URL** (2026-11-28, measured; reverses the
+   first non-goal). The first CI run of §6.P observation 1 reached the route
    (`200`, bundles inlined) and then failed on
-   `GET https://tuf-repo-cdn.sigstore.dev/17.root.json`. A `generic` registry
-   for that host was tried and did not help: 2026.11.3 fetched it directly,
-   rule or not. mise 2026.11.12, given a rule sending that host to an
-   unreachable address, verified `github:cli/cli@2.60.0` anyway
-   (`✓ GitHub artifact attestations verified`): it does not need the TUF
-   repository at all. The suite moves to 2026.11.12, the floor §6.P already
-   named, and no mirror is configured.
+   `GET https://tuf-repo-cdn.sigstore.dev/17.root.json`. mise routes that
+   host through `url_replacements` (`mise-util` `routed_tuf_url`, present in
+   2026.11.3 and 2026.11.12) but rewrites the **base** URL and appends each
+   file's path afterwards, exactly as for the attestation API (§5.1), so a
+   generic registry's `^{upstream}/(.+)` rule never matches. Measured with
+   mise 2026.11.12 and an empty `$XDG_CACHE_HOME/sigstore-rust`: with
+   `^https://tuf-repo-cdn\.sigstore\.dev/?$` sent to a relay standing in
+   for a generic registry, `aqua:jqlang/jq` and `github:cli/cli` both verify
+   (`✓ GitHub artifact attestations verified`); the relay served
+   `17.root.json -> 404`, `timestamp.json`, `166.snapshot.json`,
+   `14.targets.json` and the `trusted_root.json` target, and nothing went to
+   the real host. Two earlier readings of the same failure were wrong and are
+   not kept: a `/(.+)` rule that cannot match, and a probe that passed on a
+   warm `~/.cache/sigstore-rust`. TUF signs every role and mise bootstraps a
+   mirror from the root it carries (`mise-sigstore` `select_tuf_config`), so
+   the mirror can withhold an update, never forge one. `setup apply` writes
+   the anchored rule for a generic registry of that host and warns when it
+   writes the attestation rule without one; `registry suggest` proposes the
+   registry beside any `github` one. Direct egress to the host is not an
+   option for the deployments this RFC is for.
 
 ### Still open
 
@@ -613,12 +626,12 @@ What shipped, and where it differs from the text:
    untested.
 10. **§8:** `snap 1.1.2` (BSD-3-Clause), behind the `registry-github`
     feature; `cargo deny check advisories bans licenses` passes, the full `task security` was not run.
-11. **Decision 8, after the first CI runs.** The closed-world job ran mise
-    2026.11.3, below the floor §6.P names: the route answered
-    (`…/repos/cli/cli/attestations/sha256:… -> 200`) and the verification
-    failed on a direct TUF fetch. A `generic` mirror of the TUF host changed
-    nothing on 2026.11.3 and is not needed on 2026.11.12, so it was reverted
-    and the closed-world job's `MISE_VERSION` moved to 2026.11.12. The
-    auto-wire phase had failed the same way: before this change its
-    `/repos/(.+)` rule sent the attestation call to a route that did not
-    exist, a `404` mise read as "no attestations" and skipped.
+11. **Decision 8, after three CI runs.** The closed world gains a
+    `sigstore-tuf` generic registry and the anchored rule; `phase_mise`
+    asserts the trust-root refresh through it (`…/17.root.json -> 404`,
+    `timestamp.json -> 200`). The suite stays on mise 2026.11.3, which
+    already routes both base URLs; the floor §6.P names (2026.11.12) is not
+    needed, and `setup` prints no 2026.11.12 floor. The auto-wire phase had
+    failed the same way: before this change its `/repos/(.+)` rule sent the
+    attestation call to a route that did not exist, a `404` mise read as "no
+    attestations" and skipped.

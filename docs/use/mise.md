@@ -189,9 +189,27 @@ only relays them. With the rule in place, remove the
 `MISE_AQUA_GITHUB_ATTESTATIONS=false` workarounds once `mise install
 github:cli/cli` prints `✓ GitHub artifact attestations verified`.
 
-- **mise 2026.11.12 or later.** An older mise reaches the route too, but then
-  refreshes Sigstore's trust root from `tuf-repo-cdn.sigstore.dev` directly,
-  outside `url_replacements`, and fails where that host is unreachable.
+- **Sigstore's TUF repository needs a registry too.** Before verifying, mise
+  refreshes its trust root from `tuf-repo-cdn.sigstore.dev`, and only reaches
+  it through BatleHub with a `generic` registry of that host:
+
+  ```toml
+  [[registries]]
+  type = "generic"
+  name = "sigstore-tuf"
+  mode = "proxy"
+  upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
+  path_allow = ["*.json", "targets/**"]
+  revalidate = ["timestamp.json"]
+  ```
+
+  `setup apply` then writes an anchored rule on the repository's base URL
+  (mise rewrites the base and appends each file's path, so the generic
+  `/(.+)` rule alone never matches it), and `registry suggest` proposes the
+  registry whenever it proposes a `github` one. TUF metadata is signed and
+  mise bootstraps from the root it carries, so a mirror can withhold an
+  update, never forge one. Without it, `setup` warns, and the attestation
+  lookup succeeds before the verification fails on the trust-root refresh.
 - **After a server downgrade, run `setup apply` again.** A server older than
   the route answers its own route-not-found `404`, which mise reads as "no
   attestations" and skips the check. Recording provenance in `mise.lock`
@@ -424,7 +442,6 @@ would be undoing the block by accident.
   | --- | --- |
   | `conda:` (rattler's `url_replacements` middleware) | 2026.9.5 |
   | `dotnet.registry_url` | 2026.9.5 |
-  | the GitHub attestation base rule ([§1.4](#github-attestations)) | 2026.11.12 |
   | every other rule on this page | 2026.11.3 |
 
   2026.11.3 is the release the heavy suites pin; nothing older than

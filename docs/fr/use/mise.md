@@ -1,7 +1,7 @@
 ---
 title: mise
 sourcePath: use/mise.md
-sourceHash: 3065a5920d446287
+sourceHash: 79419d96b843a1b6
 ---
 
 # Faire pointer mise vers BatleHub
@@ -211,10 +211,29 @@ contournements `MISE_GITHUB_ATTESTATIONS=false`,
 dès que `mise install github:cli/cli` affiche `✓ GitHub artifact attestations
 verified`.
 
-- **mise 2026.11.12 ou plus récent.** Un mise plus ancien atteint lui aussi la
-  route, mais met ensuite à jour la racine de confiance de Sigstore depuis
-  `tuf-repo-cdn.sigstore.dev` en direct, hors `url_replacements`, et échoue
-  là où cet hôte est injoignable.
+- **Le dépôt TUF de Sigstore a lui aussi besoin d'un registre.** Avant de
+  vérifier, mise met à jour sa racine de confiance depuis
+  `tuf-repo-cdn.sigstore.dev`, et ne l'atteint par BatleHub qu'avec un
+  registre `generic` de cet hôte :
+
+  ```toml
+  [[registries]]
+  type = "generic"
+  name = "sigstore-tuf"
+  mode = "proxy"
+  upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
+  path_allow = ["*.json", "targets/**"]
+  revalidate = ["timestamp.json"]
+  ```
+
+  `setup apply` écrit alors une règle ancrée sur l'URL de base du dépôt (mise
+  réécrit la base puis ajoute le chemin de chaque fichier, donc la règle
+  `/(.+)` du registre generic seule ne s'applique jamais), et
+  `registry suggest` propose ce registre chaque fois qu'il propose un registre
+  `github`. Les métadonnées TUF sont signées et mise démarre depuis la racine
+  qu'il embarque : un miroir peut retenir une mise à jour, jamais en forger
+  une. Sans lui, `setup` avertit, et la requête d'attestations aboutit avant
+  que la vérification échoue sur la mise à jour de la racine.
 - **Après un retour à une version antérieure du serveur, relancez `setup
   apply`.** Un serveur plus ancien que la route répond son propre `404` de
   route introuvable, que mise lit comme « aucune attestation » : il saute la
@@ -463,7 +482,6 @@ reviendrait à défaire le blocage par accident.
   | --- | --- |
   | `conda:` (le middleware `url_replacements` de rattler) | 2026.9.5 |
   | `dotnet.registry_url` | 2026.9.5 |
-  | la règle de base des attestations GitHub ([§1.4](#github-attestations)) | 2026.11.12 |
   | toutes les autres règles de cette page | 2026.11.3 |
 
   2026.11.3 est la version qu'épinglent les suites heavy ; rien d'antérieur

@@ -2189,10 +2189,22 @@ impl<'a> PlanCtx<'a> {
                 // RFC 0052 §4.2 rule 8: the attestation base rule only for a
                 // server that says it serves the route; otherwise say where
                 // mise will go instead.
+                let tuf_mirrored = selection
+                    .rules
+                    .iter()
+                    .any(|r| r.pattern == mise_wire::SIGSTORE_TUF_BASE_RULE.0);
                 for (_, r) in chosen.iter().filter(|(ty, _)| *ty == "github") {
                     if r.attestations {
-                        // mise routes the attestation base URL from this release.
-                        floors.entry("2026.11.12").or_default().push(&r.name);
+                        // RFC 0052 decision 8: verification first refreshes
+                        // Sigstore's TUF root, which only a mirror reaches here.
+                        if !tuf_mirrored {
+                            notes.push(format!(
+                                "github registry '{}' serves attestations, but no generic registry \
+                                 mirrors {}: mise fetches Sigstore's trust root from there directly",
+                                r.name,
+                                mise_wire::SIGSTORE_TUF_UPSTREAM
+                            ));
+                        }
                     } else {
                         notes.push(format!(
                             "github registry '{}': the server does not serve attestations; \
@@ -3737,8 +3749,25 @@ mod tests {
         assert!(repos < at, "after /repos/(.+): {next}");
         assert!(p
             .detail
+            .clone()
             .unwrap_or_default()
-            .contains("mise ≥ 2026.11.12 for gh"));
+            .contains("no generic registry mirrors https://tuf-repo-cdn.sigstore.dev"));
+        // With a generic mirror of the TUF repository: its anchored base rule,
+        // and no warning.
+        let mut gh = reg("gh", "github", "proxy");
+        gh.attestations = true;
+        let mut tuf = reg("tuf", "generic", "proxy");
+        tuf.upstreams = vec!["https://tuf-repo-cdn.sigstore.dev".to_owned()];
+        let p = find(&plan(&[gh, tuf], &opts(), &env).unwrap(), TargetId::Mise).clone();
+        let next = p.next.clone().unwrap();
+        assert!(
+            next.contains(r#""regex:^https://tuf-repo-cdn\\.sigstore\\.dev/?$" = "https://hub.example.com/proxy/tuf/generic/""#),
+            "{next}"
+        );
+        assert!(!p
+            .detail
+            .unwrap_or_default()
+            .contains("no generic registry mirrors"));
 
         let p = find(
             &plan(&[reg("gh", "github", "proxy")], &opts(), &env).unwrap(),

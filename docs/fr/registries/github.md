@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/github.md
-sourceHash: 3cd13b380404f0fe
+sourceHash: 8b4dd012c07c9bb1
 ---
 
 # GitHub
@@ -196,7 +196,9 @@ dans la configuration du serveur — le client ne le voit jamais.
   appel, et elle consomme le budget d'API du jeton du registre comme toute autre
   lecture d'API. Elle ne répond `404` que si GitHub l'a fait, pour un dépôt que
   le jeton voit ; tout autre échec est un `403`, un `502` ou un `503`, car mise
-  lit un `404` comme « aucune attestation ». Voir
+  lit un `404` comme « aucune attestation ». La vérification demande aussi un
+  registre `generic` du dépôt TUF de Sigstore, `tuf-repo-cdn.sigstore.dev`.
+  Voir
   [mise § Attestations d'artefact GitHub](/fr/use/mise#github-attestations).
 - Les attestations et les signatures de commit sont lues là où GitHub les
   propose : l'attestation de build d'un asset de release

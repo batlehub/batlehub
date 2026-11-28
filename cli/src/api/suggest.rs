@@ -772,7 +772,28 @@ impl Accumulator {
         true
     }
 
-    fn finish(self) -> Vec<SuggestedRegistry> {
+    fn finish(mut self) -> Vec<SuggestedRegistry> {
+        // RFC 0052 decision 8: verifying a GitHub attestation refreshes
+        // Sigstore's TUF root first, a host no `mise.lock` names.
+        if self.by_name.contains_key("github") {
+            let source = self.by_name["github"].sources.first().cloned();
+            self.add(SuggestedRegistry {
+                name: "sigstore-tuf".to_owned(),
+                registry_type: "generic".to_owned(),
+                upstreams: vec![mise_wire::SIGSTORE_TUF_UPSTREAM.to_owned()],
+                path_allow: vec!["*.json".to_owned(), "targets/**".to_owned()],
+                sources: source.into_iter().collect(),
+                client_env: Vec::new(),
+                warm_packages: Vec::new(),
+                revalidate: vec!["timestamp.json".to_owned()],
+                max_artifact_size_bytes: None,
+                note: Some(
+                    "Sigstore's TUF repository: mise refreshes its trust root from it before \
+                     verifying a GitHub attestation"
+                        .to_owned(),
+                ),
+            });
+        }
         let mut out: Vec<SuggestedRegistry> = self.by_name.into_values().collect();
         // Typed registries first (they need no allowlist tuning), then generic
         // mirrors; alphabetical within each group.
@@ -3168,9 +3189,17 @@ url = "https://github.com/y/b/releases/download/2/b.tar.gz"
         let mut acc = Accumulator::default();
         collect_from_mise_lock(lock, &mut acc);
         let regs = acc.finish();
-        assert_eq!(names(&regs), vec!["github"]);
+        // One github entry, and the TUF mirror its attestations need
+        // (RFC 0052 decision 8), after it as a generic mirror.
+        assert_eq!(names(&regs), vec!["github", "sigstore-tuf"]);
         // Both tools are recorded as reasons, so the user can see what needs it.
         assert_eq!(find(&regs, "github").sources.len(), 2);
+        let tuf = find(&regs, "sigstore-tuf");
+        assert_eq!(
+            tuf.upstreams,
+            vec!["https://tuf-repo-cdn.sigstore.dev".to_owned()]
+        );
+        assert_eq!(tuf.revalidate, vec!["timestamp.json".to_owned()]);
     }
 
     #[test]

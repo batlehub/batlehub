@@ -1231,7 +1231,8 @@ phase_mise() {
   mkdir -p "$data" "$cache" "$conf" "$state"
 
   # The rules `setup apply` writes for a github registry reported with
-  # `attestations: true`; the last one is RFC 0052's base rule.
+  # `attestations: true` (RFC 0052's base rule) and for the generic registry
+  # that mirrors Sigstore's TUF repository (the anchored base, decision 8).
   cat > "$conf/config.toml" <<EOF
 [settings]
 github_attestations = true
@@ -1241,6 +1242,7 @@ github_attestations = true
 "regex:^https://github\\\\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)" = "$proxy/\$1/\$2/releases/download/\$3/\$4"
 "regex:^https://github\\\\.com/([^/]+)/([^/]+)/archive/(?:refs/tags/)?(.+?)\\\\.tar\\\\.gz" = "$proxy/\$1/\$2/tarball/\$3"
 "regex:^https://api\\\\.github\\\\.com/?\$" = "$proxy"
+"regex:^https://tuf-repo-cdn\\\\.sigstore\\\\.dev/?\$" = "$HEAVY_TAP_BASE/proxy/sigstore-tuf/generic/"
 EOF
 
   local miseenv=(MISE_DATA_DIR="$data" MISE_CACHE_DIR="$cache"
@@ -1258,6 +1260,13 @@ EOF
   # and was answered — the closed world would have refused any other host.
   heavy_wire_re_after mise "GET /proxy/$GITHUB_REG/repos/cli/cli/attestations/sha256:[0-9a-f]+[^ ]* -> 200" \
     "mise's attestation lookup did not come through the github registry (RFC 0052)"
+  # The trust-root refresh before verifying: the next root is absent upstream
+  # (a relayed 404 is what tells mise its root is current), the timestamp is
+  # served. Neither reaches tuf-repo-cdn.sigstore.dev from the client side.
+  heavy_wire_re_after mise "GET /proxy/sigstore-tuf/generic/[0-9]+[.]root[.]json -> 404" \
+    "mise's TUF root refresh did not come through the sigstore-tuf registry (RFC 0052 decision 8)"
+  heavy_wire_re_after mise "GET /proxy/sigstore-tuf/generic/timestamp[.]json -> 200" \
+    "mise's TUF timestamp did not come through the sigstore-tuf registry"
 
   cw_step "$out" "$HEAVY_WORK" "${DENY[@]}" "${miseenv[@]}" \
     "${mise[@]}" exec "$MISE_TOOL@$MISE_TOOL_VERSION" -- gh --version \
