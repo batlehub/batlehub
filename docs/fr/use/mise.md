@@ -1,7 +1,7 @@
 ---
 title: mise
 sourcePath: use/mise.md
-sourceHash: a611bf32dc30be7e
+sourceHash: 3065a5920d446287
 ---
 
 # Faire pointer mise vers BatleHub
@@ -205,31 +205,16 @@ mise ira chercher les attestations sur `api.github.com`, et
 `github_attestations` continue de fonctionner comme avant.
 
 mise vérifie chaque bundle contre les racines Sigstore qu'il embarque ;
-BatleHub ne fait que les relayer. Avant cela, mise met ces racines à jour
-depuis le dépôt TUF de Sigstore, `tuf-repo-cdn.sigstore.dev`, lui aussi via
-`url_replacements` : donnez à cet hôte un registre `generic`, et `setup apply`
-écrit sa règle comme pour tout autre upstream generic.
-
-```toml
-[[registries]]
-type = "generic"
-name = "sigstore-tuf"
-mode = "proxy"
-upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
-path_allow = ["*.json", "targets/**"]
-revalidate = ["timestamp.json"]
-```
-
-Les métadonnées TUF sont signées, et mise vérifie chaque nouvelle racine
-contre la précédente : un miroir peut retenir une mise à jour, jamais en
-forger une. Tous les fichiers sont versionnés ou adressés par leur contenu,
-sauf `timestamp.json`, qui est revalidé. Sans ce registre, la requête
-d'attestations aboutit, puis la vérification échoue sur la mise à jour TUF. Une fois la règle en place, retirez les
+BatleHub ne fait que les relayer. Une fois la règle en place, retirez les
 contournements `MISE_GITHUB_ATTESTATIONS=false`,
 `MISE_GITHUB_GITHUB_ATTESTATIONS=false` et `MISE_AQUA_GITHUB_ATTESTATIONS=false`
 dès que `mise install github:cli/cli` affiche `✓ GitHub artifact attestations
 verified`.
 
+- **mise 2026.11.12 ou plus récent.** Un mise plus ancien atteint lui aussi la
+  route, mais met ensuite à jour la racine de confiance de Sigstore depuis
+  `tuf-repo-cdn.sigstore.dev` en direct, hors `url_replacements`, et échoue
+  là où cet hôte est injoignable.
 - **Après un retour à une version antérieure du serveur, relancez `setup
   apply`.** Un serveur plus ancien que la route répond son propre `404` de
   route introuvable, que mise lit comme « aucune attestation » : il saute la

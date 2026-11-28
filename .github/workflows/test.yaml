@@ -1582,7 +1582,9 @@ jobs:
       NODE_VERSION: "24"
       DOTNET_CHANNEL: "10.0"
       TERRAFORM_VERSION: "1.16.2"
-      MISE_VERSION: "2026.11.3"
+      # 2026.11.12: RFC 0052's floor; 2026.11.3 refreshes Sigstore's TUF root
+      # outside url_replacements and fails the attestation check here.
+      MISE_VERSION: "2026.11.12"
       UV_VERSION: "0.9.7"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
