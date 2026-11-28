@@ -85,8 +85,63 @@ def sql_excerpt(text):
     return flat if len(flat) <= SQL_CHARS else flat[: SQL_CHARS - 1] + "…"
 
 
+def baseline_section(stable, baseline):
+    """New findings as a table, then the known and the stale baseline entries."""
+    new = [f for f in stable if f.get("id") not in baseline]
+    known = [f for f in stable if f.get("id") in baseline]
+    gone = sorted(baseline - {f.get("id") for f in stable})
+    if new:
+        out = [f"**{len(new)} finding(s) not in `perf/culprit-baseline.txt`:**", ""]
+        out += finding_rows(new)
+    else:
+        out = ["No finding outside `perf/culprit-baseline.txt`."]
+    out.append("")
+    if known:
+        out += [f"{len(known)} known finding(s), accepted in the baseline.", ""]
+    if gone:
+        listed = ", ".join(f"`{cell(i)}`" for i in gone)
+        out += [f"Accepted in the baseline but not seen this run (remove them if fixed): {listed}", ""]
+    return out
+
+
+def statement_sql(finding, texts):
+    """The SQL of the first statement the finding names that `top` knows."""
+    ids = (r.get("id") for r in finding.get("queries") or [])
+    return next((texts[i] for i in ids if i in texts), None)
+
+
+def queries_section(queries, texts):
+    """The heaviest flagged statements, each with its SQL when known."""
+    if not queries:
+        return []
+    out = [
+        f"Heaviest statements flagged ({min(len(queries), TOP_QUERIES)} of {len(queries)},"
+        " counted from the statistics reset at the end of the warm-up):",
+        "",
+    ]
+    for q in queries[:TOP_QUERIES]:
+        out.append(f"- {cell(q.get('title'))}")
+        sql = statement_sql(q, texts)
+        if sql:
+            out.append(f"  `{cell(sql_excerpt(sql))}`")
+    out.append("")
+    return out
+
+
+def lint_section(lint_doc):
+    """`lint-sql` on the changed migrations; nothing when it was not asked for."""
+    if lint_doc is None:
+        return []
+    lint = lint_doc.get("findings") if isinstance(lint_doc, dict) else None
+    if not isinstance(lint, list):
+        return ["`culprit lint-sql` produced no report for the changed migrations.", ""]
+    if not lint:
+        return ["`culprit lint-sql` found no issue in the changed migrations.", ""]
+    head = f"**`culprit lint-sql` on the changed migrations: {len(lint)} issue(s).**"
+    return [head, "", *finding_rows(lint), ""]
+
+
 def render(findings_doc, baseline, lint_doc, texts=None):
-    texts = texts or {}
     out = ["## Database (culprit)", ""]
     if not isinstance(findings_doc, dict) or not isinstance(findings_doc.get("findings"), list):
         out += [
@@ -94,51 +149,12 @@ def render(findings_doc, baseline, lint_doc, texts=None):
             "after this run (not \"clean\"). The job log says why.",
         ]
         return "\n".join(out) + "\n"
-
     findings = findings_doc["findings"]
     stable = [f for f in findings if not is_query(f)]
     queries = sorted((f for f in findings if is_query(f)), key=score, reverse=True)
-    new = [f for f in stable if f.get("id") not in baseline]
-    known = [f for f in stable if f.get("id") in baseline]
-    gone = sorted(baseline - {f.get("id") for f in stable})
-
-    if new:
-        out += [f"**{len(new)} finding(s) not in `perf/culprit-baseline.txt`:**", ""]
-        out += finding_rows(new)
-    else:
-        out.append("No finding outside `perf/culprit-baseline.txt`.")
-    out.append("")
-    if known:
-        out += [f"{len(known)} known finding(s), accepted in the baseline.", ""]
-    if gone:
-        out += [
-            "Accepted in the baseline but not seen this run (remove them if fixed): "
-            + ", ".join(f"`{cell(i)}`" for i in gone),
-            "",
-        ]
-    if queries:
-        out += [
-            f"Heaviest statements flagged ({min(len(queries), TOP_QUERIES)} of {len(queries)},"
-            " counted from the statistics reset at the end of the warm-up):",
-            "",
-        ]
-        for q in queries[:TOP_QUERIES]:
-            out.append(f"- {cell(q.get('title'))}")
-            sql = next((texts[r.get("id")] for r in q.get("queries") or [] if r.get("id") in texts), None)
-            if sql:
-                out.append(f"  `{cell(sql_excerpt(sql))}`")
-        out.append("")
-
-    if lint_doc is not None:
-        lint = lint_doc.get("findings") if isinstance(lint_doc, dict) else None
-        if not isinstance(lint, list):
-            out += ["`culprit lint-sql` produced no report for the changed migrations.", ""]
-        elif lint:
-            out += [f"**`culprit lint-sql` on the changed migrations: {len(lint)} issue(s).**", ""]
-            out += finding_rows(lint)
-            out.append("")
-        else:
-            out += ["`culprit lint-sql` found no issue in the changed migrations.", ""]
+    out += baseline_section(stable, baseline)
+    out += queries_section(queries, texts or {})
+    out += lint_section(lint_doc)
     return "\n".join(out)
 
 
