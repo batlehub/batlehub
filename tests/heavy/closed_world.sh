@@ -2206,6 +2206,7 @@ phase_mise-backends() {
   env "${menv[@]}" "$HEAVY_CLI" --server "$HEAVY_TAP_BASE" setup apply --yes \
     --only mise --only nuget \
     --pick "mise-versions=$MV_REG" --pick "nodedist=$NODEDIST_REG" \
+    --pick "npm=$NPM_REG" \
     >"$base/setup.out" 2>&1 </dev/null || code=$?
   [[ "$code" == 0 ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-backends: setup apply exited $code"; }
   local conf="$home/.config/mise/conf.d/batlehub.toml" nugetconf="$home/.nuget/NuGet/NuGet.Config"
