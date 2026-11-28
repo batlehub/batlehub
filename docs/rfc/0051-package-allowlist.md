@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted — phases 1 and 2 implemented on PR #432, both heavy phases green locally (§17); `Implemented` once merged |
+| Status      | Implemented — phases 1 and 2 merged 2026-11-28 on PR #432 (`f598dad6`), every check and both heavy allowlist phases green in CI (§17) |
 | Short       | Package allowlist                                             |
 | Settles     | How a registry serves only the packages an operator listed, each optionally pinned to a version range |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -1122,6 +1122,12 @@ Phase 1 and phase 2 are in the tree on PR #432. Both heavy phases have been run
 locally against real clients and are green: `authz.sh allowlist` (npm 11.20,
 hermetic) and `closed_world.sh allowlist` (npm 11.20 and pip, against npmjs and
 pypi.org). §4.5 now quotes what they captured.
+
+Merged 2026-11-28 as `f598dad6`. CI on the final head was green on every check,
+both heavy allowlist phases included, and SonarCloud reported no new issue. One
+regression surfaced only in CI: the two npm registries this RFC adds to
+`config.closed-world.toml` made `mise-backends`' `setup apply` ambiguous (exit
+6), fixed by picking `npm-$HEAVY_RUN` explicitly.
 
 **What shipped as written.**
 - Both rules at the head of the chain (`push_package_allowlist_rules`,
