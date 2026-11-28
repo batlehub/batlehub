@@ -396,15 +396,6 @@ export const sidebar = {
       ],
     },
     {
-      text: "Ready to build",
-      items: [
-        {
-          text: "0051 — Package allowlist",
-          link: "/rfc/0051-package-allowlist",
-        },
-      ],
-    },
-    {
       text: "Settled",
       items: [
         {
@@ -598,6 +589,10 @@ export const sidebar = {
         {
           text: "0050 — Security console and admin nav",
           link: "/rfc/0050-security-console-completion-and-admin-navigation",
+        },
+        {
+          text: "0051 — Package allowlist",
+          link: "/rfc/0051-package-allowlist",
         },
       ],
     },
