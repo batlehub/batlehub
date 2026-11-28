@@ -1,7 +1,7 @@
 ---
 title: mise
 sourcePath: use/mise.md
-sourceHash: 670ee3c768e1d924
+sourceHash: a611bf32dc30be7e
 ---
 
 # Faire pointer mise vers BatleHub
@@ -205,7 +205,26 @@ mise ira chercher les attestations sur `api.github.com`, et
 `github_attestations` continue de fonctionner comme avant.
 
 mise vérifie chaque bundle contre les racines Sigstore qu'il embarque ;
-BatleHub ne fait que les relayer. Une fois la règle en place, retirez les
+BatleHub ne fait que les relayer. Avant cela, mise met ces racines à jour
+depuis le dépôt TUF de Sigstore, `tuf-repo-cdn.sigstore.dev`, lui aussi via
+`url_replacements` : donnez à cet hôte un registre `generic`, et `setup apply`
+écrit sa règle comme pour tout autre upstream generic.
+
+```toml
+[[registries]]
+type = "generic"
+name = "sigstore-tuf"
+mode = "proxy"
+upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
+path_allow = ["*.json", "targets/**"]
+revalidate = ["timestamp.json"]
+```
+
+Les métadonnées TUF sont signées, et mise vérifie chaque nouvelle racine
+contre la précédente : un miroir peut retenir une mise à jour, jamais en
+forger une. Tous les fichiers sont versionnés ou adressés par leur contenu,
+sauf `timestamp.json`, qui est revalidé. Sans ce registre, la requête
+d'attestations aboutit, puis la vérification échoue sur la mise à jour TUF. Une fois la règle en place, retirez les
 contournements `MISE_GITHUB_ATTESTATIONS=false`,
 `MISE_GITHUB_GITHUB_ATTESTATIONS=false` et `MISE_AQUA_GITHUB_ATTESTATIONS=false`
 dès que `mise install github:cli/cli` affiche `✓ GitHub artifact attestations

@@ -184,7 +184,26 @@ this call. For any other, `setup` warns that mise will reach `api.github.com`
 for them, and keeps `github_attestations` working the way it did.
 
 mise verifies every bundle against the Sigstore roots it carries; BatleHub
-only relays them. With the rule in place, remove the
+only relays them. Before it does, mise refreshes those roots from Sigstore's
+TUF repository, `tuf-repo-cdn.sigstore.dev`, through `url_replacements` too:
+give that host a `generic` registry, and `setup apply` writes its rule like any
+other generic upstream's.
+
+```toml
+[[registries]]
+type = "generic"
+name = "sigstore-tuf"
+mode = "proxy"
+upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
+path_allow = ["*.json", "targets/**"]
+revalidate = ["timestamp.json"]
+```
+
+TUF metadata is signed, and mise checks each new root against the one before
+it, so a mirror can withhold an update but never forge one. Every file is
+versioned or content-addressed except `timestamp.json`, which is revalidated.
+Without this registry, the attestation lookup succeeds and the verification
+then fails on the TUF refresh. With the rule in place, remove the
 `MISE_GITHUB_ATTESTATIONS=false`, `MISE_GITHUB_GITHUB_ATTESTATIONS=false` and
 `MISE_AQUA_GITHUB_ATTESTATIONS=false` workarounds once `mise install
 github:cli/cli` prints `✓ GitHub artifact attestations verified`.

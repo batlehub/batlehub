@@ -315,6 +315,21 @@ mode = "proxy"
 anonymous = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
 
+# Sigstore's TUF repository (RFC 0052 decision 8): mise refreshes its trust
+# root from here before it verifies a GitHub attestation. Every file but
+# `timestamp.json` is versioned or content-addressed; that one is re-read.
+[[registries]]
+type = "generic"
+name = "sigstore-tuf"
+mode = "proxy"
+upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
+path_allow = ["*.json", "targets/**"]
+revalidate = ["timestamp.json"]
+
+[registries.rbac]
+anonymous = ["releases:read", "source:read"]
+admin = ["*"]
+
 [[registries]]
 type = "generic"
 name = "zig-dl"
