@@ -393,6 +393,14 @@ export const sidebar = {
           text: "0041 — Test depth and gate scale",
           link: "/rfc/0041-test-depth-and-security-gate-scale",
         },
+        {
+          text: "0052 — GitHub attestations",
+          link: "/rfc/0052-github-attestations",
+        },
+        {
+          text: "0053 — mise bootstrap rules",
+          link: "/rfc/0053-mise-bootstrap-url-replacements",
+        },
       ],
     },
     {
