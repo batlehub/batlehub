@@ -69,6 +69,9 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+# What provides npm and node, for heavy_need's hint.
+readonly NODEJS=nodejs
+
 heavy_init closed_world 8155 8156
 heavy_need curl "curl"
 heavy_need python3 "python3 (the wire tap)"
@@ -77,7 +80,7 @@ heavy_need python3 "python3 (the wire tap)"
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
         mise-versions godist mise-java mise-core mise-http mise-backends nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
-        dnf pacman ansible devfile)
+        dnf pacman ansible devfile allowlist)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -552,8 +555,8 @@ EOF
 # turn into a failed install for a reason unrelated to the claim.
 
 phase_node() {
-  heavy_need npm "nodejs"
-  heavy_need node "nodejs"
+  heavy_need npm "$NODEJS"
+  heavy_need node "$NODEJS"
   local dir="$HEAVY_WORK/node" out
   out="$(cw_out node)"
   mkdir -p "$dir/src"
@@ -2206,6 +2209,7 @@ phase_mise-backends() {
   env "${menv[@]}" "$HEAVY_CLI" --server "$HEAVY_TAP_BASE" setup apply --yes \
     --only mise --only nuget \
     --pick "mise-versions=$MV_REG" --pick "nodedist=$NODEDIST_REG" \
+    --pick "npm=$NPM_REG" \
     >"$base/setup.out" 2>&1 </dev/null || code=$?
   [[ "$code" == 0 ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-backends: setup apply exited $code"; }
   local conf="$home/.config/mise/conf.d/batlehub.toml" nugetconf="$home/.nuget/NuGet/NuGet.Config"
@@ -2498,8 +2502,8 @@ EOF
 # served, opened, is the one that was asked for.
 
 phase_ovsx() {
-  heavy_need npm "nodejs"
-  heavy_need node "nodejs"
+  heavy_need npm "$NODEJS"
+  heavy_need node "$NODEJS"
   heavy_need unzip "unzip"
   local out dir="$HEAVY_WORK/ovsx" ns name
   out="$(cw_out ovsx)"
@@ -3588,6 +3592,102 @@ phase_mise-versions() {
   heavy_log "CLOSED-WORLD-MISE-VERSIONS-OK (latest is $MV_PREV with $MV_NEWEST blocked or too young; python $py_blocked hidden from the precompiled index)"
   # 8. RFC 0045: the same tool through one auto-wire rule.
   mise_auto_wire_cases
+}
+
+# ── RFC 0051: the package allowlist against the real upstreams ───────────────
+#
+# §6.P observations 5-8: a listed package in and out of its range, a range that
+# excludes `latest`, PyPI's spellings, and the bypass role. The refusals made
+# before any dial are `authz.sh allowlist`, against an upstream that does not
+# resolve; this half needs the real npmjs and pypi.org for its positive arms.
+phase_allowlist() {
+  heavy_need npm "$NODEJS"
+  heavy_need python3 "python3 with venv"
+  local reg="npm-allow-$HEAVY_RUN" lo="npm-allowlo-$HEAVY_RUN" py="pypi-allow-$HEAVY_RUN"
+  local out rc before after
+  out="$(cw_out allowlist)"
+  said() {  # file, ere, explanation — fails, unlike heavy_client_said
+    local file="$1" ere="$2" why="$3"
+    grep -qiE -- "$ere" "$file" 2>/dev/null && return 0
+    tail -n 40 "$file" >&2
+    heavy_fail "allowlist: $why (nothing matching /$ere/)"
+  }
+  fetches() {  # registry -> artifact fetches the upstream histogram has seen
+    local registry="$1"
+    curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$registry\"" \
+      '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) && index($0, "operation=\"fetch_artifact\"") { n += $NF } END { print n + 0 }'
+  }
+  npm_in() {  # registry, token-or-empty, spec, dir -> rc
+    local r="$1" token="$2" spec="$3" dir="$HEAVY_WORK/allow-$4"
+    mkdir -p "$dir"
+    { echo "registry=$HEAVY_TAP_BASE/proxy/$r/"
+      [[ -n "$token" ]] && echo "//127.0.0.1:$HEAVY_TAP_PORT/proxy/$r/:_authToken=$token"
+      echo "audit=false"; echo "fund=false"; echo "update-notifier=false"; } >"$dir/.npmrc"
+    cw_step "$out" "$dir" "${DENY[@]}" npm_config_cache="$dir/cache" \
+      npm install --no-save --userconfig "$dir/.npmrc" "$spec"
+  }
+  heavy_log "npm $(npm --version), python $(python3 --version 2>&1)"
+
+  # 5. A listed package, in and out of its range.
+  heavy_mark allow-in
+  npm_in "$reg" "" lodash@4.17.21 in \
+    || { cat "$out" >&2; heavy_fail "allowlist: lodash@4.17.21 is in range and did not install"; }
+  heavy_wire_after allow-in "GET /proxy/$reg/lodash/4.17.21/tarball -> 200" \
+    "allowlist: the in-range tarball did not come through the proxy"
+  heavy_mark allow-out
+  before="$(fetches "$reg")"
+  set +e; npm_in "$reg" "" lodash@4.17.20 out; rc=$?; set -e
+  after="$(fetches "$reg")"
+  [[ $rc -ne 0 ]] || heavy_fail "allowlist: lodash@4.17.20 is out of range and installed"
+  heavy_wire_after allow-out "GET /proxy/$reg/lodash -> 200" \
+    "allowlist: npm did not read the packument — the listing of a listed name is served whole"
+  heavy_wire_after allow-out "GET /proxy/$reg/lodash/4.17.20/tarball -> 403" \
+    "allowlist: the out-of-range tarball was not refused with a 403"
+  heavy_log "npm's line, as captured: $(grep -m1 'npm error 403' "$out")"
+  # npm prints `body.error`, which carries the refusal on a 403 (§15 decision 22).
+  said "$out" "package allowlist: version '4.17.20' of 'lodash' is not allowed" \
+    "npm did not print the version refusal"
+  [[ "$before" == "$after" ]] || heavy_fail \
+    "allowlist: the upstream was asked for an artifact ($before -> $after) the allowlist refused"
+
+  # 6. A range that excludes `latest`: npm takes `latest` from the packument,
+  #    which still lists it, and is refused (the listing non-goal, observed).
+  heavy_mark allow-latest
+  set +e; npm_in "$lo" "" lodash latest; rc=$?; set -e
+  [[ $rc -ne 0 ]] || heavy_fail "allowlist: npm installed lodash's latest through a range that excludes it"
+  heavy_wire_re_after allow-latest "GET /proxy/$lo/lodash/[0-9.]+/tarball -> 403" \
+    "allowlist: npm's pick of latest was not refused at its tarball"
+
+  # 7. PyPI: every spelling the server folds is the same package. Raw requests,
+  #    because pip normalises before it asks.
+  heavy_mark allow-pypi
+  local a b
+  a="$(curl -fsS "$HEAVY_TAP_BASE/proxy/$py/simple/Python.Dateutil/")" \
+    || heavy_fail "allowlist: /simple/Python.Dateutil/ was not served"
+  b="$(curl -fsS "$HEAVY_TAP_BASE/proxy/$py/simple/python_dateutil/")" \
+    || heavy_fail "allowlist: /simple/python_dateutil/ was not served"
+  [[ "$a" == "$b" ]] || heavy_fail "allowlist: two spellings of python-dateutil answered different pages"
+  local venv="$HEAVY_WORK/allow-venv"
+  python3 -m venv "$venv"
+  cw_step "$out" "$HEAVY_WORK" "${DENY[@]}" "$venv/bin/pip" download --no-cache-dir -d "$HEAVY_WORK/allow-dl" \
+    -i "$HEAVY_TAP_BASE/proxy/$py/simple/" python-dateutil \
+    || { cat "$out" >&2; heavy_fail "allowlist: pip download python-dateutil failed"; }
+  set +e
+  cw_step "$out" "$HEAVY_WORK" "${DENY[@]}" "$venv/bin/pip" download --no-cache-dir -d "$HEAVY_WORK/allow-dl2" \
+    -i "$HEAVY_TAP_BASE/proxy/$py/simple/" reqeusts
+  rc=$?
+  set -e
+  [[ $rc -ne 0 ]] || heavy_fail "allowlist: pip downloaded a name the allowlist does not list"
+  heavy_wire_after allow-pypi "GET /proxy/$py/simple/reqeusts/ -> 403" \
+    "allowlist: pip's request for the unlisted name was not refused with a 403"
+  heavy_log "pip's refusal, as captured: $(grep -m1 -iE '403|error' "$out")"
+
+  # 8. The bypass role is served what nobody else is.
+  heavy_mark allow-bypass
+  npm_in "$reg" "heavy-admin-token" left-pad@1.3.0 bypass \
+    || { cat "$out" >&2; heavy_fail "allowlist: the bypass role was refused an unlisted package"; }
+
+  heavy_log "CLOSED-WORLD-ALLOWLIST-OK (in range served, out of range refused unfetched, latest refused at its tarball, spellings folded, bypass served)"
 }
 
 for phase in "${WANTED[@]}"; do
