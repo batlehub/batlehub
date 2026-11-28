@@ -1,287 +1,253 @@
-# RFC 0053 — mise: coexisting with a platform `MISE_URL_REPLACEMENTS`
+# RFC 0053 — mise: a platform's bootstrap rule belongs in system config
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Draft                                                        |
+| Status      | Accepted — last review integrated 2026-11-28; not yet implemented |
 | Short       | mise bootstrap rules                                         |
-| Settles     | What `batlehub-cli setup` does when the platform already sets `MISE_URL_REPLACEMENTS` to reach this same server |
+| Settles     | Where a workspace platform puts the mise rule it needs before `batlehub-cli setup` has run, so that `setup`'s rules still apply afterwards |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
 | Co-author   | Claude Opus 5.5 <noreply@anthropic.com>                       |
 | Created     | 2026-11-28                                                    |
 | Supersedes  | —                                                             |
-| Touches     | `cli/src/api/client_setup.rs` (the mise conflict check; the mise target's `env` exports), `cli/src/cli/setup.rs` (the `setup` lines), `cli/tests/integration.rs`, docs (`use/mise.md`, `use/cli.md`, `guide/` workspace notes) |
-| Risk        | low — §7 (the CLI only widens a variable whose every rule already points at its own server) |
+| Touches     | `cli/src/api/client_setup.rs` (the mise conflict line names the fix when the variable points at this server; a warning when the table has no `mise-versions` rule), docs (`use/mise.md`, `guide/` workspace platforms), `tests/heavy/closed_world.sh`, `.github/workflows/test.yaml` |
+| Risk        | low — §7 (one changed CLI message, one warning, documentation) |
 
 ---
 
 ## 1. Summary
 
-A Che workspace platform has to set `MISE_URL_REPLACEMENTS` before
-`batlehub-cli` exists, because mise installs the CLI and mise's own version
-listings need a rule to reach BatleHub. That variable then shadows everything
-`setup apply` writes: mise takes the whole `url_replacements` table from its
-highest-priority source, and an environment variable outranks every file. So
-`setup apply` reports a conflict and writes no mise rules at all, and none of
-the 13 rules it knows how to generate ever applies.
+A Che workspace platform needs a mise rule before `batlehub-cli` exists:
+mise installs the CLI, and mise's version listings on `mise-versions.jdx.dev`
+must already resolve through BatleHub when it does. weebo-si sets that rule as
+`MISE_URL_REPLACEMENTS` in every container. That variable then shadows
+everything `setup apply` writes, because mise takes the whole `url_replacements`
+table from one source and the variable outranks every file; `setup` reports a
+conflict and no rule it generates ever applies.
 
-This RFC lets the CLI recognise a **bootstrap** variable, one whose every rule
-rewrites to this CLI's own server, and treat it as part of its own table rather
-than as a conflict. `setup env` then exports `MISE_URL_REPLACEMENTS` with the
-bootstrap rules and the generated ones merged, so every shell that sources
-`env.sh` gets the full table. A variable that points anywhere else is still a
-conflict, as today.
+This RFC moves the platform's rule to mise's **system** config,
+`/etc/mise/conf.d/`, which has the lowest precedence. Before `setup apply` it is
+the only table, enough to install the CLI; afterwards `setup`'s own file
+replaces it whole. Every process reads it, shell or not. BatleHub changes one
+message: when the variable points at this same server, `setup apply` names this
+fix instead of a bare conflict.
 
 ### Before / after
 
-```text
-# Before, in a weebo-si workspace
-$ batlehub-cli setup apply --only mise
-warning: mise: conflict, skipped — $MISE_URL_REPLACEMENTS is set and overrides /home/user/.config/mise/conf.d/batlehub.toml
+```toml
+# Before — Che-wide container env (weebo-si 2.argo/helm/che/sub/values.yaml)
+MISE_URL_REPLACEMENTS = '{"https://mise-versions.jdx.dev/": "https://pkg.weebo.poc/proxy/mise-versions/generic/"}'
 
-# After
-$ batlehub-cli setup apply --only mise
-mise: $MISE_URL_REPLACEMENTS is a bootstrap for this server (1 rule); `setup env` exports it merged with 13 rules
-$ eval "$(batlehub-cli setup env)"
-$ mise exec github:junegunn/fzf@latest -- fzf --version    # through the github registry
+# After — /etc/mise/conf.d/00-bootstrap.toml (a Che auto-mounted ConfigMap, or the image)
+[settings.url_replacements]
+"https://mise-versions.jdx.dev/" = "https://pkg.weebo.poc/proxy/mise-versions/mise-versions/"
 ```
 
 ```mermaid
 flowchart TD
-    V{"MISE_URL_REPLACEMENTS set?"} -- "no" --> F["write conf.d/batlehub.toml (today)"]
-    V -- "yes" --> P{"every rule rewrites to this server?"}
-    P -- "no" --> C["conflict, skipped (today)"]
-    P -- "yes" --> M["merge: generated rules, then the bootstrap's<br/>setup env exports the merged variable"]
+    S["/etc/mise/conf.d/00-bootstrap.toml<br/>(system, lowest precedence)"] --> T{"~/.config/mise/conf.d/batlehub.toml exists?"}
+    T -- "no: fresh workspace" --> A["mise uses the bootstrap table<br/>installs batlehub-cli"]
+    T -- "yes: setup apply ran" --> B["mise uses setup's table, whole<br/>(every generated rule)"]
 ```
 
 ## 2. Motivation
 
-1. **No mise rule applies in a weebo-si workspace** (relevé 2026-11-28): the
-   platform sets
-   `MISE_URL_REPLACEMENTS={"https://mise-versions.jdx.dev/": "https://pkg.weebo.poc/proxy/mise-versions/generic/"}`
-   in every container, and `setup apply --only mise` skips mise entirely
+1. **No `setup` rule applies in a weebo-si workspace** (survey of 2026-11-28):
+   `setup apply --only mise` prints `mise: conflict, skipped —
+   $MISE_URL_REPLACEMENTS is set and overrides …/conf.d/batlehub.toml`
    (`client_setup.rs`, the `TargetId::Mise` arm of the conflict check, which
-   returns on `var(&["MISE_URL_REPLACEMENTS"])` before anything else).
-2. **The variable cannot simply go away.** mise installs the CLI, and mise's
-   listing host (`mise-versions.jdx.dev`) must already resolve through BatleHub
-   when it does.
-3. **RFC 0052 depends on it.** The attestation rule is one more mise rule; in a
-   workspace where no mise rule applies, it would not apply either.
+   returns on the variable before anything else).
+2. **RFC 0052 depends on it.** The attestation rule is one more `setup` rule; it
+   would not apply either.
+3. **The variable cannot simply be dropped**: weebo-si's own comment
+   (`2.helm/user-app/templates/batlehub-client.yaml`) keeps it because mise
+   installs the CLI.
 
 ## 3. Goals / non-goals
 
 **Goals**
 
-- A shell in a workspace whose platform sets a bootstrap variable gets every
-  rule `setup` would have written.
-- A variable the CLI does not recognise is never overwritten or widened.
+- A workspace gets every rule `setup` generates, in every process, once `setup
+  apply` has run, and can install the CLI before that.
+- No BatleHub code path that merges, rewrites or exports a platform's rules.
 
 **Non-goals**
 
-- **Processes that never source `env.sh`** (the IDE's tasks, a `postStart`
-  command). They see the platform's variable only. §4.4 tells the platform how
-  to scope its variable so they get the file instead; the CLI cannot reach a
-  process environment it did not start.
-- **Merging with a project `mise.toml` that sets `url_replacements`.** That
-  conflict stays as it is (`use/mise.md`): the file is the user's.
-- **Changing mise.** mise's precedence is what it is; the design works with it.
+- **Merging the variable into `setup`'s table** (the first draft of this RFC).
+  §12 records why it was dropped.
+- **A project `mise.toml` that sets `url_replacements`.** That stays the user's
+  file and the conflict `use/mise.md` already documents.
+- **Changing mise.**
 
 ## 4. User-facing design
 
 ### 4.1 Configuration
 
-Nothing to configure. A variable is a bootstrap when it parses as a JSON object
-whose every **replacement** is an `https://` URL on this CLI's server host or on
-the host of one of its registries' `public_url` (from `GET /api/v1/registries`).
-The keys (the patterns) are not judged: what matters is where traffic goes, and
-it goes to this server.
+For a platform, documented in `guide/`:
+
+- Put the bootstrap rule in `/etc/mise/conf.d/00-bootstrap.toml` (any name
+  under `/etc/mise/conf.d/`, or under `MISE_SYSTEM_CONFIG_DIR`), not in
+  `MISE_URL_REPLACEMENTS`. On Che, an auto-mounted ConfigMap with its mount path
+  set to `/etc/mise/conf.d` does it without rebuilding the image.
+- Point it at a **typed `mise-versions` registry** (RFC 0043) rather than a
+  `generic` mirror of `mise-versions.jdx.dev`: the typed kind filters blocked
+  versions and answers `503` on `api/github/*`, so mise asks GitHub through the
+  rules instead of trusting a mirrored answer
+  (`handlers/proxy/mise_versions.rs`, RFC 0043 decision 5).
+- If an image build installs the CLI with mise, set the variable on that one
+  build step only.
 
 ### 4.2 Behaviour rules
 
-1. **No variable:** unchanged. `setup apply` writes `conf.d/batlehub.toml`.
-2. **A variable that is not a bootstrap** (unparseable, or one replacement
-   elsewhere): unchanged. `conflict, skipped`, with the host that disqualified
-   it named in the line.
-3. **A bootstrap variable:**
-   - `setup apply` writes `conf.d/batlehub.toml` anyway, so the table is in
-     place for a process started without the variable, and reports the
-     bootstrap instead of a conflict.
-   - The mise target's `env` gains `MISE_URL_REPLACEMENTS` = the generated rules
-     in `setup`'s order, then each bootstrap rule whose pattern is not already a
-     generated key. mise applies the first rule that matches, so the generated
-     rules, which are more specific, come first.
-   - A bootstrap rule whose pattern equals a generated key but whose replacement
-     differs is dropped from the merge and named in a note: the server's own
-     description of its registries wins over a copy taken before the CLI ran.
-4. `setup env` prints the export like `RUSTUP_DIST_SERVER` (sh and fish
-   quoting already exist). Re-running it is idempotent: the merge reads the
-   **platform's** value, recorded on `env.sh`'s marker line by `apply`, not the
-   exported one, so it never merges its own output into itself, and a rule the
-   server stopped generating does not survive as a "bootstrap" rule.
-5. `setup remove --only mise` deletes the file and the export; the platform's
-   variable is untouched.
+1. mise's precedence does the work: `[settings]` merge per setting, so
+   `url_replacements` comes whole from the highest-precedence source, and system
+   config is the lowest (mise 2026.11.12, `docs/configuration.md`, "How each
+   section merges" and "Global and system config").
+2. `setup` does not read `/etc/mise` (`mise_other_settings` reads the global
+   directory only), so a system bootstrap file is not a conflict, and `setup`
+   writes `~/.config/mise/conf.d/batlehub.toml` as usual.
+3. `setup`'s table must carry its own `mise-versions.jdx.dev` rule, or listings
+   stop resolving once it replaces the bootstrap. It does whenever the server
+   has a `mise-versions` registry, typed or `generic` with that upstream
+   (`services/mise_wire.rs`). `setup` warns when it writes a mise table without
+   one.
+4. **The one changed message.** When `MISE_URL_REPLACEMENTS` parses as a JSON
+   object and every replacement in it starts with this server's base URL
+   (the string `base_url` in `client_setup.rs` already validates), the conflict
+   line names the fix. Any other variable keeps today's line. The outcome is
+   unchanged: skipped, exit 6.
 
 ### 4.3 Validation
 
-No server configuration. The CLI's own checks: a bootstrap whose merged JSON
-would exceed 32 KiB is reported and not exported (an environment variable that
-size breaks some shells); an unparseable variable is rule 2.
+None on the server. Rule 3's warning is the CLI's.
 
 ### 4.4 API surface
 
-None on the server. The guidance for platforms, in `guide/`: set the bootstrap
-variable for the command that installs the CLI rather than in the container's
-environment (`MISE_URL_REPLACEMENTS=… mise install …`), so processes that never
-source `env.sh` read `conf.d/batlehub.toml`, and keep the container-wide
-variable only where that is not possible.
+None.
 
 ### 4.5 Mocks
 
-`setup apply`, bootstrap recognised (exit 0):
+`setup apply`, the variable points at this server (exit 6):
 
 ```text
-mise: $MISE_URL_REPLACEMENTS is a bootstrap for this server (1 rule)
-mise: wrote ~/.config/mise/conf.d/batlehub.toml (13 rules); `eval "$(batlehub-cli setup env)"` exports them merged
+warning: mise: conflict, skipped — $MISE_URL_REPLACEMENTS points at this server but overrides /home/user/.config/mise/conf.d/batlehub.toml; move its rules to /etc/mise/conf.d/ and unset it (https://batlehub.dev/guide/workspaces#mise-bootstrap)
 ```
 
-`setup apply`, not a bootstrap (exit 0, today's line with the reason):
+Any other variable (exit 6, today's line):
 
 ```text
-warning: mise: conflict, skipped — $MISE_URL_REPLACEMENTS rewrites to mirror.corp.example, which is not this server; it overrides ~/.config/mise/conf.d/batlehub.toml
+warning: mise: conflict, skipped — $MISE_URL_REPLACEMENTS is set and overrides /home/user/.config/mise/conf.d/batlehub.toml
 ```
 
-`setup env` (sh):
+No `mise-versions` registry on the server (the file is written; exit 6, as for
+every `setup` warning):
 
 ```text
-export MISE_URL_REPLACEMENTS='{"regex:^https://mise-java\\.jdx\\.dev/(.+)":"https://pkg.weebo.poc/proxy/mise-java/mise-java/$1",…,"https://mise-versions.jdx.dev/":"https://pkg.weebo.poc/proxy/mise-versions/generic/"}'
-```
-
-A differing duplicate (note, exit 0):
-
-```text
-note: mise: the bootstrap's rule for https://mise-versions.jdx.dev/ differs from this server's; using the server's
+warning: mise: the server has no mise-versions registry; once this file is in place mise lists versions from mise-versions.jdx.dev directly
 ```
 
 ## 5. Architecture
 
-### 5.1 Why an export and not a file
+### 5.1 The invariant
 
-mise reads the variable before any file and keeps one table. Only something that
-sets the variable can change the table a shell sees, and `env.sh` is the one
-place the CLI already sets variables for every shell (RFC 0038). The file is
-still written, for the processes rule 4.4 lets read it.
-
-### 5.2 The invariant
-
-Because the CLI widens a variable only when every replacement in it already
-points at this server, and puts its own rules first, the merged table sends no
-request anywhere the platform's variable or the CLI's file would not have sent
-it.
+Because system config has the lowest precedence and `setup` writes a
+higher-precedence file, the platform's rule can never shadow `setup`'s, and
+`setup` never needs to read it. BatleHub writes nothing it did not generate.
 
 ## 6. Detailed design
 
 ### 6.1 `cli/src/api/client_setup.rs`
 
-The `TargetId::Mise` conflict arm returns a new `Bootstrap(rules)` outcome
-instead of a conflict when rule 4.1 holds. The plan's `env` for the mise target
-carries the merged variable. The platform value is recorded on `env.sh`'s
-marker line, the CLI's existing convention ("there is no state file: the marker
-line carries …", `client_setup.rs` module docs), so rule 4.2.4 can tell it from
-the exported one.
-
-### 6.2 `cli/src/cli/setup.rs`
-
-The two lines of §4.5 and the note.
+In the `TargetId::Mise` arm, the variable's reason string gains the fix when
+every replacement passes the prefix check against `base_url`; a JSON parse
+failure keeps today's string. Rule 3's warning is emitted where the mise block
+is built.
 
 ### 6.P Proof against a real client
 
-mise 2026.11.12, a new `tests/heavy/closed_world.sh mise-bootstrap` phase that
-sets the weebo-si variable in the client environment:
+mise ≥ 2026.11.12, a `tests/heavy/closed_world.sh` phase `mise-bootstrap`
+(registered in `PHASES` and in `test.yaml`), with the bootstrap file under a
+`MISE_SYSTEM_CONFIG_DIR` the phase creates:
 
-1. `setup apply --only mise` exits 0 and prints the bootstrap line; the file is
-   written.
-2. In a shell that ran `eval "$(batlehub-cli setup env)"`, `mise exec
-   github:junegunn/fzf@<pinned> -- fzf --version` exits 0 and the wire
-   transcript shows the archive through the `github` registry.
-3. **Refusal:** with the variable pointing at an outside host,
-   `setup apply` prints the conflict line and writes nothing; `setup env`
-   exports no `MISE_URL_REPLACEMENTS`.
-4. Running `setup env` twice yields byte-identical output.
+1. Before `setup apply`, `mise ls-remote node` exits 0 and the wire transcript
+   shows `GET /proxy/mise-versions-*/…`: the bootstrap rule is live.
+2. After `setup apply --yes`, `mise exec github:junegunn/fzf@<pinned> -- fzf
+   --version` exits 0 and the transcript shows the archive through the `github`
+   registry: `setup`'s table replaced the bootstrap one.
+3. **Refusal:** with the rule set in `MISE_URL_REPLACEMENTS` instead, `setup
+   apply` exits 6 with §4.5's first line and writes no mise file.
 
 ## 7. Security
 
-**Rating: low.** The CLI writes only to the user's own files and environment,
-and only widens a variable that already routes everything to its server.
-
-| STRIDE | Threat | Mitigation | Enforced by | Residual |
-| --- | --- | --- | --- | --- |
-| Tampering | A crafted variable makes the CLI export rules to an outside host | only replacements on this server's hosts qualify; the generated rules come from the server | the bootstrap check; `outside_host_is_a_conflict` | none |
-| Tampering | Shell injection through the exported JSON | the existing single-quote escaping of `env.sh` (`exports_of` round-trips it) | `merged_export_round_trips` | none |
-| Spoofing | A bootstrap rule shadows a generated one | generated rules first; a differing duplicate is dropped with a note | `generated_rules_win_on_duplicate` | none |
-| Denial of service | An oversized variable breaks shells | the 32 KiB bound | `oversized_merge_is_not_exported` | none |
+**Rating: low.** One message changes; the CLI parses the variable only to pick
+which message to print, and writes nothing from it. The documentation steers
+platforms to the typed `mise-versions` kind, which closes a path RFC 0052's
+review found: a `generic` mirror of that host serves mise-versions'
+`api/github/*` answers, including a "no attestations" that mise trusts when
+GitHub is not rerouted.
 
 ## 8. Supply chain
 
-No new dependency: `serde_json` is already the CLI's.
+No new dependency.
 
 ## 9. Data and privacy
 
-`env.sh`'s marker line gains the platform's variable, which holds URLs only.
-No personal datum.
+No new datum.
 
 ## 10. Operability
 
-`setup status` shows the mise target as `bootstrap (merged)`. A failure to
-parse the variable degrades to today's conflict, never to an export.
+`mise config` lists the system file, so an operator sees which table is live. A
+missing `mise-versions` registry is rule 3's warning.
 
 ## 11. Other concerns
 
 - **Accessibility, i18n**: CLI lines in English, like the rest of `setup`.
 - **Compliance, licensing**: none.
-- **Docs**: `use/mise.md` (bootstrap variables), `use/cli.md` (`setup env`),
-  `guide/` (the platform guidance of §4.4).
+- **Docs**: `guide/` (a workspace-platform section, the anchor the message
+  links to), `use/mise.md` (the variable versus the system file).
 
 ## 12. Alternatives considered
 
-- **A: export only, no recognition.** `setup env` always exports a merged
-  variable when one is set. Rejected: it would widen a variable pointing at
-  another mirror, sending the user's traffic somewhere they did not choose.
-- **B: the platform stops setting the variable once the CLI ran.** Kept as the
-  guidance of §4.4, not as the mechanism: it needs a platform change the CLI
-  cannot make, and processes started before the CLI ran still need the variable.
-- **C as the weebo-si todo phrased it: a variable the CLI may replace.** This
-  RFC is C, made precise: "may replace" becomes "may extend, and only when
-  every rule already points here".
+- **Merge the variable into `setup`'s table and export it from `env.sh`** (the
+  first draft). Rejected after the last review: `env.sh` carries no mise export
+  today and three existing guards reject a JSON value; recording the platform's
+  value on the marker line opened a shell injection; `serde_json` sorts keys and
+  would have put the `github` rules before `mise-java`'s; and only shells that
+  source `env.sh` would have benefited.
+- **Set the variable for the CLI's install command only.** Covers non-shell
+  processes too, but leaves a fresh workspace with no rule until `setup apply`
+  runs. Kept for image builds (§4.1).
+- **Do nothing.** Rejected: motivation 1.
 
 ## 13. Rollout and compatibility
 
-CLI-only. A workspace without the variable sees no change. A workspace with a
-bootstrap gets the merged table after `setup apply` and the next shell start.
-Older CLIs keep reporting the conflict.
+A workspace platform moves one rule from an environment variable to a file; the
+CLI change is a message and a warning. In weebo-si: drop `MISE_URL_REPLACEMENTS`
+from `2.argo/helm/che/sub/values.yaml`, add the ConfigMap, declare a typed
+`mise-versions` registry. Older CLIs keep printing the bare conflict line.
 
 ## 14. Test plan
 
-- Unit: bootstrap detection (server host, a registry `public_url` host, an
-  outside host, unparseable); merge order; duplicate handling; the size bound;
-  idempotence of `setup env`.
-- CLI integration: `setup apply` and `setup env` against the in-memory server
-  with the variable set.
+- CLI unit: the reason string for a variable pointing at this server, at another
+  host, and unparseable; rule 3's warning with and without a `mise-versions`
+  registry.
 - Heavy: §6.P.
 
 ## 15. Decisions and open questions
 
 ### Resolved
 
-None yet.
+1. **The platform's rule goes in mise's system config, not in a variable the
+   CLI merges** (2026-11-28, after the last review; replaces the first draft's
+   merge, whose decisions on writing `conf.d` and on duplicate patterns are
+   moot).
+2. **Kept as an RFC, short**, so the rejected merge and its reasons stay on
+   record (2026-11-28).
 
 ### Still open
 
-1. **Write `conf.d/batlehub.toml` as well in the bootstrap case?**
-   Recommendation: yes (rule 4.2.3), so a process started without the variable
-   gets the table; it costs one file the variable shadows elsewhere.
-2. **Which wins on a duplicate pattern, the server's rule or the platform's?**
-   Recommendation: the server's, with a note (rule 4.2.3).
+None.
 
 ## 16. Implementation phases
 
-1. Detection, merge, export, lines, unit and CLI tests, docs.
-2. The heavy phase.
+1. The CLI message and warning, their tests, the docs.
+2. The heavy phase, then weebo-si's ConfigMap.
