@@ -163,6 +163,12 @@ async fn out_of_bounds_parameters_are_refused_before_upstream() {
     let app = app(&server).await;
     let base = path(REG, "cli/cli");
     assert_eq!(status_of(&app, &format!("{base}?per_page=500")).await, 400);
+    let short = format!("/proxy/{REG}/repos/cli/cli/attestations/sha256:abc");
+    assert_eq!(
+        status_of(&app, &short).await,
+        400,
+        "a short digest is refused, never 404"
+    );
     let long = "x".repeat(300);
     assert_eq!(
         status_of(&app, &format!("{base}?predicate_type=https://{long}")).await,

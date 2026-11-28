@@ -393,7 +393,7 @@ fn never_404(e: AppError, status: fn(String) -> AppError) -> AppError {
     ),
     security(("bearer_token" = [])),
 )]
-#[get("/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest:sha(?:256:[0-9a-f]{64}|512:[0-9a-f]{128})}")]
+#[get("/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest:sha(?:256|512):[0-9a-f]+}")]
 pub async fn github_attestations(
     path: web::Path<(String, String, String, String)>,
     query: web::Query<AttestationParams>,
@@ -401,6 +401,18 @@ pub async fn github_attestations(
     svc: web::Data<Arc<ProxyService>>,
 ) -> Result<HttpResponse, AppError> {
     let (registry, owner, repo, digest) = path.into_inner();
+    // The route takes any hex run: a `{64}` in the pattern would reach the
+    // OpenAPI document as a path parameter. The length is checked here.
+    let full_length = match digest.split_once(':') {
+        Some(("sha256", hex)) => hex.len() == 64,
+        Some(("sha512", hex)) => hex.len() == 128,
+        _ => false,
+    };
+    if !full_length {
+        return Err(AppError::bad_request(
+            "digest is sha256: and 64 hex digits, or sha512: and 128",
+        ));
+    }
     let owner_repo = format!("{owner}/{repo}");
     let query = query.into_inner().bounded()?;
     batlehub_core::services::validate_package_name(&owner_repo).map_err(AppError::from)?;

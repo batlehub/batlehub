@@ -16969,14 +16969,6 @@
                 "null"
               ]
             }
-          },
-          {
-            "name": "64",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {

@@ -1,7 +1,7 @@
 ---
 title: mise
 sourcePath: use/mise.md
-sourceHash: 8d6f7cb339f371bc
+sourceHash: 670ee3c768e1d924
 ---
 
 # Faire pointer mise vers BatleHub
@@ -40,6 +40,17 @@ Pour un registre qui exige une authentification, ajoutez une entrée `~/.netrc`
 pour l'hôte du proxy plutôt que d'embarquer un token dans l'URL. mise la lit, et
 le token reste hors de l'historique du shell, des logs de CI et de la sortie de
 `mise doctor`.
+:::
+
+::: warning Une seule table l'emporte, en entier
+mise prend tout `url_replacements` dans la seule source de plus haute
+priorité : `MISE_URL_REPLACEMENTS` passe avant tout fichier, un `mise.toml` de
+projet avant la configuration globale, la configuration globale avant
+`/etc/mise`. Les règles ne sont jamais fusionnées entre elles. Une plateforme
+qui a besoin d'une règle avant l'installation de `batlehub-cli` la place dans
+`/etc/mise/conf.d/`, où le fichier de `setup apply` la remplace, jamais dans la
+variable, qui masquerait toutes les règles que `setup` écrit
+([Workspace platforms](/use/workspaces#mise-bootstrap)).
 :::
 
 ### 1.1 L'hôte de versions
@@ -172,6 +183,45 @@ liste la seule version que nomme chaque résultat : `mise ls-remote dotnet:…`
 via BatleHub montre cette version, pas tout l'historique ; une version exacte
 (`dotnet:tool@4.6.4`) n'est pas listée du tout, et s'installe depuis le
 flux.
+
+### 1.4 Attestations d'artefact GitHub {#github-attestations}
+
+Par défaut, mise vérifie les attestations d'artefact GitHub d'un outil
+`github:` ou `aqua:`, par un appel à `api.github.com` distinct du
+téléchargement. Un registre `github` répond à cet appel (RFC 0052) :
+`setup apply` écrit une règle de plus,
+
+```toml
+"regex:^https://api\\.github\\.com/?$" = "https://hub.example.com/proxy/github"
+```
+
+ancrée sur la base nue de l'API, parce que mise réécrit l'URL de base puis y
+ajoute `/repos/{repo}/attestations/{digest}`. Elle n'est écrite que pour un
+registre que le serveur annonce avec `attestations: true` dans `GET
+/api/v1/registries` : un registre `github` doté de `[registries.upstream_auth]`
+qui laisse les appelants anonymes lire les releases, puisque mise n'envoie
+aucun identifiant sur cet appel. Pour tout autre registre, `setup` avertit que
+mise ira chercher les attestations sur `api.github.com`, et
+`github_attestations` continue de fonctionner comme avant.
+
+mise vérifie chaque bundle contre les racines Sigstore qu'il embarque ;
+BatleHub ne fait que les relayer. Une fois la règle en place, retirez les
+contournements `MISE_GITHUB_ATTESTATIONS=false`,
+`MISE_GITHUB_GITHUB_ATTESTATIONS=false` et `MISE_AQUA_GITHUB_ATTESTATIONS=false`
+dès que `mise install github:cli/cli` affiche `✓ GitHub artifact attestations
+verified`.
+
+- **Après un retour à une version antérieure du serveur, relancez `setup
+  apply`.** Un serveur plus ancien que la route répond son propre `404` de
+  route introuvable, que mise lit comme « aucune attestation » : il saute la
+  vérification. Enregistrer la provenance dans `mise.lock` en fait une erreur
+  bloquante (« downgrade attack »).
+- **`provenance_api_failures_fatal`** (`true` par défaut) est ce qui fait
+  échouer l'installation sur un `502` du registre ; le passer à `false`
+  désactive la vérification, cela ne corrige rien.
+- **Coupure réseau :** aucun bundle n'est transporté, donc
+  `github_attestations` reste désactivé du côté déconnecté
+  ([§5](#_5-ce-qui-ne-fonctionnera-pas)).
 
 ## 2. Ce qu'exige une coupure réseau
 
@@ -409,6 +459,7 @@ reviendrait à défaire le blocage par accident.
   | --- | --- |
   | `conda:` (le middleware `url_replacements` de rattler) | 2026.9.5 |
   | `dotnet.registry_url` | 2026.9.5 |
+  | la règle de base des attestations GitHub ([§1.4](#github-attestations)) | 2026.11.12 |
   | toutes les autres règles de cette page | 2026.11.3 |
 
   2026.11.3 est la version qu'épinglent les suites heavy ; rien d'antérieur

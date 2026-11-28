@@ -661,7 +661,7 @@ fn kind_scope(
 /// The attestations route's pattern, shared by the Github handler's attribute
 /// and the non-github fallback (RFC 0052 §4.2 rule 1).
 const ATTESTATIONS_PATH: &str =
-    "/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest:sha(?:256:[0-9a-f]{64}|512:[0-9a-f]{128})}";
+    "/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest:sha(?:256|512):[0-9a-f]+}";
 
 async fn no_route(req: actix_web::HttpRequest) -> Result<actix_web::HttpResponse, error::AppError> {
     let registry = middleware::extract_registry_from_path(req.path()).unwrap_or_default();
