@@ -14,7 +14,7 @@ relation OIDs, which differ in every fresh database. They are listed as the
 run's heaviest statements, never as new or known.
 
 Usage:
-  culprit_report.py --findings F.json --baseline B.txt [--lint L.json]
+  culprit_report.py --findings F.json --baseline B.txt [--lint L.json] [--top T.json]
 """
 
 import argparse
@@ -68,7 +68,25 @@ def score(finding):
     return (finding.get("impact") or {}).get("score") or 0
 
 
-def render(findings_doc, baseline, lint_doc):
+SQL_CHARS = 160
+
+
+def statement_texts(top_doc):
+    """Query id -> its SQL, from `culprit top --json`: findings carry no text."""
+    queries = top_doc.get("queries") if isinstance(top_doc, dict) else None
+    if not isinstance(queries, list):
+        return {}
+    return {q.get("id"): q.get("text") for q in queries if isinstance(q, dict) and q.get("text")}
+
+
+def sql_excerpt(text):
+    """The statement on one line, cut short, safe inside inline code."""
+    flat = " ".join(str(text).split()).replace("`", "'")
+    return flat if len(flat) <= SQL_CHARS else flat[: SQL_CHARS - 1] + "…"
+
+
+def render(findings_doc, baseline, lint_doc, texts=None):
+    texts = texts or {}
     out = ["## Database (culprit)", ""]
     if not isinstance(findings_doc, dict) or not isinstance(findings_doc.get("findings"), list):
         out += [
@@ -104,7 +122,11 @@ def render(findings_doc, baseline, lint_doc):
             " counted from the statistics reset at the end of the warm-up):",
             "",
         ]
-        out += [f"- {cell(q.get('title'))}" for q in queries[:TOP_QUERIES]]
+        for q in queries[:TOP_QUERIES]:
+            out.append(f"- {cell(q.get('title'))}")
+            sql = next((texts[r.get("id")] for r in q.get("queries") or [] if r.get("id") in texts), None)
+            if sql:
+                out.append(f"  `{cell(sql_excerpt(sql))}`")
         out.append("")
 
     if lint_doc is not None:
@@ -125,11 +147,13 @@ def main(argv=None):
     p.add_argument("--findings", required=True)
     p.add_argument("--baseline", required=True)
     p.add_argument("--lint")
+    p.add_argument("--top", help="`culprit top --json`, for the flagged statements' SQL")
     a = p.parse_args(argv)
     lint = load_json(a.lint) if a.lint else None
     if a.lint and lint is None:
         lint = {}  # asked for and unreadable: say so rather than omit it
-    sys.stdout.write(render(load_json(a.findings), load_baseline(a.baseline), lint))
+    texts = statement_texts(load_json(a.top)) if a.top else {}
+    sys.stdout.write(render(load_json(a.findings), load_baseline(a.baseline), lint, texts))
     return 0
 
 

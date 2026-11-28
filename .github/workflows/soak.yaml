@@ -171,7 +171,9 @@ jobs:
         env:
           PG: ${{ job.services.postgres.id }}
         run: |
-          docker exec "$PG" psql -U postgres -qc "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
+          docker exec "$PG" psql -U postgres -q \
+            -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'" \
+            -c "ALTER SYSTEM SET track_io_timing = on"
           docker restart "$PG"
           for _ in $(seq 60); do docker exec "$PG" pg_isready -U postgres -q && break; sleep 1; done
           docker exec "$PG" psql -U postgres -q \

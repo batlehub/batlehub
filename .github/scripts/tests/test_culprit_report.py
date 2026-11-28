@@ -5,7 +5,9 @@ four `tests/heavy/authz.sh` targets ran against a fresh database with
 pg_stat_statements: eight duplicate indexes (dropped since by migration 074),
 two heavy `security_daily` upserts and one unencrypted-connections finding.
 `lint-drop-column.json` and `lint-clean.json` are `culprit lint-sql --json` the
-same day, for `ALTER TABLE local_packages DROP COLUMN name;` and `SELECT 1;`.
+same day, for `ALTER TABLE local_packages DROP COLUMN name;` and `SELECT 1;`,
+and `top-2026-11-28.json` is `culprit top --json` on the scan the findings came
+from (their query ids match).
 """
 
 import contextlib
@@ -24,13 +26,15 @@ DUP = "duplicate-index:public.user_tokens.idx_user_tokens_hash"
 TLS = "unencrypted-connections:culprit_bh"
 
 
-def run(findings, baseline_text="", lint=None):
+def run(findings, baseline_text="", lint=None, top=None):
     with tempfile.TemporaryDirectory() as d:
         base = Path(d) / "baseline.txt"
         base.write_text(baseline_text, encoding="utf-8")
         argv = ["--findings", str(findings), "--baseline", str(base)]
         if lint is not None:
             argv += ["--lint", str(lint)]
+        if top is not None:
+            argv += ["--top", str(top)]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = culprit_report.main(argv)
@@ -72,6 +76,18 @@ class CulpritReport(unittest.TestCase):
         self.assertIn("found no issue in the changed migrations", md)
         _, md = run(FINDINGS, lint=FIXTURES / "absent.json")
         self.assertIn("produced no report for the changed migrations", md)
+
+    def test_a_flagged_statement_shows_its_sql_from_top(self):
+        _, md = run(FINDINGS, top=FIXTURES / "top-2026-11-28.json")
+        self.assertIn("`INSERT INTO security_daily (registry, day,", md)
+        _, md = run(FINDINGS, top=FIXTURES / "absent.json")
+        self.assertNotIn("`INSERT INTO", md)
+
+    def test_an_excerpt_is_one_line_bounded_and_backtick_free(self):
+        ex = culprit_report.sql_excerpt("SELECT `a`\n  FROM t " + "x" * 300)
+        self.assertNotIn("`", ex)
+        self.assertNotIn("\n", ex)
+        self.assertEqual(len(ex), culprit_report.SQL_CHARS)
 
     def test_a_pipe_in_a_title_cannot_break_the_table(self):
         self.assertEqual(culprit_report.cell("a | b\nc"), "a \\| b c")

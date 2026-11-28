@@ -22,6 +22,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="$ROOT/perf/results"
 mkdir -p "$OUT"
 FINDINGS="$OUT/culprit-findings.json"
+TOP="$OUT/culprit-top.json"
 LINT="$OUT/culprit-lint.json"
 BIN="$(mktemp -d)/culprit"
 # culprit keeps its connections and reports under $HOME: a throwaway one, so
@@ -35,7 +36,7 @@ render() {
   [[ -n "${1:-}" ]] && lint_args=(--lint "$1")
   python3 -I "$ROOT/.github/scripts/culprit_report.py" \
     --findings "$FINDINGS" --baseline "$ROOT/perf/culprit-baseline.txt" \
-    "${lint_args[@]}" > "$OUT/culprit.md"
+    --top "$TOP" "${lint_args[@]}" > "$OUT/culprit.md"
   cat "$OUT/culprit.md"
   [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$OUT/culprit.md" >> "$GITHUB_STEP_SUMMARY"
   exit 0
@@ -60,6 +61,8 @@ chmod +x "$BIN"
 "$BIN" doctor soak --format text || true
 "$BIN" scan soak --format text || log "scan exited non-zero"
 "$BIN" findings soak --json > "$FINDINGS" || log "no findings document"
+# Findings name a statement by id only; `top` carries its SQL.
+"$BIN" top soak --json > "$TOP" || log "no top-statements document"
 
 # The migrations this branch adds or edits, against the post-soak snapshot.
 base="${CULPRIT_BASE:-origin/main}"
