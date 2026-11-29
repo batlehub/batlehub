@@ -75,8 +75,5 @@ pub fn format_dt(dt: DateTime<Utc>) -> String {
 /// rows this calls newest. One function, so the two cannot drift.
 pub use batlehub_core::services::newest_first;
 
-// `default_per_page` used to live here as a constant 20. The catalog's page size
-// is `[limits].packages_per_page` now — an operator's number rather than a
-// literal — so the only thing a compile-time default could still do is disagree
-// with it. `DEFAULT_PACKAGES_PER_PAGE` in `batlehub_core::services::hot_config`
-// is what an unconfigured server answers with.
+// The catalog's page size is `[limits].packages_per_page`; an unconfigured
+// server answers with `batlehub_core::services::hot_config::DEFAULT_PACKAGES_PER_PAGE`.

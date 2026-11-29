@@ -1157,14 +1157,8 @@ async fn serve_compressed_repodata(
     );
 
     // The bytes live in the **storage backend**; the cache entry is a pointer to
-    // them plus the freshness the TTL enforces.
-    //
-    // They used to live in the cache entry itself, base64-encoded inside a
-    // `serde_json::Value`. For `conda-forge/linux-64` that is a 57 MiB payload
-    // turned into a 77 MiB string, a JSON document built around it and a
-    // serialisation of the whole thing — per write, and again per read to decode
-    // it. Bytes belong where bytes go, and a hit now *streams* out of storage
-    // instead of being decoded into memory first.
+    // them plus the freshness the TTL enforces, so a hit streams out of storage
+    // instead of being decoded into memory.
     let storage_key = index_storage_key(&registry, &platform, encoding.suffix(), &fingerprint);
     if cacheable {
         if let Ok(Some(entry)) = svc.cache.get(&cache_key).await {
