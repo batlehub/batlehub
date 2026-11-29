@@ -1,0 +1,34 @@
+{
+  "cargo": [
+    "[source.crates-io]\nreplace-with = \"batlehub\"\n\n[source.batlehub]\nregistry = \"sparse+https://batlehub.example.com/proxy/<registry>/registry/\"\n\n[registries.batlehub]\nindex = \"sparse+https://batlehub.example.com/proxy/<registry>/registry/\""
+  ],
+  "composer": [
+    "  \"repositories\": {\n    \"batlehub\": {\n      \"type\": \"composer\",\n      \"url\": \"https://batlehub.example.com/proxy/<registry>/\"\n    },\n    \"packagist.org\": false\n  }\n}"
+  ],
+  "conda": [
+    "channels:\n  - https://batlehub.example.com/proxy/<registry>\n  - nodefaults"
+  ],
+  "galaxy": [
+    "[galaxy]\nserver_list = batlehub\n\n[galaxy_server.batlehub]\nurl = https://batlehub.example.com/proxy/<registry>/galaxy/api/"
+  ],
+  "goproxy": [
+    "GOPROXY=https://batlehub.example.com/proxy/<registry>"
+  ],
+  "nix": [
+    "extra-substituters = https://batlehub.example.com/proxy/<registry>/nix?priority=30"
+  ],
+  "npm": [
+    "registry=https://batlehub.example.com/proxy/<registry>/",
+    "npmRegistryServer: \"https://batlehub.example.com/proxy/<registry>/\""
+  ],
+  "pypi": [
+    "[global]\nindex-url = https://batlehub.example.com/proxy/<registry>/simple/",
+    "[[index]]\nname = \"batlehub\"\nurl = \"https://batlehub.example.com/proxy/<registry>/simple/\"\ndefault = true"
+  ],
+  "rubygems": [
+    ":sources:\n- https://batlehub.example.com/proxy/<registry>/"
+  ],
+  "terraform": [
+    "provider_installation {\n  network_mirror {\n    url = \"https://batlehub.example.com/proxy/<registry>/\"\n  }\n}"
+  ]
+}

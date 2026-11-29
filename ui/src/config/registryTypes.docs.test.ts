@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { REGISTRY_TYPE_DEFS, type SnippetContext } from "./registryTypes";
+import { REGISTRY_TYPE_DEFS } from "./registryTypes";
+import { normalise, placeholderCtx as ctx } from "./snippetNormalise";
 
 /**
  * The setup snippets exist twice: here, rendered by the Setup Guide at
@@ -24,40 +25,6 @@ import { REGISTRY_TYPE_DEFS, type SnippetContext } from "./registryTypes";
 // `process.cwd()` rather than `import.meta.url`: vitest transforms this module
 // and its URL is not a file: URL.
 const DOCS = resolve(process.cwd(), "../docs/registries") + "/";
-
-/** A context whose values match the placeholders the documentation uses. */
-const ctx: SnippetContext = {
-  base: "https://batlehub.example.com",
-  registryName: "<registry>",
-  registryUrl: "https://batlehub.example.com/proxy/<registry>",
-  urlFor: (name) => `https://batlehub.example.com/proxy/${name}`,
-  mode: "hybrid",
-  isAuthenticated: true,
-  token: "<token>",
-  netrcHost: "batlehub.example.com",
-  netrcLogin: "<user>",
-  identity: null,
-  selectedNames: {},
-  signedDownloads: false,
-};
-
-/**
- * Reduce a line to what it asserts. Tokens, hosts and registry names are the
- * three things the two sides legitimately spell differently, and comparing them
- * would make the test fail on agreement.
- */
-function normalise(text: string): string[] {
-  return text
-    .split("\n")
-    .map((l) =>
-      l
-        .replace(/<your-token>|\$\{BATLEHUB_TOKEN\}|<token>|\$BATLEHUB_TOKEN/g, "TOKEN")
-        .replace(/<registry>|<registry-name>|internal-\w+/g, "REG")
-        .replace(/\s+/g, " ")
-        .trim(),
-    )
-    .filter((l) => l.length > 12 && !l.startsWith("#") && !l.startsWith("//"));
-}
 
 /** Some registry types are console-only composites or have no documentation page. */
 const NO_PAGE = new Set(["mise"]);
