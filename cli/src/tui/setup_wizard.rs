@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::api::setup::ProjectDetection;
+use crate::local::setup::ProjectDetection;
 
 use super::list_nav::ListNav;
 use super::App;

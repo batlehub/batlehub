@@ -26,7 +26,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 
 use crate::api::registry::RegistryInfo;
-use crate::api::suggest::{mise_settings_for, push_replacement};
+use crate::local::suggest::{mise_settings_for, push_replacement};
 use batlehub_core::services::mise_wire::{
     self, is_plain_http_url, select, url_host, Mode, WireRegistry,
 };
@@ -265,7 +265,7 @@ impl Env {
         let global_dir =
             absolute_var(&vars, "MISE_CONFIG_DIR").unwrap_or_else(|| config_dir.join("mise"));
         let declared: BTreeMap<ClientId, Vec<String>> =
-            super::mise_tools::declared(&super::mise_tools::Sources {
+            crate::local::mise_tools::declared(&crate::local::mise_tools::Sources {
                 home: &home,
                 global_dir,
                 global_file: absolute_var(&vars, "MISE_GLOBAL_CONFIG_FILE"),

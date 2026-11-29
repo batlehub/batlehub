@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use crate::api::client_setup::{is_candidate, render_body, TargetId};
 use crate::api::registry::RegistryTargets;
+use crate::local::client_setup::{is_candidate, render_body, TargetId};
 
 pub struct ProjectDetection {
     pub registry_type: &'static str,
@@ -21,7 +21,7 @@ pub struct ProjectDetection {
 /// The scanner's label → the `type` value a registry is configured with.
 ///
 /// Identical apart from Go, whose manifest is `go.mod` but whose registry type
-/// is `goproxy` (`api::suggest::manifest_registry` maps the same pair).
+/// is `goproxy` (`local::suggest::manifest_registry` maps the same pair).
 pub fn api_registry_type(detected: &str) -> &str {
     match detected {
         "gomodules" => "goproxy",

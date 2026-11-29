@@ -30,8 +30,8 @@ use std::path::Path;
 use batlehub_core::entities::RegistryKind;
 use batlehub_core::services::mise_wire;
 
-use crate::api::client_setup::NODEDIST_VARS;
-use crate::api::setup::scan_project_types;
+use crate::local::client_setup::NODEDIST_VARS;
+use crate::local::setup::scan_project_types;
 
 /// One registry BatleHub should be configured with.
 #[derive(Debug, Clone, PartialEq, Eq)]

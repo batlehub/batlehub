@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::client_setup::ClientId;
+use crate::local::client_setup::ClientId;
 
 /// The project files mise reads in each directory of the chain.
 const PROJECT_FILES: &[&str] = &[

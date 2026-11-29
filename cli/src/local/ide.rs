@@ -1,6 +1,6 @@
 //! IDE detection + editor-specific registry setup suggestions.
 //!
-//! Where [`crate::api::setup`] scans for *package manifests* (Cargo.toml,
+//! Where [`crate::local::setup`] scans for *package manifests* (Cargo.toml,
 //! package.json, …) and tells you how to point that project's package manager
 //! at BatleHub, this module answers a different question: *which editor are you
 //! using right now, and how do I point its extension/plugin ecosystem at the

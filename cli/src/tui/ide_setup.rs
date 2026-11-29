@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::api::ide::IdeSetup;
+use crate::local::ide::IdeSetup;
 
 use super::list_nav::ListNav;
 use super::App;
@@ -132,7 +132,7 @@ pub fn render(f: &mut Frame, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::ide::IdeKind;
+    use crate::local::ide::IdeKind;
 
     fn setup(kind: IdeKind, configured: bool) -> IdeSetup {
         IdeSetup {

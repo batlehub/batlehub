@@ -7,6 +7,7 @@ mod coordinate;
 mod coverage;
 mod exit;
 mod gallery_proxy;
+mod local;
 mod render;
 mod tui;
 

@@ -552,7 +552,7 @@ impl BatleHubClient {
         registry: &str,
         namespace_type: &str,
         version: &str,
-        platforms: &[super::publish_input::ProviderPlatform],
+        platforms: &[crate::local::publish_input::ProviderPlatform],
         shasums: (Option<&Path>, Option<&Path>),
     ) -> Result<()> {
         let mut entries = Vec::new();

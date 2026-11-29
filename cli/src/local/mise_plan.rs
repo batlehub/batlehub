@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::suggest::{
+use crate::local::suggest::{
     lockless_backend_note, proxy_path_for, registry_kinds_for_host, split_url,
     unsupported_backend_reason, vfox_subprocess_note,
 };
@@ -177,7 +177,7 @@ pub fn plan_from_lock(
         };
         for table in tables {
             let backend = table.get("backend").and_then(|b| b.as_str());
-            if backend.unwrap_or(tool_name) == crate::api::suggest::JAVA_BACKEND
+            if backend.unwrap_or(tool_name) == crate::local::suggest::JAVA_BACKEND
                 || (backend.is_none() && tool_name == "java")
             {
                 java_tools.insert(tool_name);
