@@ -87,7 +87,9 @@ crates/config    — TOML schema (AppConfig, RegistryConfig, …) + loader
 crates/adapters  — infrastructure: HTTP registry clients, Postgres, Redis, S3, in-memory impls
 crates/web       — actix-web handlers, middleware, extractors
 crates/examples  — integration test helpers and smoke/real-proxy test binaries
-server/          — binary: wires everything together, no domain logic
+server/          — binary: wires everything together; also owns the config → domain
+                   translation (grants.rs, hot_config.rs), because only it and web
+                   see batlehub_config; no other domain logic
 cli/             — batlehub-cli binary: clap commands + reqwest API client + ratatui TUI
 ui/              — Vue 3 + Vite SPA (TypeScript, Tailwind, shadcn-inspired components)
 docs/            — the documentation: a VitePress site and the only documentation

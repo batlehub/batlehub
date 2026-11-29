@@ -2038,17 +2038,35 @@ pub async fn make_app_with_defaults_and_access(
     // *denies* — and a permissive hierarchy would make it answer "allow" for
     // every caller, which is the defect RFC 0004-bis B4 records on this exact
     // endpoint.
+    //
+    // An `access` override narrows the hierarchy to match: in production one
+    // `[registries.rbac]` produces both the legacy table and the grants, so a
+    // registry the override closes must not stay readable through its grants.
+    let opened: Option<std::collections::HashSet<String>> = match &access {
+        Some(lock) => {
+            let a = lock.read().await;
+            Some(
+                a.anonymous
+                    .union(&a.user)
+                    .chain(a.admin.iter())
+                    .cloned()
+                    .collect(),
+            )
+        }
+        None => None,
+    };
     let grants = policies
         .keys()
         .map(|n| {
+            // A closed registry gets a hierarchy granting nothing, not none: an
+            // absent hierarchy constrains nothing (`holds_anywhere_in_registry`).
+            let perms = match &opened {
+                Some(o) if !o.contains(n) => RbacFixture::default(),
+                _ => rbac_policy_perms(),
+            };
             (
                 n.clone(),
-                Arc::new(fixture_grants(
-                    n,
-                    "generic",
-                    &RegistryMode::Hybrid,
-                    &rbac_policy_perms(),
-                )),
+                Arc::new(fixture_grants(n, "generic", &RegistryMode::Hybrid, &perms)),
             )
         })
         .collect();

@@ -11,7 +11,7 @@
 //! and the rule as this document originally wrote it — *"a role whose flag is
 //! `true` gains it; a role whose flag is `false` does not"* — is a
 //! specification for a widening. `explore` alone never granted console access.
-//! `hot_config::compute_access` gates it on a **conjunction** with the
+//! `hot_config::build_access_config` gates it on a **conjunction** with the
 //! registry's proxy tier, cumulative across roles:
 //!
 //! ```text
@@ -682,7 +682,7 @@ mod tests {
     }
 
     /// A group-only registry reaches the console, which is the case
-    /// `compute_access` widened each tier for.
+    /// `build_access_config` widened each tier for.
     #[test]
     fn a_group_only_registry_still_reaches_the_console() {
         let reg = registry(

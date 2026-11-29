@@ -55,6 +55,8 @@ pub async fn mise_auto_wire(
     req: HttpRequest,
     hosts: Option<web::Data<RegistryHostMap>>,
     access: web::Data<crate::AccessConfigLock>,
+    hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    registry_map: web::Data<crate::RegistryMap>,
     identity: AuthIdentity,
 ) -> Result<HttpResponse, AppError> {
     let Some(wire) = hosts.and_then(|h| h.wire()) else {
@@ -63,7 +65,8 @@ pub async fn mise_auto_wire(
         )
         .coded("no_wire"));
     };
-    let accessible = access.read().await.accessible_registries_for(&identity);
+    let accessible =
+        crate::access::visible_registries(&access, &hot, &registry_map, &identity).await;
     let mut all: Vec<&str> = Vec::new();
     let mut shown: BTreeSet<&str> = BTreeSet::new();
     for (host, _, registry) in wire.table.wired() {

@@ -122,18 +122,19 @@ pub async fn my_limits(
     identity: AuthIdentity,
     rate_limit: Option<web::Data<Arc<RateLimitService>>>,
     access: web::Data<crate::AccessConfigLock>,
+    hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    registry_map: web::Data<crate::RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let user_id = require_user_id(&identity)?;
     let Some(rate_limit) = rate_limit else {
         return Ok(HttpResponse::Ok().json(Vec::<MyRateLimitDto>::new()));
     };
 
-    let mut accessible: Vec<String> = access
-        .read()
-        .await
-        .accessible_registries_for(&identity)
-        .into_iter()
-        .collect();
+    let mut accessible: Vec<String> =
+        crate::access::visible_registries(&access, &hot, &registry_map, &identity)
+            .await
+            .into_iter()
+            .collect();
     accessible.sort();
 
     let mut rows = Vec::new();
