@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/goproxy.md
-sourceHash: ac4983b96eee249e
+sourceHash: 691cf31eed083f23
 ---
 
 # Modules Go

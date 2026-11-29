@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/composer.md
-sourceHash: 8d8d85f92c69f1ad
+sourceHash: dafd78a85a90c5e2
 ---
 
 # Composer (PHP)
