@@ -698,7 +698,6 @@ async fn main() -> Result<()> {
     setup::spawn_login_state_prune(Arc::clone(&login_states));
 
     let cache = stores::create_cache_store(&config, repo.pool()).await?;
-    let cargo_index_map = setup::build_initial_cargo_index_map(&config)?;
 
     let rate_limit_configs: HashMap<_, _> = config
         .registries
@@ -849,27 +848,43 @@ async fn main() -> Result<()> {
         });
     }
 
-    let (
-        init_hot,
-        init_access,
-        registry_map,
-        registry_mode_map,
-        upstream_map,
-        vuln_db_map,
-        sumdb_map,
-    ) = hot_config::build_hot_bundle(
-        &config,
-        &beta_channel_store,
-        &(repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>),
-        &vuln_repo,
-        &sbom_repo,
-        &grant_repo,
-        &Some(Arc::clone(&policy_repo)),
-        &Some(Arc::clone(&signing_key_store)),
-        &forge_stores,
-        &security_stores,
-        &air_gap_stores,
-    )?;
+    // Per-registry README capture is configured in `HotConfig::readme` and
+    // defaults to on, so the service is always wired: an absent
+    // `[registries.readme]` block means enabled, not disabled (RFC 0007 §4.1).
+    // Prose search is opt-in, and the index is a generated column built with one
+    // text search configuration. Settling it here — before the repository is
+    // built — is what keeps the column and the query agreeing: searching with
+    // `french` against a column built with `english` matches almost nothing and
+    // reports it as a `200` with an empty list (RFC 0007-bis §5.2). The
+    // repository queries with the configuration the column *actually* has, so a
+    // reload that turns `[search] readmes` on cannot reintroduce that mismatch,
+    // and the settled name is handed to the hot builder so a reload naming a
+    // configuration this server does not have is refused rather than deferred to
+    // the next restart — see `SettledTextConfig`.
+    let settled_text_config = hot_config::settle_text_config(&repo.pool(), &config.search).await?;
+    let text_config_in_force = settled_text_config.in_force().to_owned();
+    let hot_builder = hot_config::make_hot_builder(
+        Arc::clone(&beta_channel_store),
+        repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>,
+        Arc::clone(&vuln_repo),
+        Arc::clone(&sbom_repo),
+        grant_repo.clone(),
+        Some(Arc::clone(&policy_repo)),
+        Some(Arc::clone(&signing_key_store)),
+        forge_stores.clone(),
+        security_stores.clone(),
+        air_gap_stores.clone(),
+        settled_text_config,
+    );
+    // Startup state comes from the reload builder itself, so the two paths
+    // cannot drift: whatever a reload would build is what the process boots on.
+    let batlehub_web::services::BuiltHotState {
+        hot: init_hot,
+        access: init_access,
+        routing,
+        search_readmes: _,
+        text_config_owed: _,
+    } = hot_builder(&config)?;
     let warming_clients: HashMap<String, Arc<dyn batlehub_core::ports::RegistryClient>> = init_hot
         .registries
         .iter()
@@ -900,23 +915,9 @@ async fn main() -> Result<()> {
     }
 
     let sbom_svc = stores::build_sbom_service(repo.pool())?;
-    // Per-registry README capture is configured in `HotConfig::readme` and
-    // defaults to on, so the service is always wired: an absent
-    // `[registries.readme]` block means enabled, not disabled (RFC 0007 §4.1).
-    // Prose search is opt-in, and the index is a generated column built with one
-    // text search configuration. Settling it here — before the repository is
-    // built — is what keeps the column and the query agreeing: searching with
-    // `french` against a column built with `english` matches almost nothing and
-    // reports it as a `200` with an empty list (RFC 0007-bis §5.2). The
-    // repository queries with the configuration the column *actually* has, so a
-    // reload that turns `[search] readmes` on cannot reintroduce that mismatch,
-    // and the settled name is handed to the hot builder so a reload naming a
-    // configuration this server does not have is refused rather than deferred to
-    // the next restart — see `SettledTextConfig`.
-    let settled_text_config = hot_config::settle_text_config(&repo.pool(), &config.search).await?;
     let mut readme_svc = batlehub_core::services::ReadmeService::new(Arc::new(
         batlehub_adapters::db::PgReadmeRepository::new(repo.pool())
-            .with_text_config(settled_text_config.in_force()),
+            .with_text_config(&text_config_in_force),
     ))
     // The render cache, content-addressed by digest and renderer version
     // (RFC 0007 §5.3). Also where a proxied image's bytes live, keyed by the
@@ -966,10 +967,10 @@ async fn main() -> Result<()> {
     // reload that turns host routing on would run under the startup policy. Each
     // request resolves its verdict once, so no in-flight request straddles two
     // policies.
-    let proxy_trust = batlehub_web::ProxyTrust::from_config(config.effective_trusted_proxies());
-    let registry_host_map = batlehub_web::RegistryHostMap::from_app_config(&config).with_wire(
-        batlehub_web::mise_wire::MiseWire::build(&config, &upstream_map)?,
-    );
+    let routing = batlehub_web::RoutingMaps {
+        proxy_trust: batlehub_web::ProxyTrust::from_config(config.effective_trusted_proxies()),
+        ..routing
+    };
     let local_svc = Arc::new(LocalRegistryService {
         backend: local_registry_backend,
         storage: storage.clone(),
@@ -1019,23 +1020,6 @@ async fn main() -> Result<()> {
     let notification_svc =
         stores::build_notification_service(Arc::clone(&notification_store), &config.notifications);
 
-    let hot_builder = hot_config::make_hot_builder(
-        Arc::clone(&beta_channel_store),
-        repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>,
-        Arc::clone(&vuln_repo),
-        Arc::clone(&sbom_repo),
-        grant_repo.clone(),
-        Some(Arc::clone(&policy_repo)),
-        Some(Arc::clone(&signing_key_store)),
-        forge_stores.clone(),
-        security_stores.clone(),
-        air_gap_stores.clone(),
-        settled_text_config,
-    );
-    // Built once here so the same instance is shared with the reload service (for
-    // hot-swapping) and registered as actix app_data below.
-    let repo_signer_map = builders::build_repo_signer_map(&config)?;
-    let apk_signer_map = builders::build_apk_signer_map(&config)?;
     let config_change_repo: Arc<dyn batlehub_core::ports::ConfigChangeRepository> =
         Arc::new(PgConfigChangeRepository::new(repo.pool()));
     let storage_admin_repo: Arc<dyn batlehub_core::ports::StorageAdminRepository> =
@@ -1044,19 +1028,10 @@ async fn main() -> Result<()> {
         hot: Arc::clone(&hot),
         access: Arc::clone(&access_config),
         search: Arc::clone(&search_config),
-        registry_map: registry_map.clone(),
-        registry_mode_map: registry_mode_map.clone(),
-        upstream_map: upstream_map.clone(),
-        cargo_index_map: cargo_index_map.clone(),
-        repo_signer_map: repo_signer_map.clone(),
-        apk_signer_map: apk_signer_map.clone(),
-        vuln_db_map: vuln_db_map.clone(),
-        sumdb_map: sumdb_map.clone(),
-        registry_host_map: registry_host_map.clone(),
-        // The same handle wrapped into the host-routing middleware and registered
-        // as `app_data` below — clones share a lock, which is what lets a reload
-        // reach the policy those two actually read.
-        proxy_trust: proxy_trust.clone(),
+        // The same handles registered as `app_data` below, and for
+        // `proxy_trust` wrapped into the host-routing middleware — clones share
+        // their locks, which is what lets a reload reach what requests read.
+        routing: routing.clone(),
         discovery: Arc::clone(&proxy_svc.discovery),
         config_path: config_path.clone(),
         config_overlays: config_overlays.clone(),
@@ -1211,6 +1186,18 @@ async fn main() -> Result<()> {
     // One multi-row INSERT per ~100 ms instead of one statement per request
     // (TD-0004 §2), flushed below once actix has drained its requests.
     repo.start_access_batching();
+    let batlehub_web::RoutingMaps {
+        registry_map,
+        registry_mode_map,
+        upstream_map,
+        cargo_index_map,
+        repo_signer_map,
+        apk_signer_map,
+        vuln_db_map,
+        sumdb_map,
+        proxy_trust,
+        registry_host_map,
+    } = routing;
     let served = server_factory::run_actix_server(server_factory::ServerParams {
         bind_addr: format!("{}:{}", config.server.host, config.server.port),
         static_dir: config.server.static_dir.clone(),

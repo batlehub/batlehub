@@ -17,8 +17,7 @@ use batlehub_core::services::{
 
 use crate::builders::parse_role;
 use batlehub_web::{
-    AccessConfig, CargoIndexMap, CargoIndexProxy, RegistryHostMap, RegistryMap, RegistryModeMap,
-    SumDbMap, UpstreamMap, VulnDbMap,
+    AccessConfig, RegistryHostMap, RegistryMap, RegistryModeMap, SumDbMap, UpstreamMap, VulnDbMap,
 };
 
 /// Shared shape for the `build_*_map` functions below: an optional per-registry
@@ -522,7 +521,7 @@ fn build_sumdb_map(registries: &[RegistryConfig]) -> SumDbMap {
 // whose only purpose is to satisfy an arity lint would move the same eight
 // names one indirection away, and this function's whole job is to name them.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_hot_bundle(
+fn build_hot_bundle(
     cfg: &AppConfig,
     beta_channel_store: &Arc<dyn BetaChannelPort>,
     repo: &Arc<dyn PackageRepository>,
@@ -547,15 +546,7 @@ pub(super) fn build_hot_bundle(
     // stores: a `None` on the reload path would silently stop recording on
     // every config change.
     air_gap_stores: &AirGapStores,
-) -> anyhow::Result<(
-    HotConfig,
-    AccessConfig,
-    RegistryMap,
-    RegistryModeMap,
-    UpstreamMap,
-    VulnDbMap,
-    SumDbMap,
-)> {
+) -> anyhow::Result<batlehub_web::services::BuiltHotState> {
     let mut reg_clients: HashMap<String, Arc<dyn batlehub_core::ports::RegistryClient>> =
         HashMap::new();
     let mut ns_policies: HashMap<
@@ -872,17 +863,31 @@ pub(super) fn build_hot_bundle(
         packages_per_page: cfg.limits.packages_per_page,
     };
 
-    Ok((
+    let upstream_map = UpstreamMap::from(upstream_map)
+        .with_all(path_addressed_upstreams(&cfg.registries))
+        .with_mise_java(mise_java_hosts(&cfg.registries));
+    let mise_wire = batlehub_web::mise_wire::MiseWire::build(cfg, &upstream_map)?;
+    Ok(batlehub_web::services::BuiltHotState {
         hot,
-        build_access_config(cfg),
-        RegistryMap::from(reg_type_map),
-        RegistryModeMap::from(reg_mode_map),
-        UpstreamMap::from(upstream_map)
-            .with_all(path_addressed_upstreams(&cfg.registries))
-            .with_mise_java(mise_java_hosts(&cfg.registries)),
-        build_vuln_db_map(&cfg.registries),
-        build_sumdb_map(&cfg.registries),
-    ))
+        access: build_access_config(cfg),
+        search_readmes: cfg.search.readmes,
+        routing: batlehub_web::RoutingMaps {
+            registry_map: RegistryMap::from(reg_type_map),
+            registry_mode_map: RegistryModeMap::from(reg_mode_map),
+            cargo_index_map: crate::setup::build_initial_cargo_index_map(cfg)?,
+            repo_signer_map: crate::builders::build_repo_signer_map(cfg)?,
+            apk_signer_map: crate::builders::build_apk_signer_map(cfg)?,
+            vuln_db_map: build_vuln_db_map(&cfg.registries),
+            sumdb_map: build_sumdb_map(&cfg.registries),
+            registry_host_map: RegistryHostMap::from_app_config(cfg).with_wire(mise_wire),
+            upstream_map,
+            // The reload service derives the candidate's own; startup uses the
+            // live handle main.rs builds.
+            proxy_trust: Default::default(),
+        },
+        // Only the builder knows the text configuration in force; it sets this.
+        text_config_owed: false,
+    })
 }
 
 /// The instance signer for RFC 0012 download URLs, when one is configured.
@@ -1148,7 +1153,7 @@ pub(super) fn make_hot_builder(
         // configuration this server does not have is refused here, on the same
         // path the config editor's "validate" button takes.
         text_config.check(&cfg.search)?;
-        let (hot, access, rm, rmm, um, vuln_db, sumdb) = build_hot_bundle(
+        let mut built = build_hot_bundle(
             cfg,
             &beta_channel_store,
             &repo,
@@ -1161,34 +1166,8 @@ pub(super) fn make_hot_builder(
             &security_stores,
             &air_gap_stores,
         )?;
-        let mut cargo_map: HashMap<String, CargoIndexProxy> = HashMap::new();
-        for reg in &cfg.registries {
-            if reg.registry_type == RegistryKind::Cargo.as_str()
-                && !matches!(reg.mode, RegistryMode::Local)
-            {
-                let index = crate::builders::build_cargo_index(reg, cfg.proxy.as_ref())
-                    .with_context(|| format!("building cargo index client for '{}'", reg.name))?;
-                cargo_map.insert(reg.name.clone(), index);
-            }
-        }
-        let repo_signer_map = crate::builders::build_repo_signer_map(cfg)?;
-        let apk_signer_map = crate::builders::build_apk_signer_map(cfg)?;
-        let mise_wire = batlehub_web::mise_wire::MiseWire::build(cfg, &um)?;
-        Ok(batlehub_web::services::BuiltHotState {
-            hot,
-            access,
-            search_readmes: cfg.search.readmes,
-            registry_map: rm,
-            registry_mode_map: rmm,
-            upstream_map: um,
-            cargo_index_map: CargoIndexMap::new(cargo_map),
-            repo_signer_map,
-            apk_signer_map,
-            vuln_db_map: vuln_db,
-            sumdb_map: sumdb,
-            registry_host_map: RegistryHostMap::from_app_config(cfg).with_wire(mise_wire),
-            text_config_owed: cfg.search.text_config != text_config.in_force(),
-        })
+        built.text_config_owed = cfg.search.text_config != text_config.in_force();
+        Ok(built)
     })
 }
 
@@ -1715,7 +1694,7 @@ scanners = ["osv"]
                 "subdomain_routing",
                 "",
                 "[subdomain_routing]\nenabled = true\nbase_domain = \"pkg.example\"\n",
-                |b| format!("{:?}", b.registry_host_map.public_url_for("npm")),
+                |b| format!("{:?}", b.routing.registry_host_map.public_url_for("npm")),
             ),
             (
                 "search.readmes",
@@ -1739,7 +1718,7 @@ scanners = ["osv"]
                 "registries[*]",
                 "",
                 "", // the upstream is swapped in BASE itself, below
-                |b| format!("{:?}", b.upstream_map.upstream_for("npm")),
+                |b| format!("{:?}", b.routing.upstream_map.upstream_for("npm")),
             ),
             (
                 "registries[*].rbac",
@@ -1763,26 +1742,26 @@ scanners = ["osv"]
                 "registries[*].hosts",
                 "",
                 "+hosts = [\"npm.pkg.example\"]\n",
-                |b| format!("{:?}", b.registry_host_map.registry_for("npm.pkg.example")),
+                |b| format!("{:?}", b.routing.registry_host_map.registry_for("npm.pkg.example")),
             ),
             (
                 "registries[*].path_routing",
                 "+hosts = [\"npm.pkg.example\"]\n",
                 "+hosts = [\"npm.pkg.example\"]\npath_routing = false\n",
-                |b| b.registry_host_map.is_host_only("npm").to_string(),
+                |b| b.routing.registry_host_map.is_host_only("npm").to_string(),
             ),
             (
                 "registries[*].auto_wire",
                 "[[registries]]\ntype = \"mise-versions\"\nname = \"mv\"\n",
                 "[[registries]]\ntype = \"mise-versions\"\nname = \"mv\"\n[registries.auto_wire]\nenabled = true\n",
-                |b| b.registry_host_map.wire().is_some().to_string(),
+                |b| b.routing.registry_host_map.wire().is_some().to_string(),
             ),
             (
                 "registries[*].auto_wire.registry_upstream",
                 "[[registries]]\ntype = \"mise-versions\"\nname = \"mv\"\n[registries.auto_wire]\nenabled = true\n",
                 "[[registries]]\ntype = \"mise-versions\"\nname = \"mv\"\n[registries.auto_wire]\nenabled = true\nregistry_upstream = \"https://mirror.example\"\n",
                 |b| {
-                    b.registry_host_map
+                    b.routing.registry_host_map
                         .wire()
                         .map(|w| w.auto_wire.registry_upstream().to_owned())
                         .unwrap_or_default()

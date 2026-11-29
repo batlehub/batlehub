@@ -7,17 +7,14 @@ use batlehub_config::schema::ConfigWarning;
 use batlehub_core::ports::ConfigChangeRepository;
 use batlehub_core::services::{HotConfig, HotConfigLock};
 
-use crate::{
-    middleware::ProxyTrust, services::banner::BannerService, AccessConfig, AccessConfigLock,
-    CargoIndexMap, RegistryHostMap, RegistryMap, RegistryModeMap, RepoSignerMap, SumDbMap,
-    UpstreamMap, VulnDbMap,
-};
+use crate::{services::banner::BannerService, AccessConfig, AccessConfigLock};
 
 pub(super) const PENDING_TTL_SECS: i64 = 600; // 10 minutes
 
 pub mod applier;
 mod config_file;
 mod drift;
+pub mod routing;
 mod sync;
 pub mod validator;
 
@@ -271,19 +268,8 @@ pub struct PendingReload {
     pub new_hot: HotConfig,
     pub new_access: AccessConfig,
     pub new_search_readmes: bool,
-    pub new_registry_map: RegistryMap,
-    pub new_registry_mode_map: RegistryModeMap,
-    pub new_upstream_map: UpstreamMap,
-    pub new_cargo_index_map: CargoIndexMap,
-    pub new_repo_signer_map: RepoSignerMap,
-    pub new_apk_signer_map: crate::ApkSignerMap,
-    pub new_vuln_db_map: VulnDbMap,
-    pub new_sumdb_map: SumDbMap,
-    pub new_registry_host_map: RegistryHostMap,
-    /// The candidate's proxy-trust policy. Derived from the `AppConfig` directly
-    /// rather than from the builder, since it needs no adapter wiring — see
-    /// `build_pending`.
-    pub new_proxy_trust: ProxyTrust,
+    /// The candidate's routing tables, proxy trust included.
+    pub new_routing: crate::RoutingMaps,
     /// Warnings the candidate config produces, promoted to the live
     /// [`ConfigWarnings`] store when this pending reload is applied.
     pub warnings: Vec<ConfigWarning>,
@@ -316,18 +302,9 @@ pub struct PendingReloadSnapshot {
 pub struct BuiltHotState {
     pub hot: HotConfig,
     pub access: AccessConfig,
-    pub registry_map: RegistryMap,
-    pub registry_mode_map: RegistryModeMap,
-    pub upstream_map: UpstreamMap,
-    pub cargo_index_map: CargoIndexMap,
-    pub repo_signer_map: RepoSignerMap,
-    /// The RSA index signers of `apk` registries, rebuilt so a rotated key takes
-    /// effect on reload rather than on restart (RFC 0026 §4.1).
-    pub apk_signer_map: crate::ApkSignerMap,
-    pub vuln_db_map: VulnDbMap,
-    /// Go checksum database URLs (RFC 0009 §7.4).
-    pub sumdb_map: SumDbMap,
-    pub registry_host_map: RegistryHostMap,
+    /// The candidate's routing tables. Its `proxy_trust` is a fresh handle;
+    /// the live one is the service's.
+    pub routing: crate::RoutingMaps,
     /// `[search] readmes` (RFC 0007-bis §4.1).
     ///
     /// Carried through the reload path rather than read once at startup because
@@ -355,21 +332,8 @@ pub struct ConfigReloadService {
     pub(super) hot: HotConfigLock,
     pub(super) access: AccessConfigLock,
     pub(super) search: crate::SearchConfigLock,
-    pub(super) registry_map: RegistryMap,
-    pub(super) registry_mode_map: RegistryModeMap,
-    pub(super) upstream_map: UpstreamMap,
-    pub(super) cargo_index_map: CargoIndexMap,
-    pub(super) repo_signer_map: RepoSignerMap,
-    pub(super) apk_signer_map: crate::ApkSignerMap,
-    pub(super) vuln_db_map: VulnDbMap,
-    pub(super) sumdb_map: SumDbMap,
-    pub(super) registry_host_map: RegistryHostMap,
-    /// The live proxy-trust policy, swapped on apply just before
-    /// `registry_host_map` — routing reads a header, so the table and the policy
-    /// that says who may set it must never drift apart. Supplied by
-    /// [`ConfigReloadParams::proxy_trust`], which see for why it is a mandatory
-    /// field rather than something defaulted here.
-    pub(super) proxy_trust: ProxyTrust,
+    /// The live routing tables — see [`ConfigReloadParams::routing`].
+    pub(super) routing: crate::RoutingMaps,
     /// See [`ConfigReloadParams::discovery`].
     pub(super) discovery: Arc<batlehub_core::services::UpstreamDetailCoordinator>,
     /// The config file this process was started with. A [`ConfigFile`], not a
@@ -444,7 +408,7 @@ pub struct ConfigReloadService {
 /// two booleans-adjacent values — so a transposed pair would compile and only
 /// show up as a reload that swaps the wrong table.
 ///
-/// It is also what makes [`proxy_trust`](Self::proxy_trust) safe. Every field of
+/// It is also what makes [`routing`](Self::routing)'s `proxy_trust` safe. Every field of
 /// a struct literal is mandatory, so a construction site that does not pass the
 /// app's live handle is a *compile* error. The alternative shapes could not give
 /// that: a defaulted field or a `with_proxy_trust` setter both let a caller
@@ -455,23 +419,14 @@ pub struct ConfigReloadParams {
     pub hot: HotConfigLock,
     pub access: AccessConfigLock,
     /// The app's live `[search] readmes` handle — the same one registered as
-    /// `app_data`, not a fresh one, for the reason `proxy_trust` gives below.
+    /// `app_data`, not a fresh one, for the reason `routing` gives below.
     pub search: crate::SearchConfigLock,
-    pub registry_map: RegistryMap,
-    pub registry_mode_map: RegistryModeMap,
-    pub upstream_map: UpstreamMap,
-    pub cargo_index_map: CargoIndexMap,
-    pub repo_signer_map: RepoSignerMap,
-    pub apk_signer_map: crate::ApkSignerMap,
-    pub vuln_db_map: VulnDbMap,
-    pub sumdb_map: SumDbMap,
-    pub registry_host_map: RegistryHostMap,
-    /// The app's live [`ProxyTrust`] handle — the same one wrapped into the
-    /// host-routing middleware and registered as `app_data`, not a fresh one.
-    /// All clones share a lock, which is what lets `apply` update the policy the
-    /// middleware actually reads; a `ProxyTrust::default()` here would be a
-    /// detached handle and every reload of it a silent no-op.
-    pub proxy_trust: ProxyTrust,
+    /// The app's live routing tables — the same handles registered as
+    /// `app_data` and, for `proxy_trust`, wrapped into the host-routing
+    /// middleware. All clones share their locks, which is what lets `apply`
+    /// update what requests actually read; a `RoutingMaps::default()` here
+    /// would be detached and every reload of it a silent no-op.
+    pub routing: crate::RoutingMaps,
     /// The app's live discovery coordinator — the one held by `ProxyService`.
     /// `apply` forgets its remembered upstream absences: a reload that adds an
     /// upstream or repairs its credentials changes what "absent" means, and a
@@ -503,16 +458,7 @@ impl ConfigReloadService {
             hot,
             access,
             search,
-            registry_map,
-            registry_mode_map,
-            upstream_map,
-            cargo_index_map,
-            repo_signer_map,
-            apk_signer_map,
-            vuln_db_map,
-            sumdb_map,
-            registry_host_map,
-            proxy_trust,
+            routing,
             discovery,
             config_path,
             config_overlays,
@@ -526,16 +472,7 @@ impl ConfigReloadService {
             hot,
             access,
             search,
-            registry_map,
-            registry_mode_map,
-            upstream_map,
-            cargo_index_map,
-            repo_signer_map,
-            apk_signer_map,
-            vuln_db_map,
-            sumdb_map,
-            registry_host_map,
-            proxy_trust,
+            routing,
             discovery,
             // The one place a `String` becomes a path this service will open.
             // `ConfigReloadParams` still carries the operator's own arguments,
@@ -579,7 +516,7 @@ impl ConfigReloadService {
 
     pub(super) fn spawn_mise_overlay_build(&self) -> Option<tokio::task::JoinHandle<()>> {
         let svc = Arc::clone(self.mise_overlay.get()?);
-        let wire = self.registry_host_map.wire()?;
+        let wire = self.routing.registry_host_map.wire()?;
         crate::handlers::proxy::mise_versions::spawn_overlay_build(svc, wire)
     }
 

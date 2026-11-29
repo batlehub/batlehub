@@ -92,7 +92,6 @@ impl Default for ReloadAppOpts {
 /// builder always fails can only ever assert the `400`. This one is what the
 /// success rows need.
 fn accepting_builder() -> HotConfigBuilder {
-    use std::collections::HashMap;
     Arc::new(|_| {
         Ok(batlehub_web::services::BuiltHotState {
             hot: batlehub_core::services::HotConfig::default(),
@@ -105,15 +104,7 @@ fn accepting_builder() -> HotConfigBuilder {
                 explore_user: Default::default(),
                 explore_admin: Default::default(),
             },
-            registry_map: batlehub_web::RegistryMap::new(HashMap::new()),
-            registry_mode_map: batlehub_web::RegistryModeMap::new(HashMap::new()),
-            upstream_map: batlehub_web::UpstreamMap::new(HashMap::new()),
-            cargo_index_map: batlehub_web::CargoIndexMap::new(HashMap::new()),
-            repo_signer_map: batlehub_web::RepoSignerMap::default(),
-            apk_signer_map: batlehub_web::ApkSignerMap::default(),
-            vuln_db_map: batlehub_web::VulnDbMap::default(),
-            sumdb_map: batlehub_web::SumDbMap::default(),
-            registry_host_map: batlehub_web::RegistryHostMap::default(),
+            routing: batlehub_web::RoutingMaps::default(),
             text_config_owed: false,
             search_readmes: false,
         })
@@ -173,16 +164,7 @@ async fn build_reload_app(
         hot,
         access: access_config.clone(),
         search: batlehub_web::new_search_lock(false),
-        registry_map: batlehub_web::RegistryMap::new(HashMap::new()),
-        registry_mode_map: batlehub_web::RegistryModeMap::new(HashMap::new()),
-        upstream_map: batlehub_web::UpstreamMap::new(HashMap::new()),
-        cargo_index_map: batlehub_web::CargoIndexMap::new(HashMap::new()),
-        repo_signer_map: batlehub_web::RepoSignerMap::default(),
-        apk_signer_map: batlehub_web::ApkSignerMap::default(),
-        vuln_db_map: batlehub_web::VulnDbMap::default(),
-        sumdb_map: batlehub_web::SumDbMap::default(),
-        registry_host_map: batlehub_web::RegistryHostMap::default(),
-        proxy_trust: batlehub_web::ProxyTrust::default(),
+        routing: batlehub_web::RoutingMaps::default(),
         discovery: Default::default(),
         // Whatever the fixture wrote, as `main` reads it at startup.
         startup_layers: std::iter::once(&opts.config_path)

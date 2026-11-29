@@ -136,7 +136,7 @@ build artefact beside a `config.toml`.
 
 ### Hot reload
 
-`HotConfig` is wrapped in `Arc<RwLock<HotConfig>>` (`HotConfigLock`). Handlers snapshot the parts they need by cloning `Arc<>` before any `await`. Config reload replaces the entire inner value atomically. In-flight requests finish with the old snapshot.
+`HotConfig` is wrapped in `Arc<RwLock<HotConfig>>` (`HotConfigLock`). Handlers snapshot the parts they need by cloning `Arc<>` before any `await`. A reload is **not** one atomic swap: `HotConfig`, `AccessConfig`, `[search]` and the routing tables (`RoutingMaps`, whose `replace_from` fixes the order — proxy trust before the host table it guards) are each replaced under their own lock, one after another, so a request landing in that window can see a mix of old and new. Handlers therefore read each piece they need once per request. In-flight requests finish with the snapshot they took.
 
 ### Adding a new registry adapter
 

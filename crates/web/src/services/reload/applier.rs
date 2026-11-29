@@ -316,18 +316,14 @@ impl ConfigReloadService {
             new_hot: built.hot,
             new_access: built.access,
             new_search_readmes: built.search_readmes,
-            new_registry_map: built.registry_map,
-            new_registry_mode_map: built.registry_mode_map,
-            new_upstream_map: built.upstream_map,
-            new_cargo_index_map: built.cargo_index_map,
-            new_repo_signer_map: built.repo_signer_map,
-            new_apk_signer_map: built.apk_signer_map,
-            new_vuln_db_map: built.vuln_db_map,
-            new_sumdb_map: built.sumdb_map,
-            new_registry_host_map: built.registry_host_map,
-            new_proxy_trust: crate::middleware::ProxyTrust::from_config(
-                new_config.effective_trusted_proxies(),
-            ),
+            new_routing: crate::RoutingMaps {
+                // Derived from the config here, not by the builder, since it
+                // needs no adapter wiring.
+                proxy_trust: crate::middleware::ProxyTrust::from_config(
+                    new_config.effective_trusted_proxies(),
+                ),
+                ..built.routing
+            },
             warnings,
             new_registry_views: crate::handlers::back_office::registries::project(&new_config),
         };
@@ -475,39 +471,11 @@ impl ConfigReloadService {
         // Swap the shared registry/mode/upstream maps in-place so all actix workers
         // immediately see the new registries without a process restart.
         //
-        // Each `replace_from` call takes its own lock pair (read `pending`'s map,
-        // write this one) — deliberate, matching `ConfigReloadService::pending`'s
-        // policy (see its doc comment in `mod.rs`): a poisoned lock here means a
-        // reload already panicked mid-swap, so crashing is preferred over serving
-        // a torn config.
-        self.registry_map.replace_from(&pending.new_registry_map);
-        self.registry_mode_map
-            .replace_from(&pending.new_registry_mode_map);
-        self.upstream_map.replace_from(&pending.new_upstream_map);
-        self.cargo_index_map
-            .replace_from(&pending.new_cargo_index_map);
-        // Swap the deb/rpm repo signing keys so a reload that adds/changes/removes
-        // `[registries.repo_signing]` takes effect without a process restart.
-        self.repo_signer_map
-            .replace_from(&pending.new_repo_signer_map);
-        self.apk_signer_map
-            .replace_from(&pending.new_apk_signer_map);
-        // Swap the Go vuln DB URL map; reuse the existing HTTP client.
-        self.vuln_db_map.replace_from(&pending.new_vuln_db_map);
-        self.sumdb_map.replace_from(&pending.new_sumdb_map);
-        // Proxy trust *before* the routing table it guards. These two swaps are not
-        // atomic together (see this function's doc comment), and the order decides
-        // which way the gap fails: trust first means a request landing mid-swap
-        // sees the new, stricter policy against the old table — at worst a
-        // forwarded host is ignored for a few microseconds. Table first would mean
-        // the opposite: the new host bindings live under the old legacy-permissive
-        // verdict, which is precisely the header-spoofing window
-        // `validate_host_routing` exists to make unreachable.
-        self.proxy_trust.replace_from(&pending.new_proxy_trust);
-        // Swap the host -> registry routing table so a reload that adds, moves or
-        // removes a `hosts` entry takes effect without a process restart.
-        self.registry_host_map
-            .replace_from(&pending.new_registry_host_map);
+        // Each table takes its own lock pair (read `pending`'s, write ours) —
+        // deliberate, matching `ConfigReloadService::pending`'s policy (see its
+        // doc comment in `mod.rs`): a poisoned lock here means a reload already
+        // panicked mid-swap, so crashing is preferred over serving a torn config.
+        self.routing.replace_from(&pending.new_routing);
         // RFC 0045 §4.3: the new wire's overlay, and so its † warnings, now.
         self.spawn_mise_overlay_build();
         // RFC 0045 §10.1: the overlay collision alert discounts a rise that

@@ -53,15 +53,7 @@ fn built_hot_state(hot: batlehub_core::services::HotConfig) -> BuiltHotState {
         hot,
         access: empty_access_config(),
         search_readmes: false,
-        registry_map: crate::RegistryMap::new(HashMap::new()),
-        registry_mode_map: crate::RegistryModeMap::new(HashMap::new()),
-        upstream_map: crate::UpstreamMap::new(HashMap::new()),
-        cargo_index_map: crate::CargoIndexMap::new(HashMap::new()),
-        repo_signer_map: crate::RepoSignerMap::default(),
-        apk_signer_map: crate::ApkSignerMap::default(),
-        vuln_db_map: crate::VulnDbMap::default(),
-        sumdb_map: crate::SumDbMap::default(),
-        registry_host_map: crate::RegistryHostMap::default(),
+        routing: crate::RoutingMaps::default(),
         text_config_owed: false,
     }
 }
@@ -77,16 +69,7 @@ fn reload_params(
         hot: new_hot_lock(empty_hot_config()),
         access: crate::new_access_lock(empty_access_config()),
         search: crate::new_search_lock(false),
-        registry_map: crate::RegistryMap::new(HashMap::new()),
-        registry_mode_map: crate::RegistryModeMap::new(HashMap::new()),
-        upstream_map: crate::UpstreamMap::new(HashMap::new()),
-        cargo_index_map: crate::CargoIndexMap::new(HashMap::new()),
-        repo_signer_map: crate::RepoSignerMap::default(),
-        apk_signer_map: crate::ApkSignerMap::default(),
-        vuln_db_map: crate::VulnDbMap::default(),
-        sumdb_map: crate::SumDbMap::default(),
-        registry_host_map: crate::RegistryHostMap::default(),
-        proxy_trust: crate::middleware::ProxyTrust::default(),
+        routing: crate::RoutingMaps::default(),
         discovery: Default::default(),
         config_path,
         config_overlays: Vec::new(),
@@ -113,16 +96,7 @@ fn empty_pending() -> PendingReload {
         new_hot: batlehub_core::services::HotConfig::default(),
         new_access: empty_access_config(),
         new_search_readmes: false,
-        new_registry_map: crate::RegistryMap::new(HashMap::new()),
-        new_registry_mode_map: crate::RegistryModeMap::new(HashMap::new()),
-        new_upstream_map: crate::UpstreamMap::new(HashMap::new()),
-        new_cargo_index_map: crate::CargoIndexMap::new(HashMap::new()),
-        new_repo_signer_map: crate::RepoSignerMap::default(),
-        new_apk_signer_map: crate::ApkSignerMap::default(),
-        new_vuln_db_map: crate::VulnDbMap::default(),
-        new_sumdb_map: crate::SumDbMap::default(),
-        new_registry_host_map: crate::RegistryHostMap::default(),
-        new_proxy_trust: crate::middleware::ProxyTrust::default(),
+        new_routing: crate::RoutingMaps::default(),
         warnings: Vec::new(),
         new_registry_views: Default::default(),
     }
@@ -247,7 +221,7 @@ async fn apply_swaps_the_registry_views() {
 async fn apply_success_swaps_hot_config() {
     let svc = make_svc(true);
     // The service starts with no signers; the reload should swap in a new one.
-    assert!(svc.repo_signer_map.get("apt").is_none());
+    assert!(svc.routing.repo_signer_map.get("apt").is_none());
     let seed = "9d61b19deffeba00aa3f3b6e3b0fe6a3f3a76b08e2c0a3f3b6e3b0fe6a3f3a76";
     let new_signers: HashMap<String, Arc<batlehub_adapters::repo::OpenPgpSigner>> = [(
         "apt".to_owned(),
@@ -287,24 +261,19 @@ async fn apply_success_swaps_hot_config() {
         new_hot,
         new_access,
         new_search_readmes: false,
-        new_registry_map: crate::RegistryMap::new(HashMap::new()),
-        new_registry_mode_map: crate::RegistryModeMap::new(HashMap::new()),
-        new_upstream_map: crate::UpstreamMap::new(HashMap::new()),
-        new_cargo_index_map: crate::CargoIndexMap::new(HashMap::new()),
-        new_repo_signer_map: crate::RepoSignerMap::from(new_signers),
-        new_apk_signer_map: crate::ApkSignerMap::default(),
-        new_vuln_db_map: crate::VulnDbMap::default(),
-        new_sumdb_map: crate::SumDbMap::default(),
-        new_registry_host_map: crate::RegistryHostMap::default(),
-        new_proxy_trust: crate::middleware::ProxyTrust::from_config(Some(&[
-            "10.42.0.0/16".to_owned()
-        ])),
+        new_routing: crate::RoutingMaps {
+            repo_signer_map: crate::RepoSignerMap::from(new_signers),
+            proxy_trust: crate::middleware::ProxyTrust::from_config(Some(&[
+                "10.42.0.0/16".to_owned()
+            ])),
+            ..Default::default()
+        },
         warnings: Vec::new(),
         new_registry_views: Default::default(),
     };
     // The handle the app's middleware would hold. It must see the swap, or host
     // routing can go live while trust stays at its startup value.
-    let live_trust = svc.proxy_trust.clone();
+    let live_trust = svc.routing.proxy_trust.clone();
     assert!(!live_trust.is_configured());
     *svc.pending.lock().unwrap() = Some(pending);
 
@@ -315,7 +284,7 @@ async fn apply_success_swaps_hot_config() {
     let hot = svc.hot.read().await;
     assert_eq!(hot.max_artifact_size_bytes, Some(42));
     // The deb/rpm signer map was swapped in by the same apply().
-    assert!(svc.repo_signer_map.get("apt").is_some());
+    assert!(svc.routing.repo_signer_map.get("apt").is_some());
     // …and so was the proxy-trust policy.
     assert!(live_trust.is_configured());
     assert_eq!(

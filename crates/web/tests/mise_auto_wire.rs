@@ -997,15 +997,11 @@ fn wire_only_builder() -> batlehub_web::services::HotConfigBuilder {
             hot: HotConfig::default(),
             access: no_access(),
             search_readmes: false,
-            registry_map: batlehub_web::RegistryMap::new(HashMap::new()),
-            registry_mode_map: RegistryModeMap::new(HashMap::new()),
-            upstream_map: um,
-            cargo_index_map: batlehub_web::CargoIndexMap::new(HashMap::new()),
-            repo_signer_map: RepoSignerMap::default(),
-            apk_signer_map: batlehub_web::ApkSignerMap::default(),
-            vuln_db_map: batlehub_web::VulnDbMap::default(),
-            sumdb_map: batlehub_web::SumDbMap::default(),
-            registry_host_map: RegistryHostMap::default().with_wire(wire),
+            routing: batlehub_web::RoutingMaps {
+                upstream_map: um,
+                registry_host_map: RegistryHostMap::default().with_wire(wire),
+                ..Default::default()
+            },
             text_config_owed: false,
         })
     })
@@ -1066,16 +1062,11 @@ async fn the_overlay_warnings_are_known_at_load_and_after_a_reload_without_a_cli
             hot: svc.hot.clone(),
             access: batlehub_web::new_access_lock(no_access()),
             search: batlehub_web::new_search_lock(false),
-            registry_map: batlehub_web::RegistryMap::new(HashMap::new()),
-            registry_mode_map: RegistryModeMap::new(HashMap::new()),
-            upstream_map: um,
-            cargo_index_map: batlehub_web::CargoIndexMap::new(HashMap::new()),
-            repo_signer_map: RepoSignerMap::default(),
-            apk_signer_map: batlehub_web::ApkSignerMap::default(),
-            vuln_db_map: batlehub_web::VulnDbMap::default(),
-            sumdb_map: batlehub_web::SumDbMap::default(),
-            registry_host_map: map.clone(),
-            proxy_trust: ProxyTrust::default(),
+            routing: batlehub_web::RoutingMaps {
+                upstream_map: um,
+                registry_host_map: map.clone(),
+                ..Default::default()
+            },
             discovery: Default::default(),
             config_path: file.path().to_str().expect("utf-8").to_owned(),
             config_overlays: Vec::new(),
