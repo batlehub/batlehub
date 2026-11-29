@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted — last review integrated 2026-11-28; implemented 2026-11-28 on a branch, §6.P heavy run pending (§17) |
+| Status      | Implemented 2026-11-28 → 2026-11-29 (PR #436); §17 records where it differs, decision 8 included |
 | Short       | GitHub attestations                                          |
 | Settles     | How mise verifies a `github:` or `aqua:` tool's GitHub artifact attestations when the only host it can reach is BatleHub |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -570,9 +570,24 @@ None.
 
 ## 17. Revision against the tree (2026-11-28)
 
-Implemented on `feat/rfc-0052-github-attestations`, phases 1 and 2. The
-§6.P heavy phase is written but **has not been run**; the status stays
-`Accepted` until it has.
+Implemented in PR #436, phases 1 and 2, proven by the closed-world suite on
+`e4a194e4` (all 100 checks green, SonarCloud gate OK). What the proof
+observed, mise 2026.11.3, egress denied on the client side:
+
+- **Observation 1** (`phase_mise`): `mise install github:cli/cli@2.60.0`
+  with `github_attestations` on exits 0 (`CLOSED-WORLD-MISE-OK … attestations
+  verified through the proxy`); the transcript shows
+  `GET /proxy/github-…/repos/cli/cli/attestations/sha256:73ec…?per_page=30 -> 200 (10175B)`,
+  then the trust-root refresh through the TUF mirror (decision 8):
+  `17.root.json -> 404`, `timestamp.json`, `166.snapshot.json`,
+  `14.targets.json` and the `trusted_root.json` target `-> 200`.
+- **Observation 6** (auto-wire, the `mise-versions` phase): `aqua:jqlang/jq`
+  installs through one rule, its attestations read at
+  `…/_wire/api.github.com/repos/jqlang/jq/attestations/sha256:0204…?per_page=30 -> 200`.
+  Before this RFC the same phase passed by skipping the check (a `404`).
+- **Observations 2 to 5 were not encoded** as separate assertions: the
+  `aqua:` path is observation 6's, the `404` and refusal arms are covered by
+  `tests/github_attestations.rs`, and the downgrade guard by the CLI tests.
 
 What shipped, and where it differs from the text:
 

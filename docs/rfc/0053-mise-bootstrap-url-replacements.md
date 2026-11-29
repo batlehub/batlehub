@@ -2,7 +2,7 @@
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted — last review integrated 2026-11-28; amended the same day (declared clients, decision 3); implemented 2026-11-28 on a branch, §6.P heavy run pending (§17) |
+| Status      | Implemented 2026-11-28 → 2026-11-29 (PR #436), with the declared-clients amendment (decision 3); §17 records where it differs |
 | Short       | mise bootstrap rules                                         |
 | Settles     | Where a workspace platform puts the mise rule it needs before `batlehub-cli setup` has run, so that `setup`'s rules still apply afterwards, and which clients `setup` configures for tools mise has not installed yet |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -423,9 +423,23 @@ None.
 
 ## 17. Revision against the tree (2026-11-28)
 
-Implemented on `feat/rfc-0052-github-attestations`, after RFC 0052, all three
-phases written. The §6.P heavy phase **has not been run**; the status stays
-`Accepted` until it has.
+Implemented in PR #436 with RFC 0052, all three phases, proven by the
+closed-world `mise-bootstrap` phase on `e4a194e4` (`CLOSED-WORLD-MISE-BOOTSTRAP-OK`),
+mise 2026.11.3. What it observed:
+
+1. With the rule in `/etc/mise/conf.d/00-bootstrap.toml` alone,
+   `mise ls-remote node` lists through `GET /proxy/mise-versions-…/mise-versions/data/node.toml -> 200`.
+2. After `setup apply`, `github:junegunn/fzf@0.75.0` resolves and downloads
+   through the github registry (`…/junegunn/fzf/releases/tags/v0.75.0`, then
+   `…/releases/assets/{id} -> 200`): setup's table replaced the bootstrap one.
+3. With the same rule in `MISE_URL_REPLACEMENTS`, `setup apply` exits 6 with
+   the line naming `/etc/mise/conf.d/`, and writes no mise file.
+4. With `node` and `npm:cowsay` in the project's `mise.toml`, `setup apply`
+   writes `~/.npmrc`, and `mise install` fetches
+   `GET /proxy/npm-…/cowsay/1.6.0/tarball -> 200`.
+5. Without them, no `~/.npmrc`. Whether the runner's `/usr/bin` held an npm,
+   which gates the `(mise: …)` suffix check and this observation, is not in
+   the log.
 
 What shipped, and where it differs from the text:
 
