@@ -66,8 +66,8 @@ pub use security::{
     SecurityRescanConfig, WorkerConfig, MIN_AGE_FLOOR_SECS,
 };
 pub use server::{
-    default_service_name, is_secure_issuer_url, parse_trusted_proxies, CacheConfig, DatabaseConfig,
-    LogFormat, LoggingConfig, OtelConfig, ServerConfig, SignedUrlsConfig,
+    default_service_name, is_secure_issuer_url, parse_trusted_proxies, CacheBackend, CacheConfig,
+    DatabaseConfig, LogFormat, LoggingConfig, OtelConfig, ServerConfig, SignedUrlsConfig,
 };
 pub use warnings::ConfigWarning;
 

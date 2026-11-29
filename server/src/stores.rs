@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use batlehub_config::schema::CacheBackend;
 
 use batlehub_adapters::cache::InMemoryBannerStore;
 #[cfg(feature = "cache-redis")]
@@ -28,45 +29,11 @@ use batlehub_core::services::{QuotaService, SbomService};
 
 pub(super) const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379";
 
-/// Backend selected via `[cache] type = "..."` in config.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CacheBackend {
-    Memory,
-    Postgres,
-    Redis,
-}
-
-impl std::str::FromStr for CacheBackend {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "memory" => Ok(Self::Memory),
-            "postgres" => Ok(Self::Postgres),
-            "redis" => Ok(Self::Redis),
-            _ => Err(()),
-        }
-    }
-}
-
-/// Parse `config.cache.cache_type`, falling back to `Memory` with a startup
-/// warning on an unrecognized value. Used by every `create_*_store` function
-/// below so an unparseable `cache_type` produces the same warning and the
-/// same fallback everywhere, instead of the 3-way split (2 warn, 3 silent)
-/// the raw string match previously produced.
-fn cache_backend(config: &AppConfig) -> CacheBackend {
-    let raw = config.cache.cache_type.as_str();
-    raw.parse().unwrap_or_else(|()| {
-        tracing::warn!(cache_type = %raw, "unknown cache type, falling back to memory");
-        CacheBackend::Memory
-    })
-}
-
 /// Whether `[cache]` is a store several replicas share. The high-availability
 /// guide requires one for more than one replica, so a `memory` cache is read
 /// as a single server: nothing to keep in step with.
 pub(super) fn cache_is_shared(config: &AppConfig) -> bool {
-    !matches!(cache_backend(config), CacheBackend::Memory)
+    !matches!(config.cache.cache_type, CacheBackend::Memory)
 }
 
 /// The lease of a cold fill (RFC 0048-bis §6.5): a Postgres row every replica
@@ -283,7 +250,7 @@ pub(super) async fn create_cache_store(
     config: &AppConfig,
     pool: sqlx::PgPool,
 ) -> Result<Arc<dyn CacheStore>> {
-    let store: Arc<dyn CacheStore> = match cache_backend(config) {
+    let store: Arc<dyn CacheStore> = match config.cache.cache_type {
         CacheBackend::Postgres => {
             tracing::info!("metadata cache: postgres");
             Arc::new(PgCacheStore::new(pool))
@@ -323,7 +290,7 @@ pub(super) async fn create_rate_limit_store(
     config: &AppConfig,
     pool: sqlx::PgPool,
 ) -> Result<Arc<dyn RateLimitStore>> {
-    let store: Arc<dyn RateLimitStore> = match cache_backend(config) {
+    let store: Arc<dyn RateLimitStore> = match config.cache.cache_type {
         CacheBackend::Postgres => {
             tracing::info!("rate limit store: postgres");
             let store = Arc::new(PgRateLimitStore::new(pool));
@@ -358,7 +325,7 @@ pub(super) async fn create_ip_block_store(
     config: &AppConfig,
     pool: sqlx::PgPool,
 ) -> Result<Arc<dyn IpBlockStore>> {
-    let store: Arc<dyn IpBlockStore> = match cache_backend(config) {
+    let store: Arc<dyn IpBlockStore> = match config.cache.cache_type {
         CacheBackend::Postgres => {
             tracing::info!("ip block store: postgres");
             Arc::new(PgIpBlockStore::new(pool))
@@ -397,7 +364,7 @@ pub(super) async fn create_banner_store(
     config: &AppConfig,
     pool: sqlx::PgPool,
 ) -> Result<Arc<dyn BannerPort>> {
-    let store: Arc<dyn BannerPort> = match cache_backend(config) {
+    let store: Arc<dyn BannerPort> = match config.cache.cache_type {
         CacheBackend::Postgres => Arc::new(PgBannerStore::new(pool)),
         CacheBackend::Redis => {
             #[cfg(feature = "cache-redis")]
@@ -422,7 +389,8 @@ pub(super) async fn create_warm_coordinator(
 ) -> Result<Arc<dyn batlehub_core::ports::WarmCoordinator>> {
     use batlehub_core::ports::NoopWarmCoordinator;
 
-    let coordinator: Arc<dyn batlehub_core::ports::WarmCoordinator> = match cache_backend(config) {
+    let coordinator: Arc<dyn batlehub_core::ports::WarmCoordinator> = match config.cache.cache_type
+    {
         CacheBackend::Redis => {
             #[cfg(feature = "cache-redis")]
             {
@@ -488,23 +456,4 @@ pub(super) fn build_sbom_service(pool: sqlx::PgPool) -> Result<Arc<SbomService>>
         sbom_extractor,
         Some(Arc::new(HttpSbomFetcher::new(sbom_http))),
     )))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::CacheBackend;
-
-    #[test]
-    fn cache_backend_parses_known_values() {
-        assert_eq!("memory".parse(), Ok(CacheBackend::Memory));
-        assert_eq!("postgres".parse(), Ok(CacheBackend::Postgres));
-        assert_eq!("redis".parse(), Ok(CacheBackend::Redis));
-    }
-
-    #[test]
-    fn cache_backend_rejects_unknown_values() {
-        assert_eq!("".parse::<CacheBackend>(), Err(()));
-        assert_eq!("Memory".parse::<CacheBackend>(), Err(()));
-        assert_eq!("postgresql".parse::<CacheBackend>(), Err(()));
-    }
 }

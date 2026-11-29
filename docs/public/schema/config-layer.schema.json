@@ -343,6 +343,15 @@
       },
       "type": "object"
     },
+    "CacheBackend": {
+      "description": "Backend selected by `[cache] type`. An unknown value is a load error, not a\nsilent fallback to `memory`: a typo there would leave every replica of a\nmulti-replica deployment on its own unshared cache.",
+      "enum": [
+        "memory",
+        "postgres",
+        "redis"
+      ],
+      "type": "string"
+    },
     "CacheCoherenceConfig": {
       "description": "Periodic collection of storage blobs nothing references.\n\nAn artifact is cached in two steps — the bytes, then the row that points at\nthem. A process killed between the two leaves a blob no request can reach and\n**no eviction strategy will ever consider**, because every strategy reads the\ntable the row is missing from. This is the sweep that collects those.\n\n```toml\n[cache_coherence]\nenabled       = true\ninterval_secs = 86400          # daily\n```\n\n# Off by default\n\nIt deletes data on a timer with nobody watching, so it is opt-in — the rule\nevery other destructive policy in this file follows. A deployment that never\nenables it can still sweep on demand through\n`POST /api/v1/admin/registries/{registry}/coherence`.\n\n# Why the interval is not short\n\nTwo costs and one safety property push the same way. Each run lists **every\ncached object** of every registry (a paginated `ListObjectsV2`, or a full\ndirectory walk) — that is not a query to run every minute. And a blob is only\ndeleted if the *previous* run saw it orphaned too, so the interval is also\nthe grace window a cache write in flight gets: shortening it buys faster\ncollection of bytes nobody can reach, at the cost of narrowing the margin on\nthe one thing this must never delete.",
       "properties": {
@@ -365,9 +374,9 @@
       "description": "Selects the metadata cache backend.\n\nIn TOML:\n```toml\n[cache]\ntype = \"postgres\"   # \"memory\" (default) | \"postgres\" | \"redis\"\n\n# Required when type = \"redis\":\nurl = \"redis://localhost:6379\"\n```",
       "properties": {
         "type": {
+          "$ref": "#/$defs/CacheBackend",
           "default": "memory",
-          "description": "`\"memory\"` (default) uses an in-process HashMap; no persistence between restarts.\n`\"postgres\"` stores entries in the `metadata_cache` table; survives restarts and\nis shared across multiple server instances.\n`\"redis\"` stores entries in Redis; survives restarts and is shared across instances.",
-          "type": "string"
+          "description": "`\"memory\"` (default) uses an in-process HashMap; no persistence between restarts.\n`\"postgres\"` stores entries in the `metadata_cache` table; survives restarts and\nis shared across multiple server instances.\n`\"redis\"` stores entries in Redis; survives restarts and is shared across instances."
         },
         "url": {
           "description": "Connection URL for the Redis cache backend (required when `type = \"redis\"`).\nFormat: `redis://[:<password>@]<host>[:<port>][/<db>]`\nor `rediss://...` for TLS.",

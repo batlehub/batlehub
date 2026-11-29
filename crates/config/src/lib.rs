@@ -1767,7 +1767,7 @@ mod tests {
     #[test]
     fn cache_config_defaults_to_memory() {
         let cfg: AppConfig = toml::from_str(minimal()).unwrap();
-        assert_eq!(cfg.cache.cache_type, "memory");
+        assert_eq!(cfg.cache.cache_type, crate::schema::CacheBackend::Memory);
     }
 
     #[test]
@@ -1781,7 +1781,20 @@ mod tests {
         "#
         );
         let cfg: AppConfig = toml::from_str(&toml).unwrap();
-        assert_eq!(cfg.cache.cache_type, "postgres");
+        assert_eq!(cfg.cache.cache_type, crate::schema::CacheBackend::Postgres);
+    }
+
+    /// An unknown `[cache] type` refuses to load. It used to warn and fall
+    /// back to `memory`, which put every replica on its own unshared cache.
+    #[test]
+    fn cache_config_rejects_an_unknown_type() {
+        for bad in ["", "Memory", "postgresql", "redis "] {
+            let toml = format!("{}\n[cache]\ntype = \"{bad}\"\n", minimal());
+            assert!(
+                toml::from_str::<AppConfig>(&toml).is_err(),
+                "type = {bad:?} must not load"
+            );
+        }
     }
 
     #[test]
