@@ -63,7 +63,7 @@ pub async fn cargo_publish(
 
     let body = collect_payload(payload).await?;
 
-    let (meta_json, crate_bytes) = parse_publish_body(body).map_err(AppError::bad_request)?;
+    let (meta_json, crate_bytes) = parse_publish_body(body)?;
 
     let declared = meta_json
         .get("name")
@@ -93,8 +93,7 @@ pub async fn cargo_publish(
 
     let checksum = hex::encode(Sha256::digest(&crate_bytes));
 
-    let mut entry =
-        metadata_to_index_entry(&meta_json, &checksum).map_err(AppError::bad_request)?;
+    let mut entry = metadata_to_index_entry(&meta_json, &checksum)?;
 
     // Cargo-specific: validate caller-declared checksum against computed value.
     if !entry.cksum.is_empty() && entry.cksum != checksum {
