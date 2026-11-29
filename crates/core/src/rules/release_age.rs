@@ -6,6 +6,9 @@ use chrono::Utc;
 use crate::entities::Role;
 use crate::rules::{Rule, RuleContext, RuleDecision};
 
+/// The release-age gate's name: what `why`, the access log and the simulator record.
+pub const RELEASE_AGE_GATE: &str = "release_age_gate";
+
 /// Blocks access to a release that was published less than `min_age` ago,
 /// unless the caller holds the least-privileged of the `bypass_roles` or a
 /// higher one.
@@ -39,7 +42,7 @@ impl ReleaseAgeGateRule {
 #[async_trait]
 impl Rule for ReleaseAgeGateRule {
     fn name(&self) -> &str {
-        "release_age_gate"
+        RELEASE_AGE_GATE
     }
 
     fn listing_age_gate(

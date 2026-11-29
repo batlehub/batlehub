@@ -23,6 +23,9 @@ use crate::services::verdict::{
     apply_override, note_request_verdict, VerdictService, VERDICT_EXEMPTION_GATE,
 };
 
+/// The verdict gate's name: what `why`, the access log and the simulator record.
+pub const VERDICT_GATE: &str = "verdict_gate";
+
 pub struct VerdictGateRule {
     pub service: Arc<VerdictService>,
     pub policy: SecurityPolicy,
@@ -48,7 +51,7 @@ impl VerdictGateRule {
 #[async_trait]
 impl Rule for VerdictGateRule {
     fn name(&self) -> &str {
-        "verdict_gate"
+        VERDICT_GATE
     }
 
     async fn evaluate(&self, ctx: &RuleContext<'_>) -> RuleDecision {

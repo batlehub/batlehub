@@ -16,7 +16,7 @@ pub mod version_match;
 
 pub use block_list::BlockListRule;
 pub use cve_gate::CveGateRule;
-pub use deny_latest::DenyLatestRule;
+pub use deny_latest::{DenyLatestRule, DENY_LATEST};
 pub use flags::{FlagsRule, FLAGS_GATE};
 pub use forge_ref::{ForgeRefRule, FORGE_REF_GATE};
 pub use license_gate::LicenseGateRule;
@@ -27,10 +27,10 @@ pub use package_allowlist::{
 };
 pub use raw_policy::{RawPolicyRule, RAW_GATE};
 pub use rbac::RbacRule;
-pub use release_age::ReleaseAgeGateRule;
-pub use signed_release::RequireSignedReleaseRule;
+pub use release_age::{ReleaseAgeGateRule, RELEASE_AGE_GATE};
+pub use signed_release::{RequireSignedReleaseRule, REQUIRE_SIGNED_RELEASE};
 pub use trusted_publisher::TrustedPublisherRule;
-pub use verdict_gate::VerdictGateRule;
+pub use verdict_gate::{VerdictGateRule, VERDICT_GATE};
 pub use version_gate::VersionGateRule;
 
 use async_trait::async_trait;

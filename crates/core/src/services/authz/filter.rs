@@ -276,7 +276,6 @@ pub struct DocumentAudience<'a> {
 }
 
 impl<'a> DocumentAudience<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         identity: &Identity,
         readable: &'a Readable,

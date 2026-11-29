@@ -791,6 +791,39 @@ impl ProxyService {
         Ok(Some(resolved))
     }
 
+    /// Every refusal's exit: the audit record, the `denied` metric and
+    /// `ProxyResponse::Denied` rather than an error, so the caller's 403 always
+    /// has its row in the access log.
+    async fn deny(
+        &self,
+        req: ProxyRequest,
+        refusal: Refusal,
+        registry_label: &std::sync::Arc<str>,
+        start: Instant,
+    ) -> ProxyResponse {
+        super::warn_if_audit_failed(
+            self.repo
+                .record_access(
+                    AccessEvent::denied_download(
+                        req.package_id,
+                        req.identity.user_id,
+                        req.identity.role,
+                        refusal.reason.clone(),
+                    )
+                    .with_ip_ua(req.ip_address, req.user_agent)
+                    .with_reason_code(refusal.code),
+                )
+                .await,
+            "denied download",
+        );
+        super::finish_request(registry_label, "denied", start);
+        ProxyResponse::Denied {
+            reason: refusal.reason,
+            verdict: refusal.verdict,
+            credential: refusal.credential,
+        }
+    }
+
     async fn handle_resolved(
         &self,
         req: ProxyRequest,
@@ -848,28 +881,13 @@ impl ProxyService {
         )
         .await
         {
-            let credential = matches!(&e, CoreError::AccessDenied(d) if d.credential);
-            let reason = e.to_string();
-            super::warn_if_audit_failed(
-                self.repo
-                    .record_access(
-                        AccessEvent::denied_download(
-                            req.package_id,
-                            req.identity.user_id,
-                            req.identity.role,
-                            reason.clone(),
-                        )
-                        .with_ip_ua(req.ip_address.clone(), req.user_agent.clone()),
-                    )
-                    .await,
-                "denied download",
-            );
-            super::finish_request(&registry_label, "denied", start);
-            return Ok(ProxyResponse::Denied {
-                reason,
+            let refusal = Refusal {
+                credential: matches!(&e, CoreError::AccessDenied(d) if d.credential),
+                reason: e.to_string(),
+                code: None,
                 verdict: None,
-                credential,
-            });
+            };
+            return Ok(self.deny(req, refusal, &registry_label, start).await);
         }
         // ── 1b. The package allowlist's name half (RFC 0051 §5.1) ─────────────
         //
@@ -883,28 +901,13 @@ impl ProxyService {
             &req.identity,
             req.action,
         ) {
-            let reason = denial.to_string();
-            super::warn_if_audit_failed(
-                self.repo
-                    .record_access(
-                        AccessEvent::denied_download(
-                            req.package_id,
-                            req.identity.user_id,
-                            req.identity.role,
-                            reason.clone(),
-                        )
-                        .with_ip_ua(req.ip_address.clone(), req.user_agent.clone())
-                        .with_reason_code(Some(crate::rules::PACKAGE_NOT_ALLOWED.to_owned())),
-                    )
-                    .await,
-                "denied download",
-            );
-            super::finish_request(&registry_label, "denied", start);
-            return Ok(ProxyResponse::Denied {
-                reason,
+            let refusal = Refusal {
+                reason: denial.to_string(),
+                code: Some(crate::rules::PACKAGE_NOT_ALLOWED.to_owned()),
                 verdict: None,
                 credential: false,
-            });
+            };
+            return Ok(self.deny(req, refusal, &registry_label, start).await);
         }
         // ── 2. Resolve metadata (cache-first) ─────────────────────────────────
         //
@@ -955,31 +958,17 @@ impl ProxyService {
             // The stable code `why --last` shows the person refused (RFC 0040
             // decision 39), from the same mapping `why` itself uses.
             let code = crate::services::pullability::reason_code_for(
-                refused_by.as_deref().unwrap_or(""),
+                refused_by.as_deref(),
                 verdict.as_ref(),
                 &metadata,
             );
-            super::warn_if_audit_failed(
-                self.repo
-                    .record_access(
-                        AccessEvent::denied_download(
-                            req.package_id,
-                            req.identity.user_id,
-                            req.identity.role,
-                            reason.clone(),
-                        )
-                        .with_ip_ua(req.ip_address.clone(), req.user_agent.clone())
-                        .with_reason_code(code),
-                    )
-                    .await,
-                "denied download",
-            );
-            super::finish_request(&registry_label, "denied", start);
-            return Ok(ProxyResponse::Denied {
+            let refusal = Refusal {
                 reason,
+                code,
                 verdict: verdict.map(Box::new),
                 credential: false,
-            });
+            };
+            return Ok(self.deny(req, refusal, &registry_label, start).await);
         }
         let warned = verdict
             .filter(|v| v.state == crate::entities::VerdictState::Warned)
@@ -2440,4 +2429,14 @@ fn decode_cached_document(key: &str, extra: serde_json::Value) -> Option<Version
             None
         }
     }
+}
+
+/// What [`ProxyService::deny`] records and answers with.
+struct Refusal {
+    reason: String,
+    /// The stable reason code `why --last` shows.
+    code: Option<String>,
+    verdict: Option<Box<crate::entities::Verdict>>,
+    /// A credential might lift it (a grant refusal), as against a rule's.
+    credential: bool,
 }

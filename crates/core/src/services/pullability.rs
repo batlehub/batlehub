@@ -651,7 +651,7 @@ fn rule_cause(
     metadata: &PackageMetadata,
     is_admin: bool,
 ) -> Option<Cause> {
-    if rule == "verdict_gate" {
+    if rule == crate::rules::VERDICT_GATE {
         // A refusal that left no verdict is the gate failing closed (the
         // verdict store is down): the download is refused, so `why` says so.
         if let (None, RuleDecision::Deny { reason }) = (verdict, decision) {
@@ -720,7 +720,7 @@ fn rule_cause(
             "ask an administrator to unblock it, or use another version",
         ),
         // A clock, not a decision: it lifts once the version is old enough.
-        "release_age_gate" => Cause {
+        crate::rules::RELEASE_AGE_GATE => Cause {
             until: None,
             ..cause(
                 "policy",
@@ -745,7 +745,7 @@ fn rule_cause(
             reason.clone(),
             "use another version, or ask an administrator for an exemption",
         ),
-        "require_signed_release" => cause(
+        crate::rules::REQUIRE_SIGNED_RELEASE => cause(
             "policy",
             CauseState::Refuse,
             Some(ReasonCode::SignatureMissing),
@@ -780,11 +780,15 @@ fn rule_cause(
 
 /// The code a refusal by `rule` is recorded under: what `why` would name for
 /// it. For the funnels' access log (decision 39), so the two never disagree.
+/// `None` when no rule refused, and so no code.
 pub fn reason_code_for(
-    rule: &str,
+    rule: Option<&str>,
     verdict: Option<&Verdict>,
     metadata: &PackageMetadata,
 ) -> Option<String> {
+    let rule = rule?;
+    // `rule_cause` reads the decision only for its detail text, which is not
+    // part of the code.
     let deny = RuleDecision::Deny {
         reason: String::new(),
     };
