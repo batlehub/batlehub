@@ -4153,7 +4153,7 @@
           "back-office"
         ],
         "summary": "Get the visibility of a package.",
-        "description": "Accessible by admins and members of the team that owns the package namespace.\nThe package name may contain slashes (e.g. `\"frontend/utils\"`).",
+        "description": "Accessible with the registry's `owners:read` (get) or `owners:write` (set)\npermission, or as a member of the team that owns the package namespace.\nThe package name may contain slashes (e.g. `\"frontend/utils\"`).",
         "operationId": "get_package_visibility",
         "parameters": [
           {
@@ -4187,7 +4187,7 @@
             }
           },
           "403": {
-            "description": "Admin role or namespace membership required"
+            "description": "Owners permission or namespace membership required"
           }
         },
         "security": [
@@ -4201,7 +4201,7 @@
           "back-office"
         ],
         "summary": "Set the visibility of a package (all versions simultaneously).",
-        "description": "Accessible by admins and members of the team that owns the package namespace.\nAccepted values: `\"public\"`, `\"internal\"`, `\"team\"`.\nThe package name may contain slashes (e.g. `\"frontend/utils\"`).",
+        "description": "Accessible with the registry's `owners:read` (get) or `owners:write` (set)\npermission, or as a member of the team that owns the package namespace.\nAccepted values: `\"public\"`, `\"internal\"`, `\"team\"`.\nThe package name may contain slashes (e.g. `\"frontend/utils\"`).",
         "operationId": "set_package_visibility",
         "parameters": [
           {
@@ -4241,7 +4241,7 @@
             "description": "Invalid visibility value"
           },
           "403": {
-            "description": "Admin role or namespace membership required"
+            "description": "Owners permission or namespace membership required"
           }
         },
         "security": [

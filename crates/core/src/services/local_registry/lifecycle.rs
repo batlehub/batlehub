@@ -208,15 +208,15 @@ impl LocalRegistryService {
     ) -> Result<bool, CoreError> {
         // `releases:delete` is the whole of the authorization decision. RFC 0016
         // §3 hands the verb to RFC 0015 and this is where it is consumed; the
-        // handler in front of this is still `require_admin`, so the grant narrows
-        // an already-narrow surface rather than opening one.
+        // handler in front of this requires `releases:delete` too, so the grant
+        // narrows an already-narrow surface rather than opening one.
         self.authorize_write(registry, name, version, identity, Action::ReleasesDelete)
             .await?;
         self.check_namespace_membership(registry, name, identity)
             .await?;
         // Admins bypass the ownership check, as they already do the namespace
         // one directly above. Not a widening: this is the only delete path, the
-        // handler in front of it is `require_admin`, and `can_publish` answers
+        // handler in front of it requires `releases:delete`, and `can_publish` answers
         // "is this principal an owner" with no role bypass of its own — so
         // running it here would have made an administrator unable to delete any
         // package that has an owner, which is every package that was ever
@@ -668,12 +668,7 @@ impl LocalRegistryService {
             return Ok(());
         };
         if let Some(ns) = ns_port.find_namespace(registry, package).await? {
-            let norm_id = ns.group_id.replace(' ', "");
-            let ok = identity
-                .groups
-                .iter()
-                .any(|g| g.replace(' ', "") == norm_id);
-            if !ok {
+            if !ns.has_member(identity) {
                 return Err(CoreError::access_denied(format!(
                     "namespace '{}' in registry '{}' is owned by group '{}'; \
                      you are not a member",

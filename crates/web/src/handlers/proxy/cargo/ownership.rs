@@ -129,8 +129,8 @@ pub struct CargoOwnersChanged {
 /// package's first publish, from the authenticated publisher's identity. This
 /// route only ever *edits* an owner list that already exists. A crate published
 /// anonymously, or before ownership existed, has no owners and stays that way
-/// until an admin sets one through `/api/v1/admin/.../owners` — that path is
-/// `require_admin`-gated and is the intended recovery route.
+/// until an admin sets one through `/api/v1/admin/.../owners` — that path
+/// requires `owners:write` and is the intended recovery route.
 /// Owners are package data: only a caller who can read the crate's index
 /// learns them, or that the crate exists. A refusal is the missing crate's
 /// 404, on the read and the write routes alike; any other failure (the

@@ -43,6 +43,19 @@ async fn make_app_with_ns_store(
     Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,
     Error = actix_web::Error,
 > {
+    make_app_with_ns_store_and_grants(ns_store, HashMap::new()).await
+}
+
+/// [`make_app_with_ns_store`] with registry-tier grants on top of the
+/// instance tier.
+async fn make_app_with_ns_store_and_grants(
+    ns_store: Arc<dyn TeamNamespacePort>,
+    grants: HashMap<String, Arc<batlehub_core::entities::RegistryGrants>>,
+) -> impl actix_web::dev::Service<
+    actix_http::Request,
+    Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,
+    Error = actix_web::Error,
+> {
     let repo_dyn: Arc<dyn PackageRepository> = InMemoryRepo::new();
     let storage: Arc<dyn StorageBackend> = InMemoryStorage::new();
     let cache: Arc<dyn CacheStore> = Arc::new(InMemoryCacheStore::new());
@@ -60,6 +73,7 @@ async fn make_app_with_ns_store(
         )),
         registries,
         policies,
+        grants,
         ..Default::default()
     });
     let local_svc = make_local_svc(hot.clone(), storage.clone());
@@ -626,6 +640,44 @@ async fn visibility_set_requires_admin() {
         .set_json(serde_json::json!({"visibility": "internal"}))
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 403);
+}
+
+/// The verb decides, not the role: a plain user granted `owners:write` on the
+/// registry sets visibility there, and is still refused on another registry.
+#[actix_web::test]
+async fn visibility_set_allowed_by_an_owners_write_grant() {
+    use batlehub_core::entities::{
+        Action, GrantMap, Node, RegistryGrants, RegistryKind, Role, SubjectMatcher, Tier,
+    };
+    let grants = HashMap::from([(
+        "my-reg".to_owned(),
+        Arc::new(RegistryGrants {
+            kind: RegistryKind::Cargo,
+            registry: Node::new(
+                Tier::Registry,
+                "registry:my-reg".to_owned(),
+                Some(
+                    GrantMap::new()
+                        .grant(SubjectMatcher::Role(Role::User), vec![Action::OwnersWrite]),
+                ),
+            ),
+            namespaces: Vec::new(),
+        }),
+    )]);
+    let store: Arc<dyn TeamNamespacePort> = InMemoryTeamNamespaceStore::new();
+    let app = make_app_with_ns_store_and_grants(store, grants).await;
+
+    let set = |registry: &str| {
+        TestRequest::put()
+            .uri(&format!(
+                "/api/v1/admin/registries/{registry}/packages/my-pkg/visibility"
+            ))
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .set_json(serde_json::json!({"visibility": "internal"}))
+            .to_request()
+    };
+    assert_eq!(call_service(&app, set("my-reg")).await.status(), 204);
+    assert_eq!(call_service(&app, set("other-reg")).await.status(), 403);
 }
 
 #[actix_web::test]

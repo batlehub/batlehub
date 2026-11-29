@@ -186,9 +186,7 @@ async function exportAuditLog() {
     // table they were reading is worse than offering no export.
     if (userFilter.value.trim()) params.set("user_id", userFilter.value.trim());
     if (registryFilter.value.trim()) params.set("registry", registryFilter.value.trim());
-    // Including "Denied only". It was the one filter the export dropped, so a
-    // file downloaded from a table of denials silently contained every allowed
-    // event as well.
+    // Export applies every on-screen filter, including denied_only.
     if (deniedOnly.value) params.set("denied_only", "true");
     const fromIso = asRfc3339(from.value);
     const toIso = asRfc3339(to.value);
@@ -406,10 +404,6 @@ async function purge() {
                 <!--
                 `package_id` is null for account- and network-wide actions —
                 blocking a user, blocking an IP, purging the trail itself.
-                The hand-written interface this page used to carry declared it
-                required, so the template dereferenced it unguarded; the
-                generated type is honest about it, and those rows would have
-                thrown on render once the envelope fix let them through.
               -->
                 <TableCell class="font-mono text-xs">
                   {{ ev.package_id?.registry ?? "—" }}
