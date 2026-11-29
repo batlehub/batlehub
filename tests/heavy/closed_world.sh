@@ -2388,7 +2388,8 @@ EOF
   heavy_mark mb-after
   cw_step "$out" "$base" "${DENY[@]}" "${MB_ENV[@]}" "$tools/mise" exec "github:junegunn/fzf@$MB_FZF" -- fzf --version \
     || { cat "$out" >&2; heavy_fail "mise-bootstrap: fzf did not install with setup's table in place"; }
-  heavy_wire_re_after mb-after "GET /proxy/$GITHUB_REG/junegunn/fzf/releases/download/[^ ]* -> 200" \
+  # By its browser URL or, as the github backend fetches it, by asset id.
+  heavy_wire_re_after mb-after "GET /proxy/$GITHUB_REG/junegunn/fzf/releases/(download|assets)/[^ ]* -> 200" \
     "mise-bootstrap: the fzf archive did not come through $GITHUB_REG"
 
   # 3. Refusal: the same rule as MISE_URL_REPLACEMENTS shadows setup's file.
