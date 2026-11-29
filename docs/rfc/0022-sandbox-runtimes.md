@@ -1397,12 +1397,11 @@ containers, bundle keys) are swept at start and after `orphan_after_secs`.
   same workflows as the worker image; the worker images gain the agent and
   the `/opt/sandbox/<scanner>` trees. CycloneDX SBOMs cover the new images
   as they cover the others.
-- **Updates**: the crates through `.updatecli/manifest/rust.yaml` like the
-  rest of `Cargo.lock`. The base-image digests need the four new
-  Containerfiles added to `.updatecli/manifest/docker.yaml`, which today
-  lists only `Containerfile` and `Containerfile.hardened` (`:35-36`); the
-  scanner versions are build args bumped by hand, as the worker image's are
-  today.
+- **Updates**: the crates through Dependabot's `cargo` entry like the rest
+  of `Cargo.lock`. The base-image digests through its `docker` entry, which
+  reads every `Containerfile*` at the repository root, so the four new
+  Containerfiles are covered as long as they live there; the scanner
+  versions are build args bumped by hand, as the worker image's are today.
 - **The fence**: the agent's own `deny.toml` keeps `batlehub-core`,
   `batlehub-adapters`, `batlehub-config`, `reqwest`, `tokio` and `clap` out
   of its tree (§6.2), as a second `cargo deny check bans` in `task security`.

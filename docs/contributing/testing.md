@@ -1451,7 +1451,7 @@ stopped.
 
 The `.github` workflows start their own Postgres/RustFS/Redis service containers
 in YAML; the `task test:*` targets are the local-dev equivalents (Podman).
-`.forgejo/workflows/` handles image builds, Helm, the website, and updatecli —
+`.forgejo/workflows/` handles the fallback image builds and the website —
 the Rust test matrix runs on the GitHub side.
 
 ### The pull-request labels {#pr-labels}

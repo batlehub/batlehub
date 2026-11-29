@@ -83,3 +83,7 @@ toml.workspace = true
 
 [lints]
 workspace = true
+
+# md-5 is imported as `md5`, which cargo-machete does not map back to the package name.
+[package.metadata.cargo-machete]
+ignored = ["md-5"]
