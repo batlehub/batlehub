@@ -22,10 +22,10 @@
 
 ARG POSTMORTEM_VERSION=2.9.2
 ARG TRIVY_VERSION=0.76.2
-ARG YARA_X_VERSION=1.20.0
+ARG YARA_X_VERSION=1.25.0
 # The release's own asset digest (GitHub's `digest` field); the binary runs
 # operator rules over hostile bytes, so it is checked, not only fetched.
-ARG YARA_X_SHA256=cabb8df46492fff59c51261302c71ed9cb2cef393d3f0ca560801a34a8e24cbe
+ARG YARA_X_SHA256=d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3cd8
 
 # ── Build stage: the server binary, as the proxy image builds it ─────────────
 # cargo-chef for the same reason as in `Containerfile`: the recipe survives the

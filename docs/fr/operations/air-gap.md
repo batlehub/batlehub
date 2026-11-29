@@ -1,7 +1,7 @@
 ---
 title: Procédure de coupure réseau
 sourcePath: operations/air-gap.md
-sourceHash: b37295fa33009fe4
+sourceHash: 94e6f3b1c871c75e
 ---
 
 # Procédure de coupure réseau
@@ -239,7 +239,8 @@ joignable :
   cache — une preuve d'inclusion hors ligne ne prouve rien. Laissées actives, une
   installation passe le téléchargement et la somme de contrôle, puis échoue à la
   récupération de l'attestation ; si vous n'en désactivez qu'une, SLSA l'arrête
-  plus tôt, au document de release.
+  plus tôt, au document de release. Le relais d'attestations du côté connecté
+  (RFC 0052) n'y change rien : un bundle ne transporte aucune attestation.
 
   La somme de contrôle de `mise.lock` est toujours vérifiée localement — elle n'a
   besoin que des octets — et croisée avec le verdict propre de BatleHub. Voir

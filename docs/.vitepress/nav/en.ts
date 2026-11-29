@@ -235,6 +235,7 @@ export const sidebar = {
         { text: "Refused downloads", link: "/use/refused-downloads" },
         { text: "Vulnerability proxy", link: "/use/vulnerability-proxy" },
         { text: "mise", link: "/use/mise" },
+        { text: "Workspace platforms", link: "/use/workspaces" },
         { text: "Troubleshooting", link: "/use/troubleshooting" },
       ],
     },
@@ -392,19 +393,6 @@ export const sidebar = {
         {
           text: "0041 — Test depth and gate scale",
           link: "/rfc/0041-test-depth-and-security-gate-scale",
-        },
-      ],
-    },
-    {
-      text: "Ready to build",
-      items: [
-        {
-          text: "0052 — GitHub attestations",
-          link: "/rfc/0052-github-attestations",
-        },
-        {
-          text: "0053 — mise bootstrap rules",
-          link: "/rfc/0053-mise-bootstrap-url-replacements",
         },
       ],
     },
@@ -606,6 +594,14 @@ export const sidebar = {
         {
           text: "0051 — Package allowlist",
           link: "/rfc/0051-package-allowlist",
+        },
+        {
+          text: "0052 — GitHub attestations",
+          link: "/rfc/0052-github-attestations",
+        },
+        {
+          text: "0053 — mise bootstrap rules",
+          link: "/rfc/0053-mise-bootstrap-url-replacements",
         },
       ],
     },

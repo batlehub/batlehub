@@ -53,7 +53,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # pnpm must be installed before setup-node so its cache step can resolve
-      # the pnpm store directory. Same action/pin as .forgejo/workflows/updatecli.yml.
+      # the pnpm store directory.
       # (Corepack is not used: Node stopped distributing it in v25.)
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:

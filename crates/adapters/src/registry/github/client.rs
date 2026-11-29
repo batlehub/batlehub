@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::DateTime;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 
 use std::sync::Arc;
 
@@ -21,8 +21,8 @@ use batlehub_core::{
     },
     error::CoreError,
     ports::{
-        BudgetRole, DocumentKind, FetchedArtifact, ForgeAsset, ForgeCommit, ForgeRegistry,
-        ForgeRelease, ForgeReleaseSource, ForgeTag, RateLimitBudget, RegistryClient,
+        AttestationQuery, BudgetRole, DocumentKind, FetchedArtifact, ForgeAsset, ForgeCommit,
+        ForgeRegistry, ForgeRelease, ForgeReleaseSource, ForgeTag, RateLimitBudget, RegistryClient,
         ResolvedTarget, VersionDocument,
     },
 };
@@ -56,6 +56,32 @@ pub struct GithubRegistryClient {
     pub(super) api: BudgetedApi,
     /// The fingerprint of the configured token, for the budget row.
     pub(super) token_fingerprint: String,
+    /// The one origin an attestation `bundle_url` may name (RFC 0052
+    /// decision 5); anything else is refused before a request is made.
+    pub(super) attestation_blob_origin: String,
+}
+
+/// Where GitHub stores attestation bundles, measured on 2026-11-28.
+pub const ATTESTATION_BLOB_ORIGIN: &str = "https://tmaproduction.blob.core.windows.net";
+
+/// The decoded size of one attestations answer, bundles included: mise's own
+/// `MAX_RESPONSE_BYTES`.
+const MAX_ATTESTATION_BYTES: usize = 16 * 1024 * 1024;
+
+/// A response body whole, refused past `cap` bytes.
+async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, CoreError> {
+    let too_big = || CoreError::Registry(format!("upstream answer is larger than {cap} bytes"));
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(to_registry_error)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > cap {
+            return Err(too_big());
+        }
+    }
+    Ok(body)
 }
 
 /// The asset a coordinate names, from a release's asset list: by filename
@@ -244,7 +270,99 @@ impl GithubRegistryClient {
             basic_auth: opts.basic_auth.clone(),
             api: BudgetedApi::unbudgeted(),
             token_fingerprint,
+            attestation_blob_origin: ATTESTATION_BLOB_ORIGIN.to_owned(),
         })
+    }
+
+    /// Accept attestation bundles from `origin` instead of GitHub's blob host.
+    /// For tests against a mock server; production never calls it.
+    pub fn with_attestation_blob_origin(mut self, origin: impl Into<String>) -> Self {
+        self.attestation_blob_origin = origin.into();
+        self
+    }
+
+    /// GitHub's attestations answer as sent, `None` on its `404`.
+    async fn attestations_raw(
+        &self,
+        owner_repo: &str,
+        digest: &str,
+        query: &AttestationQuery,
+    ) -> Result<Option<serde_json::Value>, CoreError> {
+        let url = format!(
+            "{}/repos/{}/attestations/{}",
+            self.base_url,
+            percent_encode_path(owner_repo),
+            // `sha256:<hex>`, bounded by the route; GitHub wants the `:` bare.
+            digest
+        );
+        let mut url = reqwest::Url::parse(&url)
+            .map_err(|e| CoreError::Registry(format!("attestations URL: {e}")))?;
+        let pairs = query.pairs();
+        if !pairs.is_empty() {
+            url.query_pairs_mut().extend_pairs(pairs);
+        }
+        let resp = self.api_get(url.as_str()).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let body = read_capped(
+            resp.error_for_status().map_err(to_registry_error)?,
+            MAX_ATTESTATION_BYTES,
+        )
+        .await?;
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|e| CoreError::Registry(format!("attestations answer is not JSON: {e}")))
+    }
+
+    /// One bundle from its pre-signed `bundle_url`: the one blob origin, no
+    /// token, no redirect, raw Snappy decoded within `budget` bytes.
+    async fn fetch_bundle(
+        &self,
+        bundle_url: &str,
+        budget: usize,
+    ) -> Result<serde_json::Value, CoreError> {
+        let off_host = || {
+            CoreError::Registry(format!(
+                "attestation bundle_url is not on {}",
+                self.attestation_blob_origin
+            ))
+        };
+        let url = reqwest::Url::parse(bundle_url).map_err(|_| off_host())?;
+        let allowed = reqwest::Url::parse(&self.attestation_blob_origin).map_err(|_| off_host())?;
+        if url.origin() != allowed.origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(off_host());
+        }
+        let resp = self
+            .dl_plain
+            .get(url)
+            .send()
+            .await
+            .map_err(to_registry_error)?;
+        if !resp.status().is_success() {
+            return Err(CoreError::Registry(format!(
+                "attestation bundle fetch answered {}",
+                resp.status()
+            )));
+        }
+        let compressed = read_capped(resp, MAX_ATTESTATION_BYTES).await?;
+        let bad = |e: snap::Error| {
+            CoreError::Registry(format!("attestation bundle is not raw snappy: {e}"))
+        };
+        let len = snap::raw::decompress_len(&compressed).map_err(bad)?;
+        if len > budget {
+            return Err(CoreError::Registry(format!(
+                "attestation bundles exceed {MAX_ATTESTATION_BYTES} bytes decoded"
+            )));
+        }
+        let raw = snap::raw::Decoder::new()
+            .decompress_vec(&compressed)
+            .map_err(bad)?;
+        serde_json::from_slice(&raw)
+            .map_err(|e| CoreError::Registry(format!("attestation bundle is not JSON: {e}")))
     }
 
     /// Draw every API call on `budget`, under this registry's name.
@@ -566,22 +684,14 @@ impl ForgeRegistry for GithubRegistryClient {
             } else {
                 format!("sha256:{digest}")
             };
-            let url = format!(
-                "{}/repos/{}/attestations/{}",
-                self.base_url,
-                percent_encode_path(owner_repo),
-                digest
-            );
-            let resp = self.api_get(&url).await?;
-            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            let Some(doc) = self
+                .attestations_raw(owner_repo, &digest, &AttestationQuery::default())
+                .await?
+            else {
                 return Ok(ForgeProvenance::Missing);
-            }
-            let a: GhAttestations = resp
-                .error_for_status()
-                .map_err(to_registry_error)?
-                .json()
-                .await
-                .map_err(to_registry_error)?;
+            };
+            let a: GhAttestations = serde_json::from_value(doc)
+                .map_err(|e| CoreError::Registry(format!("attestations answer: {e}")))?;
             return Ok(if a.attestations.is_empty() {
                 ForgeProvenance::Missing
             } else {
@@ -609,6 +719,80 @@ impl ForgeRegistry for GithubRegistryClient {
         Ok(verification_to_provenance(
             c.commit.as_ref().and_then(|d| d.verification.as_ref()),
         ))
+    }
+
+    /// RFC 0052 §4.2 rules 4 and 5: every `bundle_url` inlined, and GitHub's
+    /// `404` relayed only for a repository this registry's token can see.
+    async fn attestations(
+        &self,
+        owner_repo: &str,
+        digest: &str,
+        query: &AttestationQuery,
+    ) -> Result<Option<serde_json::Value>, CoreError> {
+        let Some(mut doc) = self.attestations_raw(owner_repo, digest, query).await? else {
+            let repo_url = format!(
+                "{}/repos/{}",
+                self.base_url,
+                percent_encode_path(owner_repo)
+            );
+            let seen = self.api_get(&repo_url).await?;
+            if seen.status().is_success() {
+                return Ok(None);
+            }
+            // Private to a token this registry lacks, or gone: a 404 here
+            // would read as "no attestations" (mise
+            // `verdict_after_attestation_404` takes the same care).
+            return Err(CoreError::Registry(format!(
+                "GitHub answered 404 for the attestations of {owner_repo}, a repository \
+                 this registry cannot see ({})",
+                seen.status()
+            )));
+        };
+        let Some(entries) = doc.get_mut("attestations").and_then(|a| a.as_array_mut()) else {
+            return Err(CoreError::Registry(
+                "attestations answer has no 'attestations' array".to_owned(),
+            ));
+        };
+        let wanted: Vec<(usize, String)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.get("bundle").is_none_or(serde_json::Value::is_null))
+            .map(|(i, e)| {
+                e.get("bundle_url")
+                    .and_then(|u| u.as_str())
+                    .map(|u| (i, u.to_owned()))
+                    // mise drops an entry with neither field, and an answer
+                    // emptied that way reads as "none".
+                    .ok_or_else(|| {
+                        CoreError::Registry(
+                            "an attestation carries neither bundle nor bundle_url".to_owned(),
+                        )
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        let fetched: Vec<(usize, serde_json::Value)> = futures::stream::iter(wanted)
+            .map(|(i, url)| async move {
+                self.fetch_bundle(&url, MAX_ATTESTATION_BYTES)
+                    .await
+                    .map(|b| (i, b))
+            })
+            .buffer_unordered(4)
+            .try_collect()
+            .await?;
+        let mut total = 0usize;
+        for (i, bundle) in fetched {
+            total += bundle.to_string().len();
+            if total > MAX_ATTESTATION_BYTES {
+                return Err(CoreError::Registry(format!(
+                    "attestation bundles exceed {MAX_ATTESTATION_BYTES} bytes decoded"
+                )));
+            }
+            if let Some(entry) = entries[i].as_object_mut() {
+                entry.insert("bundle".to_owned(), bundle);
+                entry.remove("bundle_url");
+            }
+        }
+        Ok(Some(doc))
     }
 
     async fn commit(&self, owner_repo: &str, sha: &str) -> Result<ForgeCommit, CoreError> {
@@ -1672,5 +1856,224 @@ mod forge_tests {
             .as_deref(),
             Some("https://raw/o/r/feature/x/a/b.txt")
         );
+    }
+}
+
+// ── RFC 0052: attestations, bundles inlined ──────────────────────────────────
+
+#[cfg(test)]
+mod attestation_tests {
+    use super::*;
+    use batlehub_core::ports::ForgeRegistry;
+    use mockito::{Matcher, Server};
+
+    const DIGEST: &str = "sha256:a476449f0000000000000000000000000000000000000000000000000000a033";
+
+    fn client(server: &Server) -> GithubRegistryClient {
+        let opts = UpstreamHttpOptions {
+            bearer_token: Some("ghp_secret".to_owned()),
+            ..UpstreamHttpOptions::default()
+        };
+        GithubRegistryClient::new(server.url(), &opts)
+            .unwrap()
+            .with_attestation_blob_origin(server.url())
+    }
+
+    fn bundle() -> serde_json::Value {
+        serde_json::json!({"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json", "dsseEnvelope": {"payload": "e30="}})
+    }
+
+    fn snappy(v: &serde_json::Value) -> Vec<u8> {
+        snap::raw::Encoder::new()
+            .compress_vec(v.to_string().as_bytes())
+            .unwrap()
+    }
+
+    fn answer(bundle_url: &str) -> String {
+        serde_json::json!({"attestations": [
+            {"bundle": null, "repository_id": 1, "bundle_url": bundle_url},
+            {"bundle": bundle(), "repository_id": 1}
+        ]})
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_bundle_url_is_inlined_without_the_token() {
+        let mut server = Server::new_async().await;
+        let blob_url = format!("{}/blob/1?sig=SAS_SECRET", server.url());
+        server
+            .mock(
+                "GET",
+                format!("/repos/cli/cli/attestations/{DIGEST}").as_str(),
+            )
+            .match_query(Matcher::UrlEncoded(
+                "predicate_type".into(),
+                "https://slsa.dev/provenance/v1".into(),
+            ))
+            .match_header("authorization", "Bearer ghp_secret")
+            .with_body(answer(&blob_url))
+            .create_async()
+            .await;
+        let blob = server
+            .mock("GET", "/blob/1")
+            .match_query(Matcher::Any)
+            .match_header("authorization", Matcher::Missing)
+            .with_header("content-type", "application/x-snappy")
+            .with_body(snappy(&bundle()))
+            .create_async()
+            .await;
+        let q = AttestationQuery {
+            per_page: None,
+            predicate_type: Some("https://slsa.dev/provenance/v1".to_owned()),
+        };
+        let doc = client(&server)
+            .attestations("cli/cli", DIGEST, &q)
+            .await
+            .unwrap()
+            .expect("200");
+        blob.assert_async().await;
+        let entries = doc["attestations"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        for e in entries {
+            assert_eq!(e["bundle"], bundle());
+            assert!(e.get("bundle_url").is_none(), "the expiring URL is removed");
+        }
+    }
+
+    #[tokio::test]
+    async fn bundle_url_off_host_is_refused() {
+        let mut server = Server::new_async().await;
+        server
+            .mock(
+                "GET",
+                format!("/repos/cli/cli/attestations/{DIGEST}").as_str(),
+            )
+            .with_body(answer("https://169.254.169.254/latest/meta-data"))
+            .create_async()
+            .await;
+        let err = client(&server)
+            .attestations("cli/cli", DIGEST, &AttestationQuery::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Registry(ref m) if m.contains("not on")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn half_inlined_answer_is_an_error() {
+        let mut server = Server::new_async().await;
+        let blob_url = format!("{}/blob/gone?sig=SAS_SECRET", server.url());
+        server
+            .mock(
+                "GET",
+                format!("/repos/cli/cli/attestations/{DIGEST}").as_str(),
+            )
+            .with_body(answer(&blob_url))
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/blob/gone")
+            .match_query(Matcher::Any)
+            .with_status(403)
+            .create_async()
+            .await;
+        let err = client(&server)
+            .attestations("cli/cli", DIGEST, &AttestationQuery::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Registry(_)));
+        assert!(!err.to_string().contains("SAS_SECRET"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sas_query_never_reaches_an_error() {
+        let server = Server::new_async().await;
+        // Nothing listens on port 9 of the blob origin: a transport error.
+        let c = client(&server).with_attestation_blob_origin("http://127.0.0.1:9");
+        let err = c
+            .fetch_bundle(
+                "http://127.0.0.1:9/blob?sig=SAS_SECRET&se=x",
+                MAX_ATTESTATION_BYTES,
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("SAS_SECRET"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_bundle_is_refused_before_decoding() {
+        let mut server = Server::new_async().await;
+        server
+            .mock("GET", "/blob/big")
+            .with_body(snappy(&bundle()))
+            .create_async()
+            .await;
+        let err = client(&server)
+            .fetch_bundle(&format!("{}/blob/big", server.url()), 8)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exceed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_404_is_relayed_only_for_a_visible_repository() {
+        let mut server = Server::new_async().await;
+        server
+            .mock(
+                "GET",
+                format!("/repos/junegunn/fzf/attestations/{DIGEST}").as_str(),
+            )
+            .with_status(404)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/repos/junegunn/fzf")
+            .with_body(r#"{"full_name":"junegunn/fzf"}"#)
+            .create_async()
+            .await;
+        server
+            .mock(
+                "GET",
+                format!("/repos/org/private/attestations/{DIGEST}").as_str(),
+            )
+            .with_status(404)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/repos/org/private")
+            .with_status(404)
+            .create_async()
+            .await;
+        let c = client(&server);
+        let q = AttestationQuery::default();
+        assert!(c
+            .attestations("junegunn/fzf", DIGEST, &q)
+            .await
+            .unwrap()
+            .is_none());
+        let err = c.attestations("org/private", DIGEST, &q).await.unwrap_err();
+        assert!(
+            matches!(err, CoreError::Registry(_)),
+            "a private repo's 404 is not relayed: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_entry_with_neither_field_is_an_error() {
+        let mut server = Server::new_async().await;
+        server
+            .mock(
+                "GET",
+                format!("/repos/cli/cli/attestations/{DIGEST}").as_str(),
+            )
+            .with_body(r#"{"attestations":[{"bundle":null}]}"#)
+            .create_async()
+            .await;
+        assert!(client(&server)
+            .attestations("cli/cli", DIGEST, &AttestationQuery::default())
+            .await
+            .is_err());
     }
 }

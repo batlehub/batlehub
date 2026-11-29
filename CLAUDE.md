@@ -6,10 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 All task runner commands use `task` (Taskfile). `Taskfile.yml` is only the
 includes and the shared vars; the tasks live in `.tasks/<domain>.yaml`
-(`rust`, `test`, `coverage`, `security`, `ui`, `docs`, `compose`, `browser`,
-`dex`, `perf`) and are included with `flatten: true`, so every task keeps its
-plain name — `task ui:dev`, not `task ui:ui:dev`. Add a task to the file whose
-prefix it shares.
+(`rust`, `test`, `coverage`, `security`, `ui`, `docs`, `helm`, `rfc`,
+`compose`, `browser`, `dex`, `perf`, `release`) and are included with
+`flatten: true`, so every task keeps its plain name — `task ui:dev`, not
+`task ui:ui:dev`. Add a task to the file whose prefix it shares. `cde` and
+`mise` are the two exceptions, included without `flatten` and so namespaced
+(`task cde:…`, `task mise:…`).
 
 The key ones:
 

@@ -93,6 +93,7 @@ mod tests {
             public_url: None,
             upstream: None,
             installable: None,
+            attestations: false,
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),

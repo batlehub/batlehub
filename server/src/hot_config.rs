@@ -855,6 +855,12 @@ pub(super) fn build_hot_bundle(
             .iter()
             .map(|r| (r.name.clone(), r.signed_downloads))
             .collect(),
+        attestation_registries: cfg
+            .registries
+            .iter()
+            .filter(|r| r.registry_type == "github" && r.upstream_auth.is_some())
+            .map(|r| r.name.clone())
+            .collect(),
         cargo_auth_required: cfg
             .registries
             .iter()

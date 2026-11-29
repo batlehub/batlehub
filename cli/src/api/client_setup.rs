@@ -196,6 +196,9 @@ pub struct Env {
     /// The process environment, for the overrides of RFC 0038 §4.3.
     pub vars: BTreeMap<String, String>,
     pub installed: BTreeSet<ClientId>,
+    /// The clients counted in `installed` only because a mise config declares
+    /// one of their tools (RFC 0053 §4.2 rules 5 to 9), with those tools.
+    pub declared: BTreeMap<ClientId, Vec<String>>,
     /// Major version of `yarn`, when it is installed: 1 reads `.npmrc`,
     /// 2 and later only `.yarnrc.yml`.
     pub yarn_major: Option<u32>,
@@ -257,6 +260,24 @@ impl Env {
             installed.remove(&ClientId::Yarn);
         }
 
+        // Tools mise is about to install, before they are on `PATH`. yarn is
+        // never one: its target depends on a version only `yarn` can say.
+        let global_dir =
+            absolute_var(&vars, "MISE_CONFIG_DIR").unwrap_or_else(|| config_dir.join("mise"));
+        let declared: BTreeMap<ClientId, Vec<String>> =
+            super::mise_tools::declared(&super::mise_tools::Sources {
+                home: &home,
+                global_dir,
+                global_file: absolute_var(&vars, "MISE_GLOBAL_CONFIG_FILE"),
+                system_dir: absolute_var(&vars, "MISE_SYSTEM_CONFIG_DIR")
+                    .unwrap_or_else(|| PathBuf::from("/etc/mise")),
+                cwd: std::env::current_dir().ok(),
+            })
+            .into_iter()
+            .filter(|(c, _)| !installed.contains(c))
+            .collect();
+        installed.extend(declared.keys().copied());
+
         Ok(Self {
             pip_dir: pip_dir(&home, &config_dir),
             goenv: go_env_path(&home, &config_dir, &vars),
@@ -275,6 +296,7 @@ impl Env {
             cargo_home,
             vars,
             installed,
+            declared,
             yarn_major,
         })
     }
@@ -1168,6 +1190,7 @@ fn wire_registry<'a>(ty: &str, r: &'a RegistryInfo) -> Option<WireRegistry<'a>> 
         upstreams: &r.upstreams,
         path_routing: true,
         vendor_hosts: &r.vendor_hosts,
+        attestations: r.attestations,
     })
 }
 
@@ -1211,6 +1234,24 @@ fn check_name(name: &str) -> Result<()> {
         bail!("registry name {name:?} has characters setup will not write into a config file");
     }
     Ok(())
+}
+
+/// Where a workspace platform's mise bootstrap rule belongs (RFC 0053 §4.1).
+const MISE_BOOTSTRAP_DOC: &str = "https://batlehub.dev/use/workspaces#mise-bootstrap";
+
+/// `MISE_URL_REPLACEMENTS` is a JSON object whose every replacement is a URL
+/// on `server` (RFC 0053 §4.2 rule 4). Read only to pick a message.
+fn replacements_point_at(raw: &str, server: &str) -> bool {
+    let server = server.trim_end_matches('/');
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    !map.is_empty()
+        && map.values().all(|v| {
+            v.as_str()
+                .and_then(|v| v.strip_prefix(server))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 /// The URL clients are pointed at, after the checks of RFC 0038 §4.5. The URL
@@ -1383,6 +1424,11 @@ pub struct TargetPlan {
     /// Why the state is what it is: the conflicting source, the candidates of
     /// an ambiguous type, a registry that went away.
     pub detail: Option<String>,
+    /// `mise: <tools>` when every client this file serves is counted only
+    /// because a mise config declares it, none on `PATH` (RFC 0053 §4.2
+    /// rule 8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_by: Option<String>,
     /// The snippet to merge by hand, for a conflict.
     pub snippet: Option<String>,
     #[serde(skip)]
@@ -1553,6 +1599,7 @@ fn print_arms(registries: &[RegistryInfo], opts: &Options, env: &Env) -> Vec<Tar
                 state: State::Print,
                 registries: vec![r.name.clone()],
                 detail: None,
+                installed_by: None,
                 snippet: None,
                 current: None,
                 next: None,
@@ -1756,12 +1803,25 @@ impl<'a> PlanCtx<'a> {
             state: State::NotInstalled,
             registries: Vec::new(),
             detail: None,
+            installed_by: None,
             snippet: None,
             current: None,
             next: None,
             env: Vec::new(),
             latin1: false,
         };
+        // Rule 8: said only when no client of this file is on `PATH`.
+        if !installed.is_empty() && installed.iter().all(|c| self.env.declared.contains_key(c)) {
+            let mut tools: Vec<&str> = Vec::new();
+            for names in installed.iter().filter_map(|c| self.env.declared.get(c)) {
+                for n in names {
+                    if !tools.contains(&n.as_str()) {
+                        tools.push(n);
+                    }
+                }
+            }
+            p.installed_by = Some(format!("mise: {}", tools.join(", ")));
+        }
         let read = match read_target(t) {
             Ok(r) => r,
             Err(e) => {
@@ -2103,6 +2163,20 @@ impl<'a> PlanCtx<'a> {
                 if !skipped.is_empty() {
                     notes.push(format!("no mise rules for {}", skipped.join("; ")));
                 }
+                // This table replaces any lower-precedence one whole, a
+                // platform's bootstrap rule included (RFC 0053 §4.2 rule 3).
+                if !rules.is_empty()
+                    && !selection
+                        .rules
+                        .iter()
+                        .any(|r| r.host == "mise-versions.jdx.dev")
+                {
+                    notes.push(
+                        "the server has no mise-versions registry; once this file is in place \
+                         mise lists versions from mise-versions.jdx.dev directly"
+                            .to_owned(),
+                    );
+                }
                 // An older mise only warns on what it does not know, and the
                 // tool goes direct: the floor is printed beside what needs it.
                 let mut floors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -2110,6 +2184,33 @@ impl<'a> PlanCtx<'a> {
                     let names = floors.entry(mise_floor(rule.kind.as_str())).or_default();
                     if !names.contains(&rule.registry.as_str()) {
                         names.push(&rule.registry);
+                    }
+                }
+                // RFC 0052 §4.2 rule 8: the attestation base rule only for a
+                // server that says it serves the route; otherwise say where
+                // mise will go instead.
+                let tuf_mirrored = selection
+                    .rules
+                    .iter()
+                    .any(|r| r.pattern == mise_wire::SIGSTORE_TUF_BASE_RULE.0);
+                for (_, r) in chosen.iter().filter(|(ty, _)| *ty == "github") {
+                    if r.attestations {
+                        // RFC 0052 decision 8: verification first refreshes
+                        // Sigstore's TUF root, which only a mirror reaches here.
+                        if !tuf_mirrored {
+                            notes.push(format!(
+                                "github registry '{}' serves attestations, but no generic registry \
+                                 mirrors {}: mise fetches Sigstore's trust root from there directly",
+                                r.name,
+                                mise_wire::SIGSTORE_TUF_UPSTREAM
+                            ));
+                        }
+                    } else {
+                        notes.push(format!(
+                            "github registry '{}': the server does not serve attestations; \
+                             mise will reach api.github.com for them",
+                            r.name
+                        ));
                     }
                 }
                 if let Some((_, r)) = chosen.iter().find(|(ty, _)| *ty == "nuget") {
@@ -2830,7 +2931,19 @@ impl PlanCtx<'_> {
                     })
                 };
                 if let Some(v) = var(&["MISE_URL_REPLACEMENTS"]) {
-                    Some(v)
+                    // A platform's bootstrap rule pointing at this same server
+                    // (RFC 0053 §4.2 rule 4): same outcome, but name the fix.
+                    let ours = exported("MISE_URL_REPLACEMENTS")
+                        .is_some_and(|raw| replacements_point_at(&raw, self.opts.server));
+                    Some(if ours {
+                        format!(
+                            "$MISE_URL_REPLACEMENTS points at this server but overrides {path}; \
+                             move its rules to /etc/mise/conf.d/ and unset it \
+                             ({MISE_BOOTSTRAP_DOC})"
+                        )
+                    } else {
+                        v
+                    })
                 } else if let Some(why) = body
                     .contains("[settings.url_replacements]")
                     .then(|| set_in("url_replacements"))
@@ -3576,6 +3689,7 @@ mod tests {
                 _ => None,
             },
             installable: None,
+            attestations: false,
             upstreams: Vec::new(),
             vendor_hosts: if ty == "mise-java" {
                 batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS
@@ -3614,6 +3728,57 @@ mod tests {
         only.upstream = Some("https://git.corp.example".to_owned());
         let p = find(&plan(&[only], &opts(), &env).unwrap(), TargetId::Mise).clone();
         assert!(!p.writes(), "{:?}", p.state);
+    }
+
+    /// RFC 0052 §4.2 rule 8: the attestation base rule only for a registry
+    /// the server says serves it, anchored and after `/repos/(.+)`; without
+    /// the flag no rule and a warning naming where mise goes instead.
+    #[test]
+    fn the_attestation_base_rule_follows_the_servers_flag() {
+        let dir = TempDir::new().unwrap();
+        let env = env_in(dir.path(), &[ClientId::Mise]);
+        let base = r#""regex:^https://api\\.github\\.com/?$" = "https://hub.example.com/proxy/gh""#;
+        let mut gh = reg("gh", "github", "proxy");
+        gh.attestations = true;
+        let p = find(&plan(&[gh], &opts(), &env).unwrap(), TargetId::Mise).clone();
+        let next = p.next.clone().unwrap();
+        let at = next.find(base).unwrap_or_else(|| panic!("{next}"));
+        let repos = next
+            .find(r"api\\.github\\.com/repos/")
+            .unwrap_or_else(|| panic!("{next}"));
+        assert!(repos < at, "after /repos/(.+): {next}");
+        assert!(p
+            .detail
+            .clone()
+            .unwrap_or_default()
+            .contains("no generic registry mirrors https://tuf-repo-cdn.sigstore.dev"));
+        // With a generic mirror of the TUF repository: its anchored base rule,
+        // and no warning.
+        let mut gh = reg("gh", "github", "proxy");
+        gh.attestations = true;
+        let mut tuf = reg("tuf", "generic", "proxy");
+        tuf.upstreams = vec!["https://tuf-repo-cdn.sigstore.dev".to_owned()];
+        let p = find(&plan(&[gh, tuf], &opts(), &env).unwrap(), TargetId::Mise).clone();
+        let next = p.next.clone().unwrap();
+        assert!(
+            next.contains(r#""regex:^https://tuf-repo-cdn\\.sigstore\\.dev/?$" = "https://hub.example.com/proxy/tuf/generic/""#),
+            "{next}"
+        );
+        assert!(!p
+            .detail
+            .unwrap_or_default()
+            .contains("no generic registry mirrors"));
+
+        let p = find(
+            &plan(&[reg("gh", "github", "proxy")], &opts(), &env).unwrap(),
+            TargetId::Mise,
+        )
+        .clone();
+        assert!(!p.next.clone().unwrap().contains("/?$"), "{:?}", p.next);
+        assert!(p
+            .detail
+            .unwrap()
+            .contains("github registry 'gh': the server does not serve attestations"),);
     }
 
     /// RFC 0047 §6.2, T1: each conda registry is wired on its own channel,
@@ -3844,6 +4009,7 @@ mod tests {
             vars: BTreeMap::new(),
             // `node` is always installed, as `Env::from_process` has it.
             installed: installed.iter().copied().chain([ClientId::Node]).collect(),
+            declared: BTreeMap::new(),
             yarn_major: installed.contains(&ClientId::Yarn).then_some(4),
         }
     }
@@ -4945,6 +5111,93 @@ mod tests {
             find(&plan(&regs, &opts(), &env).unwrap(), TargetId::Mise).state,
             State::Conflict
         );
+    }
+
+    /// RFC 0053 §4.2 rules 5 to 9: a client counted from mise config gets its
+    /// file written and says why; one also on `PATH` does not; `--skip` wins.
+    #[test]
+    fn a_client_declared_in_mise_config_is_configured_and_says_so() {
+        let dir = TempDir::new().unwrap();
+        let mut env = env_in(dir.path(), &[]);
+        env.installed.insert(ClientId::Npm);
+        env.declared.insert(
+            ClientId::Npm,
+            vec!["node".to_owned(), "npm:prettier".to_owned()],
+        );
+        let regs = vec![reg("npm", "npm", "proxy")];
+        let p = find(&plan(&regs, &opts(), &env).unwrap(), TargetId::Npmrc).clone();
+        assert!(p.writes(), "{:?}", p.state);
+        assert_eq!(p.installed_by.as_deref(), Some("mise: node, npm:prettier"));
+
+        // pnpm on PATH reads the same file: no suffix, the file is not ahead.
+        env.installed.insert(ClientId::Pnpm);
+        let p = find(&plan(&regs, &opts(), &env).unwrap(), TargetId::Npmrc).clone();
+        assert_eq!(p.installed_by, None);
+
+        let mut skip = opts();
+        skip.skip = vec![ClientId::Npm];
+        assert!(plan(&regs, &skip, &env)
+            .unwrap()
+            .iter()
+            .all(|p| p.target != TargetId::Npmrc || !p.writes()));
+    }
+
+    /// RFC 0053 §4.2 rule 3: a table without a mise-versions rule says so;
+    /// a typed or a generic mirror of that host silences it.
+    #[test]
+    fn a_mise_table_without_a_versions_rule_warns() {
+        let dir = TempDir::new().unwrap();
+        let env = env_in(dir.path(), &[ClientId::Mise]);
+        let warned = |regs: &[RegistryInfo]| {
+            let p = find(&plan(regs, &opts(), &env).unwrap(), TargetId::Mise).clone();
+            p.detail
+                .unwrap_or_default()
+                .contains("no mise-versions registry")
+        };
+        assert!(warned(&[reg("gh", "github", "proxy")]));
+        assert!(!warned(&[
+            reg("gh", "github", "proxy"),
+            reg("mv", "mise-versions", "proxy")
+        ]));
+        let mut generic = reg("mvg", "generic", "proxy");
+        generic.upstreams = vec!["https://mise-versions.jdx.dev".to_owned()];
+        assert!(!warned(&[reg("gh", "github", "proxy"), generic]));
+    }
+
+    /// RFC 0053 §4.2 rule 4: a variable pointing at this server names the fix;
+    /// any other keeps today's line. Both are a conflict.
+    #[test]
+    fn mise_variable_pointing_at_this_server_names_the_fix() {
+        let dir = TempDir::new().unwrap();
+        let mut env = env_in(dir.path(), &[ClientId::Mise]);
+        let regs = vec![reg("gh", "github", "proxy")];
+        let detail = |env: &Env| {
+            let p = find(&plan(&regs, &opts(), env).unwrap(), TargetId::Mise).clone();
+            assert_eq!(p.state, State::Conflict);
+            p.detail.unwrap()
+        };
+        let ours = r#"{"https://mise-versions.jdx.dev/": "https://hub.example.com/proxy/mv/mise-versions/"}"#;
+        env.vars.insert("MISE_URL_REPLACEMENTS".into(), ours.into());
+        assert!(
+            detail(&env).contains("points at this server"),
+            "{}",
+            detail(&env)
+        );
+        assert!(detail(&env).contains("/etc/mise/conf.d/"));
+        for other in [
+            r#"{"https://mise-versions.jdx.dev/": "https://other.example.com/x/"}"#,
+            r#"{"a": "https://hub.example.com.evil/x"}"#,
+            "not json",
+            "{}",
+        ] {
+            env.vars
+                .insert("MISE_URL_REPLACEMENTS".into(), other.into());
+            assert!(
+                detail(&env).contains("is set and overrides"),
+                "{other}: {}",
+                detail(&env)
+            );
+        }
     }
 
     /// n° 13: overrides are the ones that replace the block, no more, no less.

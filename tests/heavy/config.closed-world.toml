@@ -195,9 +195,11 @@ type = "github"
 name = "github-${HEAVY_RUN}"
 mode = "proxy"
 
+# `upstreams:read` for anonymous: `setup apply` writes the GitHub rules only
+# for a registry whose upstream the list shows (mise-bootstrap, RFC 0053).
 [registries.rbac]
-anonymous = ["releases:read", "releases:list", "source:read"]
-user = ["releases:read", "releases:list", "source:read"]
+anonymous = ["releases:read", "releases:list", "source:read", "upstreams:read"]
+user = ["releases:read", "releases:list", "source:read", "upstreams:read"]
 admin = ["*"]
 
 # mise's versions host (RFC 0043), twice: as it ships, and behind an age gate
@@ -313,6 +315,22 @@ mode = "proxy"
 
 [registries.rbac]
 anonymous = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# Sigstore's TUF repository (RFC 0052 decision 8): mise refreshes its trust
+# root from here before it verifies a GitHub attestation, through an anchored
+# rule on the repository's base URL. Every file but `timestamp.json` is
+# versioned or content-addressed; that one is re-read.
+[[registries]]
+type = "generic"
+name = "sigstore-tuf"
+mode = "proxy"
+upstreams = ["https://tuf-repo-cdn.sigstore.dev"]
+path_allow = ["*.json", "targets/**"]
+revalidate = ["timestamp.json"]
+
+[registries.rbac]
+anonymous = ["releases:read", "source:read", "upstreams:read"]
 admin = ["*"]
 
 [[registries]]

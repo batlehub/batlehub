@@ -79,7 +79,7 @@ heavy_need python3 "python3 (the wire tap)"
 # Ordered so the cheap phases fail first: a broken instance is better found by
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
-        mise-versions godist mise-java mise-core mise-http mise-backends nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
+        mise-versions godist mise-java mise-core mise-http mise-backends mise-bootstrap nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
         dnf pacman ansible devfile allowlist)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
@@ -98,6 +98,11 @@ RUBY_VERSION="${HEAVY_CW_RUBY:-3.3.12}"
 BUNDLER_VERSION="${HEAVY_CW_BUNDLER:-4.0.17}"
 JAVA_VERSION="${HEAVY_CW_JAVA:-temurin-21.0.12+101.0.LTS}"
 MAVEN_VERSION="${HEAVY_CW_MAVEN:-3.9.16}"
+# RFC 0053 §6.P: a GitHub tool the bootstrap rule does not cover, and an npm
+# tool mise installs with the npm `setup` configured from the project's mise.toml.
+MB_FZF="${HEAVY_CW_MB_FZF:-0.75.0}"
+MB_NODE="${HEAVY_CW_MB_NODE:-22}"
+MB_COWSAY="${HEAVY_CW_MB_COWSAY:-1.6.0}"
 DOTNET_VERSION="${HEAVY_CW_DOTNET:-10.0}"
 TERRAFORM_VERSION="${HEAVY_CW_TERRAFORM:-1.16.2}"
 MISE_TOOL="${HEAVY_CW_MISE_TOOL:-github:cli/cli}"
@@ -1210,13 +1215,11 @@ EOF
 # the same three rules `mise.sh` uses, which is how a client with no proxy
 # setting of its own is pointed at one.
 #
-# Two installs, because the first one measures something the open-egress suite
-# cannot see. With its defaults, mise downloads the asset through the proxy and
-# then verifies GitHub artifact attestations — and *that* request is made to
-# `api.github.com` directly, not through the rewrite, so it is the one thing in
-# this file a closed world stops. The phase records the refusal and its
-# wording, turns the setting off, and completes the install; an operator
-# running mise behind a proxy has to make the same choice.
+# With its defaults, mise downloads the asset through the proxy and then
+# verifies GitHub artifact attestations with a call to the API **base** URL,
+# rewritten by the anchored rule below and answered by the `github` registry
+# with every bundle inlined (RFC 0052 §6.P observation 1). Before RFC 0052
+# that call went to `api.github.com` directly and the closed world stopped it.
 
 phase_mise() {
   heavy_runner_for mise "$CW_MISE"
@@ -1227,52 +1230,43 @@ phase_mise() {
   local conf="$HEAVY_WORK/mise/config" state="$HEAVY_WORK/mise/state"
   mkdir -p "$data" "$cache" "$conf" "$state"
 
-  # mise_config <true|false> — the settings file, with attestation
-  # verification on or off and the three rewrite rules either way.
-  mise_config() {
-    cat > "$conf/config.toml" <<EOF
+  # The rules `setup apply` writes for a github registry reported with
+  # `attestations: true` (RFC 0052's base rule) and for the generic registry
+  # that mirrors Sigstore's TUF repository (the anchored base, decision 8).
+  cat > "$conf/config.toml" <<EOF
 [settings]
-github_attestations = $1
+github_attestations = true
 
 [settings.url_replacements]
 "regex:^https://api\\\\.github\\\\.com/repos/(.+)" = "$proxy/\$1"
 "regex:^https://github\\\\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)" = "$proxy/\$1/\$2/releases/download/\$3/\$4"
 "regex:^https://github\\\\.com/([^/]+)/([^/]+)/archive/(?:refs/tags/)?(.+?)\\\\.tar\\\\.gz" = "$proxy/\$1/\$2/tarball/\$3"
+"regex:^https://api\\\\.github\\\\.com/?\$" = "$proxy"
+"regex:^https://tuf-repo-cdn\\\\.sigstore\\\\.dev/?\$" = "$HEAVY_TAP_BASE/proxy/sigstore-tuf/generic/"
 EOF
-  }
 
   local miseenv=(MISE_DATA_DIR="$data" MISE_CACHE_DIR="$cache"
                  MISE_CONFIG_DIR="$conf" MISE_STATE_DIR="$state" MISE_YES=1)
 
   heavy_mark mise
-  heavy_log "mise install $MISE_TOOL@$MISE_TOOL_VERSION with its defaults, egress denied"
-  mise_config true
-  if cw_step "$out" "$HEAVY_WORK" "${DENY[@]}" "${miseenv[@]}" \
-    "${mise[@]}" install "$MISE_TOOL@$MISE_TOOL_VERSION"; then
-    heavy_log "mise installed with attestation verification on — the check now goes through the proxy, and the arm below is stale"
-  else
-    grep -qi "attestation" "$out" || {
-      cat "$out" >&2
-      heavy_fail "mise: the default install failed for a reason other than attestation verification"
-    }
-    heavy_log "Attestations: mise said:"
-    heavy_client_said "$out" 'attestation|error' 3
-    # The asset itself *did* come through the proxy: what the closed world
-    # stops is the verification call after it, and that call is not on the
-    # transcript because it was never addressed here.
-    heavy_wire_re_after mise "GET /proxy/$GITHUB_REG/cli/cli/releases/download/[^ ]* -> 200" \
-      "the release asset did not come through the proxy, so the failure is not about attestations"
-    heavy_wire_not "/attestations/" \
-      "an attestation request reached this instance — the rewrite covered it after all, and this arm should become the success path"
-  fi
-
-  heavy_log "mise install with github_attestations = false"
-  mise_config false
+  heavy_log "mise install $MISE_TOOL@$MISE_TOOL_VERSION with attestation verification on, egress denied"
   cw_step "$out" "$HEAVY_WORK" "${DENY[@]}" "${miseenv[@]}" \
     "${mise[@]}" install "$MISE_TOOL@$MISE_TOOL_VERSION" \
-    || { cat "$out" >&2; heavy_fail "mise: the install failed inside the closed world with attestation verification off"; }
+    || { cat "$out" >&2; heavy_fail "mise: the install failed inside the closed world with attestation verification on"; }
+  heavy_client_said "$out" 'attestation' 3
   heavy_wire_re_after mise "GET /proxy/$GITHUB_REG/cli/cli/releases/[^ ]* -> 200" \
     "mise did not resolve the release through the proxy"
+  # The settling fact: the lookup reached the github registry, `repos/` kept,
+  # and was answered — the closed world would have refused any other host.
+  heavy_wire_re_after mise "GET /proxy/$GITHUB_REG/repos/cli/cli/attestations/sha256:[0-9a-f]+[^ ]* -> 200" \
+    "mise's attestation lookup did not come through the github registry (RFC 0052)"
+  # The trust-root refresh before verifying: the next root is absent upstream
+  # (a relayed 404 is what tells mise its root is current), the timestamp is
+  # served. Neither reaches tuf-repo-cdn.sigstore.dev from the client side.
+  heavy_wire_re_after mise "GET /proxy/sigstore-tuf/generic/[0-9]+[.]root[.]json -> 404" \
+    "mise's TUF root refresh did not come through the sigstore-tuf registry (RFC 0052 decision 8)"
+  heavy_wire_re_after mise "GET /proxy/sigstore-tuf/generic/timestamp[.]json -> 200" \
+    "mise's TUF timestamp did not come through the sigstore-tuf registry"
 
   cw_step "$out" "$HEAVY_WORK" "${DENY[@]}" "${miseenv[@]}" \
     "${mise[@]}" exec "$MISE_TOOL@$MISE_TOOL_VERSION" -- gh --version \
@@ -1281,7 +1275,7 @@ EOF
     cat "$out" >&2
     heavy_fail "mise: the tool that ran is not the version this instance served"
   }
-  heavy_log "CLOSED-WORLD-MISE-OK ($(grep -m1 'gh version' "$out"), attestations off)"
+  heavy_log "CLOSED-WORLD-MISE-OK ($(grep -m1 'gh version' "$out"), attestations verified through the proxy)"
 }
 
 # ── §10b. mise auto-wire (RFC 0045 §6.P) ─────────────────────────────────────
@@ -2325,6 +2319,120 @@ assert not [e for e in p["entries"] if e["tool"] == "postgres"]' "$base/plan.jso
     || { cat "$base/plan.json" >&2; heavy_fail "mise-backends: the plan did not carry ant's archive URL"; }
 
   heavy_log "CLOSED-WORLD-MISE-BACKENDS-OK (conda-forge and bioconda each through their own registry; dotnet: listed and installed through nuget, refused once blocked; asdf unsupported, ant planned)"
+}
+
+# ── §10g. mise bootstrap rule and declared clients (RFC 0053 §6.P) ──────────
+#
+# A workspace platform's bootstrap rule lives in mise's *system* config, the
+# lowest precedence: it is the only table before `setup apply`, and `setup`'s
+# own file replaces it whole afterwards. The same variable set as
+# MISE_URL_REPLACEMENTS shadows every rule `setup` writes, and `setup` says
+# so. Then `setup apply` run before `mise install` configures npm because the
+# project's mise.toml declares node, and only then.
+
+phase_mise-bootstrap() {
+  heavy_runner_for mise "$CW_MISE"
+  local out base="$HEAVY_WORK/mise-bootstrap"
+  out="$(cw_out mise-bootstrap)"
+  local tools="$base/tools" sys="$base/etc-mise"
+  mkdir -p "$tools" "$sys/conf.d"
+  heavy_cli "$ADMIN_TOKEN" --version   # sets HEAVY_CLI, building it if needed
+  local mise_bin
+  mise_bin="$("${HEAVY_RUNNER[@]}" bash -c 'command -v mise')" || heavy_fail "mise-bootstrap: no mise binary"
+  printf '#!/bin/sh\nexec %q "$@"\n' "$mise_bin" >"$tools/mise"
+  chmod +x "$tools/mise"
+  # A PATH with mise and the system tools only: whether npm is on it decides
+  # what observation 4 can assert.
+  local path="$tools:/usr/bin:/bin" npm_on_path=0
+  PATH="$path" command -v npm >/dev/null 2>&1 && npm_on_path=1
+  local rule="{\"https://mise-versions.jdx.dev/\": \"$HEAVY_TAP_BASE/proxy/$MV_REG/mise-versions/\"}"
+  cat >"$sys/conf.d/00-bootstrap.toml" <<EOF
+[settings.url_replacements]
+"https://mise-versions.jdx.dev/" = "$HEAVY_TAP_BASE/proxy/$MV_REG/mise-versions/"
+EOF
+  local picks=(--pick "mise-versions=$MV_REG" --pick "nodedist=$NODEDIST_REG" --pick "npm=$NPM_REG")
+
+  # mb_home <arm> — a fresh HOME and mise state per arm. Attestations are RFC
+  # 0052's subject, off here so a fork without a token runs the phase too.
+  mb_home() {
+    local h="$base/$1/home"
+    mkdir -p "$h"
+    MB_ENV=(HOME="$h" XDG_CONFIG_HOME="$h/.config" PATH="$path"
+            MISE_SYSTEM_CONFIG_DIR="$sys" MISE_DATA_DIR="$base/$1/data"
+            MISE_CACHE_DIR="$base/$1/cache" MISE_STATE_DIR="$base/$1/state"
+            MISE_YES=1 MISE_TRUSTED_CONFIG_PATHS="$base" MISE_GITHUB_ATTESTATIONS=false)
+    MB_HOME="$h"
+  }
+  # setup_in <dir> <args…> — `setup apply` from <dir>, its exit in MB_CODE.
+  setup_in() {
+    local dir="$1"; shift
+    MB_CODE=0
+    (cd "$dir" && env "${MB_ENV[@]}" "$HEAVY_CLI" --server "$HEAVY_TAP_BASE" setup apply --yes "$@") \
+      >"$base/setup.out" 2>&1 </dev/null || MB_CODE=$?
+  }
+
+  # 1. Before setup apply, the bootstrap rule alone lists node's versions.
+  mb_home boot; heavy_mark mb-boot
+  cw_step "$out" "$base" "${DENY[@]}" "${MB_ENV[@]}" "$tools/mise" ls-remote node \
+    || { cat "$out" >&2; heavy_fail "mise-bootstrap: mise ls-remote node failed with the bootstrap rule alone"; }
+  heavy_wire_re_after mb-boot "GET /proxy/$MV_REG/mise-versions/[^ ]* -> 200" \
+    "mise-bootstrap: the version list did not come through $MV_REG via /etc/mise/conf.d"
+
+  # 2. After setup apply, setup's table replaced the bootstrap one: a github
+  # tool resolves through the github registry, which the bootstrap rule
+  # does not cover.
+  setup_in "$base" --only mise "${picks[@]}"
+  [[ "$MB_CODE" == 0 || "$MB_CODE" == 6 ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: setup apply exited $MB_CODE"; }
+  [[ -f "$MB_HOME/.config/mise/conf.d/batlehub.toml" ]] \
+    || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: setup wrote no mise file beside the system bootstrap"; }
+  heavy_mark mb-after
+  cw_step "$out" "$base" "${DENY[@]}" "${MB_ENV[@]}" "$tools/mise" exec "github:junegunn/fzf@$MB_FZF" -- fzf --version \
+    || { cat "$out" >&2; heavy_fail "mise-bootstrap: fzf did not install with setup's table in place"; }
+  # By its browser URL or, as the github backend fetches it, by asset id.
+  heavy_wire_re_after mb-after "GET /proxy/$GITHUB_REG/junegunn/fzf/releases/(download|assets)/[^ ]* -> 200" \
+    "mise-bootstrap: the fzf archive did not come through $GITHUB_REG"
+
+  # 3. Refusal: the same rule as MISE_URL_REPLACEMENTS shadows setup's file.
+  mb_home refuse
+  MB_ENV+=(MISE_URL_REPLACEMENTS="$rule")
+  setup_in "$base" --only mise "${picks[@]}"
+  [[ "$MB_CODE" == 6 ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: setup apply exited $MB_CODE under MISE_URL_REPLACEMENTS, not 6"; }
+  grep -q 'MISE_URL_REPLACEMENTS points at this server but overrides .*move its rules to /etc/mise/conf.d/' "$base/setup.out" \
+    || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: the conflict line does not name the fix"; }
+  [[ ! -e "$MB_HOME/.config/mise/conf.d/batlehub.toml" ]] \
+    || heavy_fail "mise-bootstrap: setup wrote a mise file the variable shadows"
+
+  # 4. Declared before installed: node and npm:cowsay in the project's
+  # mise.toml, npm configured by the same apply, then installed through it.
+  local proj="$base/declared"
+  mkdir -p "$proj"
+  printf '[tools]\nnode = "%s"\n"npm:cowsay" = "%s"\n' "$MB_NODE" "$MB_COWSAY" >"$proj/mise.toml"
+  mb_home declared
+  setup_in "$proj" --only mise --only npm "${picks[@]}"
+  [[ "$MB_CODE" == 0 || "$MB_CODE" == 6 ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: setup apply exited $MB_CODE in the project"; }
+  grep -q "$NPM_REG" "$MB_HOME/.npmrc" 2>/dev/null \
+    || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: no ~/.npmrc for the npm the project's mise.toml declares"; }
+  if [[ "$npm_on_path" == 0 ]]; then
+    grep -q '(mise: node, npm:cowsay)' "$base/setup.out" \
+      || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: the npm line does not say it came from mise config"; }
+  fi
+  heavy_mark mb-declared
+  cw_step "$out" "$proj" "${DENY[@]}" "${MB_ENV[@]}" "$tools/mise" install \
+    || { cat "$out" >&2; heavy_fail "mise-bootstrap: mise install failed in the project"; }
+  heavy_wire_re_after mb-declared "GET /proxy/$NPM_REG/cowsay[^ ]* -> 200" \
+    "mise-bootstrap: npm:cowsay did not resolve through $NPM_REG"
+
+  # 5. Not declared, not written (only meaningful without npm on PATH).
+  if [[ "$npm_on_path" == 0 ]]; then
+    local bare="$base/bare"
+    mkdir -p "$bare"
+    printf '[tools]\n"github:junegunn/fzf" = "%s"\n' "$MB_FZF" >"$bare/mise.toml"
+    mb_home bare
+    setup_in "$bare" --only npm "${picks[@]}"
+    [[ ! -e "$MB_HOME/.npmrc" ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-bootstrap: ~/.npmrc written with no npm declared nor installed"; }
+  fi
+
+  heavy_log "CLOSED-WORLD-MISE-BOOTSTRAP-OK (bootstrap in /etc/mise, replaced by setup's table, the variable refused, npm configured from mise.toml)"
 }
 
 # ── §11. nvm ─────────────────────────────────────────────────────────────────

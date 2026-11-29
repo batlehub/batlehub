@@ -368,6 +368,7 @@ async fn a_locked_blocked_temurin_via_the_rules_is_403() {
         upstreams: &[],
         path_routing: true,
         vendor_hosts,
+        attestations: false,
     };
     let selection = select(
         &[

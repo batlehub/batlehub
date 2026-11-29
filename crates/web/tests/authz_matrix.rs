@@ -1176,6 +1176,7 @@ const ROUTE_INVENTORY: &[(&str, Coverage)] = &[
     ("/proxy/{registry}/list.json", Coverage::NoRow("package read, not yet exercised")),
     ("/proxy/{registry}/maven2/{path}", Coverage::Row),
     ("/proxy/{registry}/names", Coverage::Row),
+    ("/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}", Coverage::NoRow("RFC 0052: anonymous `releases:read` through forge_for's grants and name check, before any upstream call; exercised in github_attestations.rs")),
     ("/proxy/{registry}/rustup/dist/{date}/{file}", Coverage::Row),
     ("/proxy/{registry}/rustup/dist/{file}", Coverage::Row),
     ("/proxy/{registry}/rustup/manifests.txt", Coverage::Row),

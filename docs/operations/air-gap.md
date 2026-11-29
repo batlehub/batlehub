@@ -228,7 +228,9 @@ Two things are worth doing while the instance can still be reached:
   transparency log is not something a proxy can cache — an offline inclusion
   proof proves nothing. Left on, an install gets through download and
   checksum and then fails at the attestation fetch; turn only that one off
-  and SLSA stops it at the release document instead.
+  and SLSA stops it at the release document instead. The connected side's
+  attestation relay (RFC 0052) does not help here: a bundle carries no
+  attestations.
 
   The checksum in `mise.lock` is still verified locally — it needs nothing but
   the bytes — and BatleHub's own verdict crossed with them. See

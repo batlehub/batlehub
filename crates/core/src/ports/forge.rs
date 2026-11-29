@@ -80,6 +80,49 @@ pub trait ForgeRegistry: Send + Sync {
     ) -> Result<ForgeProvenance, CoreError> {
         Ok(ForgeProvenance::Missing)
     }
+
+    /// GitHub's attestations document for one asset digest, every bundle
+    /// inlined (RFC 0052 §4.2 rules 3 to 5). `Ok(None)` only when the forge
+    /// answered `404` for a repository this client can see: mise reads that
+    /// as "no attestations" and skips its check, so every other failure is an
+    /// error, never `None`.
+    ///
+    /// The default refuses: a forge without the endpoint must not look like
+    /// one that has no attestations.
+    async fn attestations(
+        &self,
+        _owner_repo: &str,
+        _digest: &str,
+        _query: &AttestationQuery,
+    ) -> Result<Option<serde_json::Value>, CoreError> {
+        Err(CoreError::NotSupported(
+            "this forge client does not serve attestations".to_owned(),
+        ))
+    }
+}
+
+/// The two query parameters an attestation lookup forwards (RFC 0052 §4.2
+/// rule 3), already bounded by the caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttestationQuery {
+    /// At most 100.
+    pub per_page: Option<u32>,
+    /// A URI, at most 256 characters.
+    pub predicate_type: Option<String>,
+}
+
+impl AttestationQuery {
+    /// The query pairs, in a fixed order, for the upstream URL and the cache key.
+    pub fn pairs(&self) -> Vec<(&'static str, String)> {
+        let mut v = Vec::new();
+        if let Some(n) = self.per_page {
+            v.push(("per_page", n.to_string()));
+        }
+        if let Some(t) = &self.predicate_type {
+            v.push(("predicate_type", t.clone()));
+        }
+        v
+    }
 }
 
 /// One tag, in this proxy's own shape (RFC 0019 §4.1 `[api_reads]`).

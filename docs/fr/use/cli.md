@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: 07c0e3ced93f671a
+sourceHash: ee5439d6ee3d1e95
 ---
 
 # batlehub-cli
@@ -1589,7 +1589,8 @@ batlehub-cli setup env    [--shell sh|fish] [--only …] [--skip …] [--pick �
 
 `detect` imprime des extraits pour un projet ; `apply` les écrit pour une
 machine. La commande demande au serveur quels registres existent, repère les
-clients présents dans le `PATH` et écrit la configuration **utilisateur** de
+clients présents dans le `PATH` ou déclarés dans la configuration de mise
+(ci-dessous) et écrit la configuration **utilisateur** de
 chacun ([RFC 0038](/rfc/0038-client-setup-apply)). Seule l'URL du serveur est à
 fournir — `--server`, `BATLEHUB_SERVER` ou le profil — si bien que le hook d'un
 environnement de développement tient en une ligne :
@@ -1624,6 +1625,26 @@ Windows, ils refusent de s'exécuter, et `detect` imprime les extraits à la pla
 | helm | rien | helm réécrit lui-même `repositories.yaml` et en retire les commentaires, aucun bloc n'y survivrait : `status` lit le fichier et rend `manual` avec le `helm repo add` à lancer, jusqu'à ce qu'un dépôt y porte l'URL du registre |
 | apt, dnf/yum, pacman, apk, devfile | rien | `print` : l'extrait, parce que le fichier appartient à root (ou au cluster, pour un registre devfile de Che) |
 
+- **Un client que mise s'apprête à installer compte comme installé**
+  (RFC 0053) : son fichier est en place avant que `mise install` lance son
+  gestionnaire de paquets. Les outils sont lus dans les `[tools]` de
+  `mise.toml`, `mise.local.toml`, `.mise.toml`, `.mise.local.toml`,
+  `.config/mise.toml`, `.config/mise/config.toml` et `.tool-versions` du
+  répertoire courant et de chaque parent jusqu'à `$HOME` (exclu), puis dans la
+  configuration globale (`config.toml`, `config.local.toml`, `conf.d/*.toml`,
+  `~/.tool-versions`) et dans la configuration système
+  (`$MISE_SYSTEM_CONFIG_DIR`, sinon `/etc/mise`). Les fichiers sont lus, mise
+  n'est jamais lancé. `node` et `npm:*` comptent pour npm, `pnpm`, `bun` et
+  `uv` pour eux-mêmes, `python` et `pypi:*` pour pip, `go` et `go:*` pour go,
+  `rust` et `cargo:*` pour cargo, `maven` pour maven, `ruby` et `gem:*` pour
+  gem, `dotnet` et `dotnet:*` pour nuget, `terraform` et `opentofu`, `helm`,
+  `conda` et `micromamba`, `php` et `composer`, `ansible` pour galaxy ; un
+  préfixe de backend (`aqua:pnpm/pnpm`) est lu par son dernier segment. yarn
+  n'est jamais compté ainsi, car son fichier dépend d'une version majeure que
+  seul `yarn` connaît. rustup (`rust`) ne compte que depuis les fichiers global
+  et système, pour que `env.sh` ne change pas selon le répertoire où un shell
+  démarre. Un fichier écrit pour cette raison le dit : `(mise: node,
+  npm:prettier)` sur sa ligne, `installed_by` en `--json`.
 - **Sans `--yes`, rien n'est écrit** : le diff de chaque fichier est imprimé.
 - **Seul ce qui se trouve entre les marqueurs est modifié.** Un bloc commence
   par `# >>> batlehub-cli setup … >>>` et finit par `# <<< batlehub-cli setup <<<` ;

@@ -540,13 +540,23 @@ fn clients_label(p: &TargetPlan) -> String {
         .join(",")
 }
 
+/// ` (mise: node, npm:prettier)` for a file written ahead of its client
+/// (RFC 0053 §4.2 rule 8), empty otherwise.
+fn installed_by(p: &TargetPlan) -> String {
+    p.installed_by
+        .as_deref()
+        .map(|b| format!(" ({b})"))
+        .unwrap_or_default()
+}
+
 fn print_row(p: &TargetPlan) {
     println!(
-        "{:<18} {:<14} {:<16} {}",
+        "{:<18} {:<14} {:<16} {}{}",
         clients_label(p),
         p.state.as_str(),
         p.registries.join(","),
-        p.path.display()
+        p.path.display(),
+        installed_by(p)
     );
     if let Some(detail) = &p.detail {
         println!("{:<18} └ {detail}", "");
@@ -668,7 +678,12 @@ fn print_apply(
     if yes {
         for p in written {
             let verb = if p.next.is_some() { "wrote" } else { "deleted" };
-            println!("{verb} {} ({})", p.path.display(), clients_label(p));
+            println!(
+                "{verb} {} ({}){}",
+                p.path.display(),
+                clients_label(p),
+                installed_by(p)
+            );
         }
     } else {
         for p in plans.iter().filter(|p| p.writes()) {
@@ -978,6 +993,7 @@ mod tests {
             public_url: None,
             upstream: None,
             installable: None,
+            attestations: false,
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),

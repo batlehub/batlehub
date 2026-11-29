@@ -18,6 +18,14 @@ updates:
       interval: "daily"
     cooldown:
       default-days: 7
+  # Base images of the four Containerfile* (Dependabot matches /dockerfile|containerfile/i):
+  # tag and digest, the only updater since the updatecli workflow was removed in #195.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
   - package-ecosystem: "github-actions" # See documentation for possible values
     directory: "/" # Location of package manifests
     schedule:

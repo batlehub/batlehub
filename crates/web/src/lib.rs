@@ -658,6 +658,11 @@ fn kind_scope(
     cfg.service(scope.default_service(web::to(no_route)));
 }
 
+/// The attestations route's pattern, shared by the Github handler's attribute
+/// and the non-github fallback (RFC 0052 §4.2 rule 1).
+const ATTESTATIONS_PATH: &str =
+    "/proxy/{registry}/repos/{owner}/{repo}/attestations/{digest:sha(?:256|512):[0-9a-f]+}";
+
 async fn no_route(req: actix_web::HttpRequest) -> Result<actix_web::HttpResponse, error::AppError> {
     let registry = middleware::extract_registry_from_path(req.path()).unwrap_or_default();
     Err(error::AppError::not_found(format!(
@@ -912,6 +917,18 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     // `/proxy/{registry}/` — that is where the protocol looks for it. Answers
     // only on a host bound to one registry (RFC 0009 §7.2).
     cfg.service(terraform_discovery); // GET /.well-known/terraform.json
+                                      // RFC 0052 §4.2 rule 5: mise reads a 404 on the attestations path as "no
+                                      // attestations", so on every registry that is not `github` (another kind,
+                                      // or none) that path is a 503, never a scope's route-not-found 404.
+    cfg.map(|c| {
+        c.service(
+            web::resource(ATTESTATIONS_PATH)
+                .guard(actix_web::guard::fn_guard(|ctx| {
+                    routed_kind(ctx) != Some(K::Github)
+                }))
+                .route(web::get().to(handlers::proxy::forge_api::attestations_unavailable)),
+        )
+    });
     kind_scope(cfg, &[K::Devfile], &[devfile_routes]);
     kind_scope(cfg, &[K::Helm], &[helm_routes]);
     kind_scope(cfg, &[K::Cargo], &[cargo_routes, npm_cargo_routes]);
@@ -921,7 +938,11 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         &[forgejo_routes, forge_api_routes, gh_routes],
     );
     kind_scope(cfg, &[K::Gitlab], &[gitlab_routes, forge_api_routes]);
-    kind_scope(cfg, &[K::Github], &[forge_api_routes, gh_routes]);
+    kind_scope(
+        cfg,
+        &[K::Github],
+        &[gh_attestation_routes, forge_api_routes, gh_routes],
+    );
     kind_scope(cfg, &[K::Deb], &[deb_routes]);
     kind_scope(cfg, &[K::Rpm], &[rpm_routes]);
     kind_scope(cfg, &[K::Pacman], &[pacman_routes]);
@@ -1235,6 +1256,11 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(crate::handlers::proxy::forge_api::forge_tags); // …/{o}/{r}/tags
         cfg.service(crate::handlers::proxy::forge_api::forge_commit); // …/{o}/{r}/commits/{sha}
         cfg.service(crate::handlers::proxy::forge_api::forge_branch); // …/{o}/{r}/branches/{name}
+    }
+    fn gh_attestation_routes(cfg: &mut UtoipaServiceConfig) {
+        // RFC 0052 — Github scope only, before `download_raw`, whose
+        // `{owner}/{repo}/raw/…` would claim a repository named `repos`.
+        cfg.service(crate::handlers::proxy::forge_api::github_attestations); // …/repos/{o}/{r}/attestations/{digest}
     }
     fn gh_routes(cfg: &mut UtoipaServiceConfig) {
         // GitHub releases (owner/repo structure, multi-segment) — also serves Forgejo's.

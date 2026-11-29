@@ -10,8 +10,7 @@ Smart proxy and cache for package registries
 ## Install
 
 ```sh
-helm repo add batlehub https://batlehub.dev/charts
-helm install batlehub batlehub/batlehub -f my-values.yaml
+helm install batlehub oci://ghcr.io/batlehub/batlehub/charts/batlehub -f my-values.yaml
 ```
 
 Or straight from a checkout of the repository:

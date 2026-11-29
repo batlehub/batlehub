@@ -1140,8 +1140,8 @@ jobs:
         env:
           # The version and digest Containerfile.worker pins, so step 9 runs
           # the `yr` the worker image ships (RFC 0036 §6.6).
-          YARA_X_VERSION: "1.20.0"
-          YARA_X_SHA256: cabb8df46492fff59c51261302c71ed9cb2cef393d3f0ca560801a34a8e24cbe
+          YARA_X_VERSION: "1.25.0"
+          YARA_X_SHA256: d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3cd8
         run: |
           set -euo pipefail
           asset="yara-x-v${YARA_X_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
@@ -1536,6 +1536,9 @@ jobs:
           # RFC 0047 phase 3: conda-forge and bioconda through their own
           # registries, a `dotnet:` tool through nuget, and `mise plan`.
           - phase: mise-backends
+          # RFC 0053: the bootstrap rule in /etc/mise, replaced by setup's
+          # table; the variable refused; npm configured from mise.toml.
+          - phase: mise-bootstrap
           # The tool installers and the galleries. `jbplugin` downloads a
           # ~1.5 GB IDE and `vscode` a ~300 MB editor, both cached below.
           - phase: nvm
@@ -1625,7 +1628,7 @@ jobs:
       # one (`forgejo`), a GitLab one (`gitlab`) and its own versions host
       # (`mise-versions`). Same binary, four backends.
       - name: Install mise
-        if: matrix.phase == 'mise' || matrix.phase == 'mise-versions' || matrix.phase == 'godist' || matrix.phase == 'mise-java' || matrix.phase == 'mise-core' || matrix.phase == 'mise-http' || matrix.phase == 'mise-backends' || matrix.phase == 'forgejo' || matrix.phase == 'gitlab'
+        if: matrix.phase == 'mise' || matrix.phase == 'mise-versions' || matrix.phase == 'godist' || matrix.phase == 'mise-java' || matrix.phase == 'mise-core' || matrix.phase == 'mise-http' || matrix.phase == 'mise-backends' || matrix.phase == 'mise-bootstrap' || matrix.phase == 'forgejo' || matrix.phase == 'gitlab'
         run: |
           curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/mise.tar.gz \
             "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64.tar.gz"

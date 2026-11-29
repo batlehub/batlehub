@@ -1379,7 +1379,9 @@ impl AppConfig {
                      to the forge is anonymous. GitHub allows 60 anonymous API requests an hour \
                      and ref resolution spends one or two per new branch or tag, so an \
                      unauthenticated forge registry runs out of budget within minutes of real \
-                     use (RFC 0019 §4.2). Configure a token; the proxy fingerprints it for the \
+                     use (RFC 0019 §4.2). A github registry without one also serves no \
+                     attestation lookups, so mise checks those against api.github.com \
+                     (RFC 0052). Configure a token; the proxy fingerprints it for the \
                      shared rate-limit budget and never logs it.",
                     registry.name
                 ),

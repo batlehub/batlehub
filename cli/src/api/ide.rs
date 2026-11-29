@@ -355,6 +355,7 @@ mod tests {
             public_url: None,
             upstream: None,
             installable: None,
+            attestations: false,
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),
@@ -366,6 +367,7 @@ mod tests {
             public_url: Some(public_url.to_owned()),
             upstream: None,
             installable: None,
+            attestations: false,
             upstreams: Vec::new(),
             ..reg(name, ty)
         }

@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted — last review integrated 2026-11-28; not yet implemented |
+| Status      | Implemented 2026-11-28 → 2026-11-29 (PR #436); §17 records where it differs, decision 8 included |
 | Short       | GitHub attestations                                          |
 | Settles     | How mise verifies a `github:` or `aqua:` tool's GitHub artifact attestations when the only host it can reach is BatleHub |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -104,7 +104,7 @@ never add is a `404` of its own.
 
 **Non-goals**
 
-- **Mirroring the Sigstore TUF repository.** mise routes
+- **Mirroring the Sigstore TUF repository** (reversed by decision 8). mise routes
   `https://tuf-repo-cdn.sigstore.dev` through `url_replacements` too, but pins
   the embedded production root (`mise-sigstore/src/trust.rs`); SLSA and cosign
   already pass without a rule (survey, `aqua:jqlang/jq`).
@@ -531,6 +531,31 @@ behaviour). Three changes users will notice:
    against GitHub with their own budget until the registry has a token to offer
    them (raised by the last review, 2026-11-28, as recommended).
 
+8. **Sigstore's TUF repository goes through a `generic` registry, reached by
+   an anchored rule on its base URL** (2026-11-28, measured; reverses the
+   first non-goal). The first CI run of §6.P observation 1 reached the route
+   (`200`, bundles inlined) and then failed on
+   `GET https://tuf-repo-cdn.sigstore.dev/17.root.json`. mise routes that
+   host through `url_replacements` (`mise-util` `routed_tuf_url`, present in
+   2026.11.3 and 2026.11.12) but rewrites the **base** URL and appends each
+   file's path afterwards, exactly as for the attestation API (§5.1), so a
+   generic registry's `^{upstream}/(.+)` rule never matches. Measured with
+   mise 2026.11.12 and an empty `$XDG_CACHE_HOME/sigstore-rust`: with
+   `^https://tuf-repo-cdn\.sigstore\.dev/?$` sent to a relay standing in
+   for a generic registry, `aqua:jqlang/jq` and `github:cli/cli` both verify
+   (`✓ GitHub artifact attestations verified`); the relay served
+   `17.root.json -> 404`, `timestamp.json`, `166.snapshot.json`,
+   `14.targets.json` and the `trusted_root.json` target, and nothing went to
+   the real host. Two earlier readings of the same failure were wrong and are
+   not kept: a `/(.+)` rule that cannot match, and a probe that passed on a
+   warm `~/.cache/sigstore-rust`. TUF signs every role and mise bootstraps a
+   mirror from the root it carries (`mise-sigstore` `select_tuf_config`), so
+   the mirror can withhold an update, never forge one. `setup apply` writes
+   the anchored rule for a generic registry of that host and warns when it
+   writes the attestation rule without one; `registry suggest` proposes the
+   registry beside any `github` one. Direct egress to the host is not an
+   option for the deployments this RFC is for.
+
 ### Still open
 
 None.
@@ -542,3 +567,86 @@ None.
    registry info flag. Green on its own: no client writes the base rule yet.
 2. CLI: the classic base rule behind the flag, the warning, the stale-rule
    check, `registry suggest`, the docs, the heavy phase.
+
+## 17. Revision against the tree (2026-11-28)
+
+Implemented in PR #436, phases 1 and 2, proven by the closed-world suite on
+`e4a194e4` (all 100 checks green, SonarCloud gate OK). What the proof
+observed, mise 2026.11.3, egress denied on the client side:
+
+- **Observation 1** (`phase_mise`): `mise install github:cli/cli@2.60.0`
+  with `github_attestations` on exits 0 (`CLOSED-WORLD-MISE-OK … attestations
+  verified through the proxy`); the transcript shows
+  `GET /proxy/github-…/repos/cli/cli/attestations/sha256:73ec…?per_page=30 -> 200 (10175B)`,
+  then the trust-root refresh through the TUF mirror (decision 8):
+  `17.root.json -> 404`, `timestamp.json`, `166.snapshot.json`,
+  `14.targets.json` and the `trusted_root.json` target `-> 200`.
+- **Observation 6** (auto-wire, the `mise-versions` phase): `aqua:jqlang/jq`
+  installs through one rule, its attestations read at
+  `…/_wire/api.github.com/repos/jqlang/jq/attestations/sha256:0204…?per_page=30 -> 200`.
+  Before this RFC the same phase passed by skipping the check (a `404`).
+- **Observations 2 to 5 were not encoded** as separate assertions: the
+  `aqua:` path is observation 6's, the `404` and refusal arms are covered by
+  `tests/github_attestations.rs`, and the downgrade guard by the CLI tests.
+
+What shipped, and where it differs from the text:
+
+1. **Rule 5's `503` for an unknown registry or another kind needed a second
+   route.** Proxy routes live in one guarded scope per kind (TD-0004), so a
+   request for a registry that is not `github` never reaches the Github
+   scope's handler: it gets its own scope's route-not-found `404`, or the
+   unknown-registry `404`. `lib.rs` registers the same path, digest-constrained,
+   before the kind scopes, guarded on `routed_kind != Github`, answering `503`
+   (`forge_api::attestations_unavailable`). Cost: a `generic` registry can no
+   longer serve a file at exactly
+   `repos/{o}/{r}/attestations/sha256:<64 hex>`.
+2. **Rule 6 and rule 7, partly.** A non-empty `200` is cached for the
+   metadata TTL through `cached_passthrough` and may be served stale; a `404`
+   and an empty `200` are **not cached at all** rather than short-cached, so
+   neither can be served stale (the safe side), at the cost of two upstream
+   calls per lookup of a digest without attestations. Fills are **not
+   joined**. Both are marked `shortcut:` in
+   `crates/core/src/services/proxy/attestations.rs`. The deadline is 25 s and
+   bundles are fetched four at a time, as written.
+3. **The visibility check (rule 5) is in the adapter**, inside
+   `GithubRegistryClient::attestations`, not in the handler: the port's
+   `Ok(None)` already means "GitHub said `404` for a repository this client
+   can see". `provenance()` reuses the raw lookup without it, so the scanner's
+   `PROVENANCE_MISSING` is unchanged.
+4. **The handler maps every `404` that is not GitHub's**: an authorisation
+   step answering `404` (RFC 0051's withheld name) becomes `403`, a core error
+   that maps to `404` becomes `502` (`never_404`).
+5. **The bundle host is a client field** (`attestation_blob_origin`, default
+   `tmaproduction.blob.core.windows.net`) so tests can point it at a mock;
+   nothing in the configuration sets it. The check is a full origin match
+   (scheme, host, port) plus no userinfo.
+6. **Rule 9's stale-rule check is not a separate `setup env` step.** A
+   re-plan without the flag drops the base rule, so `setup status` shows the
+   mise file as changed and `setup apply` prints §4.5's warning.
+7. **`registry suggest --mise` never writes the base rule**: it reads project
+   files, not the server's registry list, so it never has the flag.
+8. **§6.P: observation 1 only**, in `phase_mise`, with the rules written by
+   hand (the base rule included) rather than generated by `setup apply`.
+   Observations 2 to 6 are not encoded yet.
+9. **Tests.** `tests/github_attestations.rs` (inlining, relayed `404`,
+   private repo `502`, upstream `500` → `502`, unknown registry `503`, forgejo
+   `503`, parameter bounds `400`, a repository named `raw`), the adapter's
+   seven (`bundle_url_off_host_is_refused`, no `Authorization` on the blob,
+   the `sig=` query absent from errors, decoded-size bound, entries with
+   neither field), core's wire and classic-rule tests, and the CLI's
+   `the_attestation_base_rule_follows_the_servers_flag`. The route is a
+   `NoRow` in `authz_matrix.rs`: no test yet drives a grant refusing
+   anonymous `releases:read` on it. The other direction of the `raw`
+   collision (a raw file at that exact path) is ambiguous by construction and
+   untested.
+10. **§8:** `snap 1.1.2` (BSD-3-Clause), behind the `registry-github`
+    feature; `cargo deny check advisories bans licenses` passes, the full `task security` was not run.
+11. **Decision 8, after three CI runs.** The closed world gains a
+    `sigstore-tuf` generic registry and the anchored rule; `phase_mise`
+    asserts the trust-root refresh through it (`…/17.root.json -> 404`,
+    `timestamp.json -> 200`). The suite stays on mise 2026.11.3, which
+    already routes both base URLs; the floor §6.P names (2026.11.12) is not
+    needed, and `setup` prints no 2026.11.12 floor. The auto-wire phase had
+    failed the same way: before this change its `/repos/(.+)` rule sent the
+    attestation call to a route that did not exist, a `404` mise read as "no
+    attestations" and skipped.

@@ -68,6 +68,12 @@ tar = "0.4"
 tempfile.workspace = true
 toml.workspace = true
 mockito = "1"
+# Test-only: encode the raw-Snappy attestation bundle GitHub serves (RFC 0052).
+snap = "1.1"
 
 [lints]
 workspace = true
+
+# md-5 is imported as `md5`, which cargo-machete does not map back to the package name.
+[package.metadata.cargo-machete]
+ignored = ["md-5"]

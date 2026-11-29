@@ -632,6 +632,9 @@ pub struct HotConfig {
     /// entry means **off**, which is the safe direction — a registry that never
     /// wrote the setting down keeps authenticating by header only.
     pub signed_downloads: HashMap<String, bool>,
+    /// The `github` registries with `[registries.upstream_auth]`: the ones
+    /// that may report `attestations: true` (RFC 0052 decision 7).
+    pub attestation_registries: std::collections::HashSet<String>,
     /// Per cargo registry, the operator's explicit `auth-required` answer.
     /// Absent means "derive it"; see `RegistryConfig::cargo_auth_required`.
     pub cargo_auth_required: HashMap<String, bool>,
@@ -737,6 +740,7 @@ impl Default for HotConfig {
             retention: HashMap::new(),
             resolution: HashMap::new(),
             signed_downloads: HashMap::new(),
+            attestation_registries: Default::default(),
             cargo_auth_required: HashMap::new(),
             signed_url: None,
             max_artifact_size_bytes: None,
