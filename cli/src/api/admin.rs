@@ -290,35 +290,6 @@ pub struct NotificationChannelEntry {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[allow(clippy::enum_variant_names)] // mirrors batlehub_core::entities::NotificationEventType
-pub enum NotificationEventTypeEntry {
-    PackagePublished,
-    PackageYanked,
-    PackageUnyanked,
-    PackageDeleted,
-    /// RFC 0014 §4.5 — the upstream audit's three.
-    PackageDisappearedUpstream,
-    PackageReappearedUpstream,
-    UpstreamUnreachable,
-}
-
-impl std::fmt::Display for NotificationEventTypeEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::PackagePublished => "package_published",
-            Self::PackageYanked => "package_yanked",
-            Self::PackageUnyanked => "package_unyanked",
-            Self::PackageDeleted => "package_deleted",
-            Self::PackageDisappearedUpstream => "package_disappeared_upstream",
-            Self::PackageReappearedUpstream => "package_reappeared_upstream",
-            Self::UpstreamUnreachable => "upstream_unreachable",
-        };
-        f.write_str(s)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationSubscriptionEntry {
     pub id: Uuid,
@@ -326,7 +297,7 @@ pub struct NotificationSubscriptionEntry {
     pub registry: Option<String>,
     /// `None` matches all packages in the selected registries.
     pub package_name: Option<String>,
-    pub event_types: Vec<NotificationEventTypeEntry>,
+    pub event_types: Vec<batlehub_core::entities::NotificationEventType>,
     pub channel_name: String,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
@@ -1284,5 +1255,29 @@ impl BatleHubClient {
     pub async fn air_gap_missing(&self, query: MissingQuery) -> Result<MissingResponse> {
         self.get_with_params("/api/v1/admin/air-gap/missing", &query)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotificationSubscriptionEntry;
+
+    /// The CLI reads the server's own event enum, so a subscription on an
+    /// event the server added later (here the two RFC 0018 ones a hand-kept
+    /// copy lacked) still parses instead of failing the whole listing.
+    #[test]
+    fn a_subscription_on_every_server_event_parses() {
+        let body = serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000001",
+            "registry": null,
+            "package_name": null,
+            "event_types": ["package_published", "verdict_changed", "artifact_released"],
+            "channel_name": "wh",
+            "created_by": "admin",
+            "created_at": "2026-11-29T00:00:00Z",
+            "enabled": true
+        });
+        let sub: NotificationSubscriptionEntry = serde_json::from_value(body).unwrap();
+        assert_eq!(sub.event_types.len(), 3);
     }
 }
