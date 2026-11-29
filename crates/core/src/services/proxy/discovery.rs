@@ -362,7 +362,9 @@ impl ProxyService {
         }
 
         match prelude.client.list_versions(name).await {
-            Ok(versions) => {
+            Ok(mut versions) => {
+                // `list_versions` is unordered; the listing reads oldest-first.
+                versions.sort_by(|a, b| crate::services::version_order::newest_first(b, a));
                 let doc = crate::ports::VersionDocument::json(
                     serde_json::to_value(&versions).unwrap_or(serde_json::Value::Null),
                 );

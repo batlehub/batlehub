@@ -1,13 +1,13 @@
 use crate::db::DbResultExt;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sqlx::Row;
 use uuid::Uuid;
 
 use batlehub_core::{
     entities::Role,
     error::CoreError,
-    ports::{TokenOwner, UserToken, UserTokenRepository},
+    ports::{NewUserToken, TokenOwner, UserToken, UserTokenRepository},
 };
 
 use crate::db::packages::PgPackageRepository;
@@ -44,14 +44,17 @@ fn token_from_row(r: &sqlx::postgres::PgRow) -> Result<UserToken, CoreError> {
 impl UserTokenRepository for PgPackageRepository {
     async fn create_token(
         &self,
-        id: Uuid,
-        owner: &TokenOwner,
-        name: &str,
-        token_hash: &str,
-        role: Role,
-        expires_at: DateTime<Utc>,
-        groups: &[String],
+        t: batlehub_core::ports::NewUserToken<'_>,
     ) -> Result<UserToken, CoreError> {
+        let NewUserToken {
+            id,
+            owner,
+            name,
+            token_hash,
+            role,
+            expires_at,
+            groups,
+        } = t;
         let row = sqlx::query(
             r#"
             INSERT INTO user_tokens

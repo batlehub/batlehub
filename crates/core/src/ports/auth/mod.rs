@@ -9,4 +9,4 @@ pub use auth_config::{
 };
 pub use login_state::{LoginState, LoginStateStore};
 pub use provider::{AuthProvider, RawAuthRequest};
-pub use user_token_repo::{TokenOwner, UserToken, UserTokenRepository};
+pub use user_token_repo::{NewUserToken, TokenOwner, UserToken, UserTokenRepository};

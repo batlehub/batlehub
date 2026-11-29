@@ -4913,3 +4913,71 @@ fn nix_nar_storage_key_keeps_hash_and_file() {
         "local:nix/hello/2.12/abc123/x.nar.xz"
     );
 }
+
+/// A backend whose every call fails, as a database that is down does.
+struct DownBackend;
+
+fn down() -> CoreError {
+    CoreError::Database("connection refused".into())
+}
+
+#[async_trait]
+impl crate::ports::LocalRegistryBackend for DownBackend {
+    async fn publish(&self, _: PublishedPackage) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn commit_publish(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn yank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn unyank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn deprecate(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn undeprecate(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn set_channel(&self, _: &str, _: &str, _: &str, _: &str) -> Result<bool, CoreError> {
+        Err(down())
+    }
+    async fn unlist(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn relist(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+        Err(down())
+    }
+    async fn get_versions(&self, _: &str, _: &str) -> Result<Vec<PublishedPackage>, CoreError> {
+        Err(down())
+    }
+    async fn exists(&self, _: &str, _: &str) -> Result<bool, CoreError> {
+        Err(down())
+    }
+}
+
+#[tokio::test]
+async fn get_version_meta_reports_a_backend_failure() {
+    let s = svc(Arc::new(DownBackend), None);
+    let err = s.get_version_meta("r", "pkg", "1.0.0").await.unwrap_err();
+    assert!(matches!(err, CoreError::Database(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn get_version_meta_is_none_for_an_absent_version() {
+    let backend = Arc::new(InMemBackend::default());
+    backend.publish(pkg("r", "pkg", "1.0.0")).await.unwrap();
+    let s = svc(backend, None);
+    assert!(s
+        .get_version_meta("r", "pkg", "2.0.0")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(s
+        .get_version_meta("r", "pkg", "1.0.0")
+        .await
+        .unwrap()
+        .is_some());
+}

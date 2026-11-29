@@ -776,12 +776,17 @@ async fn artifact_for_digest(
         // The same facts either way: `extra.devfile` on a proxied version,
         // `index_metadata.devfile` on a published one.
         let facts = if r.local {
-            let Some(row) = r
+            let row = match r
                 .local_svc
                 .get_version_meta(r.registry, stack, version)
                 .await
-            else {
-                continue;
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, registry = r.registry, stack, version, "local lookup failed; version skipped");
+                    continue;
+                }
             };
             if !want_manifest
                 && digest == format!("sha256:{}", hex::encode(Sha256::digest(CONFIG_BLOB)))

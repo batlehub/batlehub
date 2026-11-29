@@ -53,14 +53,17 @@ impl InMemoryTokenRepository {
 impl UserTokenRepository for InMemoryTokenRepository {
     async fn create_token(
         &self,
-        id: Uuid,
-        owner: &TokenOwner,
-        name: &str,
-        token_hash: &str,
-        role: Role,
-        expires_at: chrono::DateTime<Utc>,
-        groups: &[String],
+        t: batlehub_core::ports::NewUserToken<'_>,
     ) -> Result<UserToken, CoreError> {
+        let batlehub_core::ports::NewUserToken {
+            id,
+            owner,
+            name,
+            token_hash,
+            role,
+            expires_at,
+            groups,
+        } = t;
         // Names are unique per *principal*, and a principal is (provider,
         // user_id) — matching the `uq_user_token_name` index in Postgres.
         let mut tokens = self.tokens.lock().unwrap();

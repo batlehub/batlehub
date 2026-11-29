@@ -117,15 +117,15 @@ pub async fn create_token(
     let id = Uuid::new_v4();
 
     let tok = repo
-        .create_token(
+        .create_token(batlehub_core::ports::NewUserToken {
             id,
-            &owner,
+            owner: &owner,
             name,
-            &token_hash,
-            requested_role.clone(),
+            token_hash: &token_hash,
+            role: requested_role.clone(),
             expires_at,
-            &groups,
-        )
+            groups: &groups,
+        })
         .await
         .map_err(AppError::from)?;
 

@@ -27,8 +27,8 @@ pub use audit_trail::{
 };
 pub use auth::{
     ActionsGroupRule, ActionsOidcAuthConfig, AuthProvider, Condition, ConditionMatchType,
-    KubernetesAuthConfig, LoginState, LoginStateStore, OidcAuthConfig, RawAuthRequest, RuleMatch,
-    TokenOwner, UserToken, UserTokenRepository,
+    KubernetesAuthConfig, LoginState, LoginStateStore, NewUserToken, OidcAuthConfig,
+    RawAuthRequest, RuleMatch, TokenOwner, UserToken, UserTokenRepository,
 };
 pub use banner::BannerPort;
 pub use cluster::{ClusterStatePort, ReplicaConfig};

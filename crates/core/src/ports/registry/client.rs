@@ -524,10 +524,13 @@ pub trait RegistryClient: Send + Sync {
         )))
     }
 
-    /// Return all known version strings for `package`, oldest-first.
+    /// Return all known version strings for `package`, in no particular order;
+    /// a caller that needs an order sorts with `services::version_order`.
     ///
-    /// The default implementation returns an empty list; registries that do not
-    /// support version enumeration (e.g. GitHub Releases, OpenVSX) can rely on it.
+    /// The default is an empty list, for a registry that cannot enumerate
+    /// versions. Empty is the right answer here, unlike [`Self::probe_artifact`]:
+    /// an empty listing degrades warming and discovery to "nothing to add", and
+    /// is never read as the package being absent.
     async fn list_versions(&self, package: &str) -> Result<Vec<String>, CoreError> {
         let _ = package;
         Ok(vec![])
@@ -693,8 +696,9 @@ pub trait RegistryClient: Send + Sync {
 
     /// Search the upstream registry for packages matching `query`.
     ///
-    /// Returns up to `limit` results. The default implementation returns an empty
-    /// list; registries without a search API (e.g. GitHub, Go) can rely on it.
+    /// Returns up to `limit` results. The default is an empty list, for a
+    /// registry without a search API: no hits degrades a search to "nothing
+    /// upstream", which is never read as the package being absent.
     async fn search_packages(
         &self,
         query: &str,

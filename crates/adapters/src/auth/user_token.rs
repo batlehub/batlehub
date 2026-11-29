@@ -252,13 +252,7 @@ mod tests {
         impl UserTokenRepository for MovedRepo {
             async fn create_token(
                 &self,
-                _: uuid::Uuid,
-                _: &TokenOwner,
-                _: &str,
-                _: &str,
-                _: Role,
-                _: DateTime<chrono::Utc>,
-                _: &[String],
+                _: batlehub_core::ports::NewUserToken<'_>,
             ) -> Result<UserToken, CoreError> {
                 unreachable!()
             }
@@ -308,7 +302,6 @@ mod tests {
         error::CoreError,
         ports::{RawAuthRequest, TokenOwner, UserToken, UserTokenRepository},
     };
-    use chrono::DateTime;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -350,13 +343,7 @@ mod tests {
     impl UserTokenRepository for StubRepo {
         async fn create_token(
             &self,
-            _: uuid::Uuid,
-            _: &TokenOwner,
-            _: &str,
-            _: &str,
-            _: Role,
-            _: DateTime<chrono::Utc>,
-            _: &[String],
+            _: batlehub_core::ports::NewUserToken<'_>,
         ) -> Result<UserToken, CoreError> {
             Ok(stub_token())
         }
@@ -417,13 +404,7 @@ mod tests {
     impl UserTokenRepository for OneToken {
         async fn create_token(
             &self,
-            _: uuid::Uuid,
-            _: &TokenOwner,
-            _: &str,
-            _: &str,
-            _: Role,
-            _: DateTime<chrono::Utc>,
-            _: &[String],
+            _: batlehub_core::ports::NewUserToken<'_>,
         ) -> Result<UserToken, CoreError> {
             Ok(stub_token())
         }
@@ -637,13 +618,7 @@ mod prefix_and_usage_tests {
     impl UserTokenRepository for CountingRepo {
         async fn create_token(
             &self,
-            _: uuid::Uuid,
-            _: &TokenOwner,
-            _: &str,
-            _: &str,
-            _: Role,
-            _: chrono::DateTime<chrono::Utc>,
-            _: &[String],
+            _: batlehub_core::ports::NewUserToken<'_>,
         ) -> Result<UserToken, CoreError> {
             unreachable!()
         }
@@ -743,13 +718,7 @@ mod prefix_and_usage_tests {
         impl UserTokenRepository for FailingRepo {
             async fn create_token(
                 &self,
-                _: uuid::Uuid,
-                _: &TokenOwner,
-                _: &str,
-                _: &str,
-                _: Role,
-                _: chrono::DateTime<chrono::Utc>,
-                _: &[String],
+                _: batlehub_core::ports::NewUserToken<'_>,
             ) -> Result<UserToken, CoreError> {
                 unreachable!()
             }

@@ -227,10 +227,16 @@ async fn chart_of(
         for i in 0..all.len() {
             let c = &all[i];
             let local = *mode != RegistryMode::Proxy
-                && local_svc
+                && match local_svc
                     .get_version_meta(registry, &c.name, &c.version)
                     .await
-                    .is_some();
+                {
+                    Ok(meta) => meta.is_some(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, registry, chart = %c.name, "local lookup failed; treated as not held here");
+                        false
+                    }
+                };
             let held = local
                 || match &upstream {
                     Some(client) => client

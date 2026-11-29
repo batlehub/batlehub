@@ -175,7 +175,14 @@ pub async fn append_signature_headers(
     version: &str,
 ) {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    if let Some(meta) = local_svc.get_version_meta(registry, name, version).await {
+    let meta = match local_svc.get_version_meta(registry, name, version).await {
+        Ok(meta) => meta,
+        Err(e) => {
+            tracing::warn!(error = %e, registry, name, version, "signature headers skipped");
+            None
+        }
+    };
+    if let Some(meta) = meta {
         if let Some(ref sig) = meta.signature_bytes {
             resp.insert_header(("X-Artifact-Signature", STANDARD.encode(sig)));
         }

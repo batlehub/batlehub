@@ -215,7 +215,7 @@ impl WarmingService {
         let versions: Vec<String> = match pinned_version {
             Some(v) => vec![v],
             None => match self.client.list_versions(name).await {
-                // Adapters disagree on order (string sort, newest-first), so sort here.
+                // `list_versions` is unordered.
                 Ok(mut v) => {
                     v.sort_by(|a, b| crate::services::version_order::newest_first(a, b));
                     v.into_iter().take(self.latest_n).collect()

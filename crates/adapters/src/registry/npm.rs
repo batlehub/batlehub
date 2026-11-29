@@ -260,10 +260,7 @@ impl RegistryClient for NpmRegistryClient {
 
     async fn list_versions(&self, package: &str) -> Result<Vec<String>, CoreError> {
         let packument = self.fetch_packument(package).await?;
-        let mut versions: Vec<String> = packument.versions.into_keys().collect();
-        // Sort by semver lexicographically as a best-effort ordering (oldest first).
-        versions.sort();
-        Ok(versions)
+        Ok(packument.versions.into_keys().collect())
     }
 
     /// The packument, deserialized as untyped JSON rather than through
