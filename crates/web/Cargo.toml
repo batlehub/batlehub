@@ -31,14 +31,14 @@ tokio.workspace = true
 toml.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
-sha1 = "0.11"
+sha1.workspace = true
 sha2.workspace = true
 hmac = "0.13"
 hex.workspace = true
 # The RubyGems compact index identifies a document by the MD5 of its bytes, and
 # Bundler sends that back as `If-None-Match`. A wire format, not a security use.
-md-5 = "0.11"
-lettre = { version = "0.11", features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"], default-features = false }
+md-5.workspace = true
+lettre = { version = "0.11", features = ["tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots", "smtp-transport", "builder"], default-features = false }
 quick-xml = { workspace = true }
 base64.workspace = true
 zip.workspace = true
@@ -46,28 +46,28 @@ form_urlencoded.workspace = true
 # conda and mamba request `repodata.json.zst` before any other encoding, and
 # fall back to `.bz2` (RFC 0009 §7.5). Without them every client pays the full
 # uncompressed transfer of a document fetched on every solve.
-zstd = "0.14.3"
-bzip2 = "0.6"
+zstd.workspace = true
+bzip2.workspace = true
 # mise's python-build-standalone index is gzipped text, filtered line by line
 # (RFC 0043 decision 3). Already in the tree through `batlehub-adapters`.
-flate2 = "1"
+flate2.workspace = true
 
 [dev-dependencies]
 batlehub-adapters = { path = "../adapters", features = ["test-transport"] }
 # Test-only: sign a bundle manifest, to walk RFC 0008's import through its
 # own door rather than around it.
-ed25519-dalek = "3"
+ed25519-dalek.workspace = true
 actix-http = "3.20"
 ar = "0.9"
 # Test-only: build `.tar.bz2` conda package fixtures.
-bzip2 = "0.6"
+bzip2.workspace = true
 # Test-only: build `.rpm` fixtures via `rpm::PackageBuilder` (the `payload` feature).
 # No `rsa` — that only arrives via `signature-pgp`, which we never enable.
 rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
-tar = "0.4"
+tar.workspace = true
 tempfile.workspace = true
 toml.workspace = true
-mockito = "1"
+mockito.workspace = true
 # Test-only: encode the raw-Snappy attestation bundle GitHub serves (RFC 0052).
 snap = "1.1"
 

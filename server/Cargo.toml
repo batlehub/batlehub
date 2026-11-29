@@ -126,7 +126,7 @@ toml.workspace = true
 serde.workspace = true
 # `tests/roles.rs` (RFC 0018 §10): the built binary as a subprocess, a fake
 # OSV and a scratch config file.
-mockito = "1"
+mockito.workspace = true
 tempfile.workspace = true
 async-trait.workspace = true
 

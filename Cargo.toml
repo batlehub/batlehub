@@ -59,6 +59,16 @@ debug = false
 exclude = ["server/src/main.rs"]
 
 [workspace.dependencies]
+# Shared by several members: one version for the workspace.
+sha1 = "0.11"
+md-5 = "0.11"
+ed25519-dalek = "3"
+flate2 = "1"
+tar = "0.4"
+zstd = "0.14.3"
+bzip2 = "0.6"
+mockito = "1"
+
 # Async
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
