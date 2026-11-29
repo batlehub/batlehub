@@ -276,7 +276,7 @@ impl RegistryClient for FixedRegistry {
         if self.registry_type != "galaxy" {
             return Ok(None);
         }
-        let Some(id) = batlehub_core::services::galaxy::role_id_of(&pkg.name) else {
+        let Some(id) = batlehub_core::services::protocols::galaxy::role_id_of(&pkg.name) else {
             return Ok(None);
         };
         if id != "4567" {
@@ -701,8 +701,8 @@ impl RegistryClient for FixedRegistry {
                 })))
             }
             ("galaxy", DocumentKind::VERSION_DETAIL) => {
-                let name = batlehub_core::services::galaxy::package_of(package);
-                let version = batlehub_core::services::galaxy::address_of(package)
+                let name = batlehub_core::services::protocols::galaxy::package_of(package);
+                let version = batlehub_core::services::protocols::galaxy::address_of(package)
                     .unwrap_or("1.0.0");
                 let (ns, coll) = name.split_once('.').unwrap_or(("acme", "util"));
                 Ok(VersionDocument::json(serde_json::json!({

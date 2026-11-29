@@ -290,7 +290,7 @@ pub async fn forge_branch(
             hot.forge_refs.get(&registry).copied().unwrap_or_default(),
         )
     };
-    let resolved = batlehub_core::services::forge_refs::resolve_ref(
+    let resolved = batlehub_core::services::forge::forge_refs::resolve_ref(
         &registry,
         forge,
         store.as_ref(),

@@ -90,9 +90,9 @@ impl ProxyService {
             return Ok(meta);
         }
         // The batch behind `check` never goes upstream (RFC 0040 T11).
-        if crate::services::pullability::cache_only() {
+        if crate::services::pulls::pullability::cache_only() {
             return Err(CoreError::Cache(
-                crate::services::pullability::NOT_YET_RESOLVED.into(),
+                crate::services::pulls::pullability::NOT_YET_RESOLVED.into(),
             ));
         }
 
@@ -135,7 +135,7 @@ impl ProxyService {
                 }
                 metrics::counter!("batlehub_upstream_errors_total", "registry" => Arc::clone(registry_label)).increment(1);
                 // A pullability answer writes nothing the download would.
-                if crate::services::pullability::evaluate_only() {
+                if crate::services::pulls::pullability::evaluate_only() {
                     return Err(e);
                 }
                 super::warn_if_audit_failed(

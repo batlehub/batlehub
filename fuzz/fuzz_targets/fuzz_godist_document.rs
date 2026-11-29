@@ -1,5 +1,5 @@
 #![no_main]
-//! `services::godist`: Go's release document and the file names the `godist`
+//! `services::protocols::godist`: Go's release document and the file names the `godist`
 //! route turns into storage keys (RFC 0048 §7.3).
 //!
 //! 1. **The document round-trips** — what `parse_releases` accepts serialises
@@ -13,7 +13,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use batlehub_core::services::godist::{parse_file_name, parse_releases, Release};
+use batlehub_core::services::protocols::godist::{parse_file_name, parse_releases, Release};
 
 fuzz_target!(|data: &[u8]| {
     if let Some(releases) = parse_releases(data) {

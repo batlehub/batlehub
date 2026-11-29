@@ -51,7 +51,7 @@ use batlehub_core::{
     entities::{Action, PackageId},
     error::CoreError,
     ports::{DocumentBody, DocumentKind},
-    services::devfile::{
+    services::protocols::devfile::{
         default_version, find_stack, index_address, layer_artifact, merge_hybrid, published_facts,
         read_bundle, self_link, starter_artifact, starter_of, validate_digest, validate_namespace,
         validate_stack, validate_starter, validate_version, version_entry, versions_of,

@@ -3287,12 +3287,12 @@ impl AppConfig {
         match kind {
             RegistryKind::Sdkman => {
                 for p in &registry.cache.warm_platforms {
-                    if batlehub_core::services::sdkman::parse_platform(p).is_none() {
+                    if batlehub_core::services::protocols::sdkman::parse_platform(p).is_none() {
                         bail!(
                             "registry '{}': cache.warm_platforms entry '{p}' is not an SDKMAN \
                              platform (one of {})",
                             registry.name,
-                            batlehub_core::services::sdkman::PLATFORMS.join(", ")
+                            batlehub_core::services::protocols::sdkman::PLATFORMS.join(", ")
                         );
                     }
                 }
@@ -3371,7 +3371,7 @@ impl AppConfig {
         registry: &RegistryConfig,
         kind: batlehub_core::entities::RegistryKind,
     ) -> Result<()> {
-        use batlehub_core::services::mise_java::{MULTI_TENANT_HOSTS, RELEASE_TYPES};
+        use batlehub_core::services::protocols::mise_java::{MULTI_TENANT_HOSTS, RELEASE_TYPES};
         let name = &registry.name;
         if kind != batlehub_core::entities::RegistryKind::MiseJava {
             for (field, set) in [

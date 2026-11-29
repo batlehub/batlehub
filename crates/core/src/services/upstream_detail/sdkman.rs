@@ -6,7 +6,7 @@
 
 use super::{text, UpstreamDetail, UpstreamVersion};
 use crate::ports::VersionDocument;
-use crate::services::sdkman::versions_in_csv;
+use crate::services::protocols::sdkman::versions_in_csv;
 
 pub(super) fn read(doc: &VersionDocument) -> UpstreamDetail {
     let Some(body) = text(doc) else {

@@ -33,7 +33,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::godist::{bare_version, parse_file_name, parse_releases, Release},
+    services::protocols::godist::{bare_version, parse_file_name, parse_releases, Release},
 };
 
 use super::http_client::{
@@ -90,7 +90,7 @@ impl GoDistRegistryClient {
             CoreError::Registry(format!(
                 "the Go release document at {} is not a release array of at most {} bytes",
                 self.metadata_url,
-                batlehub_core::services::godist::MAX_DOCUMENT_BYTES
+                batlehub_core::services::protocols::godist::MAX_DOCUMENT_BYTES
             ))
         })
     }

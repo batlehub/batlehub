@@ -39,7 +39,9 @@ use actix_web::{get, web, HttpRequest, HttpResponse, Responder};
 use batlehub_core::{
     entities::{Action, PackageId},
     ports::DocumentKind,
-    services::rustup::{coordinate_of, sidecar_line, ToolchainName, RUSTUP_PACKAGE, RUST_PACKAGE},
+    services::protocols::rustup::{
+        coordinate_of, sidecar_line, ToolchainName, RUSTUP_PACKAGE, RUST_PACKAGE,
+    },
     services::{validate_path_safe, ProxyService},
 };
 
@@ -140,7 +142,7 @@ async fn channel_document(
                 svc.clone(),
                 PackageId::new(
                     registry,
-                    batlehub_core::services::rustup::listing_package(&channel),
+                    batlehub_core::services::protocols::rustup::listing_package(&channel),
                     "signature",
                 ),
                 identity,

@@ -2,7 +2,7 @@
 
 use super::{json, UpstreamDetail, UpstreamVersion};
 use crate::ports::VersionDocument;
-use crate::services::godist::bare_version;
+use crate::services::protocols::godist::bare_version;
 
 pub(super) fn read(doc: &VersionDocument) -> UpstreamDetail {
     let versions = json(doc)

@@ -16,7 +16,7 @@
 //! (RFC 0026 §6.2).
 
 use batlehub_core::error::CoreError;
-use batlehub_core::services::apk::PkgInfo;
+use batlehub_core::services::protocols::apk::PkgInfo;
 
 /// One gzip member of a concatenated stream: where it sat, and its plaintext.
 ///
@@ -477,7 +477,7 @@ mod tests {
         let text = decode_index(&index_archive(INDEX_BODY)).expect("index decoded");
         assert!(text.contains("P:busybox"), "got: {text:?}");
         assert_eq!(
-            batlehub_core::services::apk::ApkIndex::parse(&text).len(),
+            batlehub_core::services::protocols::apk::ApkIndex::parse(&text).len(),
             2
         );
     }
@@ -696,7 +696,7 @@ mod tests {
     /// entry, build and sign an index, and read the entry back out.
     #[test]
     fn a_published_package_round_trips_into_a_signed_index() {
-        use batlehub_core::services::apk::{index_entry, render_index, ApkIndex};
+        use batlehub_core::services::protocols::apk::{index_entry, render_index, ApkIndex};
 
         let bytes = apk_archive(PKGINFO, false);
         let parsed = parse_apk(&bytes).unwrap();

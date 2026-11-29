@@ -4,7 +4,7 @@ use crate::registry::encode_path;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
-use batlehub_core::services::nix::{self, NarInfo};
+use batlehub_core::services::protocols::nix::{self, NarInfo};
 use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,

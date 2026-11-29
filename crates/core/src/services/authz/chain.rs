@@ -316,7 +316,7 @@ async fn authorize_grants(
     if let Some(node) = active_shadow(&path) {
         // A pullability answer is not traffic: it must not add to the
         // evidence a shadow is watched for (RFC 0040 §6.1, T2b).
-        if !crate::services::pullability::evaluate_only() {
+        if !crate::services::pulls::pullability::evaluate_only() {
             record_shadowed(hot, package_id, &subject, action, node).await;
         }
         return Ok(());
@@ -953,7 +953,7 @@ pub async fn authorize_read_against_coded(
     )
     .await;
     if let RuleDecision::Deny { reason } = decision {
-        *code = crate::services::pullability::reason_code_for(
+        *code = crate::services::pulls::pullability::reason_code_for(
             refused_by.as_deref(),
             verdict.as_ref(),
             metadata,
@@ -1177,7 +1177,7 @@ pub async fn authorize_unheld_read_coded(
     if let (RuleDecision::Deny { reason }, Some(rule)) =
         evaluate_chain(hot, running, package_id, &ctx).await
     {
-        *code = crate::services::pullability::reason_code_for(Some(&rule), None, &metadata);
+        *code = crate::services::pulls::pullability::reason_code_for(Some(&rule), None, &metadata);
         return Err(CoreError::access_denied(reason));
     }
     Ok(())

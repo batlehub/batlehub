@@ -18,7 +18,7 @@
 use serde_json::Value;
 
 use super::BlockedVersions;
-use crate::services::nodedist::IndexTab;
+use crate::services::protocols::nodedist::IndexTab;
 
 /// Remove blocked rows from an `index.tab` body, header preserved.
 ///

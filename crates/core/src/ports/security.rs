@@ -123,7 +123,7 @@ pub trait VerdictRepository: Send + Sync {
 }
 
 /// One registry's held versions as the *Holds* line counts them
-/// ([`crate::services::security_overview`] holds the per-verdict rules).
+/// ([`crate::services::security::security_overview`] holds the per-verdict rules).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HoldCounts {
     pub registry: String,

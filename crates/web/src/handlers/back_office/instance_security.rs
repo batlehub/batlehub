@@ -19,7 +19,7 @@ use batlehub_config::schema::warnings as codes;
 use batlehub_core::entities::{AccessAction, AccessEvent, Action, EventFilter, PackageId};
 use batlehub_core::ports::IpBlockStore;
 use batlehub_core::services::hot_config::HotConfigLock;
-use batlehub_core::services::security_overview::LineState;
+use batlehub_core::services::security::security_overview::LineState;
 use batlehub_core::services::AdminService;
 
 use crate::error::AppError;

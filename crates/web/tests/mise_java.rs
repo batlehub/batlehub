@@ -357,8 +357,8 @@ async fn a_blocked_row_download_is_403() {
 #[actix_web::test]
 async fn a_locked_blocked_temurin_via_the_rules_is_403() {
     use batlehub_core::entities::RegistryKind;
-    use batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS;
     use batlehub_core::services::mise_wire::{select, wired_prefix, Mode, WireRegistry};
+    use batlehub_core::services::protocols::mise_java::DEFAULT_VENDOR_HOSTS;
 
     let vendor_hosts: Vec<String> = DEFAULT_VENDOR_HOSTS.iter().map(|s| s.to_string()).collect();
     let reg = |name, kind, vendor_hosts| WireRegistry {

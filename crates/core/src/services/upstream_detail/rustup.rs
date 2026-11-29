@@ -12,7 +12,7 @@
 
 use super::{text, UpstreamDetail, UpstreamVersion};
 use crate::ports::VersionDocument;
-use crate::services::rustup::{parse_release_date, ManifestsTxt};
+use crate::services::protocols::rustup::{parse_release_date, ManifestsTxt};
 
 pub(super) fn read(doc: &VersionDocument) -> UpstreamDetail {
     let Some(body) = text(doc) else {

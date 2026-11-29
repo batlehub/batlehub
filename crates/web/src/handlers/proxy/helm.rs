@@ -37,7 +37,7 @@ use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     error::CoreError,
     ports::{DocumentBody, DocumentKind},
-    services::helm::{
+    services::protocols::helm::{
         chart_file_name, coordinates_of, index_metadata_from_chart_yaml, render_index, rewrite,
         validate_chart_name, validate_version, ChartFile, HybridMerge, INDEX_ADDRESS,
         PROV_SIGNATURE_TYPE,
@@ -123,7 +123,7 @@ async fn index_value(
             .get_helm_index(registry, &identity.0)
             .await
             .map_err(AppError::from)?;
-        batlehub_core::services::helm::merge(
+        batlehub_core::services::protocols::helm::merge(
             &mut index,
             &local.index,
             &local.hosted,

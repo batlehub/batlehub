@@ -428,7 +428,7 @@ pub async fn scan_status_for(
     };
     let now = chrono::Utc::now();
     for ((&i, (open, closed)), verdict) in wanted.iter().zip(&jobs).zip(&found) {
-        out[i] = batlehub_core::services::scan_status::derive(
+        out[i] = batlehub_core::services::security::scan_status::derive(
             true,
             open.as_ref(),
             closed.as_ref(),
@@ -469,7 +469,7 @@ pub struct VerdictResponse {
     /// the instance tier, the verb RFC 0042 gives the security reads (RFC 0044
     /// §7.2).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_rescan: Option<batlehub_core::services::scan_status::NextRescan>,
+    pub next_rescan: Option<batlehub_core::services::security::scan_status::NextRescan>,
 }
 
 /// The current verdict for one version (RFC 0018 §4.2 *Verdict endpoint*).
@@ -592,7 +592,7 @@ pub async fn get_verdict(
                     .map(|r| r.last_scan_at),
                 _ => None,
             };
-            Some(batlehub_core::services::scan_status::next_rescan(
+            Some(batlehub_core::services::security::scan_status::next_rescan(
                 &verdict,
                 policy.rescan_interval,
                 sbom_last_run,
@@ -846,7 +846,7 @@ pub async fn list_pullers(
                 actix_web::http::header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{filename}\""),
             ))
-            .body(batlehub_core::services::pullers::to_csv(&pullers)));
+            .body(batlehub_core::services::pulls::pullers::to_csv(&pullers)));
     }
     Ok(HttpResponse::Ok().json(PullersResponse {
         registry,
@@ -1200,8 +1200,14 @@ pub async fn list_scans(
             let state = if failed {
                 ScanState::Failed
             } else {
-                batlehub_core::services::scan_status::derive(true, Some(&j), None, None, now)
-                    .map_or(ScanState::Queued, |s| s.state)
+                batlehub_core::services::security::scan_status::derive(
+                    true,
+                    Some(&j),
+                    None,
+                    None,
+                    now,
+                )
+                .map_or(ScanState::Queued, |s| s.state)
             };
             let error = if failed {
                 j.last_error
@@ -1787,7 +1793,7 @@ async fn resolve_ref_for(
         )
     };
     let forge = client.forge()?;
-    batlehub_core::services::forge_refs::resolve_ref(
+    batlehub_core::services::forge::forge_refs::resolve_ref(
         &pkg.registry,
         forge,
         store.as_ref(),

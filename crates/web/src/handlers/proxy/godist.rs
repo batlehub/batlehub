@@ -31,7 +31,7 @@ use batlehub_core::{
     entities::{Action, PackageId},
     ports::{DocumentKind, VersionDocument},
     services::{
-        godist::{git_refs, parse_file_name, GO_PACKAGE},
+        protocols::godist::{git_refs, parse_file_name, GO_PACKAGE},
         ProxyService,
     },
 };

@@ -37,7 +37,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::rustup::{
+    services::protocols::rustup::{
         channel_of, date_of_version, parse_release_date, ManifestsTxt, RUSTUP_PACKAGE, RUST_PACKAGE,
     },
 };

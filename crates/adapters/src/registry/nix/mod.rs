@@ -7,7 +7,7 @@
 //! signature ([`verify`], phase 4).
 //!
 //! The protocol itself — the grammars, the fingerprint, the signing key — is in
-//! `batlehub_core::services::nix`, because none of it does I/O and all of it is
+//! `batlehub_core::services::protocols::nix`, because none of it does I/O and all of it is
 //! a fact about Nix rather than about this adapter.
 
 mod client;

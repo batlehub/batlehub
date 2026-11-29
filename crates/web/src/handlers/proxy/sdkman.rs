@@ -40,7 +40,7 @@ use batlehub_core::{
     ports::DocumentKind,
     services::{
         blocking::sdkman::{default_version, repaired_default},
-        sdkman::{listing_package, parse_platform, DEFAULT_PLATFORM},
+        protocols::sdkman::{listing_package, parse_platform, DEFAULT_PLATFORM},
         validate_package_name, validate_path_safe, ProxyService,
     },
 };

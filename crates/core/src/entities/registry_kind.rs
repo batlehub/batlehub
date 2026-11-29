@@ -369,23 +369,23 @@ impl RegistryKind {
     /// call sites in `ProxyService::version_document` are inert for them.
     pub fn blocking_package_name<'a>(&self, package: &'a str) -> &'a str {
         match self {
-            Self::Sdkman => crate::services::sdkman::candidate_of(package),
+            Self::Sdkman => crate::services::protocols::sdkman::candidate_of(package),
             // `rust/stable` and `rust/2026-09-05/nightly` are one manifest
             // each, so the channel travels in the listing package string to
             // keep them separate cache entries — and a block is still a
             // statement about the *release*, held on `rust` (RFC 0024 §6.2).
             // `rustup`, the installer's own tree, blocks independently.
-            Self::Rustup => crate::services::rustup::package_of(package),
+            Self::Rustup => crate::services::protocols::rustup::package_of(package),
             // A collection's version document is addressed
             // `community.general@13.4.0` and a role listing
             // `roles/geerlingguy.docker@4567`, because both need a coordinate
             // the `(package, document)` cache key has nowhere else to put. A
             // block is a statement about the collection or the role, so the
             // address is stripped before the lookup (RFC 0031 §6.2).
-            Self::Galaxy => crate::services::galaxy::package_of(package),
+            Self::Galaxy => crate::services::protocols::galaxy::package_of(package),
             // A metadata document is addressed `java/{type}/{os}/{arch}`; a
             // block is a statement about `java` (RFC 0048 §6.3).
-            Self::MiseJava => crate::services::mise_java::package_of(package),
+            Self::MiseJava => crate::services::protocols::mise_java::package_of(package),
             _ => package,
         }
     }
@@ -2021,7 +2021,7 @@ mod tests {
             .platform_artifacts("java", "21.0.5-tem", &[])
             .unwrap();
         assert_eq!(host.len(), 1);
-        assert!(crate::services::sdkman::parse_platform(&host[0]).is_some());
+        assert!(crate::services::protocols::sdkman::parse_platform(&host[0]).is_some());
         for kind in RegistryKind::ALL
             .iter()
             .filter(|k| !matches!(k, RegistryKind::Sdkman | RegistryKind::Nodedist))

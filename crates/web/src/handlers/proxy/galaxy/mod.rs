@@ -39,7 +39,7 @@ use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     ports::DocumentKind,
     services::blocking::galaxy as blocking_galaxy,
-    services::galaxy::{
+    services::protocols::galaxy::{
         addressed, artifact_url, collection_package, collection_url, compose_collection,
         compose_versions, discovery, parse_artifact_filename, validate_version, version_url,
         VersionEntry,
@@ -188,8 +188,8 @@ async fn versions_document(
     public_base: &str,
 ) -> Result<(serde_json::Value, Option<u32>), AppError> {
     let _ = req;
-    let (namespace, name) =
-        batlehub_core::services::galaxy::parse_collection(package).map_err(AppError::from)?;
+    let (namespace, name) = batlehub_core::services::protocols::galaxy::parse_collection(package)
+        .map_err(AppError::from)?;
     let local = {
         let local_svc = Arc::clone(local_svc);
         let registry = registry.to_owned();
@@ -372,7 +372,7 @@ pub async fn galaxy_collection(
         );
         obj.insert(
             "versions_url".to_owned(),
-            serde_json::json!(batlehub_core::services::galaxy::versions_url(
+            serde_json::json!(batlehub_core::services::protocols::galaxy::versions_url(
                 &public_base,
                 &namespace,
                 &name

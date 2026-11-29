@@ -15,7 +15,7 @@
 //! upstream's own key. Every other registry kind in this tree has had to choose
 //! between rewriting and provenance; this one gets both, and
 //! `rewriting_the_url_does_not_change_the_fingerprint` in
-//! `batlehub_core::services::nix` is what holds that to the wire.
+//! `batlehub_core::services::protocols::nix` is what holds that to the wire.
 //!
 //! **The block lands on the narinfo**, not on the NAR, because a `404` there is
 //! the protocol's own "this cache does not have it": `queryPathInfoUncached`
@@ -45,7 +45,7 @@ use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     ports::{DocumentKind, VersionDocument},
     services::{
-        nix::{self, NarInfo},
+        protocols::nix::{self, NarInfo},
         validate_path_safe, LocalRegistryService, ProxyService,
     },
 };

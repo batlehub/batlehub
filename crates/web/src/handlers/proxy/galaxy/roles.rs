@@ -25,7 +25,7 @@ use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     ports::DocumentKind,
     services::blocking::galaxy as blocking_galaxy,
-    services::galaxy::{addressed, role_alias, role_key, validate_version},
+    services::protocols::galaxy::{addressed, role_alias, role_key, validate_version},
     services::{validate_path_safe, ProxyService},
 };
 
@@ -41,7 +41,7 @@ use crate::{error::AppError, extractors::AuthIdentity, RegistryMap};
 async fn require_roles(
     svc: &ProxyService,
     registry: &str,
-) -> Result<batlehub_core::services::galaxy::GalaxyRoleMode, AppError> {
+) -> Result<batlehub_core::services::protocols::galaxy::GalaxyRoleMode, AppError> {
     let mode = svc.galaxy_roles(registry).await;
     if mode.serves_v1() {
         return Ok(mode);

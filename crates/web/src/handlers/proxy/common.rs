@@ -445,7 +445,7 @@ pub async fn proxy_release_document(
     // Forgejo asset's uuid is the handle a client builds its own download URL
     // from, and such a client never reads the URLs rewritten below. This is one
     // of the two places the uuid and the repository it belongs to are in hand
-    // together — see `services::forge_attachments`.
+    // together — see `services::forge::forge_attachments`.
     remember_forge_attachments(cache.as_ref(), &registry, &owner_repo, &doc).await;
     batlehub_core::services::blocking::forge::rewrite_release_urls(
         &mut doc,
@@ -462,7 +462,7 @@ pub async fn proxy_release_document(
 /// release or a list of them, and the listing pipeline's answer for the same
 /// routes — because a client may download from either and only one of them
 /// passes through `proxy_release_document`. Shape-gated inside
-/// [`batlehub_core::services::forge_attachments::from_document`], so a
+/// [`batlehub_core::services::forge::forge_attachments::from_document`], so a
 /// document of any other kind costs two field lookups and yields nothing.
 async fn remember_forge_attachments(
     cache: &dyn batlehub_core::ports::CacheStore,
@@ -470,9 +470,9 @@ async fn remember_forge_attachments(
     owner_repo: &str,
     doc: &serde_json::Value,
 ) {
-    let attachments = batlehub_core::services::forge_attachments::from_document(doc);
+    let attachments = batlehub_core::services::forge::forge_attachments::from_document(doc);
     if !attachments.is_empty() {
-        batlehub_core::services::forge_attachments::remember(
+        batlehub_core::services::forge::forge_attachments::remember(
             cache,
             registry,
             owner_repo,

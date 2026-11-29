@@ -1,13 +1,13 @@
 //! What one identity pulled (RFC 0018 §4.2 *Who pulled what*): the
 //! identity-scoped half of the report, and the transpose of
-//! [`crate::services::pullers`].
+//! [`crate::services::pulls::pullers`].
 //!
 //! The two questions look alike and invert every part of the query. `pullers`
 //! pins a coordinate and groups by identity — *who pulled this version*. This
 //! pins an identity and groups by coordinate — *what did this account pull*. The
 //! filter and the aggregation therefore cannot be shared; the **pager** can, and
 //! is, so the bound on a wide window is defined once
-//! ([`crate::services::pullers::read_all`]).
+//! ([`crate::services::pulls::pullers::read_all`]).
 //!
 //! Exposure in RFC 0002's sense, like its sibling: an allowed download delivered
 //! bytes and is counted, a refusal did not and is not. An auditor asking what an
@@ -16,6 +16,9 @@
 //! Anonymous pulls keep the `ip:<addr>` grouping, so an `--identity ip:10.0.0.7`
 //! is a question this can answer — which is often the only handle an incident
 //! has on a CI runner that presents no credential.
+
+pub mod pullability;
+pub mod pullers;
 
 use std::collections::BTreeMap;
 
@@ -26,7 +29,7 @@ use utoipa::ToSchema;
 use crate::entities::{AccessAction, AccessEvent, AccessResult, EventFilter, PackageId};
 use crate::error::CoreError;
 use crate::ports::PackageRepository;
-use crate::services::pullers::{identity_of, read_all};
+use crate::services::pulls::pullers::{identity_of, read_all};
 
 /// One coordinate an identity pulled inside the window.
 ///

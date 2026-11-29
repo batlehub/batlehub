@@ -6,7 +6,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use batlehub_core::{
     entities::{PackageFilter, PackageId, PackageStatus},
-    services::pullability::{
+    services::pulls::pullability::{
         Answer, Cause, CauseState, Headline, Pullability, PullabilityService, Scope,
     },
     services::{AdminService, LocalRegistryService, ProxyService},
@@ -511,7 +511,7 @@ pub async fn check_access_batch(
                 continue;
             }
             Ok(Err(e)) => return Err(e.into()),
-            Err(_) => batlehub_core::services::pullability::unanswered(
+            Err(_) => batlehub_core::services::pulls::pullability::unanswered(
                 &item.registry,
                 &item.name,
                 &item.version,

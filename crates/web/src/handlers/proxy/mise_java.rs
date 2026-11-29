@@ -28,7 +28,7 @@ use batlehub_core::{
     error::CoreError,
     ports::DocumentKind,
     services::{
-        mise_java::{host_path, index_key, Platform, JAVA_PACKAGE},
+        protocols::mise_java::{host_path, index_key, Platform, JAVA_PACKAGE},
         ProxyService,
     },
 };

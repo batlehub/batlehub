@@ -22,7 +22,7 @@ fn reg(name: &str, ty: &str, mode: &str) -> RegistryInfo {
         attestations: false,
         upstreams: Vec::new(),
         vendor_hosts: if ty == "mise-java" {
-            batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS
+            batlehub_core::services::protocols::mise_java::DEFAULT_VENDOR_HOSTS
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect()
@@ -1362,7 +1362,7 @@ fn mise_java_rules_precede_the_github_rules() {
     assert!(at("/proxy/jdk/mise-java/$1") < adoptium, "{next}");
     assert_eq!(
         next.matches("/proxy/jdk/mise-java/dl/").count(),
-        batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS.len()
+        batlehub_core::services::protocols::mise_java::DEFAULT_VENDOR_HOSTS.len()
     );
     toml::from_str::<toml::Table>(&next).unwrap();
 }

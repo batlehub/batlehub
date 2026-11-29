@@ -1,5 +1,5 @@
 #![no_main]
-//! `services::nix`: the narinfo document, the fingerprint a `Sig:` covers, and
+//! `services::protocols::nix`: the narinfo document, the fingerprint a `Sig:` covers, and
 //! the edits the proxy and the publish path make between reading a narinfo
 //! and serving it.
 //!
@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use libfuzzer_sys::fuzz_target;
 
-use batlehub_core::services::nix::{
+use batlehub_core::services::protocols::nix::{
     fingerprint, rewrite_url, verify_signature, NarInfo, NixSigningKey, DEFAULT_STORE_DIR,
 };
 

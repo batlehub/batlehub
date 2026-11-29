@@ -139,7 +139,7 @@ fn build_vsx_signing_map(
 
 fn build_nix_signing_map(
     registries: &[RegistryConfig],
-) -> anyhow::Result<HashMap<String, Arc<batlehub_core::services::nix::NixSigningKey>>> {
+) -> anyhow::Result<HashMap<String, Arc<batlehub_core::services::protocols::nix::NixSigningKey>>> {
     let mut out = HashMap::new();
     for reg in registries {
         if let Some(cfg) = &reg.nix_signing {
@@ -148,7 +148,7 @@ fn build_nix_signing_map(
             // string is what every client has to list. The default carries the
             // registry's own name so two registries on one instance cannot sign
             // under the same identity.
-            let key = batlehub_core::services::nix::NixSigningKey::from_seed_hex(
+            let key = batlehub_core::services::protocols::nix::NixSigningKey::from_seed_hex(
                 &cfg.seed_hex,
                 cfg.resolved_key_name(&reg.name),
             )
@@ -434,7 +434,7 @@ pub(super) fn upstream_url_for(reg: &RegistryConfig) -> Option<String> {
         // io.js tree, `node` everywhere else (RFC 0010 §4.3).
         RegistryKind::Nodedist => "https://nodejs.org/dist",
         RegistryKind::Godist => "https://dl.google.com/go",
-        RegistryKind::MiseJava => batlehub_core::services::mise_java::DEFAULT_UPSTREAM,
+        RegistryKind::MiseJava => batlehub_core::services::protocols::mise_java::DEFAULT_UPSTREAM,
         // `batlehub-cli setup apply` writes mise rules for these only when
         // the registry proxies the public host (RFC 0038 §6.4); the values
         // match `builders::default_upstreams`.

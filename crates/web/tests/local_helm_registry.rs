@@ -25,7 +25,7 @@ use actix_web::test::{call_service, read_body, TestRequest};
 use batlehub_config::schema::RegistryMode;
 use batlehub_core::{
     rules::{BlockListRule, DenyLatestRule, Rule},
-    services::helm::{parse_index, versions_of, HybridMerge},
+    services::protocols::helm::{parse_index, versions_of, HybridMerge},
     services::RegistryPolicy,
 };
 
@@ -466,7 +466,8 @@ async fn hybrid_merge_version_lists_upstream_versions_under_local_ones() {
         1,
         "one entry per version: {demo:?}"
     );
-    let local = batlehub_core::services::helm::find_entry(&index, "demo", "1.1.0").unwrap();
+    let local =
+        batlehub_core::services::protocols::helm::find_entry(&index, "demo", "1.1.0").unwrap();
     assert_eq!(
         local["description"], "test chart",
         "local wins on a collision"
@@ -595,7 +596,10 @@ async fn a_provenance_file_is_stored_as_a_pgp_signature() {
         publish_multipart(&chart_tgz("signed", "1.0.0"), Some(prov)),
     )
     .await;
-    assert_eq!(batlehub_core::services::helm::PROV_SIGNATURE_TYPE, "pgp");
+    assert_eq!(
+        batlehub_core::services::protocols::helm::PROV_SIGNATURE_TYPE,
+        "pgp"
+    );
     assert_eq!(
         get_bytes(&app, &url("charts/signed-1.0.0.tgz.prov")).await,
         prov

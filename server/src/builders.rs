@@ -247,7 +247,7 @@ fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec<String> {
         // from each row's vendor host.
         RegistryKind::MiseJava => resolve_urls(
             &reg.upstreams,
-            batlehub_core::services::mise_java::DEFAULT_UPSTREAM,
+            batlehub_core::services::protocols::mise_java::DEFAULT_UPSTREAM,
         ),
         RegistryKind::MiseVersions => resolve_urls(
             &reg.upstreams,
@@ -504,10 +504,9 @@ pub(super) fn build_registry_client(
 /// release document.
 fn second_host(kind: RegistryKind, reg: &RegistryConfig) -> String {
     match kind {
-        RegistryKind::Godist => reg
-            .metadata_url
-            .clone()
-            .unwrap_or_else(|| batlehub_core::services::godist::DEFAULT_METADATA_URL.to_owned()),
+        RegistryKind::Godist => reg.metadata_url.clone().unwrap_or_else(|| {
+            batlehub_core::services::protocols::godist::DEFAULT_METADATA_URL.to_owned()
+        }),
         _ => reg
             .broker_url
             .clone()

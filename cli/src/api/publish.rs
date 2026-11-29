@@ -18,7 +18,7 @@ pub struct ArtifactMeta {
 pub fn detect_meta(path: &Path) -> Option<ArtifactMeta> {
     if is_devfile_path(path) {
         let bytes = devfile_bundle(path).ok()?;
-        let bundle = batlehub_core::services::devfile::read_bundle(&bytes).ok()?;
+        let bundle = batlehub_core::services::protocols::devfile::read_bundle(&bytes).ok()?;
         return Some(ArtifactMeta {
             registry_type: "devfile".to_owned(),
             name: bundle.name,
@@ -701,7 +701,7 @@ mod tests {
         let dir = stack_dir();
         let first = pack_stack(dir.path()).unwrap();
         assert_eq!(first, pack_stack(dir.path()).unwrap(), "same bytes twice");
-        let bundle = batlehub_core::services::devfile::read_bundle(&first).unwrap();
+        let bundle = batlehub_core::services::protocols::devfile::read_bundle(&first).unwrap();
         assert_eq!(
             (bundle.name.as_str(), bundle.version.as_str()),
             ("acme-go", "1.2.0")
@@ -731,7 +731,7 @@ mod tests {
         )
         .unwrap();
         let bytes = devfile_bundle(&dir.path().join("devfile.yaml")).unwrap();
-        let bundle = batlehub_core::services::devfile::read_bundle(&bytes).unwrap();
+        let bundle = batlehub_core::services::protocols::devfile::read_bundle(&bytes).unwrap();
         assert!(bundle.archive.is_none());
     }
 

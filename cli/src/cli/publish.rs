@@ -403,7 +403,7 @@ async fn publish_devfile(args: PublishArgs, client: &BatleHubClient, registry: &
         );
     }
     let bundle = devfile_bundle(&args.file)?;
-    let read = batlehub_core::services::devfile::read_bundle(&bundle)
+    let read = batlehub_core::services::protocols::devfile::read_bundle(&bundle)
         .map_err(|e| anyhow::anyhow!("{}: {e}", args.file.display()))?;
     eprintln!(
         "Publishing devfile {}@{} to registry '{}' ...",

@@ -1380,6 +1380,6 @@ impl Default for CachePolicy {
 
 /// Re-exported from `batlehub_core`: the value lives on `HotConfig`, which is
 /// core's, so the type has to be too (RFC 0031 §6.3).
-pub use batlehub_core::services::galaxy::GalaxyRoleMode;
-pub use batlehub_core::services::helm::HybridMerge as HelmHybridMerge;
-pub use batlehub_core::services::helm::OciEntries as HelmOciEntries;
+pub use batlehub_core::services::protocols::galaxy::GalaxyRoleMode;
+pub use batlehub_core::services::protocols::helm::HybridMerge as HelmHybridMerge;
+pub use batlehub_core::services::protocols::helm::OciEntries as HelmOciEntries;

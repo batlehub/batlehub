@@ -33,7 +33,9 @@ use batlehub_core::ports::{
 };
 use batlehub_core::services::authz;
 use batlehub_core::services::hot_config::HotConfigLock;
-use batlehub_core::services::security_overview::{self as rules, LineState, ScannerState};
+use batlehub_core::services::security::security_overview::{
+    self as rules, LineState, ScannerState,
+};
 
 use crate::error::AppError;
 use crate::extractors::AuthIdentity;

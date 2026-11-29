@@ -130,7 +130,7 @@ const KINDS: &[RegistryKind] = &[
     RegistryKind::Nix,
 ];
 
-/// Nix store names and hashes are restricted alphabets (`services::nix`), so
+/// Nix store names and hashes are restricted alphabets (`services::protocols::nix`), so
 /// neither ever carries a `/`; `DrvName::split` cuts the version off the name.
 fn nix_safe(s: &str) -> bool {
     !s.is_empty()

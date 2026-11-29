@@ -110,10 +110,10 @@ fn pacman_coordinate(file_name: &str) -> Option<FilenameCoordinate> {
 /// Unlike `deb` and `rpm` — whose arms below are cosmetic because the server
 /// reads the real coordinate from the package's control data — an Alpine file
 /// name *is* the coordinate, so this one is publishable and an import can use
-/// it (RFC 0026 §6.1). The split itself lives in `services::apk`, next to the
+/// it (RFC 0026 §6.1). The split itself lives in `services::protocols::apk`, next to the
 /// parser that has to agree with it.
 fn apk_coordinate_for_import(file_name: &str) -> Option<FilenameCoordinate> {
-    let (name, version) = crate::services::apk::apk_coordinate(file_name)?;
+    let (name, version) = crate::services::protocols::apk::apk_coordinate(file_name)?;
     Some(FilenameCoordinate::new("apk", name, version))
 }
 

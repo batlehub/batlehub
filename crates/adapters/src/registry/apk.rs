@@ -28,7 +28,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{FetchedArtifact, RegistryClient},
-    services::apk::{apk_coordinate, ApkIndex},
+    services::protocols::apk::{apk_coordinate, ApkIndex},
 };
 
 use super::http_client::UpstreamHttpOptions;

@@ -5,7 +5,7 @@
 
 use super::{text, UpstreamDetail, UpstreamVersion};
 use crate::ports::VersionDocument;
-use crate::services::mise_versions::versions;
+use crate::services::protocols::mise_versions::versions;
 
 pub(super) fn read(doc: &VersionDocument) -> UpstreamDetail {
     let Some(body) = text(doc) else {

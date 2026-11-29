@@ -33,7 +33,7 @@ use actix_web::{get, web, Responder};
 use batlehub_core::{
     entities::{Action, PackageId},
     ports::DocumentKind,
-    services::{nodedist::package_name_for_upstream, validate_path_safe, ProxyService},
+    services::{protocols::nodedist::package_name_for_upstream, validate_path_safe, ProxyService},
 };
 
 use super::common::{proxy_document, proxy_stream, require_registry_type};

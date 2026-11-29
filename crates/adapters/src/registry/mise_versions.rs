@@ -16,7 +16,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::mise_versions::versions,
+    services::protocols::mise_versions::versions,
 };
 
 use super::http_client::{encode_path, fetch_text_document, new_http_client, UpstreamHttpOptions};

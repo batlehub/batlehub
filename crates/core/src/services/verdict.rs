@@ -451,7 +451,7 @@ impl VerdictService {
         // RFC 0040 §6.1: a pullability answer reads the verdict the download
         // would get and writes nothing — no scan queued, no hold persisted,
         // no transition recorded (T2b). The same `evaluate` either way.
-        if crate::services::pullability::evaluate_only() {
+        if crate::services::pulls::pullability::evaluate_only() {
             return Ok(fresh);
         }
 

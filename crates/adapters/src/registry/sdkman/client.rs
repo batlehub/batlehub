@@ -11,7 +11,7 @@
 //!
 //! The listing documents are per candidate *and platform*, with no version,
 //! so their platform travels inside the package string (`java/linuxx64`) —
-//! see `batlehub_core::services::sdkman` for the coordinate helpers.
+//! see `batlehub_core::services::protocols::sdkman` for the coordinate helpers.
 //!
 //! `published_at` is always `None`: SDKMAN publishes no dates. An age gate
 //! on this kind therefore decides everything with `deny_missing_timestamp`,
@@ -32,7 +32,9 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::sdkman::{candidate_of, parse_platform, split_listing_package, versions_in_csv},
+    services::protocols::sdkman::{
+        candidate_of, parse_platform, split_listing_package, versions_in_csv,
+    },
 };
 
 use super::models::{broker_download_url, parse_validate_answer, relayed_path_is_allowed};
