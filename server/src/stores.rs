@@ -11,6 +11,10 @@ use batlehub_adapters::cache::RedisCacheStore;
 use batlehub_adapters::cache::{InMemoryCacheStore, PgCacheStore};
 use batlehub_adapters::db::PgBannerStore;
 use batlehub_adapters::db::PgUserBlockRepository;
+use batlehub_adapters::db::{
+    PgArtifactMetaRepository, PgBetaChannelStore, PgGrantRepository, PgOwnershipStore,
+    PgTeamNamespaceStore, PgVulnerabilityRepository,
+};
 use batlehub_adapters::local_registry::PostgresLocalRegistry;
 use batlehub_adapters::notification::PgNotificationStore;
 use batlehub_adapters::rate_limit::{
@@ -25,6 +29,7 @@ use batlehub_core::ports::{
     BannerPort, CacheStore, IpBlockStore, NotificationPort, RateLimitStore, SbomRepository,
     UserBlockRepository,
 };
+use batlehub_core::ports::{BetaChannelPort, VulnerabilityRepository};
 use batlehub_core::services::{QuotaService, SbomService};
 
 pub(super) const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379";
@@ -456,4 +461,183 @@ pub(super) fn build_sbom_service(pool: sqlx::PgPool) -> Result<Arc<SbomService>>
         sbom_extractor,
         Some(Arc::new(HttpSbomFetcher::new(sbom_http))),
     )))
+}
+
+// ── Store construction ────────────────────────────────────────────────────────
+
+/// Every database-backed store `main` wires into the services, by name.
+pub(super) struct Stores {
+    pub cache: Arc<dyn CacheStore>,
+    pub rate_limit_store: Arc<dyn RateLimitStore>,
+    pub stats_history: Arc<dyn batlehub_core::ports::StatsHistoryRepository>,
+    pub artifact_meta: Arc<PgArtifactMetaRepository>,
+    pub vuln_repo: Arc<dyn VulnerabilityRepository>,
+    pub local_registry_backend: Arc<PostgresLocalRegistry>,
+    pub quota_svc: Arc<QuotaService>,
+    pub beta_channel_store: Arc<dyn BetaChannelPort>,
+    pub grant_repo: Option<Arc<dyn batlehub_core::ports::GrantRepository>>,
+    pub ownership_store: Arc<dyn batlehub_core::ports::OwnershipPort>,
+    pub signing_key_store: Arc<dyn batlehub_core::ports::SigningKeyPort>,
+    pub team_namespace_store: Arc<dyn batlehub_core::ports::TeamNamespacePort>,
+    pub policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository>,
+    pub sbom_repo: Arc<dyn batlehub_core::ports::SbomRepository>,
+    pub forge_stores: crate::hot_config::ForgeStores,
+    pub advisory_repo: Arc<dyn batlehub_core::ports::AdvisoryRepository>,
+    pub air_gap_stores: crate::hot_config::AirGapStores,
+    pub import_history: Arc<dyn batlehub_core::ports::ImportHistory>,
+    pub security_stores: crate::hot_config::SecurityStores,
+}
+
+/// Build the stores, and start the two samplers that watch them, in the order
+/// `main` used to do inline.
+pub(super) async fn build_stores(
+    config: &AppConfig,
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
+) -> Result<Stores> {
+    let cache = create_cache_store(config, repo.pool()).await?;
+
+    let rate_limit_store = create_rate_limit_store(config, repo.pool()).await?;
+
+    // Shared between the hourly rollup writer and the admin read endpoint, so
+    // both sides of the series are the same table.
+    let stats_history: Arc<dyn batlehub_core::ports::StatsHistoryRepository> = Arc::new(
+        batlehub_adapters::db::PgStatsHistoryRepository::new(repo.pool()),
+    );
+    let artifact_meta = Arc::new(PgArtifactMetaRepository::new(repo.pool()));
+    let vuln_repo: Arc<dyn VulnerabilityRepository> =
+        Arc::new(PgVulnerabilityRepository::new(repo.pool()));
+    let local_registry_backend = Arc::new(PostgresLocalRegistry::new(repo.pool()));
+    spawn_pending_publish_cleanup(Arc::clone(&local_registry_backend));
+    let quota_svc = Arc::new(crate::builders::build_quota_service(
+        repo.pool(),
+        &config.registries,
+    ));
+    spawn_quota_gauge_sampler(Arc::clone(&quota_svc));
+    let beta_channel_store: Arc<dyn BetaChannelPort> =
+        Arc::new(PgBetaChannelStore::new(repo.pool()));
+    // RFC 0015 §6.3 — the package and version grant tiers.
+    let grant_repo: Option<Arc<dyn batlehub_core::ports::GrantRepository>> =
+        Some(Arc::new(PgGrantRepository::new(repo.pool())));
+    // RFC 0015 §10 rule 9 — ownership *is* a package-tier grant, so the store
+    // that records it writes both. Wrapped here rather than at each caller
+    // because ownership changes through five doors and four of them used to
+    // write only `package_owners`; see `OwnershipGrants`.
+    let ownership_store = {
+        let inner = Arc::new(PgOwnershipStore::new(repo.pool()))
+            as Arc<dyn batlehub_core::ports::OwnershipPort>;
+        match grant_repo.clone() {
+            Some(grants) => {
+                batlehub_core::services::ownership_grants::OwnershipGrants::wrap(inner, grants)
+            }
+            None => inner,
+        }
+    };
+    // RFC 0015 §4.2 — the GPG keys a Terraform namespace signs its providers
+    // with. Absent, the download response serves the empty list it always did.
+    let signing_key_store: Arc<dyn batlehub_core::ports::SigningKeyPort> =
+        Arc::new(batlehub_adapters::db::PgSigningKeyStore::new(repo.pool()));
+    let team_namespace_store: Arc<dyn batlehub_core::ports::TeamNamespacePort> =
+        Arc::new(PgTeamNamespaceStore::new(repo.pool()));
+    // RFC 0015 §6.3 — the package and version policy tiers, the twin of
+    // `grant_repo` above for the five policies that compose deepest-wins.
+    let policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository> =
+        Arc::new(batlehub_adapters::db::PgPolicyRepository::new(repo.pool()));
+
+    // Built before the hot bundle because `license_gate` reads the recorded
+    // licence through it; `build_sbom_service` below wraps the same repository.
+    let sbom_repo: Arc<dyn batlehub_core::ports::SbomRepository> =
+        Arc::new(batlehub_adapters::db::PgSbomRepository::new(repo.pool()));
+    // RFC 0019 §5.2 — where forge refs are remembered and the rate-limit
+    // budget the forge clients share. In the database because it is the one
+    // store every deployment has, and because the budget only means something
+    // if every process on the token reads the same row.
+    let forge_stores = crate::hot_config::ForgeStores {
+        ref_resolutions: Some(Arc::new(
+            batlehub_adapters::db::PgRefResolutionRepository::new(repo.pool()),
+        )),
+        rate_limit_budget: Some(Arc::new(batlehub_adapters::db::PgRateLimitBudget::new(
+            repo.pool(),
+        ))),
+        artifact_meta: Some(
+            Arc::clone(&artifact_meta) as Arc<dyn batlehub_core::ports::ArtifactCacheMeta>
+        ),
+    };
+    // RFC 0018 §6.3 — verdicts, the leased scan queue and worker heartbeats,
+    // all in PostgreSQL: the one store every deployment has, and the only
+    // thing the proxy and worker roles share.
+    // RFC 0002 (recast): pushed flags and the exposure report's scan state.
+    let advisory_repo: Arc<dyn batlehub_core::ports::AdvisoryRepository> = Arc::new(
+        batlehub_adapters::db::PgAdvisoryRepository::new(repo.pool()),
+    );
+    // RFC 0008 §6.3 — the miss log. Always wired: a connected instance
+    // records nothing because nothing refuses, and an instance that later
+    // turns the mode on has the table already.
+    let air_gap_stores = crate::hot_config::AirGapStores {
+        miss_recorder: Some(Arc::new(batlehub_adapters::db::PgMissRecorder::new(
+            repo.pool(),
+        ))),
+        bundle_history: Some(Arc::new(batlehub_adapters::db::PgBundleHistory::new(
+            repo.pool(),
+        ))),
+    };
+    // RFC 0021 §6.5: the console's "last run". Always constructed, like the
+    // air-gap stores above and for the same reason — the table exists whether
+    // or not any `[[release_imports]]` is configured, and one that is added
+    // later has its history from the first run rather than from the next
+    // restart.
+    let import_history: Arc<dyn batlehub_core::ports::ImportHistory> = Arc::new(
+        batlehub_adapters::db::release_import::PgImportHistory::new(repo.pool()),
+    );
+
+    let security_stores = crate::hot_config::SecurityStores {
+        advisories: Some(Arc::clone(&advisory_repo)),
+        verdicts: Some(Arc::new(batlehub_adapters::db::PgVerdictRepository::new(
+            repo.pool(),
+        ))),
+        queue: Some(Arc::new(batlehub_adapters::db::PgScanQueue::new(
+            repo.pool(),
+        ))),
+        workers: Some(Arc::new(batlehub_adapters::db::PgWorkerRegistry::new(
+            repo.pool(),
+        ))),
+        scanner_status: Some(Arc::new(
+            batlehub_adapters::db::PgScannerStatusRepository::new(repo.pool()),
+        )),
+        security_daily: Some(Arc::new(
+            batlehub_adapters::db::PgSecurityDailyRepository::new(repo.pool()),
+        )),
+        // RFC 0014: only when the audit is on. Absent, the presence scanner is
+        // not built and the eviction hold holds nothing — the pre-0014 tree.
+        upstream_status: config.upstream_audit.enabled.then(|| {
+            Arc::new(batlehub_adapters::db::PgUpstreamStatusStore::new(
+                repo.pool(),
+            )) as Arc<dyn batlehub_core::ports::UpstreamStatusPort>
+        }),
+        // The config `initialize_auth_providers` read above; `[auth]` is
+        // restart-only, so a reload keeps these.
+        plain_static_tokens: Arc::new(config.plain_static_tokens()),
+        scanner_kinds: Arc::new(crate::setup::scanner_kinds(config)),
+    };
+
+    Ok(Stores {
+        cache,
+        rate_limit_store,
+        stats_history,
+        artifact_meta,
+        vuln_repo,
+        local_registry_backend,
+        quota_svc,
+        beta_channel_store,
+        grant_repo,
+        ownership_store,
+        signing_key_store,
+        team_namespace_store,
+        policy_repo,
+        sbom_repo,
+        forge_stores,
+        advisory_repo,
+        air_gap_stores,
+        import_history,
+        security_stores,
+    })
 }

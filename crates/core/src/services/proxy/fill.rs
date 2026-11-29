@@ -89,7 +89,7 @@ pub struct FillCoordinator {
 impl Default for FillCoordinator {
     /// The in-process lease of a single replica (RFC 0048-bis R1).
     fn default() -> Self {
-        Self::with_leases(Arc::new(InMemoryFillLeases::default()))
+        Self::new(Arc::new(InMemoryFillLeases::default()), "local".to_owned())
     }
 }
 
@@ -101,12 +101,8 @@ pub(super) enum Joined {
 }
 
 impl FillCoordinator {
-    /// `leases`, held under this replica's name (`HOSTNAME`, a pod's name).
-    pub fn with_leases(leases: Arc<dyn FillLeases>) -> Self {
-        let holder = std::env::var("HOSTNAME").unwrap_or_else(|_| "batlehub".to_owned());
-        Self::new(leases, holder)
-    }
-
+    /// `leases`, held under `holder`, this replica's name (the server's
+    /// `replica_name`).
     pub fn new(leases: Arc<dyn FillLeases>, holder: String) -> Self {
         Self {
             inflight: Mutex::default(),
