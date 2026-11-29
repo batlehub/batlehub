@@ -21,19 +21,18 @@ use crate::builders::parse_role;
 
 pub(super) async fn initialize_storage(
     config: &batlehub_config::schema::AppConfig,
-    pool: sqlx::PgPool,
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
 ) -> Result<Arc<dyn StorageBackend>> {
+    let pool = repo.pool();
     let storage: Arc<dyn StorageBackend> = match &config.storage {
         StoragesConfig::Single(backend_cfg) => {
             let backend = build_single_backend(backend_cfg).await?;
             let mut backends = HashMap::new();
             backends.insert("default".to_string(), backend);
-            Arc::new(StorageRouter::new(
-                backends,
-                "default".to_string(),
-                HashMap::new(),
-                pool,
-            ))
+            Arc::new(
+                StorageRouter::new(backends, "default".to_string(), HashMap::new(), pool)
+                    .with_read_caches(repo.read_caches()),
+            )
         }
         StoragesConfig::Multi(multi) => {
             let mut backends = HashMap::new();
@@ -52,12 +51,10 @@ pub(super) async fn initialize_storage(
                 .iter()
                 .filter_map(|r| r.storage.as_ref().map(|s| (r.name.clone(), s.clone())))
                 .collect();
-            Arc::new(StorageRouter::new(
-                backends,
-                multi.default.clone(),
-                registry_assignments,
-                pool,
-            ))
+            Arc::new(
+                StorageRouter::new(backends, multi.default.clone(), registry_assignments, pool)
+                    .with_read_caches(repo.read_caches()),
+            )
         }
     };
     Ok(storage)

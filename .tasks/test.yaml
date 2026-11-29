@@ -123,9 +123,6 @@ tasks:
       - task: pg
         vars:
           TEST: pg_read_cache
-      - task: pg
-        vars:
-          TEST: pg_read_cache_undelivered
 
   test:scripts:
     desc: Run the gate scripts' tests (.github/scripts/tests, RFC 0041 tier 4) — the scripts-test.yaml job

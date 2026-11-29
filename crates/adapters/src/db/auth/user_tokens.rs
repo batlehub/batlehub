@@ -89,7 +89,7 @@ impl UserTokenRepository for PgPackageRepository {
         // Only a live token is cached; an unknown hash always asks the
         // database, so a token minted on another replica works at once.
         // Revocation and expiry are re-checked on every hit.
-        let c = &crate::db::read_cache::CACHES.tokens;
+        let c = &self.read_caches.tokens;
         if let Some(t) = c.get(&token_hash.to_owned()) {
             if t.revoked_at.is_none() && t.expires_at > Utc::now() {
                 return Ok(Some(t));
@@ -159,7 +159,7 @@ impl UserTokenRepository for PgPackageRepository {
     }
 
     async fn revoke(&self, id: Uuid, owner: &TokenOwner) -> Result<bool, CoreError> {
-        let _clear = crate::db::read_cache::CACHES.tokens.clear_after();
+        let _clear = self.read_caches.tokens.clear_after();
         let result = sqlx::query(
             r#"
             UPDATE user_tokens

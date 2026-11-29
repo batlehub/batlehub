@@ -4,7 +4,8 @@
 //! A write here is raw SQL on its own connection — another replica, whose
 //! change this process learns of only by notification.
 //!
-//! Its own test binary, and one test: the cache is process-global.
+//! Each test has its own repository and so its own cache set, so they do not
+//! see each other's `live` flag.
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_read_cache
 
@@ -15,7 +16,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use batlehub_adapters::db::packages::{PgPackageRepository, PoolOptions};
-use batlehub_adapters::db::read_cache::{self, CACHES};
+use batlehub_adapters::db::read_cache;
 use batlehub_adapters::db::PgUserBlockRepository;
 use batlehub_core::entities::PackageId;
 use batlehub_core::ports::{PackageRepository, UserBlockRepository};
@@ -50,6 +51,7 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
     )
     .await
     .expect("connect");
+    let caches = repo.read_caches();
     repo.run_migrations().await.expect("migrations");
     let other = PgPool::connect(&url).await.expect("second connection");
     let reg = format!("rc-{}", std::process::id());
@@ -60,18 +62,18 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
         "1.0.0".to_string(),
         None,
     );
-    let users = PgUserBlockRepository::new(repo.pool());
+    let users = PgUserBlockRepository::new(repo.pool()).with_read_caches(caches.clone());
     let user = format!("rc-user-{}", std::process::id());
 
     // Not listening yet: nothing is cached.
     assert_eq!(repo.covering_block(&pkg).await.unwrap(), None);
-    assert_eq!(CACHES.blocks.get(&key), None);
+    assert_eq!(caches.blocks.get(&key), None);
 
-    read_cache::spawn_invalidation_listener(repo.pool(), None);
-    until("listener connected", async || CACHES.live()).await;
+    read_cache::spawn_invalidation_listener(repo.pool(), None, caches.clone());
+    until("listener connected", async || caches.live()).await;
 
     assert_eq!(repo.covering_block(&pkg).await.unwrap(), None);
-    assert_eq!(CACHES.blocks.get(&key), Some(None), "the miss is cached");
+    assert_eq!(caches.blocks.get(&key), Some(None), "the miss is cached");
     let listing = (reg.clone(), "left-pad".to_string());
     assert!(repo
         .blocked_versions(&reg, "left-pad")
@@ -79,7 +81,7 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
         .unwrap()
         .is_empty());
     assert_eq!(
-        CACHES.blocked_versions.get(&listing),
+        caches.blocked_versions.get(&listing),
         Some(vec![]),
         "an empty listing is cached"
     );
@@ -96,7 +98,7 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
     .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
-        CACHES.blocks.get(&key),
+        caches.blocks.get(&key),
         Some(None),
         "an available row clears nothing"
     );
@@ -136,7 +138,7 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
         ..pkg.clone()
     };
     let free = PackageId::new(&reg, "is-even", "2.0.0");
-    CACHES.blocks.clear();
+    caches.blocks.clear();
     repo.prefetch_covering_blocks(&[tar.clone(), free.clone()])
         .await;
     let k = |p: &PackageId| {
@@ -147,8 +149,8 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
             p.artifact.clone(),
         )
     };
-    assert_eq!(CACHES.blocks.get(&k(&tar)), Some(Some("malware".into())));
-    assert_eq!(CACHES.blocks.get(&k(&free)), Some(None));
+    assert_eq!(caches.blocks.get(&k(&tar)), Some(Some("malware".into())));
+    assert_eq!(caches.blocks.get(&k(&free)), Some(None));
 
     // The listener's connection dies: the cache stops serving at once and
     // comes back, emptied, once it reconnects.
@@ -159,15 +161,15 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
     .execute(&other)
     .await
     .unwrap();
-    until("listener down", async || !CACHES.live()).await;
-    assert_eq!(CACHES.blocks.get(&key), None, "nothing served while down");
+    until("listener down", async || !caches.live()).await;
+    assert_eq!(caches.blocks.get(&key), None, "nothing served while down");
     // A change made while it is down must not be hidden by a stale entry.
     sqlx::query("DELETE FROM user_blocks WHERE user_id = $1")
         .bind(&user)
         .execute(&other)
         .await
         .unwrap();
-    until("listener back", async || CACHES.live()).await;
+    until("listener back", async || caches.live()).await;
     assert!(!users.is_blocked(&user).await.unwrap());
 
     sqlx::query("DELETE FROM package_statuses WHERE registry = $1")
@@ -175,4 +177,46 @@ async fn another_replicas_write_reaches_the_cache_and_a_dropped_listener_bypasse
         .execute(&other)
         .await
         .unwrap();
+}
+
+/// The read cache never turns on when notifications do not reach its listener
+/// — what a transaction-mode pooler (PgBouncer) does to `LISTEN`. Simulated
+/// with `listen_url` on another database of the same server: NOTIFY is per
+/// database, so the heartbeat sent through the pool never arrives, exactly as
+/// behind the pooler.
+#[tokio::test]
+async fn a_listener_that_never_hears_its_heartbeat_keeps_the_cache_off() {
+    let Some(url) = db_url() else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+    let repo = PgPackageRepository::new(
+        &url,
+        PoolOptions {
+            max_connections: 2,
+            min_connections: 0,
+            acquire_timeout_secs: 10,
+        },
+    )
+    .await
+    .expect("connect");
+    let caches = repo.read_caches();
+    // Same server and credentials, another database.
+    let (base, _db) = url.rsplit_once('/').expect("a database in DATABASE_URL");
+    let elsewhere = format!("{base}/template1");
+    // Reachable: what keeps the cache off below is delivery, not connectivity.
+    sqlx::query("SELECT 1")
+        .execute(&sqlx::PgPool::connect(&elsewhere).await.expect("template1"))
+        .await
+        .expect("template1 answers");
+
+    read_cache::spawn_invalidation_listener(repo.pool(), Some(elsewhere), caches.clone());
+    // Past the first heartbeat's 10-second wait, and one retry.
+    for _ in 0..30 {
+        assert!(
+            !caches.live(),
+            "the cache went live without a delivered heartbeat"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }

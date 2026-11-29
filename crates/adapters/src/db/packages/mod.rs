@@ -288,6 +288,10 @@ pub struct PgPackageRepository {
     /// Set by [`Self::start_access_batching`]; until then every access event
     /// is its own statement, which is what the integration tests read back.
     access_batch: std::sync::OnceLock<access_batch::AccessBatcher>,
+    /// This database's read caches, which every store built from [`Self::pool`]
+    /// should share ([`Self::read_caches`]) so one invalidation listener serves
+    /// them all.
+    pub(super) read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 /// Connection pool sizing, taken from `DatabaseConfig` (`crates/config/src/schema/server.rs`).
@@ -311,6 +315,7 @@ impl PgPackageRepository {
         Ok(Self {
             pool,
             access_batch: std::sync::OnceLock::new(),
+            read_caches: Default::default(),
         })
     }
 
@@ -338,6 +343,12 @@ impl PgPackageRepository {
 
     pub fn pool(&self) -> PgPool {
         self.pool.clone()
+    }
+
+    /// The read caches of this database, for the other stores built from
+    /// [`Self::pool`] and for `spawn_invalidation_listener`.
+    pub fn read_caches(&self) -> std::sync::Arc<crate::db::read_cache::ReadCaches> {
+        std::sync::Arc::clone(&self.read_caches)
     }
 }
 
@@ -389,20 +400,20 @@ impl PackageRepository for PgPackageRepository {
             pkg.version.clone(),
             pkg.artifact.clone(),
         );
-        crate::db::read_cache::CACHES
+        self.read_caches
             .blocks
             .get_or_try(key, crud::covering_block_impl(&self.pool, pkg))
             .await
     }
 
     async fn prefetch_covering_blocks(&self, pkgs: &[PackageId]) {
-        crud::prefetch_covering_blocks(&self.pool, pkgs).await
+        crud::prefetch_covering_blocks(&self.pool, &self.read_caches, pkgs).await
     }
 
     async fn blocked_versions(&self, registry: &str, name: &str) -> Result<Vec<String>, CoreError> {
         // Every listing asks, and almost always gets nothing back: the
         // 2026-11-28 soak ran this 24K times in 11 minutes, mostly empty.
-        crate::db::read_cache::CACHES
+        self.read_caches
             .blocked_versions
             .get_or_try(
                 (registry.to_owned(), name.to_owned()),
@@ -429,15 +440,15 @@ impl PackageRepository for PgPackageRepository {
     async fn set_status(&self, pkg: &PackageId, status: PackageStatus) -> Result<(), CoreError> {
         let r = crud::set_status_impl(&self.pool, pkg, status).await;
         // This replica's next read must not wait for its own notification.
-        crate::db::read_cache::CACHES.blocks.clear();
-        crate::db::read_cache::CACHES.blocked_versions.clear();
+        self.read_caches.blocks.clear();
+        self.read_caches.blocked_versions.clear();
         r
     }
 
     async fn delete_package(&self, pkg: &PackageId) -> Result<bool, CoreError> {
         let r = crud::delete_package_impl(&self.pool, pkg).await;
-        crate::db::read_cache::CACHES.blocks.clear();
-        crate::db::read_cache::CACHES.blocked_versions.clear();
+        self.read_caches.blocks.clear();
+        self.read_caches.blocked_versions.clear();
         r
     }
 

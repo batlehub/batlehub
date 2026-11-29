@@ -28,8 +28,6 @@ use batlehub_core::{
     ports::{FillError, FillId, FillLeases, LeaseState, Phase, Taken, LEASE_TTL},
 };
 
-use crate::db::read_cache::CACHES;
-
 /// The channel a fill's progress is notified on.
 pub const FILL_CHANNEL: &str = "batlehub_fill";
 use crate::db::DbResultExt;
@@ -111,6 +109,8 @@ impl Drop for Followed {
 pub struct PgFillLeases {
     pool: PgPool,
     ttl: Duration,
+    /// Whose `live` says the listener carrying fill notices is up.
+    read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 impl PgFillLeases {
@@ -120,7 +120,22 @@ impl PgFillLeases {
 
     /// A shorter lease, for tests that wait for one to expire.
     pub fn with_ttl(pool: PgPool, ttl: Duration) -> Self {
-        Self { pool, ttl }
+        Self {
+            pool,
+            ttl,
+            read_caches: Default::default(),
+        }
+    }
+
+    /// Read through `caches` — the set the server's invalidation listener
+    /// keeps fresh — instead of a private set no listener runs for, which
+    /// sends every read to the database.
+    pub fn with_read_caches(
+        mut self,
+        caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
+    ) -> Self {
+        self.read_caches = caches;
+        self
     }
 
     fn ttl_secs(&self) -> f64 {
@@ -393,6 +408,7 @@ impl FillLeases for PgFillLeases {
     fn follow(&self, key: &str, fill: FillId) -> BoxStream<'static, Result<LeaseState, CoreError>> {
         let follower = Follower {
             pool: self.pool.clone(),
+            read_caches: std::sync::Arc::clone(&self.read_caches),
             key: key.to_owned(),
             ttl: self.ttl,
             followed: Followed::new(fill),
@@ -444,6 +460,7 @@ impl FillLeases for PgFillLeases {
 /// One replica's follow of a fill another replica holds.
 struct Follower {
     pool: PgPool,
+    read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
     key: String,
     ttl: Duration,
     followed: Followed,
@@ -465,7 +482,7 @@ impl Follower {
                 None => self.poll().await,
                 // Waited in `POLL` slices, so a listener that drops mid-wait
                 // falls back to polling within a second instead of a lease.
-                Some(last) if CACHES.live() => {
+                Some(last) if self.read_caches.live() => {
                     match tokio::time::timeout(POLL, self.followed.rx.changed()).await {
                         Ok(Ok(())) => match self.followed.rx.borrow_and_update().clone() {
                             Some((committed, phase)) => Some(Ok(LeaseState {

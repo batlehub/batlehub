@@ -2,8 +2,8 @@
 //! expiry and takeover, the fencing of every holder write (T1), progress
 //! reaching a follower by `NOTIFY` and by polling, and the sweep (T6).
 //!
-//! Its own test binary: the listener and its `live` flag are process-global,
-//! so the one test that needs them runs the polling half before starting it.
+//! The one test that needs the listener runs its polling half before
+//! starting it, on the repository's own cache set.
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_fill_leases
 
@@ -16,7 +16,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 
 use batlehub_adapters::db::packages::{PgPackageRepository, PoolOptions};
-use batlehub_adapters::db::read_cache::{self, CACHES};
+use batlehub_adapters::db::read_cache;
 use batlehub_adapters::db::{PgAdvisoryLeader, PgFillLeases};
 use batlehub_adapters::in_memory::InMemoryStorageBackend;
 use batlehub_core::ports::{
@@ -208,12 +208,14 @@ async fn concurrent_takes_start_one_fill() {
 async fn a_follower_hears_progress_by_polling_then_by_notify() {
     let Some(repo) = repo().await else { return };
     let _shared = SWEEP.read().await;
-    let holder = PgFillLeases::new(repo.pool());
-    let follower = PgFillLeases::new(repo.pool());
+    // Both "replicas" read through the set the listener below keeps fresh.
+    let caches = repo.read_caches();
+    let holder = PgFillLeases::new(repo.pool()).with_read_caches(caches.clone());
+    let follower = PgFillLeases::new(repo.pool()).with_read_caches(caches.clone());
     let k = key();
     let (fill, _) = started(holder.take(&k, "a").await.unwrap());
 
-    assert!(!CACHES.live(), "polling half first");
+    assert!(!caches.live(), "polling half first");
     let mut follow = follower.follow(&k, fill);
     assert_eq!(follow.next().await.unwrap().unwrap().committed, 0);
     assert!(holder.commit(&k, fill, 1).await.unwrap());
@@ -225,19 +227,19 @@ async fn a_follower_hears_progress_by_polling_then_by_notify() {
     assert_eq!(s.committed, 1);
     drop(follow);
 
-    read_cache::spawn_invalidation_listener(repo.pool(), None);
+    read_cache::spawn_invalidation_listener(repo.pool(), None, caches.clone());
     for _ in 0..200 {
-        if CACHES.live() {
+        if caches.live() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(CACHES.live(), "listener connected");
+    assert!(caches.live(), "listener connected");
     let mut follow = follower.follow(&k, fill);
     assert_eq!(follow.next().await.unwrap().unwrap().committed, 1);
     let cached = format!("{k}#dedup");
-    let ticket = CACHES.dedup.ticket();
-    CACHES
+    let ticket = caches.dedup.ticket();
+    caches
         .dedup
         .put(ticket, cached.clone(), ("blob/x".into(), "default".into()));
     // Live: nothing polls before the 30 s lease, so a quick answer is a NOTIFY.
@@ -274,7 +276,7 @@ async fn a_follower_hears_progress_by_polling_then_by_notify() {
         "a terminal state ends the follow"
     );
     assert!(
-        CACHES.dedup.get(&cached).is_some(),
+        caches.dedup.get(&cached).is_some(),
         "a fill payload is not a table invalidation: the read cache was kept"
     );
 }

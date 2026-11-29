@@ -835,6 +835,7 @@ async fn main() -> Result<()> {
         batlehub_adapters::db::read_cache::spawn_invalidation_listener(
             repo.pool(),
             config.database.listen_url.clone(),
+            repo.read_caches(),
         );
     }
     stores::spawn_db_pool_gauge_sampler(repo.pool());
@@ -853,7 +854,7 @@ async fn main() -> Result<()> {
         ));
     allocator::spawn_allocator_gauge_sampler();
 
-    let storage = setup::initialize_storage(&config, repo.pool()).await?;
+    let storage = setup::initialize_storage(&config, &repo).await?;
     let setup::AuthSetup {
         providers: mut auth_providers,
         sso_flows: oidc_sso_flows,
@@ -1004,7 +1005,7 @@ async fn main() -> Result<()> {
         readme_svc = readme_svc.with_image_fetcher(fetcher);
     }
     let readme_svc = Arc::new(readme_svc);
-    let fill_leases = stores::create_fill_leases(&config, repo.pool());
+    let fill_leases = stores::create_fill_leases(&config, &repo);
     stores::spawn_fill_sweep(Arc::clone(&fill_leases), storage.clone(), repo.pool());
     let proxy_svc = Arc::new(ProxyService {
         hot: Arc::clone(&hot),
@@ -1033,7 +1034,7 @@ async fn main() -> Result<()> {
     warn_if_air_gapped_and_empty(&config, &proxy_svc).await;
 
     let ip_block_store = stores::create_ip_block_store(&config, repo.pool()).await?;
-    let user_block_repo = stores::create_user_block_repository(repo.pool());
+    let user_block_repo = stores::create_user_block_repository(&repo);
     let ip_blocking_cfg = config.ip_blocking.clone();
     // `[server].trusted_proxies`, falling back to the deprecated
     // `[ip_blocking].trusted_proxies`. Hot-reloadable, and handed to the reload

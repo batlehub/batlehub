@@ -46,10 +46,13 @@ pub(super) fn cache_is_shared(config: &AppConfig) -> bool {
 /// cache means one replica, and adds no statement to a cold miss.
 pub(super) fn create_fill_leases(
     config: &AppConfig,
-    pool: sqlx::PgPool,
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
 ) -> Arc<dyn batlehub_core::ports::FillLeases> {
     if cache_is_shared(config) {
-        Arc::new(batlehub_adapters::db::PgFillLeases::new(pool))
+        Arc::new(
+            batlehub_adapters::db::PgFillLeases::new(repo.pool())
+                .with_read_caches(repo.read_caches()),
+        )
     } else {
         Arc::new(batlehub_core::ports::InMemoryFillLeases::default())
     }
@@ -360,9 +363,11 @@ pub(super) async fn create_ip_block_store(
 }
 
 /// User blocks always use Postgres when available (in-memory in dev/test without a DB).
-pub(super) fn create_user_block_repository(pool: sqlx::PgPool) -> Arc<dyn UserBlockRepository> {
+pub(super) fn create_user_block_repository(
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
+) -> Arc<dyn UserBlockRepository> {
     tracing::info!("user block repository: postgres");
-    Arc::new(PgUserBlockRepository::new(pool))
+    Arc::new(PgUserBlockRepository::new(repo.pool()).with_read_caches(repo.read_caches()))
 }
 
 pub(super) async fn create_banner_store(
@@ -537,7 +542,7 @@ pub(super) async fn build_stores(
     let signing_key_store: Arc<dyn batlehub_core::ports::SigningKeyPort> =
         Arc::new(batlehub_adapters::db::PgSigningKeyStore::new(repo.pool()));
     let team_namespace_store: Arc<dyn batlehub_core::ports::TeamNamespacePort> =
-        Arc::new(PgTeamNamespaceStore::new(repo.pool()));
+        Arc::new(PgTeamNamespaceStore::new(repo.pool()).with_read_caches(repo.read_caches()));
     // RFC 0015 §6.3 — the package and version policy tiers, the twin of
     // `grant_repo` above for the five policies that compose deepest-wins.
     let policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository> =
@@ -567,7 +572,8 @@ pub(super) async fn build_stores(
     // thing the proxy and worker roles share.
     // RFC 0002 (recast): pushed flags and the exposure report's scan state.
     let advisory_repo: Arc<dyn batlehub_core::ports::AdvisoryRepository> = Arc::new(
-        batlehub_adapters::db::PgAdvisoryRepository::new(repo.pool()),
+        batlehub_adapters::db::PgAdvisoryRepository::new(repo.pool())
+            .with_read_caches(repo.read_caches()),
     );
     // RFC 0008 §6.3 — the miss log. Always wired: a connected instance
     // records nothing because nothing refuses, and an instance that later
