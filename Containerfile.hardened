@@ -74,7 +74,7 @@ COPY ui/ ./
 RUN pnpm run generate && pnpm run build
 
 # ── Runtime image ─────────────────────────────────────────────────────────────
-FROM registry.access.redhat.com/hi/core-runtime:latest@sha256:fa72c318cd10f62b5616f396df0493ad8531adf0841aaf7b5d89c323712cfa11 AS runtime
+FROM registry.access.redhat.com/hi/core-runtime:latest@sha256:b89211eabec2378de257b754643579aabb9b87bc67ed8411dcef0b9ef8142d68 AS runtime
 
 COPY --from=server    /batlehub                          /usr/local/bin/batlehub
 COPY --from=cli       /batlehub-cli                      /usr/local/bin/batlehub-cli
