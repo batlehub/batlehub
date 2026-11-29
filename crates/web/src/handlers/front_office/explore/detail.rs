@@ -451,9 +451,7 @@ pub async fn explore_package_detail(
         if !socket_badge_enabled {
             return None;
         }
-        registry_type
-            .as_deref()
-            .and_then(|t| socket_badge_url(t, name, version))
+        registry_type.and_then(|t| socket_badge_url(t.as_str(), name, version))
     };
 
     enforce_detail_gates(&hot, &local_svc, registry, name, &identity).await?;
@@ -505,9 +503,7 @@ pub async fn explore_package_detail(
             .collect(),
         None => Default::default(),
     };
-    let kind = registry_type
-        .as_deref()
-        .and_then(|t| t.parse::<RegistryKind>().ok());
+    let kind = registry_type;
     // A version we hold and that has no stored README is *unknown* rather than
     // *none* when the kind reads its README out of the archive: the text exists,
     // it just has not been read yet — for a `from_archive = false` registry, or

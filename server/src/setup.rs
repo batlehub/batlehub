@@ -241,9 +241,7 @@ pub(super) fn build_initial_cargo_index_map(
 ) -> Result<batlehub_web::CargoIndexMap> {
     let mut map: HashMap<String, batlehub_web::CargoIndexProxy> = HashMap::new();
     for reg in &config.registries {
-        if reg.registry_type == RegistryKind::Cargo.as_str()
-            && !matches!(reg.mode, RegistryMode::Local)
-        {
+        if reg.registry_type == RegistryKind::Cargo && !matches!(reg.mode, RegistryMode::Local) {
             let index = crate::builders::build_cargo_index(reg, config.proxy.as_ref())
                 .with_context(|| format!("building cargo index client for '{}'", reg.name))?;
             map.insert(reg.name.clone(), index);
@@ -302,9 +300,9 @@ pub(super) fn build_release_import_map(
             .registries
             .iter()
             .find(|r| r.name == imp.into)
-            .map(|r| r.registry_type.clone())
+            .map(|r| r.registry_type.as_str())
             .unwrap_or_default();
-        let coordinates: Arc<dyn CoordinateReader> = match target_type.as_str() {
+        let coordinates: Arc<dyn CoordinateReader> = match target_type {
             "openvsx" | "vscode-marketplace" => Arc::new(VsixCoordinates),
             other => Arc::new(FilenameCoordinates {
                 registry_type: other.to_owned(),
@@ -747,12 +745,7 @@ fn warn_uncovered_required(
         let Some(sec) = reg.security.as_ref() else {
             continue;
         };
-        let Ok(kind) = reg
-            .registry_type
-            .parse::<batlehub_core::entities::RegistryKind>()
-        else {
-            continue;
-        };
+        let kind = reg.registry_type;
         for name in &sec.required_scanners {
             if scanners.get(name).is_some_and(|s| !s.supports(kind)) {
                 tracing::warn!(

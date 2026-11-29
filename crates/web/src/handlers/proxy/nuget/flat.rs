@@ -49,7 +49,11 @@ pub async fn nuget_flat_versions(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id_raw) = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
 
     let id = id_raw.to_lowercase();
     let mode = mode_map.get(&registry);
@@ -131,7 +135,11 @@ pub async fn nuget_flat_download(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id_raw, version, filename) = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
 
     let id = id_raw.to_lowercase();
     // Edge chokepoint for the local branch, which builds a storage key directly

@@ -74,7 +74,7 @@ use crate::{
     RegistryModeMap,
 };
 
-const KIND: &str = "devfile";
+const KIND: batlehub_core::entities::RegistryKind = batlehub_core::entities::RegistryKind::Devfile;
 const API_VERSION: (&str, &str) = ("Docker-Distribution-Api-Version", "registry/2.0");
 /// What upstream serves a devfile and the index as. The body is YAML and JSON
 /// respectively; neither client reads the type.

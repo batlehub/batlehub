@@ -130,7 +130,7 @@ fn proxy_for(lab: &Lab, storage: Arc<dyn StorageBackend>) -> LabProxy {
         .cfg
         .registries
         .iter()
-        .map(|r| (r.name.clone(), r.registry_type.clone()))
+        .map(|r| (r.name.clone(), r.registry_type.as_str().to_owned()))
         .collect();
     let registries: HashMap<String, Arc<dyn RegistryClient>> = kinds
         .iter()

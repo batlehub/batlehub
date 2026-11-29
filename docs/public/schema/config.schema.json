@@ -2190,7 +2190,7 @@
           "description": "TLS settings for upstream connections (e.g. custom CA certificate)."
         },
         "type": {
-          "type": "string"
+          "$ref": "#/$defs/RegistryKind"
         },
         "upstream_auth": {
           "$ref": "#/$defs/UpstreamAuthConfig",
@@ -2237,6 +2237,92 @@
         "name"
       ],
       "type": "object"
+    },
+    "RegistryKind": {
+      "description": "The protocol a registry adapter speaks — e.g. `\"cargo\"`, `\"npm\"`, `\"maven\"`.\n\nDistinct from a registry's user-configured *instance* name (e.g. `\"my-maven\"`\nin `RegistryConfig.name`, or `RegistryMap`'s keys): many instances of the same\ntype can be configured, each proxying a different upstream.\n\nSerializes/deserializes as the same kebab-case strings the TOML config and\nwire format already use, so this is a drop-in replacement for the bare\n`String` — the one place those strings must stay in sync (this enum) is now\ncompiler-enforced instead of hand-synced across `crates/config`'s validator\nand `server/src/builders.rs`'s client-construction match.",
+      "oneOf": [
+        {
+          "enum": [
+            "github",
+            "forgejo",
+            "gitlab",
+            "cargo",
+            "npm",
+            "openvsx",
+            "goproxy",
+            "pypi",
+            "conda",
+            "composer",
+            "vscode-marketplace",
+            "maven",
+            "terraform",
+            "rubygems",
+            "nuget",
+            "deb",
+            "rpm",
+            "pacman",
+            "jetbrains",
+            "jetbrains-marketplace",
+            "generic"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "apk",
+          "description": "Alpine's package tree as a *path-addressed* registry with a coordinate:\n`{branch}/{repo}/{arch}/APKINDEX.tar.gz` plus the `.apk` files beside\nit. The index is relayed byte-exact — it is RSA-signed over its own\nbytes and every shipping apk refuses an unverifiable one — so the block\nis enforced at the package, whose file name carries a real `name` and\n`version`. That makes `apk` the only member of the OS family with a\ncoordinate (RFC 0026).",
+          "type": "string"
+        },
+        {
+          "const": "nodedist",
+          "description": "The `nodejs.org/dist` file tree as a *typed* registry — one package\n(`node`), one version per release, one file per platform — so a Node\nrelease can be blocked rather than merely cached (RFC 0010).",
+          "type": "string"
+        },
+        {
+          "const": "godist",
+          "description": "Go's toolchain distribution (`dl.google.com/go`) as a *typed* registry:\none package (`go`), one version per release (`1.25.4`), one archive per\nplatform plus its `.sha256` — so a Go release can be blocked, and every\narchive is verified against `go.dev`'s release document (RFC 0048 §6.7).",
+          "type": "string"
+        },
+        {
+          "const": "mise-java",
+          "description": "The JVM builds mise's `core:java` installs: `mise-java.jdx.dev`'s\nmetadata documents, filtered, and each row's archive fetched from its\nvendor host — so a JDK can be blocked, age-gated and air-gapped\n(RFC 0048 §6.3). One package, `java`; the version is mise's own key\nfor the row (`temurin-21.0.5+11.0.LTS`).",
+          "type": "string"
+        },
+        {
+          "const": "sdkman",
+          "description": "SDKMAN's candidates API and download broker as one registry: the JDK,\nGradle, Maven-the-distribution, Kotlin — addressed by\n`{candidate}/{version}/{platform}`, the broker's `302` to a third-party\nCDN followed server-side through the SSRF guard (RFC 0010).",
+          "type": "string"
+        },
+        {
+          "const": "rustup",
+          "description": "The Rust toolchain tree (`static.rust-lang.org`) as a *typed* registry:\none package `rust`, whose versions are rustup's own toolchain names\n(`1.98.1`, `nightly-2026-09-05`), plus `rustup` for the installer's\nself-update tree. The channel manifests are the enforcement chokepoint\n— rustup resolves every install through one — so a release can be\nblocked rather than merely cached (RFC 0024).",
+          "type": "string"
+        },
+        {
+          "const": "galaxy",
+          "description": "Ansible's collections API v3 (`galaxy.ansible.com`) as a registry kind:\n`{namespace}.{name}` is the package, the per-collection versions list is\nthe enforcement chokepoint every `ansible-galaxy collection install`\nresolves through, and the `{ns}-{name}-{v}.tar.gz` tarball is the\nartifact. Roles — the v1 API — are served read-only behind\n`roles = proxy | index | off` (RFC 0031).",
+          "type": "string"
+        },
+        {
+          "const": "nix",
+          "description": "A Nix *binary cache* — the substituter protocol. Three kinds of file\nbehind one URL: `nix-cache-info`, one `{hash}.narinfo` per store path\nand the NARs under `nar/`. There is no index and no search: a client\nasks for exactly the store path it has already computed, and the cache\neither has it or answers `404`, which is the protocol's own \"not here\".\n\nThe package model is Nix's own — `DrvName` splits a store name at the\nfirst dash not followed by a letter, so `hello-1.0.0.2-doc` is `hello`\nat `1.0.0.2-doc` — and the 32-character store hash is the *artifact*\nwithin that version, because two builds of one version differ in the\nhash and in nothing a policy reads (RFC 0028).",
+          "type": "string"
+        },
+        {
+          "const": "devfile",
+          "description": "A devfile registry (`registry.devfile.io`) — the stack catalogue Eclipse\nChe's *Get Started* page and `registry-library` (so `odo`) read. The\npackage is a stack (`nodejs`), the version a stack version (`2.2.1`),\nand every file of a version is an artifact of it: the OCI manifest, each\nlayer by its title (`layer/devfile.yaml`, `layer/archive.tar`) and each\nstarter-project zip. The six index documents describe the whole\nregistry, so they filter through `dispatch_multi` as conda's\n`repodata.json` does (RFC 0035).",
+          "type": "string"
+        },
+        {
+          "const": "helm",
+          "description": "A classic Helm chart repository — one `index.yaml` and a `.tgz` per\nchart version (RFC 0029). The package is a chart, the version an index\nentry. The index is the enforcement chokepoint: `helm` resolves every\n`repo/chart` reference through its cached copy, so a version absent from\nit fails on helm's own *\"no chart version found\"*. Every `urls` entry in\nthe served index is rewritten to this instance, which also puts the chart\non the host `helm` sends the repository's credentials to.",
+          "type": "string"
+        },
+        {
+          "const": "mise-versions",
+          "description": "mise's versions host (`mise-versions.jdx.dev`) — the version lists mise\nasks for before any backend's own. A listing-only kind: the package is a\nmise tool name (`jq`), the version mise's own spelling (`1.8.2`), and\nthere is no artifact — the bytes come from the backend's registry. The\ninstall beacon is answered on site and never forwarded (RFC 0043).",
+          "type": "string"
+        }
+      ]
     },
     "RegistryMode": {
       "description": "Controls whether a registry acts as a caching proxy, a private authoritative\nregistry, or both.",

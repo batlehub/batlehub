@@ -148,14 +148,15 @@ fn valid_repo(repo: &str) -> bool {
 }
 
 /// A registry's type and first upstream, by name: what a `source` may point at.
-pub type SourceLookup<'a> = &'a dyn Fn(&str) -> Option<(String, Option<String>)>;
+pub type SourceLookup<'a> =
+    &'a dyn Fn(&str) -> Option<(batlehub_core::entities::RegistryKind, Option<String>)>;
 
 /// The checks of §4.3 that need only this table, the registry's own type and
 /// the names of the registries a `source` may point at. Wiring checks (is the
 /// source's prefix wired) run where the wire table is built.
 pub fn validate(
     path: &str,
-    registry_type: &str,
+    registry_type: batlehub_core::entities::RegistryKind,
     aw: &AutoWireConfig,
     source_kind: SourceLookup<'_>,
 ) -> Result<()> {
@@ -171,8 +172,12 @@ pub fn validate(
 
 /// The table's own fields: where it sits, the overlay switch, the tool count
 /// and `registry_upstream`.
-fn validate_table(path: &str, registry_type: &str, aw: &AutoWireConfig) -> Result<()> {
-    if registry_type != "mise-versions" {
+fn validate_table(
+    path: &str,
+    registry_type: batlehub_core::entities::RegistryKind,
+    aw: &AutoWireConfig,
+) -> Result<()> {
+    if registry_type != batlehub_core::entities::RegistryKind::MiseVersions {
         bail!("{path}: auto_wire is only valid on a mise-versions registry, not {registry_type}");
     }
     if !aw.tools.is_empty() && !aw.overlay {
@@ -251,7 +256,11 @@ fn validate_source(at: &str, src: &MiseToolSource, source_kind: SourceLookup<'_>
     let Some((kind, upstream)) = source_kind(&src.registry) else {
         bail!("{at}.source.registry: no registry named {:?}", src.registry);
     };
-    if kind != "github" && kind != "forgejo" {
+    if !matches!(
+        kind,
+        batlehub_core::entities::RegistryKind::Github
+            | batlehub_core::entities::RegistryKind::Forgejo
+    ) {
         bail!("{at}.source.registry: {:?} is a {kind} registry; only github and forgejo can be a source", src.registry);
     }
     if let Some(up) = upstream {
@@ -291,18 +300,21 @@ mod tests {
         toml::from_str(toml).expect("parses")
     }
 
-    fn none(_: &str) -> Option<(String, Option<String>)> {
+    fn none(_: &str) -> Option<(batlehub_core::entities::RegistryKind, Option<String>)> {
         None
     }
 
-    fn forge(name: &str) -> Option<(String, Option<String>)> {
+    fn forge(name: &str) -> Option<(batlehub_core::entities::RegistryKind, Option<String>)> {
         match name {
-            "forge" => Some(("forgejo".into(), Some("https://forge.acme.internal".into()))),
+            "forge" => Some((
+                batlehub_core::entities::RegistryKind::Forgejo,
+                Some("https://forge.acme.internal".into()),
+            )),
             "leaky" => Some((
-                "forgejo".into(),
+                batlehub_core::entities::RegistryKind::Forgejo,
                 Some("https://u:p@forge.acme.internal".into()),
             )),
-            "npm" => Some(("npm".into(), None)),
+            "npm" => Some((batlehub_core::entities::RegistryKind::Npm, None)),
             _ => None,
         }
     }
@@ -312,12 +324,24 @@ mod tests {
         let aw = parse("");
         assert!(!aw.enabled && !aw.overlay);
         assert_eq!(aw.registry_upstream(), DEFAULT_REGISTRY_UPSTREAM);
-        validate("r", "mise-versions", &aw, &none).expect("empty is valid");
+        validate(
+            "r",
+            batlehub_core::entities::RegistryKind::MiseVersions,
+            &aw,
+            &none,
+        )
+        .expect("empty is valid");
     }
 
     #[test]
     fn only_on_mise_versions() {
-        let err = validate("r", "npm", &parse("enabled = true"), &none).unwrap_err();
+        let err = validate(
+            "r",
+            batlehub_core::entities::RegistryKind::Npm,
+            &parse("enabled = true"),
+            &none,
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("only valid on a mise-versions"),
             "{err}"
@@ -331,7 +355,13 @@ mod tests {
 name = "acme"
 backends = ["github:acme/x"]"#,
         );
-        let err = validate("r", "mise-versions", &aw, &none).unwrap_err();
+        let err = validate(
+            "r",
+            batlehub_core::entities::RegistryKind::MiseVersions,
+            &aw,
+            &none,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("overlay = false"), "{err}");
     }
 
@@ -417,7 +447,13 @@ backends = ["github:a/c"]"#,
             ("registry_upstream = \"ftp://x\"", "plain http"),
         ];
         for (toml, want) in cases {
-            let err = validate("r", "mise-versions", &parse(toml), &forge).unwrap_err();
+            let err = validate(
+                "r",
+                batlehub_core::entities::RegistryKind::MiseVersions,
+                &parse(toml),
+                &forge,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains(want), "{toml}\n→ {err}");
         }
     }
@@ -437,7 +473,13 @@ name = "acme-lint"
 backends = [{ full = "http:acme-lint", options = { url = "https://x/{{version}}" } }]
 on_collision = "overlay""#,
         );
-        validate("r", "mise-versions", &aw, &forge).expect("valid");
+        validate(
+            "r",
+            batlehub_core::entities::RegistryKind::MiseVersions,
+            &aw,
+            &forge,
+        )
+        .expect("valid");
         assert_eq!(aw.tools[0].version_order, "semver");
         assert_eq!(aw.tools[1].on_collision, OnCollision::Overlay);
     }

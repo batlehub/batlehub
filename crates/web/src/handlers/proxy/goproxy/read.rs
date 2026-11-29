@@ -137,7 +137,11 @@ pub async fn goproxy_latest(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     let module = raw_module.trim_end_matches('/');
 
     let pkg = PackageId::listing(&registry, module, "latest");
@@ -253,7 +257,11 @@ pub async fn goproxy_list(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     let module = raw_module.trim_end_matches('/');
     let mode = mode_map.get(&registry);
 
@@ -316,7 +324,11 @@ pub async fn goproxy_file(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module, filename) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     let module = raw_module.trim_end_matches('/');
     let mode = mode_map.get(&registry);
 

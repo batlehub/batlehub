@@ -63,7 +63,11 @@ pub async fn mise_java_document(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, release_type, os, arch) = path.into_inner();
-    require_registry_type(&registry, "mise-java", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::MiseJava,
+        &map,
+    )?;
     let Some(platform) = Platform::parse(&release_type, &os, &arch) else {
         return Err(AppError::not_found(format!(
             "mise-java has no document jvm/{release_type}/{os}/{arch}.json"
@@ -106,7 +110,11 @@ pub async fn mise_java_download(
     map: web::Data<RegistryMap>,
 ) -> Result<HttpResponse, AppError> {
     let (registry, _) = path.into_inner();
-    require_registry_type(&registry, "mise-java", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::MiseJava,
+        &map,
+    )?;
     // The raw tail, as the client sent it: the key is decoded exactly once,
     // the row's spelling the same way, so `%2B` and `+` meet.
     let raw = req

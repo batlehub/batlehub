@@ -95,7 +95,11 @@ pub async fn galaxy_role_search(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     require_roles(&svc, &registry).await?;
 
     let (Some(user), Some(role)) = (query.get("owner__username"), query.get("name")) else {
@@ -149,7 +153,11 @@ pub async fn galaxy_role_versions(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let mode = require_roles(&svc, &registry).await?;
     validate_role_id(&id)?;
     let public_base = registry_public_base(&req, &registry);
@@ -244,7 +252,11 @@ pub async fn galaxy_role_artifact(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id, filename) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let mode = require_roles(&svc, &registry).await?;
     if !mode.proxies_bytes() {
         return Err(AppError::not_found(format!(

@@ -24,18 +24,6 @@ use batlehub_core::entities::{Action, NotificationEventType};
 /// `jetbrains_marketplace/mod.rs` keeps for `PLUGIN_ARTIFACT`.
 pub(crate) const VSIX_ARTIFACT: &str = "vsix";
 
-pub fn require_openvsx(registry: &str, map: &RegistryMap) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("openvsx") | Some("vscode-marketplace") => Ok(()),
-        Some(_) => Err(AppError::not_found(format!(
-            "registry '{registry}' is not an openvsx or vscode-marketplace registry"
-        ))),
-        None => Err(AppError::not_found(format!(
-            "unknown registry '{registry}'"
-        ))),
-    }
-}
-
 /// Download a VS Code extension VSIX package.
 ///
 /// Extension IDs follow the `{publisher}.{name}` convention (e.g. `ms-python.python`).
@@ -65,7 +53,7 @@ pub async fn download_vsix(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, extension_id, version) = path.into_inner();
-    require_openvsx(&registry, &map)?;
+    super::vsx::require_vsx(&registry, &map)?;
 
     // Through the shared helper rather than a hand-rolled local/hybrid branch.
     // The hand-rolled version read straight from local storage without calling
@@ -137,7 +125,7 @@ pub async fn vsix_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, extension_id, version) = path.into_inner();
-    require_openvsx(&registry, &map)?;
+    super::vsx::require_vsx(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
 
     let vsix_bytes = collect_payload(payload).await?;
@@ -256,7 +244,7 @@ pub async fn vsix_signature_attach(
     local_svc: web::Data<Arc<LocalRegistryService>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, extension_id, version) = path.into_inner();
-    require_openvsx(&registry, &map)?;
+    super::vsx::require_vsx(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
     batlehub_core::services::validate_package_name(&extension_id).map_err(AppError::from)?;
     batlehub_core::services::validate_path_safe("version", &version).map_err(AppError::from)?;

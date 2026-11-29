@@ -203,7 +203,7 @@ pub async fn list_registries(
                 installable: access.installable,
                 attestations: attesting.contains(&name),
                 name,
-                registry_type,
+                registry_type: registry_type.as_str().to_owned(),
             }
         })
         .collect();
@@ -249,8 +249,11 @@ mod tests {
             explore_admin: HashSet::new(),
         });
         let types = RegistryMap::new(HashMap::from([
-            ("g".to_owned(), "generic".to_owned()),
-            ("n".to_owned(), "npm".to_owned()),
+            (
+                "g".to_owned(),
+                batlehub_core::entities::RegistryKind::Generic,
+            ),
+            ("n".to_owned(), batlehub_core::entities::RegistryKind::Npm),
         ]));
         let upstreams = UpstreamMap::new(HashMap::from([(
             "n".to_owned(),

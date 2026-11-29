@@ -104,7 +104,7 @@ pub async fn nix_cache_info(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     proxy_document(
         svc,
         PackageId::new(&registry, CACHE_INFO_PACKAGE, "-"),
@@ -152,7 +152,7 @@ pub async fn nix_narinfo(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, hash) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     require_store_hash(&hash)?;
 
     // **Local first.** A store path published here is served from its stored
@@ -358,7 +358,7 @@ pub async fn nix_nar(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, hash, file) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     require_store_hash(&hash)?;
     validate_path_safe("file", &file).map_err(AppError::from)?;
 
@@ -585,7 +585,7 @@ pub async fn nix_nar_upstream_shape(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     validate_path_safe("file", &file).map_err(AppError::from)?;
 
     let Some(pkg) = lookup_nar_url(svc.cache.as_ref(), &registry, &file).await else {
@@ -654,7 +654,7 @@ pub async fn nix_ls(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, hash) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     require_store_hash(&hash)?;
 
     let path = coordinate_for(
@@ -710,7 +710,7 @@ pub async fn nix_realisation(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     validate_path_safe("realisation id", &id).map_err(AppError::from)?;
     proxy_document(
         svc,
@@ -751,7 +751,7 @@ pub async fn nix_build_log(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, drv) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     validate_path_safe("derivation", &drv).map_err(AppError::from)?;
     proxy_document(
         svc,
@@ -800,7 +800,7 @@ pub async fn nix_put_nar(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     require_local_mode(&registry, &mode_map)?;
     validate_path_safe("NAR file name", &file).map_err(AppError::from)?;
 
@@ -848,7 +848,7 @@ pub async fn nix_put_narinfo(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, hash) = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     require_local_mode(&registry, &mode_map)?;
     require_store_hash(&hash)?;
 
@@ -922,7 +922,7 @@ pub async fn nix_public_key(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nix", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Nix, &map)?;
     let Some(key) = svc.nix_signing_key(&registry).await else {
         return Err(AppError::from(batlehub_core::error::CoreError::NotFound(
             format!(

@@ -143,7 +143,7 @@ pub async fn deb_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, distribution, component) = path.into_inner();
-    require_registry_type(&registry, "deb", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Deb, &map)?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -521,7 +521,7 @@ pub async fn rpm_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rpm", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Rpm, &map)?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -719,7 +719,11 @@ pub async fn pacman_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "pacman", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Pacman,
+        &map,
+    )?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -927,7 +931,7 @@ pub async fn apk_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "apk", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Apk, &map)?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 

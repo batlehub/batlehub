@@ -320,9 +320,7 @@ pub(super) async fn resolve_readme(input: ResolveInput<'_>) -> Result<Resolved, 
     // A registry type with no README says so as a statement, before anything is
     // looked up: there is nothing to find, and "not found" would read as a gap
     // rather than as a decision.
-    let kind = registry_map
-        .type_of(registry)
-        .and_then(|t| t.parse::<RegistryKind>().ok());
+    let kind = registry_map.type_of(registry);
     if let Some(kind) = kind {
         if let batlehub_core::entities::ReadmeSupport::None(reason) = kind.readme_support() {
             return Err(

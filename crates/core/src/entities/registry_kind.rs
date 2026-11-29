@@ -179,6 +179,7 @@ impl UpstreamDetailSupport {
 /// compiler-enforced instead of hand-synced across `crates/config`'s validator
 /// and `server/src/builders.rs`'s client-construction match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum RegistryKind {
     Github,

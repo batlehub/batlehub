@@ -59,7 +59,11 @@ pub async fn conda_repodata(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, platform) = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
     let mode = mode_map.get(&registry);
 
     // **This route has a cache again.** Moving it onto the byte path took its
@@ -421,7 +425,11 @@ pub async fn conda_repodata_shards(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, platform) = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
     let mode = mode_map.get(&registry);
     let kind = batlehub_core::ports::DocumentKind::REPODATA_SHARDS;
     let accept = [batlehub_core::ports::DocumentEncoding::Zstd];
@@ -507,7 +515,11 @@ pub async fn conda_shard(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, platform, shard) = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
 
     // The route's pattern already excludes anything but hex; the length is what
     // says this is a sha256 rather than a file that happens to be hex-named.
@@ -999,7 +1011,11 @@ pub async fn conda_channeldata(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
 
     // No platform: `channeldata.json` sits at the channel root and describes
     // every subdir at once.
@@ -1117,7 +1133,11 @@ async fn serve_compressed_repodata(
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<HttpResponse, AppError> {
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
 
     let mode = mode_map.get(&registry);
     // Local and hybrid channels are generated from the database on every
@@ -1348,7 +1368,11 @@ pub async fn conda_current_repodata(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, platform) = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
 
     if mode_map.get(&registry) == RegistryMode::Local {
         return Err(AppError::not_found(
@@ -1401,7 +1425,11 @@ pub async fn conda_file_download(
     // package's identity is its name and version, and the same release is
     // served under several subdirs.
     let (registry, platform, filename) = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
 
     let mode = mode_map.get(&registry);
 
@@ -1572,7 +1600,11 @@ pub async fn conda_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, platform) = path.into_inner();
-    require_registry_type(&registry, "conda", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Conda,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let data = collect_payload(payload).await?;

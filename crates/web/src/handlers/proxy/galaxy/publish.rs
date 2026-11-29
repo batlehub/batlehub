@@ -101,7 +101,11 @@ pub async fn galaxy_publish(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     require_local_mode(&registry, &modes)?;
 
     let form = collect_publish_form(&mut multipart).await?;
@@ -207,7 +211,11 @@ pub async fn galaxy_import_task(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, task) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     require_local_mode(&registry, &modes)?;
     batlehub_core::services::validate_path_safe("task", &task).map_err(AppError::from)?;
 

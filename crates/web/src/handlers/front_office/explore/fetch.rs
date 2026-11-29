@@ -28,7 +28,7 @@ use futures::StreamExt;
 
 use super::{web, AppError, Arc, AuthIdentity, Deserialize, IntoParams, Serialize, ToSchema};
 use batlehub_core::{
-    entities::{Identity, RegistryKind, Role},
+    entities::{Identity, Role},
     services::{hot_config::HotConfigLock, LocalRegistryService, ProxyRequest, ProxyService},
 };
 
@@ -130,7 +130,6 @@ pub async fn fetch_offer_for_registry(
     }
     match registry_map
         .type_of(registry)
-        .and_then(|t| t.parse::<RegistryKind>().ok())
         .map(|kind| kind.fetchable_by_version())
     {
         Some(support) if support.is_supported() => FetchOfferDto {
@@ -300,9 +299,7 @@ pub async fn explore_fetch_version(
             .get(&registry)
             .copied()
             .unwrap_or(batlehub_core::services::DEFAULT_CONSOLE_FETCH);
-        let kind = registry_map
-            .type_of(&registry)
-            .and_then(|t| t.parse::<RegistryKind>().ok());
+        let kind = registry_map.type_of(&registry);
         (enabled, kind)
     };
     if !console_fetch {

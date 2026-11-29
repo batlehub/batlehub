@@ -10,8 +10,8 @@ use crate::{error::AppError, extractors::AuthIdentity, RegistryMap};
 use batlehub_core::entities::Action;
 
 fn require_gitlab(registry: &str, map: &RegistryMap) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("gitlab") => Ok(()),
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Gitlab) => Ok(()),
         Some(_) => Err(AppError::not_found(format!(
             "registry '{registry}' is not a gitlab registry"
         ))),

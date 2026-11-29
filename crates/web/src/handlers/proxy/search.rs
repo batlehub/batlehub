@@ -80,7 +80,7 @@ fn default_size() -> usize {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_and_search(
     registry: &str,
-    kind: &str,
+    kind: batlehub_core::entities::RegistryKind,
     query: &str,
     limit: usize,
     identity: &AuthIdentity,
@@ -178,7 +178,7 @@ pub async fn npm_search(
 
     let results = resolve_and_search(
         &registry,
-        "npm",
+        batlehub_core::entities::RegistryKind::Npm,
         &query_text,
         window,
         &identity,
@@ -260,7 +260,7 @@ pub async fn cargo_search(
 
     let results = resolve_and_search(
         &registry,
-        "cargo",
+        batlehub_core::entities::RegistryKind::Cargo,
         &query_text,
         limit,
         &identity,
@@ -327,7 +327,7 @@ pub async fn composer_list(
 
     let results = resolve_and_search(
         &registry,
-        "composer",
+        batlehub_core::entities::RegistryKind::Composer,
         &query_text,
         limit,
         &identity,
@@ -378,7 +378,7 @@ pub async fn composer_search(
 
     let results = resolve_and_search(
         &registry,
-        "composer",
+        batlehub_core::entities::RegistryKind::Composer,
         &query_text,
         limit,
         &identity,

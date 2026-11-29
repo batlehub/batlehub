@@ -5,6 +5,7 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 
 use batlehub_config::schema::RegistryMode;
+use batlehub_core::entities::RegistryKind;
 use batlehub_core::{
     entities::{NotificationEvent, NotificationEventType, PackageId},
     error::CoreError,
@@ -311,10 +312,10 @@ pub async fn publish_and_respond(
 /// "registry does not exist" — the two cases are indistinguishable to the caller.
 pub fn require_registry_type(
     registry: &str,
-    expected: &str,
+    expected: RegistryKind,
     map: &RegistryMap,
 ) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
+    match map.type_of(registry) {
         Some(t) if t == expected => Ok(()),
         Some(_) => Err(AppError::not_found(format!(
             "registry '{registry}' is not a {expected} registry"
@@ -348,7 +349,11 @@ pub async fn proxy_gem_specs(
     map: &RegistryMap,
     mode_map: &RegistryModeMap,
 ) -> Result<HttpResponse, AppError> {
-    require_registry_type(registry, "rubygems", map)?;
+    require_registry_type(
+        registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        map,
+    )?;
 
     if mode_map.get(registry) == RegistryMode::Local {
         return Err(AppError::not_found(
@@ -1085,25 +1090,38 @@ mod tests {
 
     fn map_with(registry: &str, type_: &str) -> RegistryMap {
         let mut m = HashMap::new();
-        m.insert(registry.to_owned(), type_.to_owned());
+        m.insert(
+            registry.to_owned(),
+            type_.parse().expect("a known registry kind"),
+        );
         RegistryMap::from(m)
     }
 
     #[test]
     fn require_registry_type_ok() {
         let map = map_with("r1", "nuget");
-        assert!(require_registry_type("r1", "nuget", &map).is_ok());
+        assert!(
+            require_registry_type("r1", batlehub_core::entities::RegistryKind::Nuget, &map).is_ok()
+        );
     }
 
     #[test]
     fn require_registry_type_wrong_type() {
         let map = map_with("r1", "cargo");
-        assert!(require_registry_type("r1", "nuget", &map).is_err());
+        assert!(
+            require_registry_type("r1", batlehub_core::entities::RegistryKind::Nuget, &map)
+                .is_err()
+        );
     }
 
     #[test]
     fn require_registry_type_unknown_registry() {
         let map = RegistryMap::from(HashMap::new());
-        assert!(require_registry_type("nonexistent", "nuget", &map).is_err());
+        assert!(require_registry_type(
+            "nonexistent",
+            batlehub_core::entities::RegistryKind::Nuget,
+            &map
+        )
+        .is_err());
     }
 }

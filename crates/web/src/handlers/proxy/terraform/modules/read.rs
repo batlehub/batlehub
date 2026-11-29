@@ -35,7 +35,11 @@ pub async fn terraform_module_versions(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name, provider) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
 
     let pkg_name = format!("modules/{namespace}/{name}/{provider}");
     let mode = mode_map.get(&registry);
@@ -85,7 +89,11 @@ pub async fn terraform_module_download(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name, provider, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
 
     // One answer in every mode: our own artifact route.
     //
@@ -164,7 +172,11 @@ pub async fn terraform_module_metadata(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name, provider, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
 
     let pkg_name = format!("modules/{namespace}/{name}/{provider}");
 
@@ -250,7 +262,11 @@ pub async fn terraform_module_artifact(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name, provider, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
 
     let pkg_name = format!("modules/{namespace}/{name}/{provider}");
     let mode = mode_map.get(&registry);

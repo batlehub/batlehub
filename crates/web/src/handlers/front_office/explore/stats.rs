@@ -335,7 +335,6 @@ async fn search_upstreams(
 fn canonical_name(registry_map: &crate::RegistryMap, registry: &str, name: &str) -> String {
     registry_map
         .type_of(registry)
-        .and_then(|t| t.parse::<batlehub_core::entities::RegistryKind>().ok())
         .map(|kind| kind.canonical_package_name(name).into_owned())
         .unwrap_or_else(|| name.to_string())
 }

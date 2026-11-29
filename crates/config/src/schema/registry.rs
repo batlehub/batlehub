@@ -148,7 +148,7 @@ impl RegistryMode {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RegistryConfig {
     #[serde(rename = "type")]
-    pub registry_type: String,
+    pub registry_type: batlehub_core::entities::RegistryKind,
     pub name: String,
     /// RFC 0015 §4.3 — grants written on this registry.
     ///

@@ -119,7 +119,7 @@ pub async fn apk_get(
     signers: web::Data<ApkSignerMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file_path) = path.into_inner();
-    require_registry_type(&registry, "apk", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Apk, &map)?;
     // Edge validation on the whole path, before a storage key is built from it.
     batlehub_core::services::validate_path_safe("path", &file_path).map_err(AppError::from)?;
 

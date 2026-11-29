@@ -106,7 +106,11 @@ async fn release_document(
     svc: web::Data<Arc<ProxyService>>,
     map: web::Data<RegistryMap>,
 ) -> Result<VersionDocument, AppError> {
-    require_registry_type(&registry, "godist", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Godist,
+        &map,
+    )?;
     fetch_proxy_document(
         svc,
         PackageId::new(&registry, GO_PACKAGE, "index"),
@@ -143,7 +147,11 @@ pub async fn godist_file(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file) = path.into_inner();
-    require_registry_type(&registry, "godist", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Godist,
+        &map,
+    )?;
     let Some((version, _, is_checksum)) = parse_file_name(&file) else {
         return Err(AppError::bad_request(format!(
             "'{file}' is not a Go archive name: go{{version}}.{{os}}-{{arch}}.{{tar.gz|zip}}[.sha256]"

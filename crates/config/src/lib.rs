@@ -1309,11 +1309,14 @@ mod tests {
         let cfg = parse(&toml);
         assert_eq!(cfg.registries.len(), 1);
         assert_eq!(cfg.registries[0].name, "gh");
-        assert_eq!(cfg.registries[0].registry_type, "github");
+        assert_eq!(
+            cfg.registries[0].registry_type,
+            batlehub_core::entities::RegistryKind::Github
+        );
     }
 
     #[test]
-    fn unknown_registry_type_returns_validation_error() {
+    fn unknown_registry_type_is_refused_naming_the_value() {
         let toml = format!(
             "{}\n{}",
             minimal(),
@@ -1323,11 +1326,10 @@ mod tests {
         name = "my-bogus"
         "#
         );
-        let config: AppConfig = toml::from_str(&toml).unwrap();
-        let err = config
-            .validate()
-            .expect_err("unknown registry type should fail validation");
-        assert!(err.to_string().contains("bogus-registry"));
+        // Refused while parsing now, with a span, rather than by `validate()`.
+        let err = toml::from_str::<AppConfig>(&toml)
+            .expect_err("unknown registry type should fail to parse");
+        assert!(err.to_string().contains("bogus-registry"), "{err}");
     }
 
     #[test]
@@ -2956,14 +2958,12 @@ path = "./tmp"
             );
         }
         // The signed deb/rpm hosting variants must carry a repo_signing key.
-        assert!(cfg
-            .registries
-            .iter()
-            .any(|r| r.registry_type == "deb" && r.repo_signing.is_some()));
-        assert!(cfg
-            .registries
-            .iter()
-            .any(|r| r.registry_type == "rpm" && r.repo_signing.is_some()));
+        assert!(cfg.registries.iter().any(|r| r.registry_type
+            == batlehub_core::entities::RegistryKind::Deb
+            && r.repo_signing.is_some()));
+        assert!(cfg.registries.iter().any(|r| r.registry_type
+            == batlehub_core::entities::RegistryKind::Rpm
+            && r.repo_signing.is_some()));
     }
 
     /// The workspace config (`task run:space`), which unlike the others is *not*

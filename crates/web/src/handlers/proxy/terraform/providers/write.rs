@@ -49,7 +49,11 @@ pub async fn terraform_provider_upload(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let bytes = collect_payload(payload).await?;
@@ -167,7 +171,11 @@ pub async fn terraform_provider_binary_upload(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype, version, os, arch) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     // Edge chokepoint: this handler builds a storage key directly from the path
@@ -350,7 +358,11 @@ async fn upload_shasums_file(
     map: &RegistryMap,
     mode_map: &RegistryModeMap,
 ) -> Result<HttpResponse, AppError> {
-    require_registry_type(&registry, "terraform", map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        map,
+    )?;
     require_local_mode(&registry, mode_map)?;
     // The storage key is built from the path, so the edge refuses traversal.
     require_segments(&[

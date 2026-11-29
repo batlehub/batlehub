@@ -71,9 +71,7 @@ fn routed_kind(
         return k.0;
     }
     let kind = ctx.app_data::<web::Data<RegistryMap>>().and_then(|map| {
-        middleware::extract_registry_from_path(ctx.head().uri.path())
-            .and_then(|r| map.type_of(r))
-            .and_then(|t| t.parse().ok())
+        middleware::extract_registry_from_path(ctx.head().uri.path()).and_then(|r| map.type_of(r))
     });
     ctx.req_data_mut().insert(RoutedKind(kind));
     kind

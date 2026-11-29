@@ -107,7 +107,11 @@ fn discovery_document(
                 .to_owned(),
         )
     })?;
-    require_registry_type(&registry, "terraform", map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        map,
+    )?;
 
     // Relative to the host root, which is where discovery was fetched from — so
     // these resolve correctly whether the host is a wildcard subdomain or a
@@ -156,7 +160,11 @@ pub async fn terraform_mirror_index(
     upstream_map: web::Data<crate::UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, hostname, namespace, ptype) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     require_matching_origin(&registry, &hostname, &upstream_map)?;
 
     let versions = mirror_versions(&svc, &registry, &namespace, &ptype, identity).await?;
@@ -205,7 +213,11 @@ pub async fn terraform_mirror_version(
     upstream_map: web::Data<crate::UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, hostname, namespace, ptype, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     require_matching_origin(&registry, &hostname, &upstream_map)?;
 
     // Kept because `mirror_versions` consumes the extractor, and a signed URL

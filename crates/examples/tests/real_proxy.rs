@@ -687,7 +687,7 @@ fn real_proxy_npm_api() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-npm".to_owned(),
-            "npm".to_owned(),
+            batlehub_core::entities::RegistryKind::Npm,
         )])),
     );
 
@@ -770,7 +770,7 @@ fn real_proxy_cargo_fetch() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-cargo".to_owned(),
-            "cargo".to_owned(),
+            batlehub_core::entities::RegistryKind::Cargo,
         )])),
     );
 
@@ -846,7 +846,7 @@ fn real_proxy_go_api() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-go".to_owned(),
-            "goproxy".to_owned(),
+            batlehub_core::entities::RegistryKind::Goproxy,
         )])),
     );
 
@@ -921,7 +921,7 @@ fn real_proxy_pypi_api() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-pypi".to_owned(),
-            "pypi".to_owned(),
+            batlehub_core::entities::RegistryKind::Pypi,
         )])),
     );
 
@@ -1022,7 +1022,7 @@ fn real_proxy_conda_repodata() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-conda".to_owned(),
-            "conda".to_owned(),
+            batlehub_core::entities::RegistryKind::Conda,
         )])),
     );
 
@@ -1070,7 +1070,7 @@ fn real_proxy_rubygems_api() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-gems".to_owned(),
-            "rubygems".to_owned(),
+            batlehub_core::entities::RegistryKind::Rubygems,
         )])),
     );
 
@@ -1167,7 +1167,7 @@ fn real_proxy_composer_console() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-composer".to_owned(),
-            "composer".to_owned(),
+            batlehub_core::entities::RegistryKind::Composer,
         )])),
     );
 
@@ -1248,7 +1248,7 @@ fn real_proxy_maven_spring_api() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-maven".to_owned(),
-            "maven".to_owned(),
+            batlehub_core::entities::RegistryKind::Maven,
         )])),
     );
 
@@ -1326,7 +1326,7 @@ fn real_proxy_maven_quarkus_api() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-maven".to_owned(),
-            "maven".to_owned(),
+            batlehub_core::entities::RegistryKind::Maven,
         )])),
     );
 
@@ -1405,7 +1405,7 @@ fn real_proxy_terraform_init() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-terraform".to_owned(),
-            "terraform".to_owned(),
+            batlehub_core::entities::RegistryKind::Terraform,
         )])),
     );
 
@@ -1460,7 +1460,7 @@ fn real_proxy_github_releases() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-github".to_owned(),
-            "github".to_owned(),
+            batlehub_core::entities::RegistryKind::Github,
         )])),
     );
 
@@ -1504,7 +1504,7 @@ fn real_proxy_openvsx_download() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-openvsx".to_owned(),
-            "openvsx".to_owned(),
+            batlehub_core::entities::RegistryKind::Openvsx,
         )])),
     );
 
@@ -1549,7 +1549,7 @@ fn real_proxy_vscode_marketplace_download() {
         .into(),
         RegistryMap::from(std::collections::HashMap::from([(
             "my-vscode-marketplace".to_owned(),
-            "vscode-marketplace".to_owned(),
+            batlehub_core::entities::RegistryKind::VscodeMarketplace,
         )])),
     );
 
@@ -1581,7 +1581,10 @@ fn real_proxy_npm_publish() {
     }
 
     let proxy = RealProxy::start_local(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-npm".to_owned(), "npm".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-npm".to_owned(),
+            batlehub_core::entities::RegistryKind::Npm,
+        )]),
     ));
 
     let tmp = TempDir::new().unwrap();
@@ -1644,7 +1647,10 @@ fn real_proxy_cargo_publish() {
     }
 
     let proxy = RealProxy::start_local(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-cargo".to_owned(), "cargo".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-cargo".to_owned(),
+            batlehub_core::entities::RegistryKind::Cargo,
+        )]),
     ));
 
     let tmp = TempDir::new().unwrap();
@@ -1727,7 +1733,10 @@ fn real_proxy_rubygems_publish() {
     }
 
     let proxy = RealProxy::start_local(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-gems".to_owned(), "rubygems".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-gems".to_owned(),
+            batlehub_core::entities::RegistryKind::Rubygems,
+        )]),
     ));
 
     let tmp = TempDir::new().unwrap();
@@ -1808,7 +1817,10 @@ fn real_proxy_maven_publish() {
     }
 
     let proxy = RealProxy::start_local(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-maven".to_owned(), "maven".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-maven".to_owned(),
+            batlehub_core::entities::RegistryKind::Maven,
+        )]),
     ));
 
     let tmp = TempDir::new().unwrap();

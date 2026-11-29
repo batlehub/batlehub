@@ -1164,8 +1164,8 @@ pub fn registry_map_for(pairs: &[(&str, &str)]) -> batlehub_web::RegistryMap {
     batlehub_web::RegistryMap::from(
         pairs
             .iter()
-            .map(|(n, t)| (n.to_string(), t.to_string()))
-            .collect::<std::collections::HashMap<String, String>>(),
+            .map(|(n, t)| (n.to_string(), t.parse().expect("a known registry kind")))
+            .collect::<std::collections::HashMap<String, batlehub_core::entities::RegistryKind>>(),
     )
 }
 pub fn test_auth_providers() -> Vec<Arc<dyn AuthProvider>> {

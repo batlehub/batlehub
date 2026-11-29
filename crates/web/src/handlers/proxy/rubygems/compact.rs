@@ -148,7 +148,11 @@ async fn serve_compact(
     map: &RegistryMap,
     mode_map: &RegistryModeMap,
 ) -> Result<HttpResponse, AppError> {
-    require_registry_type(&registry, "rubygems", map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        map,
+    )?;
     let mode = mode_map.get(&registry);
 
     let local = if mode == RegistryMode::Local || mode == RegistryMode::Hybrid {
@@ -333,7 +337,11 @@ pub async fn gem_compact_info(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, gem) = path.into_inner();
-    require_registry_type(&registry, "rubygems", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        &map,
+    )?;
     let mode = mode_map.get(&registry);
 
     // The gem name reaches an upstream URL, so it is validated at the edge for

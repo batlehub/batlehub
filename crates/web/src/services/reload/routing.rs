@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use batlehub_config::schema::RegistryMode;
+use batlehub_core::entities::RegistryKind;
 
 use crate::{middleware, mise_wire, CargoIndexProxy};
 
@@ -100,19 +101,19 @@ impl<V: Clone> From<HashMap<String, V>> for LockedMap<V> {
 
 /// Maps registry name → registry type (e.g. `"github1"` → `"github"`).
 #[derive(Clone, Default)]
-pub struct RegistryMap(LockedMap<String>);
+pub struct RegistryMap(LockedMap<RegistryKind>);
 
 impl RegistryMap {
-    pub fn new(map: HashMap<String, String>) -> Self {
+    pub fn new(map: HashMap<String, RegistryKind>) -> Self {
         Self(LockedMap::new(map))
     }
 
-    pub fn type_of(&self, name: &str) -> Option<String> {
+    pub fn type_of(&self, name: &str) -> Option<RegistryKind> {
         self.0.get(name)
     }
 
-    pub fn is_type(&self, name: &str, expected: &str) -> bool {
-        self.type_of(name).as_deref() == Some(expected)
+    pub fn is_type(&self, name: &str, expected: RegistryKind) -> bool {
+        self.type_of(name) == Some(expected)
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -124,7 +125,7 @@ impl RegistryMap {
     }
 
     /// A cloned snapshot of every `(registry name, registry type)` pair.
-    pub fn entries(&self) -> Vec<(String, String)> {
+    pub fn entries(&self) -> Vec<(String, RegistryKind)> {
         self.0.entries()
     }
 
@@ -134,8 +135,8 @@ impl RegistryMap {
     }
 }
 
-impl From<HashMap<String, String>> for RegistryMap {
-    fn from(map: HashMap<String, String>) -> Self {
+impl From<HashMap<String, RegistryKind>> for RegistryMap {
+    fn from(map: HashMap<String, RegistryKind>) -> Self {
         Self::new(map)
     }
 }
@@ -667,7 +668,10 @@ mod tests {
         let live = RoutingMaps::default();
         let held_by_a_handler = live.clone();
         let pending = RoutingMaps {
-            registry_map: RegistryMap::new(HashMap::from([("npm2".into(), "npm".into())])),
+            registry_map: RegistryMap::new(HashMap::from([(
+                "npm2".to_owned(),
+                batlehub_core::entities::RegistryKind::Npm,
+            )])),
             registry_mode_map: RegistryModeMap::new(HashMap::from([(
                 "npm2".into(),
                 RegistryMode::Local,
@@ -691,7 +695,9 @@ mod tests {
         live.replace_from(&pending);
 
         let seen = held_by_a_handler;
-        assert!(seen.registry_map.is_type("npm2", "npm"));
+        assert!(seen
+            .registry_map
+            .is_type("npm2", batlehub_core::entities::RegistryKind::Npm));
         assert_eq!(seen.registry_mode_map.get("npm2"), RegistryMode::Local);
         assert!(seen.upstream_map.upstream_for("npm2").is_some());
         assert!(seen.sumdb_map.url_for("go").is_some());

@@ -115,8 +115,8 @@ impl TestServer {
         let registry_map = RegistryMap::from(
             registries
                 .iter()
-                .map(|(n, t)| (n.to_string(), t.to_string()))
-                .collect::<HashMap<String, String>>(),
+                .map(|(n, t)| (n.to_string(), t.parse().expect("a known registry kind")))
+                .collect::<HashMap<String, batlehub_core::entities::RegistryKind>>(),
         );
         let registry_names: Vec<String> = registry_map.keys();
 

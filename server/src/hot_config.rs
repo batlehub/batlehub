@@ -217,7 +217,7 @@ fn build_sbom_map(registries: &[RegistryConfig]) -> HashMap<String, HotSbomConfi
             formats: s.formats.clone(),
             required: s.required,
             fetch_upstream: s.fetch_upstream,
-            registry_type: reg.registry_type.clone(),
+            registry_type: reg.registry_type.as_str().to_owned(),
         },
     )
 }
@@ -348,7 +348,7 @@ fn build_readme_map(registries: &[RegistryConfig]) -> HashMap<String, HotReadmeC
         .map(|reg| {
             let cfg = reg.readme.as_ref().map_or_else(
                 || HotReadmeConfig {
-                    registry_type: reg.registry_type.clone(),
+                    registry_type: reg.registry_type.as_str().to_owned(),
                     ..HotReadmeConfig::default()
                 },
                 |r| HotReadmeConfig {
@@ -361,7 +361,7 @@ fn build_readme_map(registries: &[RegistryConfig]) -> HashMap<String, HotReadmeC
                     remote_images: RemoteImagePolicy::parse(&r.remote_images).unwrap_or_default(),
                     remote_image_hosts: r.remote_image_hosts.clone(),
                     image_max_bytes: r.image_max_bytes,
-                    registry_type: reg.registry_type.clone(),
+                    registry_type: reg.registry_type.as_str().to_owned(),
                 },
             );
             (reg.name.clone(), cfg)
@@ -421,7 +421,7 @@ fn build_beta_channel_map(
 }
 
 pub(super) fn upstream_url_for(reg: &RegistryConfig) -> Option<String> {
-    let kind: RegistryKind = reg.registry_type.parse().ok()?;
+    let kind = reg.registry_type;
     let default_url = match kind {
         RegistryKind::Npm => "https://registry.npmjs.org",
         RegistryKind::Terraform => "https://registry.terraform.io",
@@ -458,12 +458,7 @@ pub(super) fn upstream_url_for(reg: &RegistryConfig) -> Option<String> {
 fn path_addressed_upstreams(registries: &[RegistryConfig]) -> HashMap<String, Vec<String>> {
     registries
         .iter()
-        .filter(|r| {
-            r.registry_type
-                .parse::<RegistryKind>()
-                .is_ok_and(|k| k.is_path_addressed())
-                && !r.upstreams.is_empty()
-        })
+        .filter(|r| r.registry_type.is_path_addressed() && !r.upstreams.is_empty())
         .map(|r| (r.name.clone(), r.upstreams.clone()))
         .collect()
 }
@@ -472,7 +467,7 @@ fn path_addressed_upstreams(registries: &[RegistryConfig]) -> HashMap<String, Ve
 fn mise_java_hosts(registries: &[RegistryConfig]) -> HashMap<String, (Vec<String>, Vec<String>)> {
     registries
         .iter()
-        .filter(|r| r.registry_type == RegistryKind::MiseJava.as_str())
+        .filter(|r| r.registry_type == RegistryKind::MiseJava)
         .map(|r| {
             let o = batlehub_adapters::registry::MiseJavaOptions::from_config(
                 r.vendor_hosts.as_deref(),
@@ -488,7 +483,7 @@ fn build_vuln_db_map(registries: &[RegistryConfig]) -> VulnDbMap {
     const DEFAULT: &str = "https://vuln.go.dev";
     let urls = registries
         .iter()
-        .filter(|r| r.registry_type == RegistryKind::Goproxy.as_str())
+        .filter(|r| r.registry_type == RegistryKind::Goproxy)
         .filter_map(|r| match r.vuln_db_url.as_deref() {
             Some("") => None,
             Some(url) => Some((r.name.clone(), url.trim_end_matches('/').to_owned())),
@@ -507,7 +502,7 @@ fn build_sumdb_map(registries: &[RegistryConfig]) -> SumDbMap {
     const DEFAULT: &str = "https://sum.golang.org";
     let urls = registries
         .iter()
-        .filter(|r| r.registry_type == RegistryKind::Goproxy.as_str())
+        .filter(|r| r.registry_type == RegistryKind::Goproxy)
         .filter_map(|r| match r.sumdb_url.as_deref() {
             Some("") => None,
             Some(url) => Some((r.name.clone(), url.trim_end_matches('/').to_owned())),
@@ -555,7 +550,7 @@ fn build_hot_bundle(
     > = HashMap::new();
     let mut reg_policies: HashMap<String, Arc<batlehub_core::services::RegistryPolicy>> =
         HashMap::new();
-    let mut reg_type_map: HashMap<String, String> = HashMap::new();
+    let mut reg_type_map: HashMap<String, RegistryKind> = HashMap::new();
     let mut reg_mode_map: HashMap<String, RegistryMode> = HashMap::new();
     let mut upstream_map: HashMap<String, String> = HashMap::new();
     let mut reg_resolution: HashMap<String, batlehub_core::entities::ResolutionPolicy> =
@@ -693,7 +688,7 @@ fn build_hot_bundle(
             crate::builders::build_resolution_policy(reg)
                 .with_context(|| format!("building resolution policy for '{}'", reg.name))?,
         );
-        reg_type_map.insert(reg.name.clone(), reg.registry_type.clone());
+        reg_type_map.insert(reg.name.clone(), reg.registry_type);
         reg_mode_map.insert(reg.name.clone(), reg.mode.clone());
         if let Some(url) = upstream_url_for(reg) {
             upstream_map.insert(reg.name.clone(), url);
@@ -849,7 +844,10 @@ fn build_hot_bundle(
         attestation_registries: cfg
             .registries
             .iter()
-            .filter(|r| r.registry_type == "github" && r.upstream_auth.is_some())
+            .filter(|r| {
+                r.registry_type == batlehub_core::entities::RegistryKind::Github
+                    && r.upstream_auth.is_some()
+            })
             .map(|r| r.name.clone())
             .collect(),
         cargo_auth_required: cfg

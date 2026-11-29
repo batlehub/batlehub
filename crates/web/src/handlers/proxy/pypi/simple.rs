@@ -41,7 +41,7 @@ pub async fn pypi_simple_root(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "pypi", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Pypi, &map)?;
 
     // Represent the root index as a special sentinel PackageId.
     let pkg = PackageId::registry_document(&registry, "__simple__", "__root__");
@@ -78,7 +78,7 @@ pub async fn pypi_simple_package(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, package) = path.into_inner();
-    require_registry_type(&registry, "pypi", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Pypi, &map)?;
 
     let mode = mode_map.get(&registry);
     let normalized = batlehub_adapters::registry::pypi::normalize_name(&package);
@@ -199,7 +199,7 @@ pub async fn pypi_json(
     req: HttpRequest,
 ) -> Result<impl Responder, AppError> {
     let (registry, package) = path.into_inner();
-    require_registry_type(&registry, "pypi", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Pypi, &map)?;
     batlehub_core::services::validate_package_name(&package)
         .map_err(|e| AppError::bad_request(format!("invalid project name: {e}")))?;
 
@@ -286,7 +286,7 @@ pub async fn pypi_file_download(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, filename) = path.into_inner();
-    require_registry_type(&registry, "pypi", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Pypi, &map)?;
 
     // PEP 658: `{file}.metadata` is a sibling of the distribution, not a
     // distribution of its own, so the coordinate comes from the stripped name

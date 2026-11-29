@@ -96,7 +96,11 @@ pub async fn galaxy_discovery(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     // Composed, not relayed: an upstream that serves `v1` is not a reason for
     // this instance to, and `roles = "off"` has to be visible here or the
     // client's own version check never fires (§4.4).
@@ -140,7 +144,11 @@ pub async fn galaxy_versions(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let package = collection_package(&namespace, &name).map_err(AppError::from)?;
     let public_base = registry_public_base(&req, &registry);
 
@@ -265,7 +273,11 @@ pub async fn galaxy_collection(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let package = collection_package(&namespace, &name).map_err(AppError::from)?;
     let public_base = registry_public_base(&req, &registry);
 
@@ -408,7 +420,11 @@ pub async fn galaxy_version_detail(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name, version) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let package = collection_package(&namespace, &name).map_err(AppError::from)?;
     validate_version(&version).map_err(AppError::from)?;
     let public_base = registry_public_base(&req, &registry);
@@ -537,7 +553,11 @@ pub async fn galaxy_artifact(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, filename) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     // Parsed back into the coordinate it claims before it becomes a storage
     // key — this handler builds the key itself, so the Maven and NuGet-flat
     // rule applies (§6.5).

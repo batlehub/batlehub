@@ -67,13 +67,24 @@ pub(crate) const VSIX_ARTIFACT: &str = "vsix";
 /// The gallery is a client protocol; which upstream sits behind it is the
 /// registry's business, not the editor's.
 pub(crate) fn require_vsx(registry: &str, map: &RegistryMap) -> Result<(), AppError> {
-    super::openvsx::require_openvsx(registry, map)
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Openvsx)
+        | Some(batlehub_core::entities::RegistryKind::VscodeMarketplace) => Ok(()),
+        Some(_) => Err(AppError::not_found(format!(
+            "registry '{registry}' is not an openvsx or vscode-marketplace registry"
+        ))),
+        None => Err(AppError::not_found(format!(
+            "unknown registry '{registry}'"
+        ))),
+    }
 }
 
 /// Which of the two kinds this registry is, for `blocked_versions_for`.
 pub(crate) fn vsx_kind(registry: &str, map: &RegistryMap) -> RegistryKind {
-    match map.type_of(registry).as_deref() {
-        Some("vscode-marketplace") => RegistryKind::VscodeMarketplace,
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::VscodeMarketplace) => {
+            RegistryKind::VscodeMarketplace
+        }
         // `require_vsx` has already rejected anything that is neither kind.
         _ => RegistryKind::Openvsx,
     }

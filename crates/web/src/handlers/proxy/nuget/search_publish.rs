@@ -146,7 +146,15 @@ pub async fn nuget_search(
     // was empty on every registry, however many packages it held (§12.16).
     let window = query.skip.saturating_add(query.take);
     let results = resolve_and_search(
-        &registry, "nuget", &query.q, window, &identity, &svc, &local_svc, &map, &mode_map,
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &query.q,
+        window,
+        &identity,
+        &svc,
+        &local_svc,
+        &map,
+        &mode_map,
     )
     .await?;
 
@@ -213,7 +221,15 @@ pub async fn nuget_autocomplete(
     // into a page that was already truncated to `take`.
     let window = query.skip.saturating_add(query.take);
     let results = resolve_and_search(
-        &registry, "nuget", &query.q, window, &identity, &svc, &local_svc, &map, &mode_map,
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &query.q,
+        window,
+        &identity,
+        &svc,
+        &local_svc,
+        &map,
+        &mode_map,
     )
     .await?;
 
@@ -275,7 +291,11 @@ pub async fn nuget_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let nupkg_bytes = collect_multipart_file(&mut multipart, Some("package"), ".nupkg").await?;
@@ -366,7 +386,11 @@ pub async fn nuget_symbol_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     // No preferred field name: the symbol push sends one part and labels it
@@ -445,7 +469,11 @@ pub async fn nuget_yank(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id_raw, version) = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let id = id_raw.to_lowercase();

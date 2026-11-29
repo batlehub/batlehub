@@ -56,7 +56,7 @@ use crate::{
     RegistryModeMap,
 };
 
-const KIND: &str = "helm";
+const KIND: batlehub_core::entities::RegistryKind = batlehub_core::entities::RegistryKind::Helm;
 const YAML: &str = "text/yaml; charset=utf-8";
 const GZIP: &str = "application/gzip";
 const PROV: &str = "application/octet-stream";

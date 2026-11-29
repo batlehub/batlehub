@@ -93,7 +93,11 @@ pub async fn nuget_service_index(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
 
     // Built from the incoming request so the service index works behind reverse
     // proxies, on a registry host, and in local dev alike.

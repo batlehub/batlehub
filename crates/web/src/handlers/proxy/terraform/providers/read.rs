@@ -80,7 +80,11 @@ pub async fn terraform_provider_versions(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
 
     let name = format!("providers/{namespace}/{ptype}");
     let mode = mode_map.get(&registry);
@@ -129,7 +133,11 @@ pub async fn terraform_provider_download(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype, version, os, arch) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
 
     let name = format!("providers/{namespace}/{ptype}");
     let mode = mode_map.get(&registry);
@@ -376,7 +384,11 @@ pub async fn terraform_provider_shasums(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     let auth_name = format!("providers/{namespace}/{ptype}");
 
     // Terraform fetches this one bare too. Signing only the zip would leave
@@ -429,7 +441,11 @@ pub async fn terraform_provider_shasums_sig(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     let auth_name = format!("providers/{namespace}/{ptype}");
 
     // Terraform fetches this one bare too. Signing only the zip would leave
@@ -539,7 +555,11 @@ pub async fn terraform_provider_artifact(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, ptype, version, os, arch) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     // Edge chokepoint: this handler builds a storage key directly from the path
     // components, so reject any traversal attempt with a clean 400 first.
     for (kind, value) in [

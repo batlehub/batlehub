@@ -155,7 +155,7 @@ async fn refresh_apk_index_after_block(
     admin_svc: &Arc<AdminService>,
     signers: &crate::ApkSignerMap,
 ) {
-    if !map.is_type(registry, "apk") {
+    if !map.is_type(registry, batlehub_core::entities::RegistryKind::Apk) {
         return;
     }
     if !matches!(

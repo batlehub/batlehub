@@ -57,7 +57,11 @@ pub async fn goproxy_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module, filename) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
     let (raw_version, ext) = filename
         .rsplit_once('.')

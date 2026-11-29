@@ -74,7 +74,7 @@ pub(crate) fn explain_config(paths: &[String]) -> Result<()> {
     println!();
 
     for reg in &cfg.registries {
-        let kind: Option<RegistryKind> = reg.registry_type.parse().ok();
+        let kind = Some(reg.registry_type);
         println!("registry {} ({})", reg.name, reg.registry_type);
 
         let rows: Vec<(String, &Vec<String>)> = vec![

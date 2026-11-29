@@ -46,7 +46,11 @@ pub async fn composer_packages_json(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "composer", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Composer,
+        &map,
+    )?;
 
     // `available-packages` below names every package in the registry, so this
     // document is a complete inventory and the registry's RBAC has to govern it.
@@ -162,7 +166,11 @@ pub async fn composer_p2_metadata(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, p2_path) = path.into_inner();
-    require_registry_type(&registry, "composer", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Composer,
+        &map,
+    )?;
 
     // Parse the path: "vendor/package.json" or "vendor/package~dev.json".
     // The `~dev` suffix is significant — Packagist serves different JSON for dev variants,
@@ -245,7 +253,11 @@ pub async fn composer_dist(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, vendor, package, version) = path.into_inner();
-    require_registry_type(&registry, "composer", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Composer,
+        &map,
+    )?;
 
     let name = format!("{vendor}/{package}");
 
@@ -302,7 +314,11 @@ pub async fn composer_security_advisories(
     client: web::Data<reqwest::Client>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "composer", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Composer,
+        &map,
+    )?;
 
     let upstream = upstream_map
         .upstream_for(&registry)
