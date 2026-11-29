@@ -137,23 +137,22 @@ tout ce qui précède `/@v/` comme chemin de module.
 ### Configurer la chaîne d'outils go
 
 ```sh
-export GONOSUMCHECK="*"
-export GONOSUMDB="*"
-export GOPROXY="https://batlehub.example.com/proxy/internal-go,direct"
+export GOPROXY="https://batlehub.example.com/proxy/internal-go"
+export GONOSUMDB="example.com/mymod"
 ```
 
 Ou enregistrez-le durablement avec `go env -w` :
 
 ```sh
-go env -w GONOSUMCHECK="*"
-go env -w GONOSUMDB="*"
-go env -w GOPROXY="https://batlehub.example.com/proxy/internal-go,direct"
+go env -w GOPROXY="https://batlehub.example.com/proxy/internal-go"
+go env -w GONOSUMDB="example.com/mymod"
 ```
 
-`GONOSUMCHECK` et `GONOSUMDB` désactivent la base de sommes de contrôle pour les
-modules privés. Le repli `,direct` dit à l'outil go d'atteindre Internet
-directement si le proxy renvoie un 404 — retirez-le si BatleHub doit être la
-seule source.
+`GONOSUMDB` désigne les modules publiés ici, que la base publique de sommes de
+contrôle n'a jamais vus ; tous les autres restent vérifiés, à travers BatleHub.
+Comme dans la [mise en place du proxy](#mise-en-place-du-proxy), il n'y a pas
+de repli `,direct` : un module que le proxy refuse échoue au lieu d'être
+récupéré en le contournant.
 
 ### Vérifier
 

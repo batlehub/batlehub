@@ -256,9 +256,9 @@ fn detect_gomodules(dir: &Path, targets: &RegistryTargets) -> Option<ProjectDete
              \n\
              Use:\n\
              go get {pkg}",
-            // The console's snippet keeps the fallback, which a `local`
-            // registry needs for every public module; `setup apply` drops it
-            // on purpose (RFC 0038 §4.2).
+            // A hint that does not know the registry's mode, so it keeps the
+            // fallback a `local` registry needs for every public module, as the
+            // console does in that mode; `setup apply` drops it (RFC 0038 §4.2).
             render_body(TargetId::Go, base)
         )
     }))

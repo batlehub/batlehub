@@ -34,13 +34,9 @@ const CLI_ONLY: Record<string, Record<string, string>> = {
   },
   goproxy: {
     "GOPROXY=https://batlehub.example.com/proxy/REG":
-      "the CLI writes go's env file with no ,direct and credentials in netrc; the console shows an export with the token in the URL",
+      "the CLI writes go's env file with credentials in ~/.netrc; the console shows an export with the token in the URL",
   },
   composer: {
-    '"repositories": {': "the CLI writes the object form so it can disable packagist.org",
-    '"batlehub": {': "the CLI names its repository; the console's array entry has no key",
-    '"packagist.org": false':
-      "the CLI disables packagist.org so a refused package fails instead of falling back",
     '"url": "https://batlehub.example.com/proxy/REG/"':
       "the console's entry has an options object after url, so its url line ends with a comma",
   },
@@ -65,6 +61,28 @@ describe("CLI setup bodies agree with the Setup Guide", () => {
       expect(missing, `${def.id} lines the console does not show`).toEqual([]);
     });
   }
+
+  // The two settings the exceptions above must never hide: a refused package
+  // fails instead of being fetched around the proxy.
+  const snippetText = (id: string) =>
+    REGISTRY_TYPE_DEFS.find((d) => d.id === id)!
+      .snippets.filter((s) => !s.showWhen || s.showWhen(ctx))
+      .map((s) => s.template(ctx))
+      .join("\n");
+
+  it("goproxy: the console has no ,direct fallback, as the CLI", () => {
+    expect(snippetText("goproxy")).not.toContain(",direct");
+  });
+
+  it("goproxy: a local registry keeps ,direct, having no public modules", () => {
+    const def = REGISTRY_TYPE_DEFS.find((d) => d.id === "goproxy")!;
+    const local = { ...ctx, mode: "local" };
+    expect(def.snippets.map((s) => s.template(local)).join("\n")).toContain(",direct");
+  });
+
+  it("composer: the console turns packagist.org off, as the CLI", () => {
+    expect(snippetText("composer")).toContain('"packagist.org": false');
+  });
 
   it("the fixture covers at least one kind the console knows", () => {
     expect(REGISTRY_TYPE_DEFS.some((d) => d.id in cli)).toBe(true);
