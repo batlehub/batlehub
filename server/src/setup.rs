@@ -21,19 +21,18 @@ use crate::builders::parse_role;
 
 pub(super) async fn initialize_storage(
     config: &batlehub_config::schema::AppConfig,
-    pool: sqlx::PgPool,
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
 ) -> Result<Arc<dyn StorageBackend>> {
+    let pool = repo.pool();
     let storage: Arc<dyn StorageBackend> = match &config.storage {
         StoragesConfig::Single(backend_cfg) => {
             let backend = build_single_backend(backend_cfg).await?;
             let mut backends = HashMap::new();
             backends.insert("default".to_string(), backend);
-            Arc::new(StorageRouter::new(
-                backends,
-                "default".to_string(),
-                HashMap::new(),
-                pool,
-            ))
+            Arc::new(
+                StorageRouter::new(backends, "default".to_string(), HashMap::new(), pool)
+                    .with_read_caches(repo.read_caches()),
+            )
         }
         StoragesConfig::Multi(multi) => {
             let mut backends = HashMap::new();
@@ -52,12 +51,10 @@ pub(super) async fn initialize_storage(
                 .iter()
                 .filter_map(|r| r.storage.as_ref().map(|s| (r.name.clone(), s.clone())))
                 .collect();
-            Arc::new(StorageRouter::new(
-                backends,
-                multi.default.clone(),
-                registry_assignments,
-                pool,
-            ))
+            Arc::new(
+                StorageRouter::new(backends, multi.default.clone(), registry_assignments, pool)
+                    .with_read_caches(repo.read_caches()),
+            )
         }
     };
     Ok(storage)
@@ -241,9 +238,7 @@ pub(super) fn build_initial_cargo_index_map(
 ) -> Result<batlehub_web::CargoIndexMap> {
     let mut map: HashMap<String, batlehub_web::CargoIndexProxy> = HashMap::new();
     for reg in &config.registries {
-        if reg.registry_type == RegistryKind::Cargo.as_str()
-            && !matches!(reg.mode, RegistryMode::Local)
-        {
+        if reg.registry_type == RegistryKind::Cargo && !matches!(reg.mode, RegistryMode::Local) {
             let index = crate::builders::build_cargo_index(reg, config.proxy.as_ref())
                 .with_context(|| format!("building cargo index client for '{}'", reg.name))?;
             map.insert(reg.name.clone(), index);
@@ -302,9 +297,9 @@ pub(super) fn build_release_import_map(
             .registries
             .iter()
             .find(|r| r.name == imp.into)
-            .map(|r| r.registry_type.clone())
+            .map(|r| r.registry_type.as_str())
             .unwrap_or_default();
-        let coordinates: Arc<dyn CoordinateReader> = match target_type.as_str() {
+        let coordinates: Arc<dyn CoordinateReader> = match target_type {
             "openvsx" | "vscode-marketplace" => Arc::new(VsixCoordinates),
             other => Arc::new(FilenameCoordinates {
                 registry_type: other.to_owned(),
@@ -747,12 +742,7 @@ fn warn_uncovered_required(
         let Some(sec) = reg.security.as_ref() else {
             continue;
         };
-        let Ok(kind) = reg
-            .registry_type
-            .parse::<batlehub_core::entities::RegistryKind>()
-        else {
-            continue;
-        };
+        let kind = reg.registry_type;
         for name in &sec.required_scanners {
             if scanners.get(name).is_some_and(|s| !s.supports(kind)) {
                 tracing::warn!(

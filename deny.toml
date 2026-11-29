@@ -51,7 +51,7 @@ ignore = [
 #   sqlx-core 0.9         sha2 0.10, hashbrown 0.16
 #   actix-http / -router  http 0.2, base64 0.22
 #   jsonwebtoken 12       simple_asn1 → num-bigint 0.4
-#   ring / aws-lc-rs      untrusted 0.7, getrandom 0.2
+#   ring / aws-lc-rs      untrusted 0.7
 #   opentelemetry_sdk,    rand 0.9
 #     metrics-util
 #   prost-derive,         itertools 0.14
@@ -118,7 +118,6 @@ skip = [
     { name = "num-bigint", version = "0.4" },
     # ring / aws-lc-rs.
     { name = "untrusted", version = "0.7" },
-    { name = "getrandom", version = "0.2" },
     { name = "getrandom", version = "0.3" },
     # opentelemetry_sdk and metrics-util.
     { name = "rand", version = "0.9" },
@@ -136,8 +135,6 @@ skip = [
     # `[graph] targets` to Linux would also stop advisories being reported for the
     # artefact Windows users download. The noise is the price of that coverage.
     #
-    # ring pulls windows-sys 0.52; everything else on the machine is on 0.61.
-    { name = "windows-sys", version = "0.52" },
     # system-configuration, a macOS path under reqwest/hyper-util.
     { name = "core-foundation", version = "0.9" },
     # getrandom's UEFI backend.

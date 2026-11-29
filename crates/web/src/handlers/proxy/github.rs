@@ -14,8 +14,9 @@ use batlehub_core::entities::Action;
 /// concrete upstream client is resolved by registry *name* in `ProxyService`. The
 /// guard therefore accepts both `github` and `forgejo` registry types.
 fn require_github(registry: &str, map: &RegistryMap) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("github") | Some("forgejo") => Ok(()),
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Github)
+        | Some(batlehub_core::entities::RegistryKind::Forgejo) => Ok(()),
         Some(_) => Err(AppError::not_found(format!(
             "registry '{registry}' is not a github or forgejo registry"
         ))),

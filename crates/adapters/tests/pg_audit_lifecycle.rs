@@ -10,6 +10,8 @@
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
 //!     cargo test -p batlehub-adapters --test pg_audit_lifecycle
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +32,7 @@ const STEP: i64 = 300;
 
 /// A fresh database next to `DATABASE_URL`'s, and its URL.
 async fn fresh_database() -> Option<(String, String)> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = common::require_db_url()?;
     let name = format!("audit_{}", Uuid::new_v4().simple());
     let admin = sqlx::PgPool::connect(&url)
         .await
@@ -270,7 +272,7 @@ async fn the_chain_survives_the_lifecycle_and_catches_an_sql_edit() {
     );
 
     drop(repo);
-    if let Ok(url) = std::env::var("DATABASE_URL") {
+    if let Some(url) = common::require_db_url() {
         if let Ok(admin) = sqlx::PgPool::connect(&url).await {
             let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP DATABASE {name} WITH (FORCE)"

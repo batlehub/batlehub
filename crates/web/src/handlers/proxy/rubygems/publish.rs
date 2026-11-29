@@ -64,7 +64,11 @@ pub async fn gem_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rubygems", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let data = collect_payload(payload).await?;
@@ -151,7 +155,11 @@ pub async fn gem_yank(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rubygems", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let actor = identity.0.user_id.clone().unwrap_or_default();
@@ -204,7 +212,11 @@ pub async fn gem_unyank(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rubygems", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let actor = identity.0.user_id.clone().unwrap_or_default();

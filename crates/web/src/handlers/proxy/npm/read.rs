@@ -40,7 +40,7 @@ pub async fn get_packument(
     require_npm_or_cargo(&registry, &map)?;
 
     let pkg = PackageId::listing(&registry, &package, "latest");
-    if map.is_type(&registry, "npm") {
+    if map.is_type(&registry, batlehub_core::entities::RegistryKind::Npm) {
         let url = registry_public_base(&req, &registry);
         let not_found_msg = format!("package '{package}' not found");
         let (fetch_registry, fetch_package) = (registry.clone(), package.clone());
@@ -51,8 +51,7 @@ pub async fn get_packument(
         // this route would have served the `latest` tarball as the packument.
         return serve_local_or_proxy_document(
             svc,
-            &mode_map,
-            &registry,
+            mode_map.get(&registry),
             identity,
             move |identity: batlehub_core::entities::Identity| async move {
                 local_svc
@@ -103,15 +102,14 @@ pub async fn get_version(
     require_npm_or_cargo(&registry, &map)?;
 
     let pkg = PackageId::new(&registry, &package, &version);
-    if map.is_type(&registry, "npm") {
+    if map.is_type(&registry, batlehub_core::entities::RegistryKind::Npm) {
         let url = registry_public_base(&req, &registry);
         let not_found_msg = format!("{package}@{version} not found");
         let (fetch_registry, fetch_package, fetch_version) =
             (registry.clone(), package.clone(), version.clone());
         return serve_local_or_proxy_json(
             svc,
-            &mode_map,
-            &registry,
+            mode_map.get(&registry),
             identity,
             move |identity: batlehub_core::entities::Identity| async move {
                 local_svc

@@ -18,7 +18,7 @@ use batlehub_core::ports::{
     HoldCounts, QueuedCount, ScanQueue, VerdictPage, VerdictRepository, WorkerHeartbeat,
     WorkerRegistry,
 };
-use batlehub_core::services::security_overview::{
+use batlehub_core::services::security::security_overview::{
     is_blocking_quarantine, is_malware, is_waiting, pending_over_hour, DEFERRED_ATTENTION,
     PENDING_ATTENTION,
 };

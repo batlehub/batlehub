@@ -11,7 +11,7 @@
 //! and the rule as this document originally wrote it — *"a role whose flag is
 //! `true` gains it; a role whose flag is `false` does not"* — is a
 //! specification for a widening. `explore` alone never granted console access.
-//! `hot_config::compute_access` gates it on a **conjunction** with the
+//! `hot_config::build_access_config` gates it on a **conjunction** with the
 //! registry's proxy tier, cumulative across roles:
 //!
 //! ```text
@@ -95,7 +95,7 @@ pub(crate) fn build_instance_grants(cfg: &AppConfig) -> Result<Option<GrantMap>>
 
 /// Build one registry's grant hierarchy from its config.
 pub(super) fn build_registry_grants(reg: &RegistryConfig) -> Result<RegistryGrants> {
-    let kind: Option<RegistryKind> = reg.registry_type.parse().ok();
+    let kind = Some(reg.registry_type);
     let write_mode = match reg.mode {
         RegistryMode::Proxy => WriteMode::Refuses,
         RegistryMode::Local | RegistryMode::Hybrid => WriteMode::Accepts,
@@ -184,7 +184,7 @@ pub(super) fn build_registry_grants(reg: &RegistryConfig) -> Result<RegistryGran
     // `Generic` is the separator-neutral fallback (`/`) rather than a guess.
     let built = build_grants(
         &reg.name,
-        kind.unwrap_or(RegistryKind::Generic),
+        reg.registry_type,
         &snapshot,
         explicit.as_ref(),
         &specs,
@@ -207,7 +207,7 @@ pub(super) fn build_registry_grants(reg: &RegistryConfig) -> Result<RegistryGran
 /// config order. Validation is not repeated here — `build_registry_grants` runs
 /// it for both, so the two cannot disagree about whether a config is legal.
 pub(super) fn build_policy_tiers(reg: &RegistryConfig) -> RegistryPolicyTiers {
-    let kind = reg.registry_type.parse().unwrap_or(RegistryKind::Generic);
+    let kind = reg.registry_type;
 
     let mut registry = PolicyNode::new(Tier::Registry, format!("registry:{}", reg.name));
     registry.visibility = reg.visibility;
@@ -682,7 +682,7 @@ mod tests {
     }
 
     /// A group-only registry reaches the console, which is the case
-    /// `compute_access` widened each tier for.
+    /// `build_access_config` widened each tier for.
     #[test]
     fn a_group_only_registry_still_reaches_the_console() {
         let reg = registry(

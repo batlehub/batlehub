@@ -25,13 +25,10 @@ use clap::{Parser, Subcommand};
 use metrics_exporter_prometheus::PrometheusBuilder;
 
 use batlehub_adapters::db::{
-    PgArtifactMetaRepository, PgBetaChannelStore, PgConfigChangeRepository, PgGrantRepository,
-    PgOwnershipStore, PgPackageRepository, PgStorageAdminRepository, PgTeamNamespaceStore,
-    PgVulnerabilityRepository,
+    PgConfigChangeRepository, PgPackageRepository, PgStorageAdminRepository,
 };
-use batlehub_adapters::local_registry::PostgresLocalRegistry;
 use batlehub_adapters::vulnerability::OsvScanner;
-use batlehub_core::ports::{BetaChannelPort, UserTokenRepository, VulnerabilityRepository};
+use batlehub_core::ports::{UserTokenRepository, VulnerabilityRepository};
 use batlehub_core::services::{
     new_hot_lock, AdminService, LocalRegistryService, ProxyMetrics, ProxyService,
     VulnerabilityScanService,
@@ -403,6 +400,7 @@ fn spawn_coherence_sweep_if_enabled(
 /// parameters: every field is a store `main` has already built, and naming
 /// them at the call site is what makes the wiring readable.
 struct StartWorkerParams<'a> {
+    replica: &'a str,
     config: &'a batlehub_config::schema::AppConfig,
     security_stores: &'a hot_config::SecurityStores,
     sbom_svc: &'a Arc<batlehub_core::services::SbomService>,
@@ -422,7 +420,7 @@ fn start_scan_worker(p: &StartWorkerParams<'_>) -> Result<()> {
     } = setup::build_scanners(p.config).context("building scanners")?;
     let worker = Arc::new(batlehub_core::services::ScanWorker {
         config: batlehub_core::services::WorkerConfig {
-            worker_id: format!("{}-{}", hostname_or("worker"), std::process::id()),
+            worker_id: format!("{}-{}", p.replica, std::process::id()),
             max_concurrent: p.config.worker.max_concurrent,
             registries: p.config.worker.registries.clone(),
             job_timeout: std::time::Duration::from_secs(p.config.worker.job_timeout_secs),
@@ -607,6 +605,182 @@ fn log_blocking_registries(
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+/// Everything [`start_background_tasks`] hands to the jobs it starts.
+struct BackgroundTasks<'a> {
+    config: &'a batlehub_config::schema::AppConfig,
+    replica: &'a str,
+    cluster_state: Option<Arc<dyn batlehub_core::ports::ClusterStatePort>>,
+    admin_svc: &'a Arc<AdminService>,
+    reload_svc: &'a Arc<ConfigReloadService>,
+    hot_reload_enabled: bool,
+    config_paths: &'a [String],
+    warming_map: &'a batlehub_web::handlers::back_office::ops::warming::WarmingServiceMap,
+    release_imports: &'a batlehub_web::handlers::back_office::ops::release_import::ReleaseImportMap,
+    import_history: &'a Arc<dyn batlehub_core::ports::ImportHistory>,
+    periodic_leader: &'a Arc<dyn watcher::LeaderLock>,
+    audit_leader: &'a Arc<dyn watcher::LeaderLock>,
+    proxy_metrics: &'a Arc<ProxyMetrics>,
+    stats_history: &'a Arc<dyn batlehub_core::ports::StatsHistoryRepository>,
+    proxy_svc: &'a Arc<ProxyService>,
+    registry_names: &'a [String],
+    security_stores: &'a hot_config::SecurityStores,
+    hot: &'a batlehub_core::services::hot_config::HotConfigLock,
+    sbom_svc: &'a Arc<batlehub_core::services::SbomService>,
+    vuln_repo: &'a Arc<dyn VulnerabilityRepository>,
+    advisory_repo: &'a Arc<dyn batlehub_core::ports::AdvisoryRepository>,
+    repo: &'a Arc<PgPackageRepository>,
+    is_worker: bool,
+    storage: &'a Arc<dyn batlehub_core::ports::StorageBackend>,
+    cache: &'a Arc<dyn batlehub_core::ports::CacheStore>,
+    notification_svc: &'a Option<Arc<batlehub_web::services::NotificationService>>,
+}
+
+/// What the background start produces that the HTTP server still serves.
+struct BackgroundHandles {
+    audit_trail: Arc<batlehub_core::services::audit_trail::AuditTrailService>,
+    upstream_audit: Option<Arc<batlehub_core::services::UpstreamAuditService>>,
+}
+
+/// Start the jobs that run beside the HTTP server: cluster sync, the config
+/// watcher, warming, release imports, the rollups, the vulnerability re-scan,
+/// the audit-trail jobs, the scan worker and the upstream audit.
+async fn start_background_tasks(p: BackgroundTasks<'_>) -> Result<BackgroundHandles> {
+    let BackgroundTasks {
+        config,
+        replica,
+        cluster_state,
+        admin_svc,
+        reload_svc,
+        hot_reload_enabled,
+        config_paths,
+        warming_map,
+        release_imports,
+        import_history,
+        periodic_leader,
+        audit_leader,
+        proxy_metrics,
+        stats_history,
+        proxy_svc,
+        registry_names,
+        security_stores,
+        hot,
+        sbom_svc,
+        vuln_repo,
+        advisory_repo,
+        repo,
+        is_worker,
+        storage,
+        cache,
+        notification_svc,
+    } = p;
+
+    // Report the config in force, so the console can say when the replicas
+    // disagree (`config.replica-drift`). The pod name under Kubernetes.
+    if let Some(cluster) = cluster_state {
+        reload_svc.share_with(cluster, replica.to_owned());
+        watcher::spawn_cluster_sync(Arc::clone(admin_svc), Arc::clone(reload_svc));
+    }
+
+    if hot_reload_enabled {
+        watcher::spawn_config_watcher(config_paths.to_vec(), Arc::clone(reload_svc));
+        tracing::info!("hot reload: enabled (watching {})", config_paths.join(", "));
+    } else {
+        tracing::info!("hot reload: disabled (BATLEHUB_DISABLE_HOT_RELOAD=1)");
+    }
+
+    tracing::info!(
+        addr = %format!("{}:{}", config.server.host, config.server.port),
+        "listening"
+    );
+    watcher::spawn_startup_warming(config, warming_map);
+    watcher::spawn_release_imports(
+        config,
+        release_imports,
+        Some(Arc::clone(import_history)),
+        periodic_leader,
+    );
+
+    // Hourly cache-statistics rollup, so the dashboard's trend survives a
+    // deploy (RFC 0004 §2.3). `history_enabled = false` restores the previous
+    // behaviour: counters since this process started, and nothing older.
+    spawn_stats_rollup_if_enabled(
+        config,
+        proxy_metrics,
+        stats_history,
+        proxy_svc,
+        registry_names,
+    );
+
+    // RFC 0050 §5.2: the daily security rollup, on the proxy and worker
+    // roles alike; the leader lock picks one process per estate.
+    spawn_security_rollup_if_enabled(config, security_stores, hot);
+
+    // Periodic SBOM re-check against the OSV vulnerability database.
+    spawn_vuln_scan_if_enabled(config, sbom_svc, vuln_repo, advisory_repo, periodic_leader)?;
+
+    // RFC 0018 §5.4 — the worker role: lease scan jobs, run the scanners,
+    // record verdicts. Embedded by default; `--roles worker` runs it alone.
+    let quarantined: Vec<String> = config
+        .registries
+        .iter()
+        .filter(|r| r.security.is_some())
+        .map(|r| r.name.clone())
+        .collect();
+    // RFC 0036: the audit trail. Served by every proxy (purge, erase, export,
+    // verify); its sealer and lifecycle run on the worker role.
+    let audit_trail = Arc::new(setup::build_audit_trail(config, repo)?);
+    if is_worker {
+        watcher::spawn_audit_trail_jobs(
+            Arc::clone(&audit_trail),
+            config
+                .audit
+                .as_ref()
+                .filter(|a| a.sealing())
+                .map(|a| std::time::Duration::from_secs(a.seal_interval_secs)),
+        );
+    }
+    if is_worker {
+        start_scan_worker(&StartWorkerParams {
+            replica,
+            config,
+            security_stores,
+            sbom_svc,
+            hot,
+            storage,
+            cache,
+            notification_svc,
+            repo,
+        })?;
+    } else if !quarantined.is_empty() {
+        warn_if_no_worker(security_stores, &quarantined).await;
+    }
+    // RFC 0014: the upstream audit, on the worker role (§13). A proxy-only
+    // process with it enabled is told, once, that it is not the one sweeping.
+    // The handle is kept for the admin surface (§4.6): `recheck` drives the
+    // same probe on demand.
+    //
+    // Built *above* the worker-only early return, because the sweep is a worker
+    // job: below it, a `--roles worker` process never reached this call and a
+    // `--roles proxy` process declines to sweep, so the documented split
+    // deployment swept nowhere and no `upstream_status` row was ever written.
+    let upstream_audit = build_upstream_audit(&UpstreamAuditParams {
+        config,
+        is_worker,
+        security_stores,
+        hot,
+        cache,
+        repo,
+        admin_svc,
+        notification_svc,
+        leader: audit_leader,
+    });
+
+    Ok(BackgroundHandles {
+        audit_trail,
+        upstream_audit,
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -616,6 +790,7 @@ async fn main() -> Result<()> {
     }
 
     let config_paths = config_paths(&cli);
+    let replica = replica_name();
     // `startup_layers` is the text `restart_required` is diffed against (RFC
     // 0037 §6.5), from the same single read the config was built from.
     let (mut config, startup_layers) = batlehub_config::load_layered_text(&config_paths)
@@ -660,6 +835,7 @@ async fn main() -> Result<()> {
         batlehub_adapters::db::read_cache::spawn_invalidation_listener(
             repo.pool(),
             config.database.listen_url.clone(),
+            repo.read_caches(),
         );
     }
     stores::spawn_db_pool_gauge_sampler(repo.pool());
@@ -678,7 +854,7 @@ async fn main() -> Result<()> {
         ));
     allocator::spawn_allocator_gauge_sampler();
 
-    let storage = setup::initialize_storage(&config, repo.pool()).await?;
+    let storage = setup::initialize_storage(&config, &repo).await?;
     let setup::AuthSetup {
         providers: mut auth_providers,
         sso_flows: oidc_sso_flows,
@@ -697,140 +873,36 @@ async fn main() -> Result<()> {
     let login_states = repo.clone() as Arc<dyn batlehub_core::ports::LoginStateStore>;
     setup::spawn_login_state_prune(Arc::clone(&login_states));
 
-    let cache = stores::create_cache_store(&config, repo.pool()).await?;
-    let cargo_index_map = setup::build_initial_cargo_index_map(&config)?;
-
+    let stores::Stores {
+        cache,
+        rate_limit_store,
+        stats_history,
+        artifact_meta,
+        vuln_repo,
+        local_registry_backend,
+        quota_svc,
+        beta_channel_store,
+        grant_repo,
+        ownership_store,
+        signing_key_store,
+        team_namespace_store,
+        policy_repo,
+        sbom_repo,
+        forge_stores,
+        advisory_repo,
+        air_gap_stores,
+        import_history,
+        security_stores,
+    } = stores::build_stores(&config, &repo).await?;
     let rate_limit_configs: HashMap<_, _> = config
         .registries
         .iter()
         .filter_map(|r| r.rate_limit.clone().map(|rl| (r.name.clone(), rl)))
         .collect();
-    let rate_limit_store = stores::create_rate_limit_store(&config, repo.pool()).await?;
     let rate_limit_svc = Arc::new(RateLimitService::new(&rate_limit_configs, rate_limit_store));
 
     let registry_names: Vec<String> = config.registries.iter().map(|r| r.name.clone()).collect();
     let proxy_metrics = Arc::new(ProxyMetrics::new(&registry_names));
-
-    // Shared between the hourly rollup writer and the admin read endpoint, so
-    // both sides of the series are the same table.
-    let stats_history: Arc<dyn batlehub_core::ports::StatsHistoryRepository> = Arc::new(
-        batlehub_adapters::db::PgStatsHistoryRepository::new(repo.pool()),
-    );
-    let artifact_meta = Arc::new(PgArtifactMetaRepository::new(repo.pool()));
-    let vuln_repo: Arc<dyn VulnerabilityRepository> =
-        Arc::new(PgVulnerabilityRepository::new(repo.pool()));
-    let local_registry_backend = Arc::new(PostgresLocalRegistry::new(repo.pool()));
-    stores::spawn_pending_publish_cleanup(Arc::clone(&local_registry_backend));
-    let quota_svc = Arc::new(builders::build_quota_service(
-        repo.pool(),
-        &config.registries,
-    ));
-    stores::spawn_quota_gauge_sampler(Arc::clone(&quota_svc));
-    let beta_channel_store: Arc<dyn BetaChannelPort> =
-        Arc::new(PgBetaChannelStore::new(repo.pool()));
-    // RFC 0015 §6.3 — the package and version grant tiers.
-    let grant_repo: Option<Arc<dyn batlehub_core::ports::GrantRepository>> =
-        Some(Arc::new(PgGrantRepository::new(repo.pool())));
-    // RFC 0015 §10 rule 9 — ownership *is* a package-tier grant, so the store
-    // that records it writes both. Wrapped here rather than at each caller
-    // because ownership changes through five doors and four of them used to
-    // write only `package_owners`; see `OwnershipGrants`.
-    let ownership_store = {
-        let inner = Arc::new(PgOwnershipStore::new(repo.pool()))
-            as Arc<dyn batlehub_core::ports::OwnershipPort>;
-        match grant_repo.clone() {
-            Some(grants) => {
-                batlehub_core::services::ownership_grants::OwnershipGrants::wrap(inner, grants)
-            }
-            None => inner,
-        }
-    };
-    // RFC 0015 §4.2 — the GPG keys a Terraform namespace signs its providers
-    // with. Absent, the download response serves the empty list it always did.
-    let signing_key_store: Arc<dyn batlehub_core::ports::SigningKeyPort> =
-        Arc::new(batlehub_adapters::db::PgSigningKeyStore::new(repo.pool()));
-    let team_namespace_store: Arc<dyn batlehub_core::ports::TeamNamespacePort> =
-        Arc::new(PgTeamNamespaceStore::new(repo.pool()));
-    // RFC 0015 §6.3 — the package and version policy tiers, the twin of
-    // `grant_repo` above for the five policies that compose deepest-wins.
-    let policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository> =
-        Arc::new(batlehub_adapters::db::PgPolicyRepository::new(repo.pool()));
-
-    // Built before the hot bundle because `license_gate` reads the recorded
-    // licence through it; `build_sbom_service` below wraps the same repository.
-    let sbom_repo: Arc<dyn batlehub_core::ports::SbomRepository> =
-        Arc::new(batlehub_adapters::db::PgSbomRepository::new(repo.pool()));
-    // RFC 0019 §5.2 — where forge refs are remembered and the rate-limit
-    // budget the forge clients share. In the database because it is the one
-    // store every deployment has, and because the budget only means something
-    // if every process on the token reads the same row.
-    let forge_stores = hot_config::ForgeStores {
-        ref_resolutions: Some(Arc::new(
-            batlehub_adapters::db::PgRefResolutionRepository::new(repo.pool()),
-        )),
-        rate_limit_budget: Some(Arc::new(batlehub_adapters::db::PgRateLimitBudget::new(
-            repo.pool(),
-        ))),
-        artifact_meta: Some(
-            Arc::clone(&artifact_meta) as Arc<dyn batlehub_core::ports::ArtifactCacheMeta>
-        ),
-    };
-    // RFC 0018 §6.3 — verdicts, the leased scan queue and worker heartbeats,
-    // all in PostgreSQL: the one store every deployment has, and the only
-    // thing the proxy and worker roles share.
-    // RFC 0002 (recast): pushed flags and the exposure report's scan state.
-    let advisory_repo: Arc<dyn batlehub_core::ports::AdvisoryRepository> = Arc::new(
-        batlehub_adapters::db::PgAdvisoryRepository::new(repo.pool()),
-    );
-    // RFC 0008 §6.3 — the miss log. Always wired: a connected instance
-    // records nothing because nothing refuses, and an instance that later
-    // turns the mode on has the table already.
-    let air_gap_stores = hot_config::AirGapStores {
-        miss_recorder: Some(Arc::new(batlehub_adapters::db::PgMissRecorder::new(
-            repo.pool(),
-        ))),
-        bundle_history: Some(Arc::new(batlehub_adapters::db::PgBundleHistory::new(
-            repo.pool(),
-        ))),
-    };
-    // RFC 0021 §6.5: the console's "last run". Always constructed, like the
-    // air-gap stores above and for the same reason — the table exists whether
-    // or not any `[[release_imports]]` is configured, and one that is added
-    // later has its history from the first run rather than from the next
-    // restart.
-    let import_history: Arc<dyn batlehub_core::ports::ImportHistory> = Arc::new(
-        batlehub_adapters::db::release_import::PgImportHistory::new(repo.pool()),
-    );
-
-    let security_stores = hot_config::SecurityStores {
-        advisories: Some(Arc::clone(&advisory_repo)),
-        verdicts: Some(Arc::new(batlehub_adapters::db::PgVerdictRepository::new(
-            repo.pool(),
-        ))),
-        queue: Some(Arc::new(batlehub_adapters::db::PgScanQueue::new(
-            repo.pool(),
-        ))),
-        workers: Some(Arc::new(batlehub_adapters::db::PgWorkerRegistry::new(
-            repo.pool(),
-        ))),
-        scanner_status: Some(Arc::new(
-            batlehub_adapters::db::PgScannerStatusRepository::new(repo.pool()),
-        )),
-        security_daily: Some(Arc::new(
-            batlehub_adapters::db::PgSecurityDailyRepository::new(repo.pool()),
-        )),
-        // RFC 0014: only when the audit is on. Absent, the presence scanner is
-        // not built and the eviction hold holds nothing — the pre-0014 tree.
-        upstream_status: config.upstream_audit.enabled.then(|| {
-            Arc::new(batlehub_adapters::db::PgUpstreamStatusStore::new(
-                repo.pool(),
-            )) as Arc<dyn batlehub_core::ports::UpstreamStatusPort>
-        }),
-        // The config `initialize_auth_providers` read above; `[auth]` is
-        // restart-only, so a reload keeps these.
-        plain_static_tokens: Arc::new(config.plain_static_tokens()),
-        scanner_kinds: Arc::new(setup::scanner_kinds(&config)),
-    };
 
     // RFC 0041 §6.8: how many versions and artifacts hold an unrated
     // advisory the next release will judge by `unknown_severity` — once per
@@ -849,27 +921,43 @@ async fn main() -> Result<()> {
         });
     }
 
-    let (
-        init_hot,
-        init_access,
-        registry_map,
-        registry_mode_map,
-        upstream_map,
-        vuln_db_map,
-        sumdb_map,
-    ) = hot_config::build_hot_bundle(
-        &config,
-        &beta_channel_store,
-        &(repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>),
-        &vuln_repo,
-        &sbom_repo,
-        &grant_repo,
-        &Some(Arc::clone(&policy_repo)),
-        &Some(Arc::clone(&signing_key_store)),
-        &forge_stores,
-        &security_stores,
-        &air_gap_stores,
-    )?;
+    // Per-registry README capture is configured in `HotConfig::readme` and
+    // defaults to on, so the service is always wired: an absent
+    // `[registries.readme]` block means enabled, not disabled (RFC 0007 §4.1).
+    // Prose search is opt-in, and the index is a generated column built with one
+    // text search configuration. Settling it here — before the repository is
+    // built — is what keeps the column and the query agreeing: searching with
+    // `french` against a column built with `english` matches almost nothing and
+    // reports it as a `200` with an empty list (RFC 0007-bis §5.2). The
+    // repository queries with the configuration the column *actually* has, so a
+    // reload that turns `[search] readmes` on cannot reintroduce that mismatch,
+    // and the settled name is handed to the hot builder so a reload naming a
+    // configuration this server does not have is refused rather than deferred to
+    // the next restart — see `SettledTextConfig`.
+    let settled_text_config = hot_config::settle_text_config(&repo.pool(), &config.search).await?;
+    let text_config_in_force = settled_text_config.in_force().to_owned();
+    let hot_builder = hot_config::make_hot_builder(
+        Arc::clone(&beta_channel_store),
+        repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>,
+        Arc::clone(&vuln_repo),
+        Arc::clone(&sbom_repo),
+        grant_repo.clone(),
+        Some(Arc::clone(&policy_repo)),
+        Some(Arc::clone(&signing_key_store)),
+        forge_stores.clone(),
+        security_stores.clone(),
+        air_gap_stores.clone(),
+        settled_text_config,
+    );
+    // Startup state comes from the reload builder itself, so the two paths
+    // cannot drift: whatever a reload would build is what the process boots on.
+    let batlehub_web::services::BuiltHotState {
+        hot: init_hot,
+        access: init_access,
+        routing,
+        search_readmes: _,
+        text_config_owed: _,
+    } = hot_builder(&config)?;
     let warming_clients: HashMap<String, Arc<dyn batlehub_core::ports::RegistryClient>> = init_hot
         .registries
         .iter()
@@ -900,23 +988,9 @@ async fn main() -> Result<()> {
     }
 
     let sbom_svc = stores::build_sbom_service(repo.pool())?;
-    // Per-registry README capture is configured in `HotConfig::readme` and
-    // defaults to on, so the service is always wired: an absent
-    // `[registries.readme]` block means enabled, not disabled (RFC 0007 §4.1).
-    // Prose search is opt-in, and the index is a generated column built with one
-    // text search configuration. Settling it here — before the repository is
-    // built — is what keeps the column and the query agreeing: searching with
-    // `french` against a column built with `english` matches almost nothing and
-    // reports it as a `200` with an empty list (RFC 0007-bis §5.2). The
-    // repository queries with the configuration the column *actually* has, so a
-    // reload that turns `[search] readmes` on cannot reintroduce that mismatch,
-    // and the settled name is handed to the hot builder so a reload naming a
-    // configuration this server does not have is refused rather than deferred to
-    // the next restart — see `SettledTextConfig`.
-    let settled_text_config = hot_config::settle_text_config(&repo.pool(), &config.search).await?;
     let mut readme_svc = batlehub_core::services::ReadmeService::new(Arc::new(
         batlehub_adapters::db::PgReadmeRepository::new(repo.pool())
-            .with_text_config(settled_text_config.in_force()),
+            .with_text_config(&text_config_in_force),
     ))
     // The render cache, content-addressed by digest and renderer version
     // (RFC 0007 §5.3). Also where a proxied image's bytes live, keyed by the
@@ -931,7 +1005,7 @@ async fn main() -> Result<()> {
         readme_svc = readme_svc.with_image_fetcher(fetcher);
     }
     let readme_svc = Arc::new(readme_svc);
-    let fill_leases = stores::create_fill_leases(&config, repo.pool());
+    let fill_leases = stores::create_fill_leases(&config, &repo);
     stores::spawn_fill_sweep(Arc::clone(&fill_leases), storage.clone(), repo.pool());
     let proxy_svc = Arc::new(ProxyService {
         hot: Arc::clone(&hot),
@@ -944,7 +1018,10 @@ async fn main() -> Result<()> {
         sbom: Some(Arc::clone(&sbom_svc)),
         readme: Some(Arc::clone(&readme_svc)),
         // Outside the actix factory: one coordinator per process, not per worker.
-        fills: Arc::new(batlehub_core::services::proxy::FillCoordinator::with_leases(fill_leases)),
+        fills: Arc::new(batlehub_core::services::proxy::FillCoordinator::new(
+            fill_leases,
+            replica.clone(),
+        )),
         discovery: Default::default(),
         explore_cache: Some(Arc::clone(&admin_svc.explore_cache)),
     });
@@ -957,7 +1034,7 @@ async fn main() -> Result<()> {
     warn_if_air_gapped_and_empty(&config, &proxy_svc).await;
 
     let ip_block_store = stores::create_ip_block_store(&config, repo.pool()).await?;
-    let user_block_repo = stores::create_user_block_repository(repo.pool());
+    let user_block_repo = stores::create_user_block_repository(&repo);
     let ip_blocking_cfg = config.ip_blocking.clone();
     // `[server].trusted_proxies`, falling back to the deprecated
     // `[ip_blocking].trusted_proxies`. Hot-reloadable, and handed to the reload
@@ -966,10 +1043,10 @@ async fn main() -> Result<()> {
     // reload that turns host routing on would run under the startup policy. Each
     // request resolves its verdict once, so no in-flight request straddles two
     // policies.
-    let proxy_trust = batlehub_web::ProxyTrust::from_config(config.effective_trusted_proxies());
-    let registry_host_map = batlehub_web::RegistryHostMap::from_app_config(&config).with_wire(
-        batlehub_web::mise_wire::MiseWire::build(&config, &upstream_map)?,
-    );
+    let routing = batlehub_web::RoutingMaps {
+        proxy_trust: batlehub_web::ProxyTrust::from_config(config.effective_trusted_proxies()),
+        ..routing
+    };
     let local_svc = Arc::new(LocalRegistryService {
         backend: local_registry_backend,
         storage: storage.clone(),
@@ -1019,23 +1096,6 @@ async fn main() -> Result<()> {
     let notification_svc =
         stores::build_notification_service(Arc::clone(&notification_store), &config.notifications);
 
-    let hot_builder = hot_config::make_hot_builder(
-        Arc::clone(&beta_channel_store),
-        repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>,
-        Arc::clone(&vuln_repo),
-        Arc::clone(&sbom_repo),
-        grant_repo.clone(),
-        Some(Arc::clone(&policy_repo)),
-        Some(Arc::clone(&signing_key_store)),
-        forge_stores.clone(),
-        security_stores.clone(),
-        air_gap_stores.clone(),
-        settled_text_config,
-    );
-    // Built once here so the same instance is shared with the reload service (for
-    // hot-swapping) and registered as actix app_data below.
-    let repo_signer_map = builders::build_repo_signer_map(&config)?;
-    let apk_signer_map = builders::build_apk_signer_map(&config)?;
     let config_change_repo: Arc<dyn batlehub_core::ports::ConfigChangeRepository> =
         Arc::new(PgConfigChangeRepository::new(repo.pool()));
     let storage_admin_repo: Arc<dyn batlehub_core::ports::StorageAdminRepository> =
@@ -1044,19 +1104,10 @@ async fn main() -> Result<()> {
         hot: Arc::clone(&hot),
         access: Arc::clone(&access_config),
         search: Arc::clone(&search_config),
-        registry_map: registry_map.clone(),
-        registry_mode_map: registry_mode_map.clone(),
-        upstream_map: upstream_map.clone(),
-        cargo_index_map: cargo_index_map.clone(),
-        repo_signer_map: repo_signer_map.clone(),
-        apk_signer_map: apk_signer_map.clone(),
-        vuln_db_map: vuln_db_map.clone(),
-        sumdb_map: sumdb_map.clone(),
-        registry_host_map: registry_host_map.clone(),
-        // The same handle wrapped into the host-routing middleware and registered
-        // as `app_data` below — clones share a lock, which is what lets a reload
-        // reach the policy those two actually read.
-        proxy_trust: proxy_trust.clone(),
+        // The same handles registered as `app_data` below, and for
+        // `proxy_trust` wrapped into the host-routing middleware — clones share
+        // their locks, which is what lets a reload reach what requests read.
+        routing: routing.clone(),
         discovery: Arc::clone(&proxy_svc.discovery),
         config_path: config_path.clone(),
         config_overlays: config_overlays.clone(),
@@ -1078,121 +1129,38 @@ async fn main() -> Result<()> {
             &config,
         ));
 
-    // Report the config in force, so the console can say when the replicas
-    // disagree (`config.replica-drift`). The pod name under Kubernetes.
-    if let Some(cluster) = cluster_state {
-        let replica = std::env::var("HOSTNAME")
-            .ok()
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| {
-                let started = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or_default();
-                format!("pid{}-{started}", std::process::id())
-            });
-        reload_svc.share_with(cluster, replica);
-        watcher::spawn_cluster_sync(Arc::clone(&admin_svc), Arc::clone(&reload_svc));
-    }
-
-    if hot_reload_enabled {
-        watcher::spawn_config_watcher(config_paths.clone(), Arc::clone(&reload_svc));
-        tracing::info!("hot reload: enabled (watching {})", config_paths.join(", "));
-    } else {
-        tracing::info!("hot reload: disabled (BATLEHUB_DISABLE_HOT_RELOAD=1)");
-    }
-
-    tracing::info!(
-        addr = %format!("{}:{}", config.server.host, config.server.port),
-        "listening"
-    );
-    watcher::spawn_startup_warming(&config, &warming_map);
-    watcher::spawn_release_imports(
-        &config,
-        &release_imports,
-        Some(Arc::clone(&import_history)),
-        &periodic_leader,
-    );
-
-    // Hourly cache-statistics rollup, so the dashboard's trend survives a
-    // deploy (RFC 0004 §2.3). `history_enabled = false` restores the previous
-    // behaviour: counters since this process started, and nothing older.
-    spawn_stats_rollup_if_enabled(
-        &config,
-        &proxy_metrics,
-        &stats_history,
-        &proxy_svc,
-        &registry_names,
-    );
-
-    // RFC 0050 §5.2: the daily security rollup, on the proxy and worker
-    // roles alike; the leader lock picks one process per estate.
-    spawn_security_rollup_if_enabled(&config, &security_stores, &hot);
-
-    // Periodic SBOM re-check against the OSV vulnerability database.
-    spawn_vuln_scan_if_enabled(
-        &config,
-        &sbom_svc,
-        &vuln_repo,
-        &advisory_repo,
-        &periodic_leader,
-    )?;
-
-    // RFC 0018 §5.4 — the worker role: lease scan jobs, run the scanners,
-    // record verdicts. Embedded by default; `--roles worker` runs it alone.
-    let quarantined: Vec<String> = config
-        .registries
-        .iter()
-        .filter(|r| r.security.is_some())
-        .map(|r| r.name.clone())
-        .collect();
-    // RFC 0036: the audit trail. Served by every proxy (purge, erase, export,
-    // verify); its sealer and lifecycle run on the worker role.
-    let audit_trail = Arc::new(setup::build_audit_trail(&config, &repo)?);
-    if is_worker {
-        watcher::spawn_audit_trail_jobs(
-            Arc::clone(&audit_trail),
-            config
-                .audit
-                .as_ref()
-                .filter(|a| a.sealing())
-                .map(|a| std::time::Duration::from_secs(a.seal_interval_secs)),
-        );
-    }
-    if is_worker {
-        start_scan_worker(&StartWorkerParams {
-            config: &config,
-            security_stores: &security_stores,
-            sbom_svc: &sbom_svc,
-            hot: &hot,
-            storage: &storage,
-            cache: &cache,
-            notification_svc: &notification_svc,
-            repo: &repo,
-        })?;
-    } else if !quarantined.is_empty() {
-        warn_if_no_worker(&security_stores, &quarantined).await;
-    }
-    // RFC 0014: the upstream audit, on the worker role (§13). A proxy-only
-    // process with it enabled is told, once, that it is not the one sweeping.
-    // The handle is kept for the admin surface (§4.6): `recheck` drives the
-    // same probe on demand.
-    //
-    // Built *above* the worker-only early return, because the sweep is a worker
-    // job: below it, a `--roles worker` process never reached this call and a
-    // `--roles proxy` process declines to sweep, so the documented split
-    // deployment swept nowhere and no `upstream_status` row was ever written.
-    let upstream_audit = build_upstream_audit(&UpstreamAuditParams {
+    let BackgroundHandles {
+        audit_trail,
+        upstream_audit,
+    } = start_background_tasks(BackgroundTasks {
         config: &config,
-        is_worker,
+        cluster_state,
+        admin_svc: &admin_svc,
+        reload_svc: &reload_svc,
+        hot_reload_enabled,
+        config_paths: &config_paths,
+        warming_map: &warming_map,
+        release_imports: &release_imports,
+        import_history: &import_history,
+        periodic_leader: &periodic_leader,
+        audit_leader: &audit_leader,
+        proxy_metrics: &proxy_metrics,
+        stats_history: &stats_history,
+        proxy_svc: &proxy_svc,
+        registry_names: &registry_names,
         security_stores: &security_stores,
         hot: &hot,
-        cache: &cache,
+        sbom_svc: &sbom_svc,
+        vuln_repo: &vuln_repo,
+        advisory_repo: &advisory_repo,
         repo: &repo,
-        admin_svc: &admin_svc,
+        is_worker,
+        storage: &storage,
+        cache: &cache,
         notification_svc: &notification_svc,
-        leader: &audit_leader,
-    });
+        replica: &replica,
+    })
+    .await?;
 
     if !is_proxy {
         tracing::info!("proxy role absent: serving only /livez and /metrics");
@@ -1211,6 +1179,18 @@ async fn main() -> Result<()> {
     // One multi-row INSERT per ~100 ms instead of one statement per request
     // (TD-0004 §2), flushed below once actix has drained its requests.
     repo.start_access_batching();
+    let batlehub_web::RoutingMaps {
+        registry_map,
+        registry_mode_map,
+        upstream_map,
+        cargo_index_map,
+        repo_signer_map,
+        apk_signer_map,
+        vuln_db_map,
+        sumdb_map,
+        proxy_trust,
+        registry_host_map,
+    } = routing;
     let served = server_factory::run_actix_server(server_factory::ServerParams {
         bind_addr: format!("{}:{}", config.server.host, config.server.port),
         static_dir: config.server.static_dir.clone(),
@@ -1308,12 +1288,25 @@ async fn main() -> Result<()> {
 }
 
 /// The host name, for a worker id that says where it ran.
-fn hostname_or(fallback: &str) -> String {
-    std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_owned())
+/// This process's name among the replicas: in a lease row, in the cluster's
+/// config report, and (with the pid) as the scan worker's id.
+///
+/// The pod name under Kubernetes (`HOSTNAME`, else `/etc/hostname`); off it, a
+/// name no other process will share, so two replicas never look like one.
+fn replica_name() -> String {
+    std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| fallback.to_owned())
+        .filter(|h| !h.trim().is_empty())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| {
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default();
+            format!("pid{}-{started}", std::process::id())
+        })
 }
 
 /// Scope the `user:` grants and user owners written before they carried their

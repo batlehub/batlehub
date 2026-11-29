@@ -25,7 +25,7 @@ use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     ports::DocumentKind,
     services::blocking::galaxy as blocking_galaxy,
-    services::galaxy::{addressed, role_alias, role_key, validate_version},
+    services::protocols::galaxy::{addressed, role_alias, role_key, validate_version},
     services::{validate_path_safe, ProxyService},
 };
 
@@ -41,7 +41,7 @@ use crate::{error::AppError, extractors::AuthIdentity, RegistryMap};
 async fn require_roles(
     svc: &ProxyService,
     registry: &str,
-) -> Result<batlehub_core::services::galaxy::GalaxyRoleMode, AppError> {
+) -> Result<batlehub_core::services::protocols::galaxy::GalaxyRoleMode, AppError> {
     let mode = svc.galaxy_roles(registry).await;
     if mode.serves_v1() {
         return Ok(mode);
@@ -95,7 +95,11 @@ pub async fn galaxy_role_search(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     require_roles(&svc, &registry).await?;
 
     let (Some(user), Some(role)) = (query.get("owner__username"), query.get("name")) else {
@@ -149,7 +153,11 @@ pub async fn galaxy_role_versions(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let mode = require_roles(&svc, &registry).await?;
     validate_role_id(&id)?;
     let public_base = registry_public_base(&req, &registry);
@@ -244,7 +252,11 @@ pub async fn galaxy_role_artifact(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id, filename) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     let mode = require_roles(&svc, &registry).await?;
     if !mode.proxies_bytes() {
         return Err(AppError::not_found(format!(

@@ -485,9 +485,14 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
             ``,
             `[source.batlehub]`,
             `registry = "sparse+${ctx.registryUrl}/registry/"`,
+            ``,
+            // `cargo publish --registry batlehub` needs the index on the named
+            // registry, not only on the source replacement.
+            `[registries.batlehub]`,
+            `index = "sparse+${ctx.registryUrl}/registry/"`,
           ];
           if (ctx.isAuthenticated) {
-            lines.push(``, `[registries.batlehub]`, `token = "${ctx.token}"`);
+            lines.push(`token = "${ctx.token}"`);
           }
           return lines.join("\n");
         },

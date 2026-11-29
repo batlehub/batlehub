@@ -12,6 +12,7 @@ use batlehub_core::{
 
 pub struct PgTeamNamespaceStore {
     pool: PgPool,
+    read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 /// The claim's separator column, as a `char`.
@@ -55,7 +56,21 @@ impl PgTeamNamespaceStore {
     }
 
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            read_caches: Default::default(),
+        }
+    }
+
+    /// Read through `caches` — the set the server's invalidation listener
+    /// keeps fresh — instead of a private set no listener runs for, which
+    /// sends every read to the database.
+    pub fn with_read_caches(
+        mut self,
+        caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
+    ) -> Self {
+        self.read_caches = caches;
+        self
     }
 }
 
@@ -170,7 +185,7 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
         package: &str,
         vis: Visibility,
     ) -> Result<(), CoreError> {
-        let _clear = crate::db::read_cache::CACHES.visibility.clear_after();
+        let _clear = self.read_caches.visibility.clear_after();
         let result = sqlx::query(
             "UPDATE local_packages SET visibility = $3 \
              WHERE registry = $1 AND name = $2",
@@ -192,7 +207,7 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
     }
 
     async fn get_visibility(&self, registry: &str, package: &str) -> Result<Visibility, CoreError> {
-        crate::db::read_cache::CACHES
+        self.read_caches
             .visibility
             .get_or_try(
                 (registry.to_owned(), package.to_owned()),
@@ -202,7 +217,7 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
     }
 
     async fn prefetch_visibility(&self, packages: &[(String, String)]) {
-        let c = &crate::db::read_cache::CACHES.visibility;
+        let c = &self.read_caches.visibility;
         let missing = c.missing(packages);
         if missing.is_empty() {
             return;

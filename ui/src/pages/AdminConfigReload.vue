@@ -7,11 +7,12 @@ import {
   applyPendingReload,
   reloadConfig,
   listConfigChanges,
+  getConfigWarnings,
+  getConfigContent,
+  getPendingReload,
 } from "@/client/sdk.gen";
 import type { PendingReloadSnapshot, ConfigChangeRow, ConfigWarning } from "@/client/types.gen";
-import { useAuthFetch } from "@/composables/useAuthFetch";
 import { extractMessage } from "@/composables/useApi";
-import { API_BASE_URL } from "@/config";
 import ConfigWarningList from "@/components/admin/ConfigWarningList.vue";
 import PendingReloadCard from "@/components/admin/PendingReloadCard.vue";
 import ConfigEditorCard from "@/components/admin/ConfigEditorCard.vue";
@@ -25,8 +26,6 @@ import { AsyncState } from "@/components/ui/async-state";
 import { Announcer } from "@/components/ui/announcer";
 
 const { t } = useI18n();
-
-const { authFetch } = useAuthFetch();
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -109,10 +108,9 @@ function dismissWarning(w: ConfigWarning) {
 
 async function fetchWarnings() {
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/config/warnings`);
-    if (!res.ok) return;
-    const body = (await res.json()) as { warnings?: ConfigWarning[] };
-    activeWarnings.value = body.warnings ?? [];
+    const { data } = await getConfigWarnings();
+    if (!data) return;
+    activeWarnings.value = data.warnings ?? [];
     // A warning that has come back is worth showing again.
     dismissedCodes.value = new Set(
       [...dismissedCodes.value].filter((key) =>
@@ -157,17 +155,13 @@ async function loadConfigContent() {
   configLoadError.value = null;
   configLoading.value = true;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/config/content`);
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string } | null;
-      configLoadError.value = body?.error ?? `HTTP ${res.status}`;
+    const { data: body, error, response } = await getConfigContent();
+    if (!body) {
+      // no response: the request itself failed, as a rejected fetch did
+      if (!response) throw error;
+      configLoadError.value = (error as { error?: string }).error ?? `HTTP ${response.status}`;
       return;
     }
-    const body = (await res.json()) as {
-      content: string;
-      is_readonly: boolean;
-      content_hash?: string;
-    };
     configContent.value = body.content;
     contentHash.value = body.content_hash ?? null;
     savedContent.value = body.content;
@@ -189,19 +183,20 @@ function retryLoad() {
 async function fetchPending() {
   loadingPending.value = true;
   try {
-    // Raw fetch, because 404 is an answer here: nothing is staged.
-    const resp = await authFetch(`${API_BASE_URL}/api/v1/admin/config/pending`);
+    // The status is read, because 404 is an answer here: nothing is staged.
+    const { data, error, response: resp } = await getPendingReload();
+    // no response: the request itself failed, as a rejected fetch did
+    if (!resp) throw error;
     if (resp.status === 404) {
       pendingReload.value = null;
       pendingError.value = null;
-    } else if (resp.ok) {
-      pendingReload.value = await resp.json();
+    } else if (data) {
+      pendingReload.value = data;
       pendingError.value = null;
     } else if (!(resp.status === 503 && hotReloadEnabled.value === false)) {
       // A 503 is the expected answer only where hot reload is known to be
       // off; anywhere else it is a failure, and said as one.
-      const body = (await resp.json().catch(() => ({}))) as { error?: string } | null;
-      pendingError.value = body?.error ?? `HTTP ${resp.status}`;
+      pendingError.value = (error as { error?: string }).error ?? `HTTP ${resp.status}`;
     }
   } catch (e) {
     pendingError.value = extractMessage(e);

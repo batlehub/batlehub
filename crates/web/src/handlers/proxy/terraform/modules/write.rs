@@ -47,7 +47,11 @@ pub async fn terraform_module_upload(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, namespace, name, provider, version) = path.into_inner();
-    require_registry_type(&registry, "terraform", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
     require_segments(&[
         ("namespace", &namespace),

@@ -37,7 +37,7 @@ use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     error::CoreError,
     ports::{DocumentBody, DocumentKind},
-    services::helm::{
+    services::protocols::helm::{
         chart_file_name, coordinates_of, index_metadata_from_chart_yaml, render_index, rewrite,
         validate_chart_name, validate_version, ChartFile, HybridMerge, INDEX_ADDRESS,
         PROV_SIGNATURE_TYPE,
@@ -56,7 +56,7 @@ use crate::{
     RegistryModeMap,
 };
 
-const KIND: &str = "helm";
+const KIND: batlehub_core::entities::RegistryKind = batlehub_core::entities::RegistryKind::Helm;
 const YAML: &str = "text/yaml; charset=utf-8";
 const GZIP: &str = "application/gzip";
 const PROV: &str = "application/octet-stream";
@@ -123,7 +123,7 @@ async fn index_value(
             .get_helm_index(registry, &identity.0)
             .await
             .map_err(AppError::from)?;
-        batlehub_core::services::helm::merge(
+        batlehub_core::services::protocols::helm::merge(
             &mut index,
             &local.index,
             &local.hosted,
@@ -227,10 +227,16 @@ async fn chart_of(
         for i in 0..all.len() {
             let c = &all[i];
             let local = *mode != RegistryMode::Proxy
-                && local_svc
+                && match local_svc
                     .get_version_meta(registry, &c.name, &c.version)
                     .await
-                    .is_some();
+                {
+                    Ok(meta) => meta.is_some(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, registry, chart = %c.name, "local lookup failed; treated as not held here");
+                        false
+                    }
+                };
             let held = local
                 || match &upstream {
                     Some(client) => client

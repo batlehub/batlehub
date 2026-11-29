@@ -4,8 +4,8 @@ use anyhow::Result;
 use clap::Subcommand;
 use comfy_table::Table;
 
-use crate::api::suggest::{render_client_env, render_toml, suggest, SuggestedRegistry};
 use crate::api::BatleHubClient;
+use crate::local::suggest::{render_client_env, render_toml, suggest, SuggestedRegistry};
 
 #[derive(Subcommand)]
 pub enum RegistryCommand {
@@ -408,7 +408,7 @@ fn print_json(
         "already_configured": already.iter().map(to_json).collect::<Vec<_>>(),
         "unroutable": unroutable,
         "toml": render_toml(wanted, unroutable),
-        "mise_toml": crate::api::suggest::render_mise_toml(
+        "mise_toml": crate::local::suggest::render_mise_toml(
             wanted,
             server_url,
             mise_commented,
@@ -473,7 +473,7 @@ fn print_human(
         println!();
         println!(
             "{}",
-            crate::api::suggest::render_mise_toml(wanted, server_url, commented, mise_catch_all)
+            crate::local::suggest::render_mise_toml(wanted, server_url, commented, mise_catch_all)
         );
     }
 

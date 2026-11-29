@@ -40,7 +40,7 @@ use batlehub_core::{
     ports::DocumentKind,
     services::{
         blocking::sdkman::{default_version, repaired_default},
-        sdkman::{listing_package, parse_platform, DEFAULT_PLATFORM},
+        protocols::sdkman::{listing_package, parse_platform, DEFAULT_PLATFORM},
         validate_package_name, validate_path_safe, ProxyService,
     },
 };
@@ -51,7 +51,7 @@ use super::common::{
 use crate::handlers::schemas::{ArtifactBytes, ProtocolDocument};
 use crate::{error::AppError, extractors::AuthIdentity, RegistryMap};
 
-const KIND: &str = "sdkman";
+const KIND: batlehub_core::entities::RegistryKind = batlehub_core::entities::RegistryKind::Sdkman;
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// A relayed API document's coordinate: the path is the package, so each is

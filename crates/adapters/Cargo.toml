@@ -38,10 +38,10 @@ chrono.workspace = true
 # OSV's CVSS vectors scored (RFC 0041 §4.5): the RustSec project's parser.
 # `std` is what `Cvss::score` needs; no `serde`.
 cvss = { version = "3.0.0", default-features = false, features = ["std", "v2", "v3", "v4"] }
-bzip2 = { version = "0.6", optional = true }
-flate2 = { version = "1", optional = true }
+bzip2 = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
-zstd = { version = "0.14.3", optional = true }
+zstd = { workspace = true, optional = true }
 # GitHub's attestation bundles are raw Snappy (RFC 0052 §8): the crate mise
 # itself decodes them with.
 snap = { version = "1.1", optional = true }
@@ -51,8 +51,8 @@ rmp-serde = { version = "1.3.1", optional = true }
 # Deb/RPM repository hosting (all pure-Rust; none pull the banned `rsa` crate).
 ar = { version = "0.9", optional = true }
 lzma-rs = { version = "0.3", optional = true }
-sha1 = { version = "0.11", optional = true }
-ed25519-dalek = { version = "3", optional = true }
+sha1 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 rpm = { version = "0.30", default-features = false, features = [
   "gzip-compression",
   "xz-compression",
@@ -78,7 +78,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
-tar = { version = "0.4", optional = true }
+tar = { workspace = true, optional = true }
 tokio.workspace = true
 # The scanner runner (RFC 0018 §6.3): per-job work directories and the
 # rlimits set on a sandboxed scanner before exec.
@@ -94,19 +94,19 @@ zip = { workspace = true, optional = true }
 # Building .deb/.rpm fixtures for unit tests and the apt/dnf interop generator
 # (`tests/repo_interop.rs`). These are dev-only so they never reach production.
 ar = "0.9"
-flate2 = "1"
-mockito = "1"
+flate2.workspace = true
+mockito.workspace = true
 rcgen = "0.14"
 # Test-only: the `payload` feature unlocks `rpm::PackageBuilder` / `FileOptions` for
 # building `.rpm` fixtures. Pulls no extra crates (`payload = []`) — notably not the
 # banned `rsa`, which only arrives via `signature-pgp`.
 rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
-tar = "0.4"
+tar.workspace = true
 tokio-rustls = "0.26"
 toml = { workspace = true }
 # Building `.pkg.tar.zst` fixtures for the pacman interop generator.
-zstd = "0.14.3"
+zstd.workspace = true
 
 [features]
 default = [

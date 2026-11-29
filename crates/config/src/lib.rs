@@ -1,3 +1,6 @@
+//! The TOML config schema (`AppConfig`, `RegistryConfig`, …), the layered
+//! loader and the JSON Schema; read only by the server and `batlehub-web`.
+
 mod json_schema;
 pub mod reload_keys;
 mod render;
@@ -1309,11 +1312,14 @@ mod tests {
         let cfg = parse(&toml);
         assert_eq!(cfg.registries.len(), 1);
         assert_eq!(cfg.registries[0].name, "gh");
-        assert_eq!(cfg.registries[0].registry_type, "github");
+        assert_eq!(
+            cfg.registries[0].registry_type,
+            batlehub_core::entities::RegistryKind::Github
+        );
     }
 
     #[test]
-    fn unknown_registry_type_returns_validation_error() {
+    fn unknown_registry_type_is_refused_naming_the_value() {
         let toml = format!(
             "{}\n{}",
             minimal(),
@@ -1323,11 +1329,10 @@ mod tests {
         name = "my-bogus"
         "#
         );
-        let config: AppConfig = toml::from_str(&toml).unwrap();
-        let err = config
-            .validate()
-            .expect_err("unknown registry type should fail validation");
-        assert!(err.to_string().contains("bogus-registry"));
+        // Refused while parsing now, with a span, rather than by `validate()`.
+        let err = toml::from_str::<AppConfig>(&toml)
+            .expect_err("unknown registry type should fail to parse");
+        assert!(err.to_string().contains("bogus-registry"), "{err}");
     }
 
     #[test]
@@ -1767,7 +1772,7 @@ mod tests {
     #[test]
     fn cache_config_defaults_to_memory() {
         let cfg: AppConfig = toml::from_str(minimal()).unwrap();
-        assert_eq!(cfg.cache.cache_type, "memory");
+        assert_eq!(cfg.cache.cache_type, crate::schema::CacheBackend::Memory);
     }
 
     #[test]
@@ -1781,7 +1786,20 @@ mod tests {
         "#
         );
         let cfg: AppConfig = toml::from_str(&toml).unwrap();
-        assert_eq!(cfg.cache.cache_type, "postgres");
+        assert_eq!(cfg.cache.cache_type, crate::schema::CacheBackend::Postgres);
+    }
+
+    /// An unknown `[cache] type` refuses to load. It used to warn and fall
+    /// back to `memory`, which put every replica on its own unshared cache.
+    #[test]
+    fn cache_config_rejects_an_unknown_type() {
+        for bad in ["", "Memory", "postgresql", "redis "] {
+            let toml = format!("{}\n[cache]\ntype = \"{bad}\"\n", minimal());
+            assert!(
+                toml::from_str::<AppConfig>(&toml).is_err(),
+                "type = {bad:?} must not load"
+            );
+        }
     }
 
     #[test]
@@ -2943,14 +2961,12 @@ path = "./tmp"
             );
         }
         // The signed deb/rpm hosting variants must carry a repo_signing key.
-        assert!(cfg
-            .registries
-            .iter()
-            .any(|r| r.registry_type == "deb" && r.repo_signing.is_some()));
-        assert!(cfg
-            .registries
-            .iter()
-            .any(|r| r.registry_type == "rpm" && r.repo_signing.is_some()));
+        assert!(cfg.registries.iter().any(|r| r.registry_type
+            == batlehub_core::entities::RegistryKind::Deb
+            && r.repo_signing.is_some()));
+        assert!(cfg.registries.iter().any(|r| r.registry_type
+            == batlehub_core::entities::RegistryKind::Rpm
+            && r.repo_signing.is_some()));
     }
 
     /// The workspace config (`task run:space`), which unlike the others is *not*

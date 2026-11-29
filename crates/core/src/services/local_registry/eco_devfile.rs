@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{CoreError, Identity, LocalRegistryService};
 use crate::entities::Action;
-use crate::services::devfile::{compose_index, HeldStackVersion, Source};
+use crate::services::protocols::devfile::{compose_index, HeldStackVersion, Source};
 
 impl LocalRegistryService {
     /// One index document of a local or hybrid devfile registry, holding what
@@ -78,6 +78,6 @@ pub struct DevfileIndex {
     pub index: serde_json::Value,
     /// Every stack name this registry holds rows for, including the ones the
     /// caller may not see — what a hybrid merge drops from upstream's half
-    /// (`services::devfile::merge_hybrid`).
+    /// (`services::protocols::devfile::merge_hybrid`).
     pub hosted: BTreeSet<String>,
 }

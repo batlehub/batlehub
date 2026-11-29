@@ -1,5 +1,5 @@
 #![no_main]
-//! `services::mise_java`: the metadata document and the `(host, path)` keys
+//! `services::protocols::mise_java`: the metadata document and the `(host, path)` keys
 //! the download route looks rows up by (RFC 0048 §7.3).
 //!
 //! 1. **The document round-trips** — what `parse_document` accepts serialises
@@ -15,7 +15,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use batlehub_core::services::mise_java::{
+use batlehub_core::services::protocols::mise_java::{
     filter_document, host_path, index_key, parse_document, vendor_allows, Row, DEFAULT_VENDOR_HOSTS,
 };
 

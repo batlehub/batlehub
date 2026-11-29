@@ -12,12 +12,9 @@ use std::sync::Arc;
 /// service account, CI OIDC, or another PAT) must not be able to issue a
 /// longer-lived one.
 ///
-/// It exists because the provider name is operator-chosen: `name` defaults to
-/// `"oidc"` but a deployment may call it `"authentik"`, or configure several
-/// providers at once (`"oidc1"`, `"oidc2"`). The check used to compare against
-/// the literal `"oidc"`, so every deployment that renamed its provider got a
-/// blanket 403 on token creation with no indication why, and fell back to
-/// non-expiring static tokens in `config.toml`.
+/// Provider names are operator-chosen — `name` defaults to `"oidc"`, but a
+/// deployment may call it `"authentik"` or configure several (`"oidc1"`,
+/// `"oidc2"`) — so the check compares against the configured names.
 ///
 /// An empty set means no OIDC provider is configured, and therefore nobody can
 /// mint a PAT: absent configuration denies rather than admits.

@@ -22,8 +22,8 @@ use crate::{
 use batlehub_core::entities::NotificationEventType;
 
 pub(super) fn require_cargo(registry: &str, map: &RegistryMap) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("cargo") => Ok(()),
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Cargo) => Ok(()),
         Some(_) => Err(AppError::not_found(format!(
             "registry '{registry}' is not a cargo registry"
         ))),

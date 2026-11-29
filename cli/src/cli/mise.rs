@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 
-use crate::api::mise_plan::{plan_from_path, KnownRegistry, MisePlan};
 use crate::api::BatleHubClient;
+use crate::local::mise_plan::{plan_from_path, KnownRegistry, MisePlan};
 
 #[derive(Subcommand)]
 pub enum MiseCommand {
@@ -183,7 +183,7 @@ fn read_signing_key(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey>
 /// `skipped`.
 async fn export_one(
     client: &BatleHubClient,
-    entry: &crate::api::mise_plan::PlanEntry,
+    entry: &crate::local::mise_plan::PlanEntry,
     skipped: &mut Vec<String>,
 ) -> Option<(
     batlehub_core::services::bundle::BundleEntry,
@@ -555,7 +555,7 @@ struct SeedOutcome {
 /// The outcome of seeding one plan entry.
 async fn seed_one(
     client: &BatleHubClient,
-    entry: &crate::api::mise_plan::PlanEntry,
+    entry: &crate::local::mise_plan::PlanEntry,
     verify: bool,
 ) -> SeedOutcome {
     let (Some(path), Some(key)) = (&entry.proxy_path, &entry.key) else {
@@ -687,12 +687,12 @@ async fn run_seed(args: SeedArgs, client: &BatleHubClient, json: bool) -> Result
         .with_context(|| format!("reading {}", args.plan.display()))?;
     let plan: MisePlan = serde_json::from_str(&text)
         .with_context(|| format!("{} is not a plan", args.plan.display()))?;
-    if plan.plan_version > crate::api::mise_plan::PLAN_VERSION {
+    if plan.plan_version > crate::local::mise_plan::PLAN_VERSION {
         anyhow::bail!(
             "{} is plan_version {}, and this CLI understands {}",
             args.plan.display(),
             plan.plan_version,
-            crate::api::mise_plan::PLAN_VERSION
+            crate::local::mise_plan::PLAN_VERSION
         );
     }
 
@@ -738,7 +738,7 @@ async fn run_plan(args: PlanArgs, client: &BatleHubClient, json: bool) -> Result
     let wanted: Vec<String> = if args.platform.iter().any(|p| p == "all") {
         Vec::new()
     } else if args.platform.is_empty() {
-        vec![crate::api::mise_plan::host_platform()]
+        vec![crate::local::mise_plan::host_platform()]
     } else {
         args.platform.clone()
     };
@@ -754,14 +754,14 @@ async fn run_plan(args: PlanArgs, client: &BatleHubClient, json: bool) -> Result
                 "warning: {} records no entry for this host ({}); planning every platform it \
                  does record. Pass --platform to choose.",
                 args.lock.display(),
-                crate::api::mise_plan::host_platform()
+                crate::local::mise_plan::host_platform()
             );
             plan = every;
         }
     }
     if args.include_mise {
         let version = resolve_mise_version(args.mise_version.as_deref())?;
-        crate::api::mise_plan::add_mise_itself(&mut plan, &version, &known);
+        crate::local::mise_plan::add_mise_itself(&mut plan, &version, &known);
     }
     let rendered = serde_json::to_string_pretty(&plan)?;
 
@@ -880,8 +880,8 @@ fn mise_java_platform(key: &str) -> Option<(&'static str, String)> {
 /// install still works.
 async fn mise_java_facts(
     client: &BatleHubClient,
-    registry: &crate::api::mise_plan::PlanRegistry,
-    entry: &crate::api::mise_plan::PlanEntry,
+    registry: &crate::local::mise_plan::PlanRegistry,
+    entry: &crate::local::mise_plan::PlanEntry,
 ) -> std::result::Result<Option<serde_json::Value>, String> {
     if registry.registry_type != "mise-java" {
         return Ok(None);
@@ -892,7 +892,7 @@ async fn mise_java_facts(
             entry.platform
         ));
     };
-    let base = crate::api::suggest::proxy_base_path(&registry.name, "mise-java");
+    let base = crate::local::suggest::proxy_base_path(&registry.name, "mise-java");
     // shortcut: one document fetch per JDK entry; a bundle carries a handful.
     for release_type in ["ga", "ea"] {
         let path = format!("{base}/jvm/{release_type}/{os}/{arch}.json");
@@ -974,7 +974,7 @@ fn provider_paths_of(path: &str) -> Option<ProviderPaths> {
 /// and the operator is told the install will stop at its download document.
 async fn terraform_provider_facts(
     client: &BatleHubClient,
-    registry: &crate::api::mise_plan::PlanRegistry,
+    registry: &crate::local::mise_plan::PlanRegistry,
     path: &str,
 ) -> std::result::Result<Option<serde_json::Value>, String> {
     if registry.registry_type != "terraform" {

@@ -3,9 +3,12 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import type { ConfigWarning } from "@/client/types.gen";
-import { useAuthFetch } from "@/composables/useAuthFetch";
+import {
+  loadConfigFromContent,
+  validateConfigContent as postValidateConfig,
+} from "@/client/sdk.gen";
 import { extractMessage } from "@/composables/useApi";
-import { API_BASE_URL, docsUrl } from "@/config";
+import { docsUrl } from "@/config";
 import { locateRegistry } from "@/lib/configLocate";
 import ConfigWarningList from "@/components/admin/ConfigWarningList.vue";
 import ConfigReadOnlyView from "@/components/admin/ConfigReadOnlyView.vue";
@@ -66,7 +69,6 @@ const newWarnings = computed(() => {
 });
 
 const { t, locale } = useI18n();
-const { authFetch } = useAuthFetch();
 
 /**
  * The editor is a tool and the pending diff is the decision; while a reload
@@ -132,17 +134,15 @@ async function validateConfigContent() {
   editorError.value = null;
   validatedContent.value = null;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/config/validate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: configContent.value }),
+    const { data, error, response } = await postValidateConfig({
+      body: { content: configContent.value },
     });
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error ?? `HTTP ${res.status}`);
+    // no response: the request itself failed, as a rejected fetch did
+    if (!response) throw error;
+    if (!response.ok) {
+      throw new Error((error as { error?: string }).error ?? `HTTP ${response.status}`);
     }
-    const body = (await res.json().catch(() => ({}))) as { warnings?: ConfigWarning[] };
-    candidateWarnings.value = body.warnings ?? [];
+    candidateWarnings.value = data?.warnings ?? [];
     validatedContent.value = configContent.value;
     editorSuccess.value = t("adminConfigReload.configValidStageIt", {
       action: t("adminConfigReload.createPendingReload"),
@@ -160,28 +160,27 @@ async function createPendingFromContent() {
   editorNotice.value = null;
   editorError.value = null;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/config/from-content`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const {
+      data: body,
+      error,
+      response,
+    } = await loadConfigFromContent({
+      body: {
         content: validatedContent.value ?? configContent.value,
         base_hash: props.baseHash ?? null,
-      }),
+      },
     });
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error ?? `HTTP ${res.status}`);
+    // no response: the request itself failed, as a rejected fetch did
+    if (!response) throw error;
+    if (!response.ok) {
+      throw new Error((error as { error?: string }).error ?? `HTTP ${response.status}`);
     }
-    const body = (await res.json().catch(() => ({}))) as {
-      warnings?: ConfigWarning[];
-      pending_created?: boolean;
-    };
-    candidateWarnings.value = body.warnings ?? [];
+    candidateWarnings.value = body?.warnings ?? [];
     const staged = validatedContent.value ?? configContent.value;
     validatedContent.value = null;
     // Staged — or identical to what is loaded — so nothing is left unsaved.
     emit("staged", staged);
-    if (body.pending_created) {
+    if (body?.pending_created) {
       editorSuccess.value = t("adminConfigReload.pendingCreatedReviewIt");
     } else {
       // The server deduped: these exact bytes were the last config it loaded, so

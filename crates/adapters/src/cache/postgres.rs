@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::{PgPool, Row};
 
+use crate::db::DbResultExt;
+
 use batlehub_core::{
     entities::PackageMetadata,
     error::CoreError,
@@ -30,7 +32,7 @@ impl CacheStore for PgCacheStore {
         .bind(key)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         row.map(|r| decode_row(&r)).transpose()
     }
@@ -49,7 +51,7 @@ impl CacheStore for PgCacheStore {
             }
         });
         let metadata_json = serde_json::to_value(&entry.metadata)
-            .map_err(|e| CoreError::Database(format!("serialize cache metadata: {e}")))?;
+            .map_err(|e| CoreError::Other(anyhow::anyhow!("serialize cache metadata: {e}")))?;
 
         sqlx::query(
             "INSERT INTO metadata_cache (cache_key, metadata, cached_at, expires_at) \
@@ -65,7 +67,7 @@ impl CacheStore for PgCacheStore {
         .bind(expires_at)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         Ok(())
     }
@@ -75,7 +77,7 @@ impl CacheStore for PgCacheStore {
             .bind(key)
             .execute(&self.pool)
             .await
-            .map_err(|e| CoreError::Database(e.to_string()))?;
+            .db_err()?;
         Ok(())
     }
 
@@ -86,7 +88,7 @@ impl CacheStore for PgCacheStore {
         .bind(key)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         row.map(|r| decode_row(&r)).transpose()
     }
@@ -95,7 +97,7 @@ impl CacheStore for PgCacheStore {
 fn decode_row(r: &sqlx::postgres::PgRow) -> Result<CacheEntry, CoreError> {
     let metadata_json: serde_json::Value = r.get("metadata");
     let metadata: PackageMetadata = serde_json::from_value(metadata_json)
-        .map_err(|e| CoreError::Database(format!("deserialize cache metadata: {e}")))?;
+        .map_err(|e| CoreError::Other(anyhow::anyhow!("deserialize cache metadata: {e}")))?;
     Ok(CacheEntry {
         metadata,
         cached_at: r.get("cached_at"),

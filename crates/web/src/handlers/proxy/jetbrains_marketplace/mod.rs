@@ -33,7 +33,8 @@ pub use xml::{jbm_plugins_list, jbm_update_plugins_xml};
 use super::common::registry_public_base;
 use crate::{error::AppError, RegistryMap};
 
-pub(crate) const REGISTRY_TYPE: &str = "jetbrains-marketplace";
+pub(crate) const REGISTRY_TYPE: batlehub_core::entities::RegistryKind =
+    batlehub_core::entities::RegistryKind::JetbrainsMarketplace;
 
 /// The Stable channel is the empty string, matching marketplace conventions.
 pub(crate) const STABLE_CHANNEL: &str = "";

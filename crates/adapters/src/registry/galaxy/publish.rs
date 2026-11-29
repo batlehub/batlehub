@@ -15,7 +15,7 @@
 use std::io::Read;
 
 use batlehub_core::error::CoreError;
-use batlehub_core::services::galaxy::Manifest;
+use batlehub_core::services::protocols::galaxy::Manifest;
 use serde_json::Value;
 
 /// How many entries of a collection tarball are walked before the read gives

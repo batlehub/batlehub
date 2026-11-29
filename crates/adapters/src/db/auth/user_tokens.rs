@@ -1,13 +1,13 @@
 use crate::db::DbResultExt;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sqlx::Row;
 use uuid::Uuid;
 
 use batlehub_core::{
     entities::Role,
     error::CoreError,
-    ports::{TokenOwner, UserToken, UserTokenRepository},
+    ports::{NewUserToken, TokenOwner, UserToken, UserTokenRepository},
 };
 
 use crate::db::packages::PgPackageRepository;
@@ -44,14 +44,17 @@ fn token_from_row(r: &sqlx::postgres::PgRow) -> Result<UserToken, CoreError> {
 impl UserTokenRepository for PgPackageRepository {
     async fn create_token(
         &self,
-        id: Uuid,
-        owner: &TokenOwner,
-        name: &str,
-        token_hash: &str,
-        role: Role,
-        expires_at: DateTime<Utc>,
-        groups: &[String],
+        t: batlehub_core::ports::NewUserToken<'_>,
     ) -> Result<UserToken, CoreError> {
+        let NewUserToken {
+            id,
+            owner,
+            name,
+            token_hash,
+            role,
+            expires_at,
+            groups,
+        } = t;
         let row = sqlx::query(
             r#"
             INSERT INTO user_tokens
@@ -86,7 +89,7 @@ impl UserTokenRepository for PgPackageRepository {
         // Only a live token is cached; an unknown hash always asks the
         // database, so a token minted on another replica works at once.
         // Revocation and expiry are re-checked on every hit.
-        let c = &crate::db::read_cache::CACHES.tokens;
+        let c = &self.read_caches.tokens;
         if let Some(t) = c.get(&token_hash.to_owned()) {
             if t.revoked_at.is_none() && t.expires_at > Utc::now() {
                 return Ok(Some(t));
@@ -156,7 +159,7 @@ impl UserTokenRepository for PgPackageRepository {
     }
 
     async fn revoke(&self, id: Uuid, owner: &TokenOwner) -> Result<bool, CoreError> {
-        let _clear = crate::db::read_cache::CACHES.tokens.clear_after();
+        let _clear = self.read_caches.tokens.clear_after();
         let result = sqlx::query(
             r#"
             UPDATE user_tokens

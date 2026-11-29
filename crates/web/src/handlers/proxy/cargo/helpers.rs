@@ -1,4 +1,5 @@
 use super::{Buf, Bytes, CargoDep, CargoIndexEntry};
+use crate::error::AppError;
 
 // ── Sparse index proxy ────────────────────────────────────────────────────────
 
@@ -12,30 +13,34 @@ pub struct CargoIndexProxy {
 
 /// Parse the Cargo publish wire format:
 /// `[4B LE u32 meta_len][JSON][4B LE u32 crate_len][.crate bytes]`
-pub(super) fn parse_publish_body(mut body: Bytes) -> Result<(serde_json::Value, Bytes), String> {
+pub(super) fn parse_publish_body(mut body: Bytes) -> Result<(serde_json::Value, Bytes), AppError> {
     if body.remaining() < 4 {
-        return Err("publish body too short (missing metadata length)".into());
+        return Err(AppError::bad_request(
+            "publish body too short (missing metadata length)",
+        ));
     }
     let meta_len = body.get_u32_le() as usize;
     if body.remaining() < meta_len {
-        return Err(format!(
+        return Err(AppError::bad_request(format!(
             "metadata length {meta_len} exceeds remaining body ({} bytes)",
             body.remaining()
-        ));
+        )));
     }
     let meta_bytes = body.copy_to_bytes(meta_len);
     let meta_json: serde_json::Value = serde_json::from_slice(&meta_bytes)
-        .map_err(|e| format!("invalid publish metadata JSON: {e}"))?;
+        .map_err(|e| AppError::bad_request(format!("invalid publish metadata JSON: {e}")))?;
 
     if body.remaining() < 4 {
-        return Err("publish body too short (missing crate length)".into());
+        return Err(AppError::bad_request(
+            "publish body too short (missing crate length)",
+        ));
     }
     let crate_len = body.get_u32_le() as usize;
     if body.remaining() < crate_len {
-        return Err(format!(
+        return Err(AppError::bad_request(format!(
             "crate length {crate_len} exceeds remaining body ({} bytes)",
             body.remaining()
-        ));
+        )));
     }
     let crate_bytes = body.copy_to_bytes(crate_len);
 
@@ -47,9 +52,15 @@ pub(super) fn parse_publish_body(mut body: Bytes) -> Result<(serde_json::Value, 
 pub(super) fn metadata_to_index_entry(
     meta: &serde_json::Value,
     checksum: &str,
-) -> Result<CargoIndexEntry, String> {
-    let name = meta["name"].as_str().ok_or("missing 'name'")?.to_owned();
-    let vers = meta["vers"].as_str().ok_or("missing 'vers'")?.to_owned();
+) -> Result<CargoIndexEntry, AppError> {
+    let name = meta["name"]
+        .as_str()
+        .ok_or_else(|| AppError::bad_request("missing 'name'"))?
+        .to_owned();
+    let vers = meta["vers"]
+        .as_str()
+        .ok_or_else(|| AppError::bad_request("missing 'vers'"))?
+        .to_owned();
 
     let deps = meta
         .get("deps")
@@ -58,12 +69,15 @@ pub(super) fn metadata_to_index_entry(
             arr.iter()
                 .map(|dep| {
                     Ok(CargoDep {
-                        name: dep["name"].as_str().ok_or("dep missing 'name'")?.to_owned(),
+                        name: dep["name"]
+                            .as_str()
+                            .ok_or_else(|| AppError::bad_request("dep missing 'name'"))?
+                            .to_owned(),
                         req: dep
                             .get("version_req")
                             .and_then(|v| v.as_str())
                             .or_else(|| dep.get("req").and_then(|v| v.as_str()))
-                            .ok_or("dep missing 'version_req'")?
+                            .ok_or_else(|| AppError::bad_request("dep missing 'version_req'"))?
                             .to_owned(),
                         features: dep
                             .get("features")
@@ -101,10 +115,9 @@ pub(super) fn metadata_to_index_entry(
                             .map(str::to_owned),
                     })
                 })
-                .collect::<Result<Vec<_>, &str>>()
+                .collect::<Result<Vec<_>, AppError>>()
         })
-        .transpose()
-        .map_err(|e: &str| e.to_owned())?
+        .transpose()?
         .unwrap_or_default();
 
     let features = meta
@@ -159,7 +172,12 @@ mod tests {
     fn parse_publish_body_too_short_for_meta_len() {
         let body = Bytes::from_static(&[1, 2, 3]);
         let err = parse_publish_body(body).unwrap_err();
-        assert!(err.contains("missing metadata length"), "{err}");
+        assert_eq!(err.status, actix_web::http::StatusCode::BAD_REQUEST);
+        assert!(
+            err.message.contains("missing metadata length"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -168,7 +186,8 @@ mod tests {
         buf.put_u32_le(100); // claims 100 bytes of metadata, but body ends here
         let err = parse_publish_body(buf.freeze()).unwrap_err();
         assert!(
-            err.contains("metadata length 100 exceeds remaining body"),
+            err.message
+                .contains("metadata length 100 exceeds remaining body"),
             "{err}"
         );
     }
@@ -180,7 +199,11 @@ mod tests {
         buf.put_u32_le(bad_json.len() as u32);
         buf.put_slice(bad_json);
         let err = parse_publish_body(buf.freeze()).unwrap_err();
-        assert!(err.contains("invalid publish metadata JSON"), "{err}");
+        assert!(
+            err.message.contains("invalid publish metadata JSON"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -192,7 +215,11 @@ mod tests {
         buf.put_slice(&meta_bytes);
         // no crate_len bytes follow
         let err = parse_publish_body(buf.freeze()).unwrap_err();
-        assert!(err.contains("missing crate length"), "{err}");
+        assert!(
+            err.message.contains("missing crate length"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -205,7 +232,8 @@ mod tests {
         buf.put_u32_le(50); // claims 50 bytes of crate data, but body ends here
         let err = parse_publish_body(buf.freeze()).unwrap_err();
         assert!(
-            err.contains("crate length 50 exceeds remaining body"),
+            err.message
+                .contains("crate length 50 exceeds remaining body"),
             "{err}"
         );
     }
@@ -227,14 +255,14 @@ mod tests {
     fn metadata_to_index_entry_missing_name() {
         let meta = serde_json::json!({"vers": "1.0.0"});
         let err = metadata_to_index_entry(&meta, "cksum").unwrap_err();
-        assert_eq!(err, "missing 'name'");
+        assert_eq!(err.message, "missing 'name'");
     }
 
     #[test]
     fn metadata_to_index_entry_missing_vers() {
         let meta = serde_json::json!({"name": "foo"});
         let err = metadata_to_index_entry(&meta, "cksum").unwrap_err();
-        assert_eq!(err, "missing 'vers'");
+        assert_eq!(err.message, "missing 'vers'");
     }
 
     #[test]
@@ -245,7 +273,7 @@ mod tests {
             "deps": [{"version_req": "^1.0"}]
         });
         let err = metadata_to_index_entry(&meta, "cksum").unwrap_err();
-        assert_eq!(err, "dep missing 'name'");
+        assert_eq!(err.message, "dep missing 'name'");
     }
 
     #[test]
@@ -256,7 +284,7 @@ mod tests {
             "deps": [{"name": "bar"}]
         });
         let err = metadata_to_index_entry(&meta, "cksum").unwrap_err();
-        assert_eq!(err, "dep missing 'version_req'");
+        assert_eq!(err.message, "dep missing 'version_req'");
     }
 
     #[test]

@@ -41,6 +41,14 @@ pub struct TeamNamespace {
 }
 
 impl TeamNamespace {
+    /// Whether `identity` is in the group that owns this claim. Group names
+    /// are compared with spaces removed, as `list_namespaces_for_groups` and
+    /// the SQL visibility predicate do.
+    pub fn has_member(&self, identity: &super::Identity) -> bool {
+        let owner = self.group_id.replace(' ', "");
+        identity.groups.iter().any(|g| g.replace(' ', "") == owner)
+    }
+
     /// Whether `package` lies under this claim.
     ///
     /// **The one matcher.** `find_namespace`'s SQL and the in-memory store both

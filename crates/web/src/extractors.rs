@@ -84,7 +84,7 @@ fn proxy_registry(path: &str) -> Option<&str> {
 fn cargo_bare_token_request(req: &HttpRequest) -> bool {
     if let Some(name) = proxy_registry(req.path()) {
         if let Some(map) = req.app_data::<actix_web::web::Data<crate::RegistryMap>>() {
-            if map.is_type(name, "cargo") {
+            if map.is_type(name, batlehub_core::entities::RegistryKind::Cargo) {
                 return true;
             }
             // A registry this instance knows, and it is not cargo. No other
@@ -126,7 +126,7 @@ fn galaxy_token_scheme_request(req: &HttpRequest) -> bool {
         // and it is a good one: `/galaxy/api/` is this kind's whole surface.
         return req.path().contains("/galaxy/api/");
     };
-    map.is_type(name, "galaxy")
+    map.is_type(name, batlehub_core::entities::RegistryKind::Galaxy)
 }
 
 /// Builds a `RawAuthRequest` from the actix-web `HttpRequest`.

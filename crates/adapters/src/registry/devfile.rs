@@ -33,7 +33,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::devfile::{
+    services::protocols::devfile::{
         self, default_version, find_stack, index_document, is_index_address, layer_artifact,
         manifest_descriptors, self_link, starter_of, starter_projects, validate_stack,
         validate_starter, validate_version, version_entry, versions_of, DEVFILE_TITLE,

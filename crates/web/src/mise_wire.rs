@@ -99,20 +99,19 @@ impl MiseWire {
         let owned: Vec<Owned> = cfg
             .registries
             .iter()
-            .filter_map(|r| {
-                let kind = r.registry_type.parse::<RegistryKind>().ok()?;
+            .map(|r| {
                 let mut all = upstreams.upstreams_for(&r.name);
                 if all.is_empty() {
                     all = r.upstreams.clone();
                 }
-                Some((
+                (
                     r.name.clone(),
-                    kind,
+                    r.registry_type,
                     upstreams.upstream_for(&r.name),
                     all,
                     r.path_routing,
                     upstreams.mise_java_for(&r.name).0,
-                ))
+                )
             })
             .collect();
         let regs: Vec<WireRegistry<'_>> = owned
@@ -150,7 +149,7 @@ impl MiseWire {
                         .registries
                         .iter()
                         .find(|r| r.name == src.registry)
-                        .and_then(|r| r.registry_type.parse::<RegistryKind>().ok())
+                        .map(|r| r.registry_type)
                         .unwrap_or(RegistryKind::Generic);
                     let upstream = upstreams.upstream_for(&src.registry).unwrap_or_default();
                     let b = source_backend(kind, &upstream, &src.repo).map_err(|e| {

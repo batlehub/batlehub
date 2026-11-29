@@ -477,6 +477,8 @@ async fn callback_response(
             SignInOutcome::failed("state_missing", None),
         );
     };
+    // The provider comes from the server-side `LoginState`; the `state`
+    // parameter is an opaque handle with no structure to parse.
     let login = match login_states.take(raw_state).await {
         // A handoff code shares the store with started logins; it is redeemed at
         // the exchange endpoint, never here.

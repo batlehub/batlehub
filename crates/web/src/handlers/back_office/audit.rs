@@ -245,14 +245,11 @@ pub async fn export_audit_log(
                 batlehub_core::entities::AccessResult::Denied { .. } => "denied",
                 batlehub_core::entities::AccessResult::ProxyError { .. } => "error",
             };
-            // Every text column goes through `csv_field`. Four of them are
-            // written by the client being audited — `user_agent` and
-            // `ip_address` outright, `package_name` and `deny_reason` by way of
-            // what it asked for — so an unquoted comma or newline in a
-            // `User-Agent` used to shift the columns of the row it appears in,
-            // or forge whole rows in an auditor's export, and a leading `=`
-            // made the cell a formula. The numeric and timestamp columns are
-            // ours and need no escaping.
+            // Every free-text column is CSV-quoted and formula-escaped by
+            // `csv_field`: four of them are written by the client being audited
+            // (`user_agent`, `ip_address`, and through what it asked for
+            // `package_name` and `deny_reason`). The numeric and timestamp
+            // columns are ours and need no escaping.
             csv.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 e.id,

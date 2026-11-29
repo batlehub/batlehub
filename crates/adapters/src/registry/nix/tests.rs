@@ -9,7 +9,7 @@
 use batlehub_core::entities::PackageId;
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{DocumentKind, RegistryClient};
-use batlehub_core::services::nix::{self, NarInfo};
+use batlehub_core::services::protocols::nix::{self, NarInfo};
 
 use super::NixBinaryCacheClient;
 use crate::registry::http_client::UpstreamHttpOptions;

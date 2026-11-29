@@ -24,7 +24,7 @@ fuzz_target!(|data: (&str, &str, bool)| {
         vendor_hosts: &[],
         attestations: false,
     };
-    let vendors: Vec<String> = batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS
+    let vendors: Vec<String> = batlehub_core::services::protocols::mise_java::DEFAULT_VENDOR_HOSTS
         .iter()
         .map(|s| (*s).to_owned())
         .collect();

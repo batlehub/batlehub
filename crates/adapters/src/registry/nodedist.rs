@@ -36,7 +36,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::nodedist::{index_tab_versions, parse_index_date, IndexTab},
+    services::protocols::nodedist::{index_tab_versions, parse_index_date, IndexTab},
 };
 
 use super::http_client::{

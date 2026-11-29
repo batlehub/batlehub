@@ -516,7 +516,7 @@ fn nvmrc(text: &str) -> Vec<(String, String)> {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
     if exact {
         vec![(
-            crate::services::nodedist::NODEDIST_PACKAGE.to_owned(),
+            crate::services::protocols::nodedist::NODEDIST_PACKAGE.to_owned(),
             format!("v{bare}"),
         )]
     } else {
@@ -549,7 +549,7 @@ fn rust_toolchain(doc: &toml::Table) -> Vec<(String, String)> {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
     if exact {
         vec![(
-            crate::services::rustup::RUST_PACKAGE.to_owned(),
+            crate::services::protocols::rustup::RUST_PACKAGE.to_owned(),
             channel.to_owned(),
         )]
     } else {

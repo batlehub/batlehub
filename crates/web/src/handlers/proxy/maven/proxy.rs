@@ -43,7 +43,11 @@ pub async fn maven_get(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, maven_path) = path.into_inner();
-    require_registry_type(&registry, "maven", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Maven,
+        &map,
+    )?;
 
     let mode = mode_map.get(&registry);
     let kind = parse_maven_path(&registry, &maven_path)?;
@@ -159,7 +163,7 @@ async fn composed_metadata_checksum(
     let digest = digest_hex(algo, &bytes);
     let mut builder = HttpResponse::Ok();
     builder.content_type("text/plain; charset=utf-8");
-    crate::handlers::proxy::common::listing_headers(&mut builder, &doc);
+    crate::handlers::proxy::common::synthesised_headers(&mut builder, doc.synthesised);
     Some(builder.body(digest))
 }
 
@@ -201,7 +205,11 @@ pub async fn maven_put(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, maven_path) = path.into_inner();
-    require_registry_type(&registry, "maven", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Maven,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let kind = parse_maven_path(&registry, &maven_path)?;

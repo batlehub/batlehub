@@ -2,9 +2,8 @@
 import { useI18n } from "vue-i18n";
 import { nextTick, ref, onMounted } from "vue";
 import { usePreselectRegistry } from "@/composables/usePreselectRegistry";
-import { useAuthFetch } from "@/composables/useAuthFetch";
 import { extractMessage } from "@/composables/useApi";
-import { API_BASE_URL } from "@/config";
+import { getWarmingStatus, warmRegistry, type WarmableRegistry, type WarmResponse } from "@/client";
 import { PageHeader } from "@/components/ui/page-header";
 import { AsyncState } from "@/components/ui/async-state";
 import { Card, CardContent } from "@/components/ui/card";
@@ -25,27 +24,6 @@ import { packageExampleFor } from "@/config/registryExamples";
 import { useRegistryOptions } from "@/composables/useRegistryOptions";
 
 const { t } = useI18n();
-
-interface WarmableRegistry {
-  name: string;
-  latest_n: number;
-  concurrency: number;
-}
-
-interface WarmFailure {
-  package: string;
-  version?: string | null;
-  error: string;
-}
-
-interface WarmResult {
-  warmed: number;
-  skipped: number;
-  errors: number;
-  failures: WarmFailure[];
-}
-
-const { authFetch } = useAuthFetch();
 
 /**
  * The registry's declared type, which decides what its warm field even means
@@ -78,17 +56,17 @@ usePreselectRegistry(
 const packageInputs = ref<Record<string, string>>({});
 const pathInputs = ref<Record<string, string>>({});
 const warming = ref<Record<string, boolean>>({});
-const results = ref<Record<string, WarmResult>>({});
+const results = ref<Record<string, WarmResponse>>({});
 const errors = ref<Record<string, string>>({});
 
 async function loadStatus() {
   loading.value = true;
   loadError.value = null;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/warming`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { registries: WarmableRegistry[] };
-    registries.value = body.registries;
+    const { data, error, response } = await getWarmingStatus();
+    // no response: the request itself failed, as a rejected fetch did
+    if (!data) throw response ? new Error(`HTTP ${response.status}`) : error;
+    registries.value = data.registries;
   } catch (e) {
     loadError.value = extractMessage(e);
   } finally {
@@ -127,19 +105,18 @@ async function triggerWarm(name: string) {
   }
 
   try {
-    const res = await authFetch(
-      `${API_BASE_URL}/api/v1/admin/registries/${encodeURIComponent(name)}/warm`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packages, paths }),
-      },
-    );
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error ?? `HTTP ${res.status}`);
+    const {
+      data: result,
+      error,
+      response,
+    } = await warmRegistry({
+      path: { registry: name },
+      body: { packages, paths },
+    });
+    if (!result) {
+      if (!response) throw error;
+      throw new Error((error as { error?: string }).error ?? `HTTP ${response.status}`);
     }
-    const result = (await res.json()) as WarmResult;
     results.value[name] = result;
     announcement.value = t("adminWarming.warmOutcome", {
       registry: name,

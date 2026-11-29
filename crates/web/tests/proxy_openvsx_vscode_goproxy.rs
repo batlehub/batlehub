@@ -59,7 +59,7 @@ async fn proxy_openvsx_vsix_accessible_by_user() {
 #[actix_web::test]
 async fn proxy_openvsx_wrong_registry_type_returns_404() {
     let app = make_app(InMemoryRepo::new()).await;
-    // "npm" exists but is type "npm", not "openvsx" — require_openvsx rejects it
+    // "npm" exists but is type "npm", not "openvsx" — require_vsx rejects it
     let req = TestRequest::get()
         .uri("/proxy/npm/ms-python.python/2023.20.0/vsix")
         .insert_header(("Authorization", bearer(USER_TOKEN)))
@@ -106,7 +106,7 @@ async fn proxy_vscode_marketplace_vsix_accessible_by_user() {
 #[actix_web::test]
 async fn proxy_vscode_marketplace_wrong_registry_type_returns_404() {
     let app = make_app(InMemoryRepo::new()).await;
-    // "npm" exists but is type "npm", not "vscode-marketplace" — require_openvsx rejects it
+    // "npm" exists but is type "npm", not "vscode-marketplace" — require_vsx rejects it
     let req = TestRequest::get()
         .uri("/proxy/npm/ms-python.python/2024.2.1/vsix")
         .insert_header(("Authorization", bearer(USER_TOKEN)))

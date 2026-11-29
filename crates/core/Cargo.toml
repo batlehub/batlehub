@@ -44,18 +44,18 @@ quick-xml.workspace = true
 # other API consumer must not each need their own renderer and their own bugs.
 pulldown-cmark.workspace = true
 ammonia.workspace = true
-sha1 = "0.11"
+sha1.workspace = true
 sha2.workspace = true
 hmac.workspace = true
 # The RubyGems compact index identifies each `/info/{gem}` document by the MD5
 # of its bytes, and Bundler compares that against what it fetched. Not a
 # security use — a wire format that names the algorithm.
-md-5 = "0.11"
+md-5.workspace = true
 hex.workspace = true
 zip.workspace = true
 base64.workspace = true
 # Ed25519 signature verification (download path, and `services::openpgp`).
-ed25519-dalek = "3"
+ed25519-dalek.workspace = true
 # RSA verification of a Terraform provider's `SHA256SUMS` signature
 # (`services::openpgp`). The apk signer's RSA; the `rsa` crate stays banned.
 aws-lc-rs = "1.18"
@@ -63,7 +63,7 @@ aws-lc-rs = "1.18"
 # beside it: no I/O of its own, it works over `Read`/`Write`, and putting it
 # here is what lets the CLI (export) and the server (import) share one
 # definition of the layout rather than two that must agree.
-tar = "0.4"
+tar.workspace = true
 # RFC 0029 — `index.yaml` is parsed once on fetch and re-emitted on the way
 # out. Not `serde_yaml`: it and its fork `serde_yaml_ng` both pull
 # `unsafe-libyaml`, unmaintained since 2024 (RUSTSEC-2024-0449), which

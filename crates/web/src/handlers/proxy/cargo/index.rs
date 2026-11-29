@@ -31,7 +31,7 @@ pub async fn cargo_registry_config(
     req: HttpRequest,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    if !map.is_type(&registry, "cargo") {
+    if !map.is_type(&registry, batlehub_core::entities::RegistryKind::Cargo) {
         return Err(AppError::not_found(format!(
             "unknown cargo registry '{registry}'"
         )));
@@ -142,7 +142,7 @@ pub async fn cargo_registry_index(
     identity: AuthIdentity,
 ) -> Result<impl Responder, AppError> {
     let (registry, index_path) = path.into_inner();
-    if !map.is_type(&registry, "cargo") {
+    if !map.is_type(&registry, batlehub_core::entities::RegistryKind::Cargo) {
         return Err(AppError::not_found(format!(
             "unknown cargo registry '{registry}'"
         )));

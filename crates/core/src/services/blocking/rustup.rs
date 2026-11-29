@@ -12,7 +12,7 @@
 //! unfiltered answer lying around.
 
 use super::BlockedVersions;
-use crate::services::rustup::ManifestsTxt;
+use crate::services::protocols::rustup::ManifestsTxt;
 
 /// Remove every line of `manifests.txt` that names a blocked release.
 ///
@@ -36,7 +36,7 @@ pub fn strip_manifests_txt(body: &mut String, blocked: &BlockedVersions) -> Vec<
     let kept: Vec<&str> = body
         .lines()
         .filter(|line| {
-            let Some(row) = crate::services::rustup::ManifestsTxt::parse(line)
+            let Some(row) = crate::services::protocols::rustup::ManifestsTxt::parse(line)
                 .rows
                 .pop()
             else {

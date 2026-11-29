@@ -107,6 +107,57 @@ impl AccessConfig {
     }
 }
 
+/// The registries `identity` may read, as the download funnel decides it: the
+/// legacy role/group table, or a `releases:read` grant anywhere in a configured
+/// registry — a namespace-only grant included.
+///
+/// `accessible_registries_for` alone is the legacy table, which a
+/// `[registries.grants]` entry never reaches; listing from it hides registries
+/// a caller can pull from.
+pub async fn visible_registries(
+    access: &AccessConfigLock,
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    map: &crate::RegistryMap,
+    identity: &Identity,
+) -> HashSet<String> {
+    let mut out = access.read().await.accessible_registries_for(identity);
+    for name in map.keys() {
+        if !out.contains(&name) && reads_by_grant(hot, &name, identity).await {
+            out.insert(name);
+        }
+    }
+    out
+}
+
+/// [`visible_registries`]' answer for one registry, without building the set.
+pub async fn sees_registry(
+    access: &AccessConfigLock,
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    registry: &str,
+    identity: &Identity,
+) -> bool {
+    access
+        .read()
+        .await
+        .accessible_registries_for(identity)
+        .contains(registry)
+        || reads_by_grant(hot, registry, identity).await
+}
+
+async fn reads_by_grant(
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    registry: &str,
+    identity: &Identity,
+) -> bool {
+    batlehub_core::services::authz::holds_anywhere_in_registry(
+        hot,
+        registry,
+        identity,
+        batlehub_core::entities::Action::ReleasesRead,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod access_config_tests {
     use super::*;

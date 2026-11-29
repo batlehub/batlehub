@@ -41,7 +41,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::galaxy::{
+    services::protocols::galaxy::{
         self, address_of, artifact_filename, collapse_to_one_page, is_role, package_of,
         parse_collection, ROLE_PREFIX,
     },
@@ -587,7 +587,7 @@ impl RegistryClient for GalaxyRegistryClient {
     ///
     /// `Ok(None)` for every other coordinate, which costs nothing.
     async fn canonical_coordinate(&self, pkg: &PackageId) -> Result<Option<PackageId>, CoreError> {
-        let Some(id) = batlehub_core::services::galaxy::role_id_of(&pkg.name) else {
+        let Some(id) = batlehub_core::services::protocols::galaxy::role_id_of(&pkg.name) else {
             return Ok(None);
         };
         let name = self.role_name_for_id(id).await?;

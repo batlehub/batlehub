@@ -1,3 +1,6 @@
+//! Infrastructure implementations of the core ports: registry HTTP clients
+//! (behind the `registry-*` features), Postgres, Redis, S3 and in-memory stores.
+
 pub mod cache;
 pub mod in_memory;
 #[cfg(feature = "registry-cargo")]

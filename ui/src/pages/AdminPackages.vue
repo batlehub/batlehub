@@ -14,15 +14,15 @@ import {
   unblockPackage,
   bulkBlockPackages,
   bulkUnblockPackages,
+  deletePackage,
+  bulkDeletePackages,
 } from "@/client/sdk.gen";
 import type { RegistryInfo, ScanStatusDto } from "@/client/types.gen";
 import ScanBadge from "@/components/package/ScanBadge.vue";
 import { useApi, extractMessage } from "@/composables/useApi";
 import { DestructiveConfirm } from "@/components/ui/destructive-confirm";
 import { useAuth } from "@/composables/useAuth";
-import { useAuthFetch } from "@/composables/useAuthFetch";
 import { formatCount, formatDate as fmtDate } from "@/lib/format";
-import { API_BASE_URL } from "@/config";
 import { AsyncState } from "@/components/ui/async-state";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -68,7 +68,6 @@ interface AdminPackageSummary {
 }
 
 const { token } = useAuth();
-const { authFetch } = useAuthFetch();
 
 interface AdminPackageListResponse {
   items: AdminPackageSummary[];
@@ -197,21 +196,21 @@ async function unblock(pkg: AdminPackageSummary) {
 async function deletePkg(pkg: AdminPackageSummary) {
   actionError.value = null;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/packages/delete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const { error, response } = await deletePackage({
+      body: {
         registry: pkg.package_id.registry,
         name: pkg.package_id.name,
         version: pkg.package_id.version,
         artifact: pkg.package_id.artifact ?? null,
-      }),
+      },
     });
-    if (!res.ok) {
+    // no response: the request itself failed, as a rejected fetch did
+    if (!response) throw error;
+    if (!response.ok) {
       // `ErrorBody` puts the kind in `error` ("Forbidden") and the reason in
       // `message`; the reason is the part the operator can act on.
-      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-      throw new Error(body.message ?? body.error ?? `HTTP ${res.status}`);
+      const body = error as { error?: string; message?: string };
+      throw new Error(body.message ?? body.error ?? `HTTP ${response.status}`);
     }
     reload();
   } catch (e: unknown) {
@@ -334,33 +333,31 @@ async function bulkDelete() {
   bulkLoading.value = true;
   bulkResultMsg.value = null;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/packages/bulk-delete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const { data, error, response } = await bulkDeletePackages({
+      body: {
         items: selectedPackages.value.map((p) => ({
           registry: p.package_id.registry,
           name: p.package_id.name,
           version: p.package_id.version,
           artifact: p.package_id.artifact ?? null,
         })),
-      }),
+      },
     });
-    const json = (await res.json().catch(() => ({}))) as {
-      succeeded_count?: number;
-      failed_count?: number;
-      message?: string;
-      error?: string;
-    };
-    if (!res.ok) {
-      // The same defect the comment in `bulkBlock` describes, on the one sibling
-      // that went through raw `authFetch` instead of the generated client: with
-      // no status check a 500 with an empty body parsed to `{}` and announced
-      // "Deleted 0 packages." — a failed bulk delete reported as a success.
-      actionError.value = json.message ?? json.error ?? `HTTP ${res.status}`;
+    // no response: the request itself failed, as a rejected fetch did
+    if (!response) throw error;
+    if (!response.ok) {
+      // The same defect the comment in `bulkBlock` describes: with no status
+      // check a 500 with an empty body parsed to `{}` and announced "Deleted 0
+      // packages." — a failed bulk delete reported as a success.
+      const json = error as { message?: string; error?: string };
+      actionError.value = json.message ?? json.error ?? `HTTP ${response.status}`;
       return;
     }
-    bulkResultMsg.value = bulkOutcome("deleted", json.succeeded_count ?? 0, json.failed_count ?? 0);
+    bulkResultMsg.value = bulkOutcome(
+      "deleted",
+      data?.succeeded_count ?? 0,
+      data?.failed_count ?? 0,
+    );
   } catch (e) {
     // An error, not a result: written to `bulkResultMsg` it read as an outcome.
     actionError.value = extractMessage(e);

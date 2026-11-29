@@ -56,6 +56,10 @@ struct MeApp {
     local: Arc<LocalRegistryService>,
     /// The `[registries.rate_limit]` limiter, when a test needs one.
     rate_limit: Option<Arc<batlehub_web::RateLimitService>>,
+    /// Registries the legacy role table opens to every user.
+    legacy_access: &'static [&'static str],
+    /// `[registries.grants]`, per registry.
+    grants: HashMap<String, Arc<batlehub_core::entities::RegistryGrants>>,
 }
 
 fn quota_configs() -> HashMap<String, RegistryQuotaConfig> {
@@ -118,6 +122,7 @@ async fn make_me_app(
             )),
             registries,
             policies: HashMap::new(),
+            grants: parts.grants.clone(),
             ..Default::default()
         }),
         storage: storage.clone(),
@@ -142,7 +147,7 @@ async fn make_me_app(
             proxy_svc,
             admin_svc,
             token_repo,
-            access_config_for(&["npm", "cargo"]),
+            access_config_for(parts.legacy_access),
             registry_map_for(&[("npm", "npm"), ("cargo", "cargo")]),
             ConfigureAppDefaults::default(),
         ))
@@ -185,6 +190,8 @@ fn me_app_parts() -> MeApp {
         quota_repo: InMemoryQuotaRepository::new(),
         local,
         rate_limit: None,
+        legacy_access: &["npm", "cargo"],
+        grants: HashMap::new(),
     }
 }
 
@@ -541,6 +548,48 @@ async fn my_quota_states_which_dimension_crossed() {
         "storage is nowhere near its limit and must not be coloured as if it were"
     );
     assert_eq!(body[0]["state"], "warning", "the row takes the worse one");
+}
+
+/// `npm` opened to users by a `[registries.grants]` read grant alone, not by
+/// the legacy role table: the download funnel lets them pull, so the meters
+/// must show it.
+fn npm_by_grant_only(parts: MeApp) -> MeApp {
+    use batlehub_core::entities::{
+        Action, GrantMap, Node, RegistryGrants, RegistryKind, SubjectMatcher, Tier,
+    };
+    let npm = RegistryGrants {
+        kind: RegistryKind::Npm,
+        registry: Node::new(
+            Tier::Registry,
+            "registry:npm".to_owned(),
+            Some(
+                GrantMap::new().grant(SubjectMatcher::Role(Role::User), vec![Action::ReleasesRead]),
+            ),
+        ),
+        namespaces: Vec::new(),
+    };
+    MeApp {
+        legacy_access: &[],
+        grants: HashMap::from([("npm".to_owned(), Arc::new(npm))]),
+        ..parts
+    }
+}
+
+#[actix_web::test]
+async fn my_quota_includes_a_registry_read_by_grant_only() {
+    let parts = npm_by_grant_only(me_app_parts());
+    let app = make_me_app(&parts).await;
+    let resp = call_service(
+        &app,
+        TestRequest::get()
+            .uri("/api/v1/me/quota")
+            .insert_header(("Authorization", bearer(ALICE_TOKEN)))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = read_body_json(resp).await;
+    assert_eq!(body[0]["registry"], "npm", "{body}");
 }
 
 #[actix_web::test]
@@ -904,6 +953,13 @@ async fn get_limits(parts: &MeApp, token: &str) -> Value {
     .await;
     assert_eq!(resp.status(), 200);
     read_body_json(resp).await
+}
+
+#[actix_web::test]
+async fn my_limits_includes_a_registry_read_by_grant_only() {
+    let parts = npm_by_grant_only(me_app_with_rate_limit());
+    let body = get_limits(&parts, ALICE_TOKEN).await;
+    assert_eq!(body[0]["registry"], "npm", "{body}");
 }
 
 #[actix_web::test]

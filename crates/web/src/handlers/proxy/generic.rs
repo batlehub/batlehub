@@ -61,7 +61,11 @@ pub async fn generic_get(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file_path) = path.into_inner();
-    require_registry_type(&registry, "generic", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Generic,
+        &map,
+    )?;
     // Edge validation: reject traversal before the path reaches a storage key. The
     // storage backend's `ensure_safe_key` is the deeper guard.
     batlehub_core::services::validate_path_safe("path", &file_path).map_err(AppError::from)?;

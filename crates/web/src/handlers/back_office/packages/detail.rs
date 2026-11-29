@@ -123,7 +123,7 @@ struct VersionDetailCtx<'a> {
     proxy_svc: &'a Arc<ProxyService>,
     storage_admin_repo: Option<&'a Arc<dyn StorageAdminRepository>>,
     sbom_svc: Option<&'a Arc<SbomService>>,
-    registry_type: Option<String>,
+    registry_type: Option<batlehub_core::entities::RegistryKind>,
     socket_badge_enabled: bool,
 }
 
@@ -171,8 +171,7 @@ async fn version_detail(
         .socket_badge_enabled
         .then(|| {
             ctx.registry_type
-                .as_deref()
-                .and_then(|t| socket_badge_url(t, &ctx.query.name, &s.package_id.version))
+                .and_then(|t| socket_badge_url(t.as_str(), &ctx.query.name, &s.package_id.version))
         })
         .flatten();
     // A failed lookup reads as unknown rather than propagating: the licence

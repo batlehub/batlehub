@@ -23,9 +23,7 @@ impl AppConfig {
     /// The hard errors of RFC 0051 §4.3, for every registry and namespace.
     pub(super) fn validate_package_allowlists(&self) -> Result<()> {
         for reg in &self.registries {
-            let Ok(kind) = reg.registry_type.parse::<RegistryKind>() else {
-                continue; // `validate_registries` reports an unknown type.
-            };
+            let kind = reg.registry_type;
             check_rule_list(kind, &reg.rules, &format!("registry '{}'", reg.name))?;
             for ns in &reg.namespaces {
                 if let Some(rules) = &ns.rules {
@@ -40,9 +38,7 @@ impl AppConfig {
     /// The warnings of RFC 0051 §4.3.
     pub(super) fn package_allowlist_warnings(&self, out: &mut Vec<ConfigWarning>) {
         for (index, reg) in self.registries.iter().enumerate() {
-            let Ok(kind) = reg.registry_type.parse::<RegistryKind>() else {
-                continue;
-            };
+            let kind = reg.registry_type;
             for (rule_index, rule) in reg.rules.iter().enumerate() {
                 let RuleConfig::PackageAllowlist(cfg) = rule else {
                     continue;

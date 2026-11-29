@@ -8,6 +8,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_verdicts
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
@@ -22,7 +24,7 @@ use batlehub_core::{
 };
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    common::require_db_url()
 }
 
 static TEST_ID: AtomicU64 = AtomicU64::new(0);
@@ -813,7 +815,7 @@ async fn list_findings_ranks_filters_and_escapes_the_prefix() {
 /// by code — never derived from the newest page.
 #[tokio::test]
 async fn hold_counts_and_hard_blocks_come_from_every_held_row() {
-    use batlehub_core::services::security_overview::{
+    use batlehub_core::services::security::security_overview::{
         is_blocking_quarantine, is_malware, is_waiting, pending_over_hour, PENDING_ATTENTION,
     };
     let Some(url) = db_url() else {

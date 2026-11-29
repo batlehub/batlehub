@@ -18,7 +18,7 @@ use batlehub_core::ports::{
     HoldCounts, LeaderLock, QueuedCount, ScanQueue, ScannerStatus, ScannerStatusRepository,
     VerdictPage, VerdictRepository, WorkerHeartbeat, WorkerRegistry,
 };
-use batlehub_core::services::security_overview::{DEFERRED_ATTENTION, MALWARE_CODES};
+use batlehub_core::services::security::security_overview::{DEFERRED_ATTENTION, MALWARE_CODES};
 
 use super::DbResultExt;
 

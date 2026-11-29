@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# No library source — this crate exists only to host the structure integration test.
+# No library source — this crate hosts four integration suites: smoke,
+# real_proxy, local_registry and structure (see tests/).
 
 [dev-dependencies]
 toml.workspace = true
@@ -28,9 +29,9 @@ uuid.workspace    = true
 metrics-exporter-prometheus.workspace = true
 
 # payload construction for local_registry tests
-bzip2  = "0.6"
-flate2 = "1"
-tar    = "0.4"
+bzip2.workspace = true
+flate2.workspace = true
+tar.workspace = true
 zip.workspace = true
 
 [lints]

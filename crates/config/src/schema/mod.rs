@@ -66,8 +66,8 @@ pub use security::{
     SecurityRescanConfig, WorkerConfig, MIN_AGE_FLOOR_SECS,
 };
 pub use server::{
-    default_service_name, is_secure_issuer_url, parse_trusted_proxies, CacheConfig, DatabaseConfig,
-    LogFormat, LoggingConfig, OtelConfig, ServerConfig, SignedUrlsConfig,
+    default_service_name, is_secure_issuer_url, parse_trusted_proxies, CacheBackend, CacheConfig,
+    DatabaseConfig, LogFormat, LoggingConfig, OtelConfig, ServerConfig, SignedUrlsConfig,
 };
 pub use warnings::ConfigWarning;
 
@@ -951,7 +951,7 @@ impl AppConfig {
     /// have mounted it anywhere.
     fn sdkman_warnings(&self, out: &mut Vec<ConfigWarning>) {
         for (index, reg) in self.registries.iter().enumerate() {
-            if reg.registry_type != batlehub_core::entities::RegistryKind::Sdkman.as_str() {
+            if reg.registry_type != batlehub_core::entities::RegistryKind::Sdkman {
                 continue;
             }
             for (i, upstream) in reg.upstreams.iter().enumerate() {
@@ -984,7 +984,7 @@ impl AppConfig {
             .map(|b| b.registry)
             .collect();
         for (index, reg) in self.registries.iter().enumerate() {
-            if reg.registry_type != batlehub_core::entities::RegistryKind::Devfile.as_str() {
+            if reg.registry_type != batlehub_core::entities::RegistryKind::Devfile {
                 continue;
             }
             if !bound.contains(&reg.name) {
@@ -1339,12 +1339,7 @@ impl AppConfig {
     /// nobody's.
     fn forge_warnings(&self, out: &mut Vec<ConfigWarning>) {
         for (index, registry) in self.registries.iter().enumerate() {
-            let Ok(kind) = registry
-                .registry_type
-                .parse::<batlehub_core::entities::RegistryKind>()
-            else {
-                continue;
-            };
+            let kind = registry.registry_type;
             if !kind.is_forge() {
                 continue;
             }
@@ -1436,7 +1431,7 @@ impl AppConfig {
     /// asked for rather than assumed in silence.
     fn helm_hybrid_merge_warnings(&self, out: &mut Vec<ConfigWarning>) {
         for (index, registry) in self.registries.iter().enumerate() {
-            if registry.registry_type == "helm"
+            if registry.registry_type == batlehub_core::entities::RegistryKind::Helm
                 && registry.mode == RegistryMode::Hybrid
                 && registry.hybrid_merge.is_none()
             {
@@ -1465,7 +1460,7 @@ impl AppConfig {
     /// discover from a client error message.
     fn nix_signing_warnings(&self, out: &mut Vec<ConfigWarning>) {
         for (index, registry) in self.registries.iter().enumerate() {
-            if registry.registry_type != "nix" {
+            if registry.registry_type != batlehub_core::entities::RegistryKind::Nix {
                 continue;
             }
             if registry.mode == RegistryMode::Proxy && registry.nix_signing.is_some() {
@@ -1743,7 +1738,7 @@ impl AppConfig {
     /// warning about the implicit default would put a notice on the admin panel
     /// for every `local`-mode registry in every deployment.
     fn upstream_detail_warnings(&self, out: &mut Vec<ConfigWarning>) {
-        use batlehub_core::entities::{RegistryKind, UpstreamDetailSupport};
+        use batlehub_core::entities::UpstreamDetailSupport;
 
         for (index, registry) in self.registries.iter().enumerate() {
             let Some(detail) = &registry.upstream_detail else {
@@ -1768,20 +1763,19 @@ impl AppConfig {
                 continue;
             }
 
-            if let Ok(kind) = registry.registry_type.parse::<RegistryKind>() {
-                if let UpstreamDetailSupport::None(reason) = kind.upstream_detail() {
-                    out.push(ConfigWarning::new(
-                        warnings::UPSTREAM_DETAIL_UNSUPPORTED_KIND,
-                        path,
-                        format!(
-                            "registry '{}' has type '{kind}', which cannot be asked about a \
+            let kind = registry.registry_type;
+            if let UpstreamDetailSupport::None(reason) = kind.upstream_detail() {
+                out.push(ConfigWarning::new(
+                    warnings::UPSTREAM_DETAIL_UNSUPPORTED_KIND,
+                    path,
+                    format!(
+                        "registry '{}' has type '{kind}', which cannot be asked about a \
                              package — {reason}. The block is accepted and inert: the detail page \
                              answers from local rows only.",
-                            registry.name,
-                        ),
-                    ));
-                    continue;
-                }
+                        registry.name,
+                    ),
+                ));
+                continue;
             }
 
             // An estate with no route off site is a supported deployment, so
@@ -1790,8 +1784,7 @@ impl AppConfig {
             if registry.upstreams.iter().all(|u| u.trim().is_empty())
                 && registry
                     .registry_type
-                    .parse::<RegistryKind>()
-                    .is_ok_and(|k| k.requires_explicit_upstream_in_proxy_mode())
+                    .requires_explicit_upstream_in_proxy_mode()
             {
                 out.push(ConfigWarning::new(
                     warnings::UPSTREAM_DETAIL_NO_UPSTREAM,
@@ -1822,14 +1815,7 @@ impl AppConfig {
             if !readme.enabled {
                 continue;
             }
-            let Ok(kind) = registry
-                .registry_type
-                .parse::<batlehub_core::entities::RegistryKind>()
-            else {
-                // An unknown type is a hard error from `validate()`; nothing
-                // useful to say about its README support here.
-                continue;
-            };
+            let kind = registry.registry_type;
             let path = format!("registries[{index}].readme");
             let support = kind.readme_support();
 
@@ -2708,14 +2694,14 @@ impl AppConfig {
             self.registries
                 .iter()
                 .find(|r| r.name == name)
-                .map(|r| (r.registry_type.clone(), r.upstreams.first().cloned()))
+                .map(|r| (r.registry_type, r.upstreams.first().cloned()))
         };
         let mut enabled: Option<&str> = None;
         for (i, r) in self.registries.iter().enumerate() {
             let Some(aw) = &r.auto_wire else { continue };
             mise_auto_wire::validate(
                 &format!("registries[{i}].auto_wire"),
-                &r.registry_type,
+                r.registry_type,
                 aw,
                 &source_kind,
             )?;
@@ -2889,8 +2875,7 @@ impl AppConfig {
             }
             self.validate_registry_storage(registry, &known_backends)?;
 
-            let kind: batlehub_core::entities::RegistryKind =
-                registry.registry_type.parse().map_err(anyhow::Error::msg)?;
+            let kind = registry.registry_type;
             Self::validate_registry_mode(registry, kind)?;
             self.validate_retention(registry)?;
             Self::validate_registry_upstreams(registry, kind)?;
@@ -3302,12 +3287,12 @@ impl AppConfig {
         match kind {
             RegistryKind::Sdkman => {
                 for p in &registry.cache.warm_platforms {
-                    if batlehub_core::services::sdkman::parse_platform(p).is_none() {
+                    if batlehub_core::services::protocols::sdkman::parse_platform(p).is_none() {
                         bail!(
                             "registry '{}': cache.warm_platforms entry '{p}' is not an SDKMAN \
                              platform (one of {})",
                             registry.name,
-                            batlehub_core::services::sdkman::PLATFORMS.join(", ")
+                            batlehub_core::services::protocols::sdkman::PLATFORMS.join(", ")
                         );
                     }
                 }
@@ -3386,7 +3371,7 @@ impl AppConfig {
         registry: &RegistryConfig,
         kind: batlehub_core::entities::RegistryKind,
     ) -> Result<()> {
-        use batlehub_core::services::mise_java::{MULTI_TENANT_HOSTS, RELEASE_TYPES};
+        use batlehub_core::services::protocols::mise_java::{MULTI_TENANT_HOSTS, RELEASE_TYPES};
         let name = &registry.name;
         if kind != batlehub_core::entities::RegistryKind::MiseJava {
             for (field, set) in [
@@ -4516,12 +4501,7 @@ impl AppConfig {
                     ),
                 ));
             }
-            let Ok(kind) = registry
-                .registry_type
-                .parse::<batlehub_core::entities::RegistryKind>()
-            else {
-                continue;
-            };
+            let kind = registry.registry_type;
             if sec.hold_missing_timestamp && kind.is_path_addressed() {
                 out.push(ConfigWarning::new(
                     warnings::SECURITY_TIMESTAMP_HOLD_UNAVAILABLE,

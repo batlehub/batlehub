@@ -42,7 +42,7 @@ use batlehub_core::entities::Role;
 
 /// A control-surface verb, resolved by the engine (RFC 0015 §4.2).
 ///
-/// This is what replaces [`require_admin`] on the endpoints §4.2 deferred. The
+/// This is what replaces the role check on the endpoints §4.2 deferred. The
 /// difference is not the answer — §10 rule 5 grants every control verb to
 /// `role:admin`, so an administrator reaches exactly what they reached before —
 /// it is **who decides**. A handler asserting `identity.role != Admin` is a
@@ -71,8 +71,43 @@ pub(crate) async fn require_verb(
         })
 }
 
-/// Reject anonymous callers, without requiring the stronger `require_admin`
-/// threshold. Shared by handlers that only need "authenticated at all" —
+/// [`require_verb`] at `registry`, or else membership of the group that owns
+/// the team namespace covering `package` there.
+///
+/// An unclaimed package admits nobody by membership: without the verb it is
+/// refused.
+pub(crate) async fn require_verb_or_namespace_member(
+    identity: &AuthIdentity,
+    action: batlehub_core::entities::Action,
+    registry: &str,
+    package: &str,
+    store: &dyn batlehub_core::ports::TeamNamespacePort,
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+) -> Result<(), AppError> {
+    if require_verb(identity, action, Some(registry), hot)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    require_authenticated(identity)?;
+    match store
+        .find_namespace(registry, package)
+        .await
+        .map_err(AppError::from)?
+    {
+        Some(ns) if ns.has_member(&identity.0) => Ok(()),
+        Some(ns) => Err(AppError::forbidden(format!(
+            "package namespace '{}' is owned by group '{}'; you are not a member",
+            ns.prefix, ns.group_id
+        ))),
+        None => Err(AppError::forbidden(format!(
+            "this endpoint requires the '{action}' permission"
+        ))),
+    }
+}
+
+/// Reject anonymous callers, without requiring any control verb. Shared by handlers that only need "authenticated at all" —
 /// e.g. deb/rpm repo publish, per-artifact SBOM reads.
 pub(crate) fn require_authenticated(identity: &AuthIdentity) -> Result<(), AppError> {
     if identity.role == Role::Anonymous {

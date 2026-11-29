@@ -112,7 +112,7 @@ pub async fn registry_health(
 
     let repo = &admin_svc.repo;
 
-    let mut registries: Vec<(String, String)> = registry_map.entries();
+    let mut registries = registry_map.entries();
     registries.sort_by(|a, b| a.0.cmp(&b.0));
 
     if registries.is_empty() {
@@ -219,7 +219,7 @@ pub async fn registry_health(
 
             RegistryHealthDto {
                 registry,
-                registry_type,
+                registry_type: registry_type.as_str().to_owned(),
                 package_count,
                 cached_artifact_count,
                 total_size_bytes,

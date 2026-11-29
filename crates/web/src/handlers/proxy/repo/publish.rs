@@ -143,7 +143,7 @@ pub async fn deb_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, distribution, component) = path.into_inner();
-    require_registry_type(&registry, "deb", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Deb, &map)?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -521,7 +521,7 @@ pub async fn rpm_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rpm", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Rpm, &map)?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -719,7 +719,11 @@ pub async fn pacman_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "pacman", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Pacman,
+        &map,
+    )?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -927,7 +931,7 @@ pub async fn apk_publish(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "apk", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Apk, &map)?;
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
@@ -960,8 +964,9 @@ pub async fn apk_publish(
     // `arch` is a path segment of both the package key (`{arch}/{file}`) and the
     // sidecar key `regenerate_apk` groups on; the file name has to read back as
     // this coordinate (see `check_publish_coordinate`).
-    let filename = batlehub_core::services::apk::check_publish_coordinate(&name, &version, &arch)
-        .map_err(AppError::from)?;
+    let filename =
+        batlehub_core::services::protocols::apk::check_publish_coordinate(&name, &version, &arch)
+            .map_err(AppError::from)?;
     // A newline in any `.PKGINFO` value would inject a line into the index,
     // which is a line apk parses as a field of *this* package. Rejected for
     // every field, not only the three above, because `index_entry` renders more
@@ -1014,7 +1019,7 @@ pub async fn apk_publish(
             let sidecar = ApkSidecar {
                 name: name.clone(),
                 version: version.clone(),
-                entry: batlehub_core::services::apk::index_entry(
+                entry: batlehub_core::services::protocols::apk::index_entry(
                     &parsed.info,
                     &parsed.identity,
                     parsed.size,
@@ -1128,7 +1133,7 @@ pub async fn regenerate_apk(
     sidecars.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
 
     let entries: Vec<String> = sidecars.into_iter().map(|s| s.entry).collect();
-    let body = batlehub_core::services::apk::render_index(&entries);
+    let body = batlehub_core::services::protocols::apk::render_index(&entries);
     let description = format!("{registry} {arch}\n");
     let data_member = apk::generate_index(&body, &description)
         .map_err(|e| CoreError::Other(anyhow::anyhow!(e)))?;

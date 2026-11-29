@@ -23,7 +23,8 @@ use batlehub_config::schema::RegistryMode;
 use batlehub_core::{
     entities::{Action, PackageId},
     services::{
-        apk::apk_coordinate, proxy::proxy_artifact_key, LocalRegistryService, ProxyService,
+        protocols::apk::apk_coordinate, proxy::proxy_artifact_key, LocalRegistryService,
+        ProxyService,
     },
 };
 
@@ -119,7 +120,7 @@ pub async fn apk_get(
     signers: web::Data<ApkSignerMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file_path) = path.into_inner();
-    require_registry_type(&registry, "apk", &map)?;
+    require_registry_type(&registry, batlehub_core::entities::RegistryKind::Apk, &map)?;
     // Edge validation on the whole path, before a storage key is built from it.
     batlehub_core::services::validate_path_safe("path", &file_path).map_err(AppError::from)?;
 
@@ -331,7 +332,7 @@ async fn compose_held_index(
             }
         };
         match batlehub_adapters::repo::apk::parse_apk(&bytes) {
-            Ok(parsed) => entries.push(batlehub_core::services::apk::index_entry(
+            Ok(parsed) => entries.push(batlehub_core::services::protocols::apk::index_entry(
                 &parsed.info,
                 &parsed.identity,
                 parsed.size,
@@ -345,7 +346,7 @@ async fn compose_held_index(
     }
 
     let held = entries.len();
-    let body = batlehub_core::services::apk::render_index(&entries);
+    let body = batlehub_core::services::protocols::apk::render_index(&entries);
     let description = format!("{registry} {dir} (composed from the held set)\n");
     let data_member = batlehub_adapters::repo::apk::generate_index(&body, &description)
         .map_err(|e| AppError::internal(e.to_string()))?;

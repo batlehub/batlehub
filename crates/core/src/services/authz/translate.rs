@@ -176,9 +176,10 @@ pub fn build_grants(
 /// Which subjects reach the console on this registry, per §10 rule 2's
 /// conjunction.
 ///
-/// A direct transcription of `hot_config::compute_access`, deliberately: the two
-/// have to agree, and the way to make that checkable is for this to read like
-/// the thing it mirrors rather than like a cleverer version of it.
+/// A direct transcription of the server's `hot_config::build_access_config`,
+/// deliberately: the two have to agree, and the way to make that checkable is
+/// for this to read like the thing it mirrors rather than like a cleverer
+/// version of it.
 ///
 /// The flag alone was never sufficient — implementing it that way produced 19
 /// disagreements the first time the §11.3 harness looked (§13.5).
@@ -188,7 +189,7 @@ fn explore_subjects(rbac: &RbacSnapshot) -> Vec<(SubjectMatcher, bool)> {
     let has_admin = has_user || !rbac.admin.is_empty();
     // A registry reachable only through `[registries.rbac.groups]` has all three
     // role tiers empty, and its members do have proxy access — so the group case
-    // widens each tier, exactly as `compute_access` does.
+    // widens each tier, exactly as `build_access_config` does.
     let has_group = !rbac.groups.is_empty();
 
     vec![

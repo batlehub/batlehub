@@ -30,8 +30,8 @@ use std::path::Path;
 use batlehub_core::entities::RegistryKind;
 use batlehub_core::services::mise_wire;
 
-use crate::api::client_setup::NODEDIST_VARS;
-use crate::api::setup::scan_project_types;
+use crate::local::client_setup::NODEDIST_VARS;
+use crate::local::setup::scan_project_types;
 
 /// One registry BatleHub should be configured with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1065,7 +1065,7 @@ fn collect_from_helm_chart(root: &Path, acc: &mut Accumulator) {
     else {
         return;
     };
-    let Ok(doc) = batlehub_core::services::helm::parse_yaml(&content) else {
+    let Ok(doc) = batlehub_core::services::protocols::helm::parse_yaml(&content) else {
         return;
     };
     let deps = doc
@@ -1169,7 +1169,7 @@ fn helm_registry_name(repo: &str) -> String {
 /// `1.0.0-rc.1 || 2.0.0` passed as exact; helm's own grammar
 /// (`canonical_version`, a full match) is what rejects the tail.
 fn is_exact_chart_version(v: &str) -> bool {
-    if batlehub_core::services::helm::canonical_version(v).is_none() {
+    if batlehub_core::services::protocols::helm::canonical_version(v).is_none() {
         return false;
     }
     let core = v.strip_prefix('v').unwrap_or(v);
@@ -1783,7 +1783,7 @@ impl SuggestedRegistry {
             // A suggestion has no configured vendor list: the defaults, as
             // `setup` writes them (RFC 0048 §4.1).
             let vendor_hosts: Vec<String> = if kind == RegistryKind::MiseJava {
-                batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS
+                batlehub_core::services::protocols::mise_java::DEFAULT_VENDOR_HOSTS
                     .iter()
                     .map(|s| (*s).to_owned())
                     .collect()
@@ -3160,7 +3160,7 @@ url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0
         )));
         assert_eq!(
             rules.len(),
-            1 + batlehub_core::services::mise_java::DEFAULT_VENDOR_HOSTS.len()
+            1 + batlehub_core::services::protocols::mise_java::DEFAULT_VENDOR_HOSTS.len()
         );
         assert_eq!(
             proxy_path_for(

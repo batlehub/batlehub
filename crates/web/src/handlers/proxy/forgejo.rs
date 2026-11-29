@@ -14,8 +14,8 @@ use crate::{error::AppError, extractors::AuthIdentity, RegistryMap};
 use batlehub_core::entities::Action;
 
 fn require_forgejo(registry: &str, map: &RegistryMap) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("forgejo") => Ok(()),
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Forgejo) => Ok(()),
         Some(_) => Err(AppError::not_found(format!(
             "registry '{registry}' is not a forgejo registry"
         ))),
@@ -73,7 +73,7 @@ pub async fn fj_packages(
 ///
 /// The uuid names no repository, so the coordinate is the one remembered when
 /// this instance served the release document the uuid came from (see
-/// [`batlehub_core::services::forge_attachments`]). A uuid nothing was
+/// [`batlehub_core::services::forge::forge_attachments`]). A uuid nothing was
 /// remembered for is a `404`: this is a route onto what this instance has
 /// served, not an opaque relay for the forge's attachment space.
 #[utoipa::path(
@@ -100,9 +100,12 @@ pub async fn fj_attachment(
 ) -> Result<impl Responder, AppError> {
     let (registry, uuid) = path.into_inner();
     require_forgejo(&registry, &map)?;
-    let Some(pkg) =
-        batlehub_core::services::forge_attachments::resolve(svc.cache.as_ref(), &registry, &uuid)
-            .await
+    let Some(pkg) = batlehub_core::services::forge::forge_attachments::resolve(
+        svc.cache.as_ref(),
+        &registry,
+        &uuid,
+    )
+    .await
     else {
         return Err(AppError::not_found(format!(
             "attachment '{uuid}' is not one this registry has served a release document for; \

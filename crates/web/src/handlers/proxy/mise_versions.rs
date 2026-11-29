@@ -34,7 +34,8 @@ use super::upstream::{cached_forward_filtered, Outbound};
 use crate::handlers::schemas::{ProtocolDocument, UpstreamDocument};
 use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, UpstreamMap};
 
-const KIND: &str = "mise-versions";
+const KIND: batlehub_core::entities::RegistryKind =
+    batlehub_core::entities::RegistryKind::MiseVersions;
 
 /// The tool a `{tool}.toml` file name names, validated for a storage key.
 fn tool_of(file: &str) -> Result<&str, AppError> {

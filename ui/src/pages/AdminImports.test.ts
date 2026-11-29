@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch: authFetchMock }),
+const { listAllImportsMock, importRegistryMock } = vi.hoisted(() => ({
+  listAllImportsMock: vi.fn(),
+  importRegistryMock: vi.fn(),
+}));
+vi.mock("@/client/sdk.gen", () => ({
+  listAllImports: listAllImportsMock,
+  importRegistry: importRegistryMock,
 }));
 
 import AdminImports from "./AdminImports.vue";
@@ -31,14 +35,8 @@ const configured = (repo: string, last_run: unknown = null) => ({
  * carries over from the previous test.
  */
 function routes(listing: unknown, importResult: Record<string, unknown> = {}) {
-  authFetchMock.mockReset();
-  authFetchMock.mockImplementation((url: string) =>
-    Promise.resolve({
-      ok: true,
-      status: 200,
-      json: async () => (url.endsWith("/admin/imports") ? listing : importResult),
-    }),
-  );
+  listAllImportsMock.mockReset().mockResolvedValue({ data: listing });
+  importRegistryMock.mockReset().mockResolvedValue({ data: importResult });
 }
 
 async function mountPage() {
@@ -50,7 +48,10 @@ async function mountPage() {
 const rowFor = (w: Awaited<ReturnType<typeof mountPage>>, repo: string) =>
   w.findAll("tbody tr").find((r) => r.text().includes(repo))!;
 
-beforeEach(() => authFetchMock.mockReset());
+beforeEach(() => {
+  listAllImportsMock.mockReset();
+  importRegistryMock.mockReset();
+});
 
 describe("AdminImports", () => {
   /**
@@ -119,10 +120,10 @@ describe("AdminImports", () => {
     await rowFor(w, "acme/second").find("button").trigger("click");
     await flushPromises();
 
-    const post = authFetchMock.mock.calls.find((c) => c[1]?.method === "POST");
-    expect(post, "no import was posted").toBeTruthy();
-    expect(post![0]).toContain("/registries/vsx/import");
-    expect(JSON.parse(post![1].body)).toEqual({ repo: "acme/second" });
+    expect(importRegistryMock, "no import was posted").toHaveBeenCalledWith({
+      path: { registry: "vsx" },
+      body: { repo: "acme/second" },
+    });
   });
 
   /** `--tag` is the only way to reach a pre-release; the field must travel. */
@@ -137,8 +138,10 @@ describe("AdminImports", () => {
     await rowFor(w, "acme/ext").find("button").trigger("click");
     await flushPromises();
 
-    const post = authFetchMock.mock.calls.find((c) => c[1]?.method === "POST");
-    expect(JSON.parse(post![1].body)).toEqual({ repo: "acme/ext", tag: "v1.0.0-rc.1" });
+    expect(importRegistryMock.mock.calls[0]?.[0].body).toEqual({
+      repo: "acme/ext",
+      tag: "v1.0.0-rc.1",
+    });
   });
 
   /**
@@ -180,6 +183,27 @@ describe("AdminImports", () => {
     await flushPromises();
 
     expect(rowFor(w, "acme/ext").text()).toContain("without naming an asset");
+  });
+
+  it("shows the server's reason when an import is refused", async () => {
+    routes({ registries: [{ registry: "vsx", imports: [configured("acme/ext")] }] });
+    importRegistryMock.mockResolvedValue({
+      error: { error: "Forbidden", message: "releases:import required" },
+      response: { ok: false, status: 403 },
+    });
+    const w = await mountPage();
+
+    await rowFor(w, "acme/ext").find("button").trigger("click");
+    await flushPromises();
+
+    expect(rowFor(w, "acme/ext").text()).toContain("releases:import required");
+  });
+
+  it("names the status when the imports cannot be listed", async () => {
+    listAllImportsMock.mockResolvedValue({ error: {}, response: { ok: false, status: 502 } });
+    const w = await mountPage();
+
+    expect(w.text()).toContain("HTTP 502");
   });
 
   /** The empty state names the config block rather than rendering an empty table. */

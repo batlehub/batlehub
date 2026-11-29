@@ -72,7 +72,7 @@ pub fn chart_yaml_from_archive(bytes: &[u8]) -> Result<Value, CoreError> {
     })?;
     let text = String::from_utf8(raw)
         .map_err(|_| CoreError::InvalidInput("helm: Chart.yaml is not UTF-8".to_owned()))?;
-    let chart = batlehub_core::services::helm::parse_yaml(&text)
+    let chart = batlehub_core::services::protocols::helm::parse_yaml(&text)
         .map_err(|e| CoreError::InvalidInput(format!("helm: Chart.yaml is not YAML: {e}")))?;
     if !chart.is_object() {
         return Err(CoreError::InvalidInput(

@@ -74,6 +74,7 @@ pub struct StorageRouter {
     /// registry_name → backend_name from RegistryConfig.storage
     pub(super) registry_assignments: HashMap<String, String>,
     pub(super) pool: PgPool,
+    pub(super) read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 impl StorageRouter {
@@ -88,7 +89,19 @@ impl StorageRouter {
             default_name,
             registry_assignments,
             pool,
+            read_caches: Default::default(),
         }
+    }
+
+    /// Read through `caches` — the set the server's invalidation listener
+    /// keeps fresh — instead of a private set no listener runs for, which
+    /// sends every read to the database.
+    pub fn with_read_caches(
+        mut self,
+        caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
+    ) -> Self {
+        self.read_caches = caches;
+        self
     }
 
     fn backend_name_for_key(&self, key: &str) -> &str {
@@ -179,9 +192,7 @@ impl StorageRouter {
             .await;
         // Committed: a re-pointed key must not be read from this replica's
         // cache before its own notification arrives.
-        crate::db::read_cache::CACHES
-            .dedup
-            .forget(&target.key.to_owned());
+        self.read_caches.dedup.forget(&target.key.to_owned());
 
         Ok(())
     }
@@ -559,7 +570,7 @@ impl StorageBackend for StorageRouter {
             if let Some(artifact) = backend.retrieve_from(&content_key, offset).await? {
                 return Ok(Some(artifact));
             }
-            crate::db::read_cache::CACHES.dedup.forget(&key.to_owned());
+            self.read_caches.dedup.forget(&key.to_owned());
         }
         self.legacy_backend_for(key)
             .await?
@@ -606,7 +617,7 @@ impl StorageBackend for StorageRouter {
                 return Ok(artifact);
             }
             // Physical blob missing (possible race during first write); fall through.
-            crate::db::read_cache::CACHES.dedup.forget(&key.to_owned());
+            self.read_caches.dedup.forget(&key.to_owned());
         }
 
         // Legacy path: artifact was stored before dedup was enabled.
@@ -655,7 +666,7 @@ impl StorageBackend for StorageRouter {
             .inspect_err(
                 |e| tracing::warn!(error = %e, key, "failed to delete artifact_storage record"),
             );
-        crate::db::read_cache::CACHES.dedup.forget(&key.to_owned());
+        self.read_caches.dedup.forget(&key.to_owned());
 
         Ok(existed)
     }

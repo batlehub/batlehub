@@ -1,15 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const authFetch = vi.fn();
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch }),
-}));
+const { exploreForgeRefs } = vi.hoisted(() => ({ exploreForgeRefs: vi.fn() }));
+vi.mock("@/client/sdk.gen", () => ({ exploreForgeRefs }));
 
 import MovingRefsPanel from "./MovingRefsPanel.vue";
 
 function ok(body: unknown) {
-  return { ok: true, json: async () => body };
+  return { data: body, response: { ok: true, status: 200 } };
 }
 
 function panel() {
@@ -17,10 +15,10 @@ function panel() {
 }
 
 describe("MovingRefsPanel", () => {
-  beforeEach(() => authFetch.mockReset());
+  beforeEach(() => exploreForgeRefs.mockReset());
 
   it("lists what the instance resolved, with short SHAs and what moved", async () => {
-    authFetch.mockResolvedValue(
+    exploreForgeRefs.mockResolvedValue(
       ok({
         registry: "gh",
         package: "cli/cli",
@@ -44,6 +42,7 @@ describe("MovingRefsPanel", () => {
     );
     const w = panel();
     await flushPromises();
+    expect(exploreForgeRefs).toHaveBeenCalledWith({ path: { registry: "gh", name: "cli/cli" } });
     const rows = w.find('[data-testid="moving-refs-rows"]');
     expect(rows.exists()).toBe(true);
     expect(rows.text()).toContain("main");
@@ -54,18 +53,25 @@ describe("MovingRefsPanel", () => {
   });
 
   it("renders nothing on a registry that is not a forge", async () => {
-    authFetch.mockResolvedValue({ ok: false, json: async () => ({}) });
+    exploreForgeRefs.mockResolvedValue({ error: {}, response: { ok: false, status: 404 } });
     const w = panel();
     await flushPromises();
     expect(w.find('[data-testid="moving-refs-panel"]').exists()).toBe(false);
   });
 
   it("says when this deployment remembers nothing rather than showing an empty list", async () => {
-    authFetch.mockResolvedValue(
+    exploreForgeRefs.mockResolvedValue(
       ok({ registry: "gh", package: "cli/cli", remembered: false, refs: [] }),
     );
     const w = panel();
     await flushPromises();
     expect(w.find('[data-testid="moving-refs-none"]').exists()).toBe(true);
+  });
+
+  it("renders nothing when the request never reached the server", async () => {
+    exploreForgeRefs.mockResolvedValue({ error: new TypeError("Failed to fetch") });
+    const w = panel();
+    await flushPromises();
+    expect(w.find('[data-testid="moving-refs-panel"]').exists()).toBe(false);
   });
 });

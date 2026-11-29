@@ -23,7 +23,7 @@ impl LocalRegistryService {
         registry: &str,
         identity: &Identity,
     ) -> Result<HelmIndex, CoreError> {
-        use crate::services::helm::{compose_index, composed_entry};
+        use crate::services::protocols::helm::{compose_index, composed_entry};
 
         let listing = self.visible_registry_versions(registry, identity).await?;
         let mut entries = serde_json::Map::new();
@@ -68,6 +68,6 @@ pub struct HelmIndex {
     pub index: serde_json::Value,
     /// Every chart name this registry holds rows for, including the ones the
     /// caller may not see — what a hybrid merge needs to hide the upstream
-    /// chart of a name hosted here (`services::helm::merge`).
+    /// chart of a name hosted here (`services::protocols::helm::merge`).
     pub hosted: Vec<String>,
 }

@@ -822,7 +822,7 @@ mod bundle {
         assert_eq!(resp.status(), 200);
         assert_eq!(header(&resp, "X-BatleHub-Listing"), Some("synthesised"));
         let text = String::from_utf8(actix_web::test::read_body(resp).await.to_vec()).unwrap();
-        let index = batlehub_core::services::helm::parse_index(&text).unwrap();
+        let index = batlehub_core::services::protocols::helm::parse_index(&text).unwrap();
         let entries = index["entries"]["demo"].as_array().expect("demo is listed");
         assert_eq!(
             entries.len(),
@@ -2818,7 +2818,8 @@ async fn a_held_store_path_composes_a_narinfo_with_its_publishers_signature() {
     assert_eq!(resp.status(), 200);
     let body = String::from_utf8(actix_web::test::read_body(resp).await.to_vec()).unwrap();
 
-    let info = batlehub_core::services::nix::NarInfo::parse(&body).expect("composes a narinfo");
+    let info =
+        batlehub_core::services::protocols::nix::NarInfo::parse(&body).expect("composes a narinfo");
     info.require_fields()
         .expect("every field Nix itself requires is present");
 
@@ -2851,7 +2852,7 @@ async fn a_held_store_path_composes_a_narinfo_with_its_publishers_signature() {
         .strip_prefix("sha256:")
         .expect("narinfo spelling, not SRI");
     assert_eq!(
-        batlehub_core::services::nix::nix32_decode(digest, 32).map(|d| d.len()),
+        batlehub_core::services::protocols::nix::nix32_decode(digest, 32).map(|d| d.len()),
         Some(32),
         "FileHash must be Nix base32, which is not RFC 4648: {file_hash}"
     );
@@ -3010,7 +3011,7 @@ async fn a_collection_version_the_bundle_does_not_carry_is_not_listed() {
 /// as its manifest and its devfile, with the facts a bundle import reads off
 /// those bytes (`devfile::import_facts`) — and `go@2.6.0` as its devfile only.
 async fn devfile_lab() -> (impl TestService, Lab) {
-    use batlehub_core::services::devfile::import_facts;
+    use batlehub_core::services::protocols::devfile::import_facts;
     let manifest = |devfile: &str| {
         serde_json::json!({
             "schemaVersion": 2,
@@ -3206,9 +3207,9 @@ async fn a_held_chart_gets_its_index_composed_from_what_is_held() {
     assert_eq!(resp.status(), 200);
     assert_eq!(header(&resp, "X-BatleHub-Listing"), Some("synthesised"));
     let text = String::from_utf8(actix_web::test::read_body(resp).await.to_vec()).unwrap();
-    let index = batlehub_core::services::helm::parse_index(&text).unwrap();
+    let index = batlehub_core::services::protocols::helm::parse_index(&text).unwrap();
     assert_eq!(
-        batlehub_core::services::helm::versions_of(&index, "demo"),
+        batlehub_core::services::protocols::helm::versions_of(&index, "demo"),
         ["1.1.0", "1.0.0"],
         "one entry per held archive, the .prov is not a version"
     );

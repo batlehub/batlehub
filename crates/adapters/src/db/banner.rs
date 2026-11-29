@@ -31,7 +31,7 @@ impl BannerPort for PgBannerStore {
             None => Ok(None),
             Some((val,)) => {
                 let banner: GlobalBanner = serde_json::from_value(val)
-                    .map_err(|e| CoreError::Database(format!("banner deserialize: {e}")))?;
+                    .map_err(|e| CoreError::Other(anyhow::anyhow!("banner deserialize: {e}")))?;
                 Ok(Some(banner))
             }
         }
@@ -39,7 +39,7 @@ impl BannerPort for PgBannerStore {
 
     async fn set(&self, banner: GlobalBanner) -> Result<(), CoreError> {
         let val = serde_json::to_value(&banner)
-            .map_err(|e| CoreError::Database(format!("banner serialize: {e}")))?;
+            .map_err(|e| CoreError::Other(anyhow::anyhow!("banner serialize: {e}")))?;
         sqlx::query(
             "INSERT INTO system_kv (key, value, updated_at) VALUES ($1, $2, NOW())
              ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()",

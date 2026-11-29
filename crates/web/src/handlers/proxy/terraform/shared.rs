@@ -367,7 +367,11 @@ pub async fn terraform_set_yanked(
     local_svc: &Arc<LocalRegistryService>,
     notification_svc: &web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<HttpResponse, AppError> {
-    require_registry_type(req.registry, "terraform", req.map)?;
+    require_registry_type(
+        req.registry,
+        batlehub_core::entities::RegistryKind::Terraform,
+        req.map,
+    )?;
     require_local_mode(req.registry, req.mode_map)?;
 
     let actor = identity.0.user_id.clone().unwrap_or_default();

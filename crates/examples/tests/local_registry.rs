@@ -442,7 +442,10 @@ fn composer_zip(vendor: &str, pkg: &str, version: &str) -> Vec<u8> {
 #[test]
 fn local_npm_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-npm".to_owned(), "npm".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-npm".to_owned(),
+            batlehub_core::entities::RegistryKind::Npm,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -480,7 +483,10 @@ fn local_npm_publish_pull() {
 #[test]
 fn local_cargo_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-cargo".to_owned(), "cargo".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-cargo".to_owned(),
+            batlehub_core::entities::RegistryKind::Cargo,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -510,7 +516,10 @@ fn local_cargo_publish_pull() {
 #[test]
 fn local_go_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-go".to_owned(), "goproxy".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-go".to_owned(),
+            batlehub_core::entities::RegistryKind::Goproxy,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -563,7 +572,10 @@ fn local_go_publish_pull() {
 #[test]
 fn local_rubygems_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-gems".to_owned(), "rubygems".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-gems".to_owned(),
+            batlehub_core::entities::RegistryKind::Rubygems,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -593,7 +605,10 @@ fn local_rubygems_publish_pull() {
 #[test]
 fn local_composer_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-composer".to_owned(), "composer".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-composer".to_owned(),
+            batlehub_core::entities::RegistryKind::Composer,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -639,7 +654,10 @@ fn local_composer_publish_pull() {
 #[test]
 fn local_maven_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-maven".to_owned(), "maven".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-maven".to_owned(),
+            batlehub_core::entities::RegistryKind::Maven,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -671,7 +689,10 @@ fn local_maven_publish_pull() {
 #[test]
 fn local_openvsx_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-openvsx".to_owned(), "openvsx".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-openvsx".to_owned(),
+            batlehub_core::entities::RegistryKind::Openvsx,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -708,7 +729,10 @@ fn local_openvsx_publish_pull() {
 #[test]
 fn local_terraform_module_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-terraform".to_owned(), "terraform".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-terraform".to_owned(),
+            batlehub_core::entities::RegistryKind::Terraform,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -815,7 +839,10 @@ fn pypi_upload(url: &str, name: &str, version: &str, file: &std::path::Path) -> 
 #[test]
 fn local_pypi_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-pypi".to_owned(), "pypi".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-pypi".to_owned(),
+            batlehub_core::entities::RegistryKind::Pypi,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 
@@ -892,7 +919,10 @@ fn minimal_conda_tar_bz2(name: &str, version: &str, build: &str) -> Vec<u8> {
 #[test]
 fn local_conda_publish_pull() {
     let proxy = LocalProxy::start(batlehub_web::RegistryMap::from(
-        std::collections::HashMap::from([("my-conda".to_owned(), "conda".to_owned())]),
+        std::collections::HashMap::from([(
+            "my-conda".to_owned(),
+            batlehub_core::entities::RegistryKind::Conda,
+        )]),
     ));
     let tmp = TempDir::new().unwrap();
 

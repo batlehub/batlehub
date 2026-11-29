@@ -7,10 +7,12 @@ use batlehub_core::entities::RegistryKind;
 
 use crate::api::{
     publish::{detect_meta, devfile_bundle, with_maven_checksums},
-    publish_input::{go_module_zip, pom_coordinate, provider_platforms, provider_shasums},
     BatleHubClient,
 };
 use crate::exit::{CliError, ExitCode};
+use crate::local::publish_input::{
+    go_module_zip, pom_coordinate, provider_platforms, provider_shasums,
+};
 use crate::render::{ctx, data, warn};
 
 fn usage(message: impl Into<String>) -> anyhow::Error {
@@ -294,7 +296,7 @@ pub async fn run(
 /// that are all there.
 /// A Maven coordinate and the `(repository path, bytes)` files to upload.
 type MavenUpload = (
-    crate::api::publish_input::PomCoordinate,
+    crate::local::publish_input::PomCoordinate,
     Vec<(String, Vec<u8>)>,
 );
 
@@ -401,7 +403,7 @@ async fn publish_devfile(args: PublishArgs, client: &BatleHubClient, registry: &
         );
     }
     let bundle = devfile_bundle(&args.file)?;
-    let read = batlehub_core::services::devfile::read_bundle(&bundle)
+    let read = batlehub_core::services::protocols::devfile::read_bundle(&bundle)
         .map_err(|e| anyhow::anyhow!("{}: {e}", args.file.display()))?;
     eprintln!(
         "Publishing devfile {}@{} to registry '{}' ...",

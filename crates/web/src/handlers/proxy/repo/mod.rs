@@ -34,13 +34,13 @@ pub fn repo_storage_key(registry: &str, path: &str) -> String {
 /// Whether `path` is the public-key download for `reg_type`. The key is served
 /// live from the configured signer so clients can be set up before the first
 /// publish (`deb` accepts both `key.gpg` and `key.asc`).
-fn is_signing_key_path(reg_type: &str, path: &str) -> bool {
+fn is_signing_key_path(reg_type: batlehub_core::entities::RegistryKind, path: &str) -> bool {
     match reg_type {
-        "deb" => path == "key.gpg" || path == "key.asc",
-        "rpm" => path == "repodata/repomd.xml.key",
+        batlehub_core::entities::RegistryKind::Deb => path == "key.gpg" || path == "key.asc",
+        batlehub_core::entities::RegistryKind::Rpm => path == "repodata/repomd.xml.key",
         // pacman has no standard key-download path; we expose the armored public
         // key at a fixed `key.gpg` for `pacman-key --add`.
-        "pacman" => path == "key.gpg",
+        batlehub_core::entities::RegistryKind::Pacman => path == "key.gpg",
         _ => false,
     }
 }
@@ -80,7 +80,7 @@ pub fn repo_content_type(path: &str) -> &'static str {
 /// Shared read path for `deb`/`rpm`: local-first (Local/Hybrid), then upstream proxy.
 #[allow(clippy::too_many_arguments)]
 async fn repo_get(
-    reg_type: &str,
+    reg_type: batlehub_core::entities::RegistryKind,
     registry: &str,
     path: &str,
     svc: web::Data<Arc<ProxyService>>,
@@ -172,7 +172,15 @@ pub async fn deb_get(
 ) -> Result<impl Responder, AppError> {
     let (registry, file_path) = path.into_inner();
     repo_get(
-        "deb", &registry, &file_path, svc, local_svc, &signers, identity, &map, &mode_map,
+        batlehub_core::entities::RegistryKind::Deb,
+        &registry,
+        &file_path,
+        svc,
+        local_svc,
+        &signers,
+        identity,
+        &map,
+        &mode_map,
     )
     .await
 }
@@ -205,7 +213,15 @@ pub async fn rpm_get(
 ) -> Result<impl Responder, AppError> {
     let (registry, file_path) = path.into_inner();
     repo_get(
-        "rpm", &registry, &file_path, svc, local_svc, &signers, identity, &map, &mode_map,
+        batlehub_core::entities::RegistryKind::Rpm,
+        &registry,
+        &file_path,
+        svc,
+        local_svc,
+        &signers,
+        identity,
+        &map,
+        &mode_map,
     )
     .await
 }
@@ -238,7 +254,15 @@ pub async fn pacman_get(
 ) -> Result<impl Responder, AppError> {
     let (registry, file_path) = path.into_inner();
     repo_get(
-        "pacman", &registry, &file_path, svc, local_svc, &signers, identity, &map, &mode_map,
+        batlehub_core::entities::RegistryKind::Pacman,
+        &registry,
+        &file_path,
+        svc,
+        local_svc,
+        &signers,
+        identity,
+        &map,
+        &mode_map,
     )
     .await
 }

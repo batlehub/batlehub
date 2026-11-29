@@ -22,7 +22,7 @@ use common::*;
 
 use actix_web::test::{call_service, read_body, TestRequest};
 use batlehub_config::schema::RegistryMode;
-use batlehub_core::services::nix::{self, NarInfo};
+use batlehub_core::services::protocols::nix::{self, NarInfo};
 
 const REG: &str = "nixcache";
 

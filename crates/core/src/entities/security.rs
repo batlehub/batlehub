@@ -798,7 +798,7 @@ pub struct FindingRow {
 pub const EXHAUSTED_PREFIX: &str = "exhausted: ";
 
 /// Where one version stands in scanning (RFC 0044 §4.2), derived by
-/// `services::scan_status::derive` and nowhere else.
+/// `services::security::scan_status::derive` and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanState {

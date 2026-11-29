@@ -34,7 +34,7 @@ use async_trait::async_trait;
 use crate::entities::ForgeRefsPolicy;
 use crate::ports::ArtifactCacheMeta;
 use crate::rules::{Rule, RuleContext, RuleDecision};
-use crate::services::forge_refs::{ref_findings, RefFinding};
+use crate::services::forge::forge_refs::{ref_findings, RefFinding};
 
 pub const FORGE_REF_GATE: &str = "forge_ref";
 

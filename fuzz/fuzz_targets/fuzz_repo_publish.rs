@@ -35,7 +35,7 @@ use arbitrary::{Arbitrary, Result, Unstructured};
 use libfuzzer_sys::fuzz_target;
 
 use batlehub_adapters::repo::{apk, deb, pacman, rpm};
-use batlehub_core::services::apk::{
+use batlehub_core::services::protocols::apk::{
     apk_coordinate, check_publish_coordinate, index_entry, render_index, ApkIndex,
 };
 use batlehub_core::services::validate_path_segment;

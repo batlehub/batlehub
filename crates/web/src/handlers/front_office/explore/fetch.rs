@@ -11,7 +11,7 @@
 //! service.** `WarmingService::warm_one_version_inner` calls
 //! `client.fetch_artifact` directly, bypassing the rule engine, the release-age
 //! gate, the block list, the licence gate, quota and the access audit — which is
-//! fine, because its only caller is `require_admin`. Wiring a non-admin button
+//! fine, because its only caller requires `cache:warm`. Wiring a non-admin button
 //! to it would hand every console user a way to pull bytes past every gate the
 //! proxy has, and it would not look like a hole. It would look like reuse.
 //!
@@ -28,7 +28,7 @@ use futures::StreamExt;
 
 use super::{web, AppError, Arc, AuthIdentity, Deserialize, IntoParams, Serialize, ToSchema};
 use batlehub_core::{
-    entities::{Identity, RegistryKind, Role},
+    entities::{Identity, Role},
     services::{hot_config::HotConfigLock, LocalRegistryService, ProxyRequest, ProxyService},
 };
 
@@ -130,7 +130,6 @@ pub async fn fetch_offer_for_registry(
     }
     match registry_map
         .type_of(registry)
-        .and_then(|t| t.parse::<RegistryKind>().ok())
         .map(|kind| kind.fetchable_by_version())
     {
         Some(support) if support.is_supported() => FetchOfferDto {
@@ -300,9 +299,7 @@ pub async fn explore_fetch_version(
             .get(&registry)
             .copied()
             .unwrap_or(batlehub_core::services::DEFAULT_CONSOLE_FETCH);
-        let kind = registry_map
-            .type_of(&registry)
-            .and_then(|t| t.parse::<RegistryKind>().ok());
+        let kind = registry_map.type_of(&registry);
         (enabled, kind)
     };
     if !console_fetch {

@@ -10,6 +10,8 @@
 //! The Postgres half is skipped when `DATABASE_URL` is unset, and it reports the
 //! skip rather than passing silently.
 
+mod common;
+
 use std::sync::Arc;
 
 use batlehub_adapters::db::PgPolicyRepository;
@@ -29,8 +31,8 @@ async fn stores(registry: &str) -> Vec<(&'static str, Arc<dyn PolicyRepository>)
     let mut out: Vec<(&'static str, Arc<dyn PolicyRepository>)> =
         vec![("in-memory", InMemoryPolicyRepository::new())];
 
-    match std::env::var("DATABASE_URL") {
-        Ok(url) => {
+    match common::require_db_url() {
+        Some(url) => {
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(2)
                 .connect(&url)
@@ -47,7 +49,7 @@ async fn stores(registry: &str) -> Vec<(&'static str, Arc<dyn PolicyRepository>)
                 .expect("clean");
             out.push(("postgres", Arc::new(PgPolicyRepository::new(pool))));
         }
-        Err(_) => {
+        None => {
             eprintln!(
                 "note: DATABASE_URL is unset, so only the in-memory store was exercised. \
                  Set DATABASE_URL to check the Postgres one."

@@ -236,7 +236,7 @@ impl RuleAsScanner {
                 ReasonCode::LicenseDenied,
                 Severity::High,
             ),
-            "require_signed_release" => (
+            crate::rules::REQUIRE_SIGNED_RELEASE => (
                 FindingKind::Signature,
                 ReasonCode::SignatureMissing,
                 Severity::High,
@@ -294,7 +294,7 @@ pub const WRAPPED_GATES: &[&str] = &[
     BLOCK_LIST_SCANNER,
     "cve_gate",
     "license_gate",
-    "require_signed_release",
+    crate::rules::REQUIRE_SIGNED_RELEASE,
     "trusted_publisher",
 ];
 

@@ -13,7 +13,8 @@ use batlehub_core::{
 };
 
 use crate::handlers::proxy::common::{
-    document_response, fetch_proxy_document, proxy_document, proxy_stream, require_registry_type,
+    document_response, fetch_proxy_document, local_first, proxy_document, proxy_stream,
+    require_registry_type,
 };
 use crate::handlers::schemas::{ArtifactBytes, ProtocolDocument, UpstreamDocument};
 use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryModeMap};
@@ -137,27 +138,36 @@ pub async fn goproxy_latest(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     let module = raw_module.trim_end_matches('/');
 
     let pkg = PackageId::listing(&registry, module, "latest");
     let not_found_msg = format!("module '{module}' not found");
     let mode = mode_map.get(&registry);
 
-    if matches!(mode, RegistryMode::Local | RegistryMode::Hybrid) {
-        svc.authorize_read(&pkg, &identity.0, Action::ReleasesRead)
-            .await
-            .map_err(AppError::from)?;
-        match local_svc.get_go_latest(&registry, module, &identity).await {
-            Ok(json) => {
-                return Ok(HttpResponse::Ok()
-                    .content_type("application/json")
-                    .json(json))
-            }
-            Err(CoreError::NotFound(_)) if matches!(mode, RegistryMode::Hybrid) => {}
-            Err(CoreError::NotFound(_)) => return Err(AppError::not_found(not_found_msg)),
-            Err(e) => return Err(AppError::from(e)),
-        }
+    let (fetch_registry, fetch_module) = (registry.clone(), module.to_owned());
+    if let Some(json) = local_first(
+        &svc,
+        mode,
+        &identity,
+        |ident| async move {
+            local_svc
+                .get_go_latest(&fetch_registry, &fetch_module, &ident)
+                .await
+        },
+        not_found_msg,
+        &pkg,
+        Action::ReleasesRead,
+    )
+    .await?
+    {
+        return Ok(HttpResponse::Ok()
+            .content_type("application/json")
+            .json(json));
     }
 
     proxy_go_latest(svc, registry, module.to_owned(), identity).await
@@ -253,7 +263,11 @@ pub async fn goproxy_list(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     let module = raw_module.trim_end_matches('/');
     let mode = mode_map.get(&registry);
 
@@ -316,7 +330,11 @@ pub async fn goproxy_file(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, raw_module, filename) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
     let module = raw_module.trim_end_matches('/');
     let mode = mode_map.get(&registry);
 

@@ -31,7 +31,7 @@ impl StorageRouter {
         &self,
         logical_key: &str,
     ) -> Result<Option<(String, Arc<dyn StorageBackend>)>, CoreError> {
-        let c = &crate::db::read_cache::CACHES.dedup;
+        let c = &self.read_caches.dedup;
         let mapping = match c.get(&logical_key.to_owned()) {
             Some(hit) => Some(hit),
             None => {

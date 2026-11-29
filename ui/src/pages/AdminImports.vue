@@ -2,9 +2,13 @@
 import { useI18n } from "vue-i18n";
 import { ref, onMounted, computed } from "vue";
 import { usePreselectRegistry } from "@/composables/usePreselectRegistry";
-import { useAuthFetch } from "@/composables/useAuthFetch";
 import { extractMessage } from "@/composables/useApi";
-import { API_BASE_URL } from "@/config";
+import {
+  importRegistry,
+  listAllImports,
+  type ImportResponse,
+  type RegistryImports,
+} from "@/client";
 import { PageHeader } from "@/components/ui/page-header";
 import { AsyncState } from "@/components/ui/async-state";
 import { Card, CardContent } from "@/components/ui/card";
@@ -23,42 +27,6 @@ import {
 
 const { t } = useI18n();
 
-interface ImportRun {
-  started_at: string;
-  finished_at: string;
-  imported: number;
-  skipped: number;
-  errors: number;
-  triggered_by?: string | null;
-  failures?: string | null;
-}
-
-interface ConfiguredImport {
-  repo: string;
-  assets: string[];
-  last_run?: ImportRun | null;
-}
-
-interface RegistryImports {
-  registry: string;
-  imports: ConfiguredImport[];
-}
-
-interface ImportFailure {
-  tag: string;
-  asset: string;
-  error: string;
-}
-
-interface ImportResult {
-  imported: number;
-  skipped: number;
-  errors: number;
-  failures: ImportFailure[];
-}
-
-const { authFetch } = useAuthFetch();
-
 const registries = ref<RegistryImports[]>([]);
 const loading = ref(false);
 const loadError = ref<string | null>(null);
@@ -67,7 +35,7 @@ const announcement = ref("");
 // Keyed by `registry/repo`: one registry can have several imports configured
 // into it and they run, fail and are retried independently.
 const running = ref<Record<string, boolean>>({});
-const results = ref<Record<string, ImportResult>>({});
+const results = ref<Record<string, ImportResponse>>({});
 const errors = ref<Record<string, string>>({});
 const tagInputs = ref<Record<string, string>>({});
 
@@ -94,10 +62,10 @@ async function loadImports() {
   loading.value = true;
   loadError.value = null;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/imports`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { registries?: RegistryImports[] };
-    registries.value = body.registries ?? [];
+    const { data, error, response } = await listAllImports();
+    // no response: the request itself failed, as a rejected fetch did
+    if (!data) throw response ? new Error(`HTTP ${response.status}`) : error;
+    registries.value = data.registries ?? [];
   } catch (e) {
     loadError.value = extractMessage(e);
   } finally {
@@ -113,21 +81,21 @@ async function triggerImport(registry: string, repo: string) {
 
   const tag = (tagInputs.value[k] ?? "").trim();
   try {
-    const res = await authFetch(
-      `${API_BASE_URL}/api/v1/admin/registries/${encodeURIComponent(registry)}/import`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // `repo` always, so a registry with several imports runs the one whose
-        // button was pressed rather than all of them.
-        body: JSON.stringify(tag ? { repo, tag } : { repo }),
-      },
-    );
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-      throw new Error(body.message ?? body.error ?? `HTTP ${res.status}`);
+    const {
+      data: result,
+      error,
+      response,
+    } = await importRegistry({
+      path: { registry },
+      // `repo` always, so a registry with several imports runs the one whose
+      // button was pressed rather than all of them.
+      body: tag ? { repo, tag } : { repo },
+    });
+    if (!result) {
+      if (!response) throw error;
+      const body = error as { error?: string; message?: string };
+      throw new Error(body.message ?? body.error ?? `HTTP ${response.status}`);
     }
-    const result = (await res.json()) as ImportResult;
     results.value[k] = result;
     announcement.value = t("adminImports.importOutcome", {
       repo,

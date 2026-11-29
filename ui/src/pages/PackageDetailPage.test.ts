@@ -36,11 +36,21 @@ const {
   },
 }));
 
+// RFC 0014's badge (`getUpstreamStatus`) and the forge refs (`exploreForgeRefs`)
+// funnel through one mock keyed by endpoint; the default answer is the audit
+// not running (`503`), so no badge and no refs.
+const { upstreamApiMock } = vi.hoisted(() => ({ upstreamApiMock: vi.fn() }));
+const OFF = { error: {}, response: { ok: false, status: 503 } };
+const NOT_FOUND = { error: {}, response: { ok: false, status: 404 } };
+const ok = (data: unknown) => ({ data, response: { ok: true, status: 200 } });
+
 vi.mock("@/client/sdk.gen", () => ({
   explorePackageDetail: explorePackageDetailMock,
   exploreFetchVersion: exploreFetchVersionMock,
   listRegistries: listRegistriesMock,
   packageDetail: packageDetailMock,
+  getUpstreamStatus: (opts: unknown) => upstreamApiMock("upstream/status", opts),
+  exploreForgeRefs: (opts: unknown) => upstreamApiMock("refs", opts),
 }));
 
 /**
@@ -119,8 +129,7 @@ vi.mock("@/composables/useAuth", async () => {
   };
 });
 
-// RFC 0014's badge reads the audit's per-package status through `authFetch`;
-// the default answer is the audit not running (`503`), so no badge.
+// The SBOM download is a blob, so it stays on `authFetch`.
 const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
 vi.mock("@/composables/useAuthFetch", () => ({
   useAuthFetch: () => ({ authFetch: authFetchMock }),
@@ -350,7 +359,7 @@ describe("PackageDetailPage upstream badge", () => {
     exploreFetchVersionMock.mockReset();
     listRegistriesMock.mockReset().mockResolvedValue({ data: [{ name: "npm1", type: "npm" }] });
     packageDetailMock.mockReset().mockResolvedValue({ data: null });
-    authFetchMock.mockReset().mockResolvedValue({ ok: false, status: 503 });
+    upstreamApiMock.mockReset().mockResolvedValue(OFF);
     routeState.query = {};
   });
 
@@ -358,31 +367,28 @@ describe("PackageDetailPage upstream badge", () => {
     authState.isAdmin = false;
     const w = await mountPage();
     expect(w.find('[data-testid="upstream-badge"]').exists()).toBe(false);
-    expect(authFetchMock.mock.calls.some((c) => String(c[0]).includes("/upstream/status/"))).toBe(
-      false,
-    );
+    expect(upstreamApiMock.mock.calls.some((c) => c[0] === "upstream/status")).toBe(false);
   });
 
   it("names the audit's state for the selected version, and the block under that policy", async () => {
     authState.isAdmin = true;
     try {
-      authFetchMock.mockImplementation((url: string) =>
+      upstreamApiMock.mockImplementation((endpoint: string) =>
         Promise.resolve(
-          String(url).includes("/upstream/status/")
-            ? {
-                ok: true,
-                status: 200,
-                json: async () => ({
-                  registry: "npm1",
-                  package_name: "express",
-                  policy: "block",
-                  rows: [{ version: "4.18.2", state: "disappeared", consecutive_misses: 3 }],
-                }),
-              }
-            : { ok: false, status: 404 },
+          endpoint === "upstream/status"
+            ? ok({
+                registry: "npm1",
+                package_name: "express",
+                policy: "block",
+                rows: [{ version: "4.18.2", state: "disappeared", consecutive_misses: 3 }],
+              })
+            : NOT_FOUND,
         ),
       );
       const w = await mountPage();
+      expect(upstreamApiMock).toHaveBeenCalledWith("upstream/status", {
+        path: { registry: "npm1", name: "express" },
+      });
       const badge = w.find('[data-testid="upstream-badge"]');
       expect(badge.exists()).toBe(true);
       expect(badge.text()).toContain("blocked by the upstream audit");
@@ -402,30 +408,26 @@ describe("PackageDetailPage forge short SHA", () => {
     explorePackageDetailMock.mockReset().mockImplementation(serve());
     exploreFetchVersionMock.mockReset();
     packageDetailMock.mockReset().mockResolvedValue({ data: null });
-    authFetchMock.mockReset().mockResolvedValue({ ok: false, status: 503 });
+    upstreamApiMock.mockReset().mockResolvedValue(OFF);
     routeState.query = {};
   });
 
   it("shows the resolved commit beside a version that is a ref", async () => {
     listRegistriesMock.mockReset().mockResolvedValue({ data: [{ name: "npm1", type: "github" }] });
-    authFetchMock.mockImplementation((url: string) =>
+    upstreamApiMock.mockImplementation((endpoint: string) =>
       Promise.resolve(
-        String(url).includes("/refs")
-          ? {
-              ok: true,
-              status: 200,
-              json: async () => ({
-                refs: [
-                  {
-                    git_ref: "4.18.2",
-                    ref_kind: "tag",
-                    sha: "abcdef1234567890abcdef1234567890abcdef12",
-                  },
-                ],
-                remembered: true,
-              }),
-            }
-          : { ok: false, status: 404 },
+        endpoint === "refs"
+          ? ok({
+              refs: [
+                {
+                  git_ref: "4.18.2",
+                  ref_kind: "tag",
+                  sha: "abcdef1234567890abcdef1234567890abcdef12",
+                },
+              ],
+              remembered: true,
+            })
+          : NOT_FOUND,
       ),
     );
     const w = await mountPage();
@@ -1660,7 +1662,7 @@ describe("tabs and scan status (RFC 0044)", () => {
     explorePackageDetailMock.mockReset().mockImplementation(serve());
     listRegistriesMock.mockReset().mockResolvedValue({ data: [] });
     packageDetailMock.mockReset().mockResolvedValue({ data: null });
-    authFetchMock.mockReset().mockResolvedValue({ ok: false, status: 503 });
+    upstreamApiMock.mockReset().mockResolvedValue(OFF);
     replaceMock.mockReset();
     authState.token = "t";
     authState.isAdmin = false;
@@ -1743,7 +1745,7 @@ describe("PackageDetailPage administration section", () => {
   beforeEach(() => {
     listRegistriesMock.mockReset().mockResolvedValue({ data: [{ name: "npm1", type: "npm" }] });
     packageDetailMock.mockReset().mockResolvedValue({ data: null });
-    authFetchMock.mockReset().mockResolvedValue({ ok: false, status: 503 });
+    upstreamApiMock.mockReset().mockResolvedValue(OFF);
     routeState.query = {};
   });
 

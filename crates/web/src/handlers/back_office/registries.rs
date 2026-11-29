@@ -20,7 +20,7 @@ use batlehub_config::AppConfig;
 use batlehub_core::entities::{Action, ScanJobFilter};
 use batlehub_core::services::authz;
 use batlehub_core::services::metrics::ProxyMetrics;
-use batlehub_core::services::scan_status::{suggestions, Suggestion};
+use batlehub_core::services::security::scan_status::{suggestions, Suggestion};
 use batlehub_core::services::ProxyService;
 
 use crate::{error::AppError, extractors::AuthIdentity};
@@ -142,7 +142,7 @@ fn project_one(r: &RegistryConfig, template: Option<&str>) -> Projected {
             .filter(|i| *i > 0),
     });
     Projected {
-        registry_type: r.registry_type.clone(),
+        registry_type: r.registry_type.as_str().to_owned(),
         mode: r.mode.as_str().to_owned(),
         config: RegistryConfigView {
             upstream_count: r.upstreams.len(),

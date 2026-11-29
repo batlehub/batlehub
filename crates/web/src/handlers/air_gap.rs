@@ -418,7 +418,7 @@ fn listing_facts_from_bytes(
         // manifest names the layers and their digests, the devfile its
         // metadata and starter projects (RFC 0035 §6.8).
         Some("devfile") => {
-            batlehub_core::services::devfile::import_facts(coordinate.artifact.as_deref(), bytes)
+            batlehub_core::services::protocols::devfile::import_facts(coordinate.artifact.as_deref(), bytes)
         }
         // An `index.yaml` entry is the archive's own `Chart.yaml` — the same
         // fields a publish stores (RFC 0029 §6.11). Without them the composed
@@ -428,7 +428,7 @@ fn listing_facts_from_bytes(
         Some("helm") => batlehub_adapters::registry::helm::chart_yaml_from_archive(bytes)
             .map(|chart| {
                 serde_json::json!({
-                    "helm": batlehub_core::services::helm::index_metadata_from_chart_yaml(&chart)
+                    "helm": batlehub_core::services::protocols::helm::index_metadata_from_chart_yaml(&chart)
                 })
             })
             .unwrap_or(serde_json::Value::Null),

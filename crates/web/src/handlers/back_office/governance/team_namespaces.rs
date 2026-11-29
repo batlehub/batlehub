@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use batlehub_core::{
-    entities::{AccessAction, Role, TeamNamespace, Visibility},
+    entities::{AccessAction, TeamNamespace, Visibility},
     ports::TeamNamespacePort,
     services::AdminService,
 };
@@ -239,9 +239,7 @@ pub async fn my_namespaces(
     identity: AuthIdentity,
     store: web::Data<Arc<dyn TeamNamespacePort>>,
 ) -> Result<impl Responder, AppError> {
-    if !identity.has_role_at_least(&Role::User) {
-        return Err(AppError::forbidden("authentication required"));
-    }
+    crate::handlers::back_office::require_authenticated(&identity)?;
     let normalized_groups: Vec<String> =
         identity.groups.iter().map(|g| g.replace(' ', "")).collect();
     let namespaces = store
@@ -308,33 +306,18 @@ pub async fn my_namespace_packages(
     query: web::Query<NamespacePackagesQuery>,
     identity: AuthIdentity,
     store: web::Data<Arc<dyn TeamNamespacePort>>,
+    hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
 ) -> Result<impl Responder, AppError> {
-    if !identity.has_role_at_least(&Role::User) {
-        return Err(AppError::forbidden("authentication required"));
-    }
     let (registry, prefix) = path.into_inner();
-
-    // Admins can query any namespace; regular users must be in the owning group.
-    if identity.role != Role::Admin {
-        let ns = store
-            .find_namespace(&registry, &prefix)
-            .await
-            .map_err(AppError::from)?;
-        match ns {
-            Some(ns)
-                if identity
-                    .groups
-                    .iter()
-                    .any(|g| g.replace(' ', "") == ns.group_id.replace(' ', "")) => {}
-            Some(ns) => {
-                return Err(AppError::forbidden(format!(
-                    "namespace '{}' is owned by group '{}'; you are not a member",
-                    ns.prefix, ns.group_id
-                )));
-            }
-            None => return Err(AppError::forbidden("admin role required")),
-        }
-    }
+    crate::handlers::back_office::require_verb_or_namespace_member(
+        &identity,
+        batlehub_core::entities::Action::OwnersRead,
+        &registry,
+        &prefix,
+        store.as_ref().as_ref(),
+        &hot,
+    )
+    .await?;
 
     let (page, per_page) = crate::handlers::clamp_pagination(query.page, query.per_page);
     let limit = per_page;

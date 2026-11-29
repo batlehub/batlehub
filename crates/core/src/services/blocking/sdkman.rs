@@ -25,7 +25,7 @@
 //! the console does not advertise what the install then refuses.
 
 use super::{best_latest, BlockedVersions};
-use crate::services::sdkman::versions_in_csv;
+use crate::services::protocols::sdkman::versions_in_csv;
 
 /// Remove blocked identifiers from a `versions/all` body.
 ///

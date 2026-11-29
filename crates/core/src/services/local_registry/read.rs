@@ -1762,19 +1762,21 @@ impl LocalRegistryService {
     }
 
     /// Look up the metadata for a specific published version.
-    /// Returns `None` if not found (non-fatal — callers may skip signature headers).
+    ///
+    /// `Ok(None)` when no such version is published here; a backend failure is
+    /// an `Err`, so a caller treating the lookup as best-effort says so itself.
     pub async fn get_version_meta(
         &self,
         registry: &str,
         name: &str,
         version: &str,
-    ) -> Option<crate::entities::PublishedPackage> {
-        self.backend
+    ) -> Result<Option<crate::entities::PublishedPackage>, CoreError> {
+        Ok(self
+            .backend
             .get_versions(registry, name)
-            .await
-            .ok()?
+            .await?
             .into_iter()
-            .find(|p| p.version == version)
+            .find(|p| p.version == version))
     }
 }
 

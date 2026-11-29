@@ -3,6 +3,9 @@ use async_trait::async_trait;
 use crate::entities::Role;
 use crate::rules::{Rule, RuleContext, RuleDecision};
 
+/// The signed-release rule's name: what `why`, the access log and the simulator record.
+pub const REQUIRE_SIGNED_RELEASE: &str = "require_signed_release";
+
 /// Blocks access to a release that the upstream registry reports as
 /// unsigned, unless the caller clears `bypass_roles` (`Role::clears_bypass`).
 ///
@@ -40,7 +43,7 @@ impl RequireSignedReleaseRule {
 #[async_trait]
 impl Rule for RequireSignedReleaseRule {
     fn name(&self) -> &str {
-        "require_signed_release"
+        REQUIRE_SIGNED_RELEASE
     }
 
     async fn evaluate(&self, ctx: &RuleContext<'_>) -> RuleDecision {

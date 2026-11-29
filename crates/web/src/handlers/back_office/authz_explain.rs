@@ -299,13 +299,10 @@ pub async fn admin_authz_explain(
 
     let package = query.package.clone().unwrap_or_default();
     let subject = Subject::Identity(identity_for(&matcher));
-    // `resolution_path_for_coordinate`, not `grants.path_for` — the latter
-    // cannot see the instance tier, which lives above every registry, so this
-    // endpoint used to answer about a hierarchy missing its top node: a subject
-    // granted a verb only there resolved to `deny` here and `allow` at the
-    // server. The stored package and version tiers are the same defect at the
-    // other end of the path, and RFC 0017's editor is what made it reachable for
-    // every verb rather than for the three the ownership projection writes.
+    // `resolution_path_for_coordinate`, not `grants.path_for`: resolve the full
+    // path the server resolves, from the instance tier above every registry
+    // down to the stored package and version tiers, or the explanation and the
+    // server disagree.
     let coordinate = batlehub_core::entities::PackageId::new(
         &query.registry,
         &package,

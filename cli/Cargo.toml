@@ -12,8 +12,8 @@ path = "src/main.rs"
 batlehub-core = { path = "../crates/core" }
 # RFC 0039 — the devfile publish bundle and its gzip `archive.tar` layer.
 # Both are already in the workspace (core, web), so the lockfile is unchanged.
-tar = "0.4"
-flate2 = "1"
+tar.workspace = true
+flate2.workspace = true
 # Async
 tokio = { workspace = true }
 # HTTP client
@@ -44,15 +44,15 @@ dirs = "7"
 comfy-table = "8"
 # Publish payload encoding (npm attachments, checksums)
 base64 = { workspace = true }
-ed25519-dalek = "3"
+ed25519-dalek.workspace = true
 regex = { workspace = true }
 sha2 = { workspace = true }
 # `flag create/delete` sign as a `[[flag_sources]]` entry does (RFC 0002)
 hmac = { workspace = true }
 # Maven's `.sha1`/`.md5` sidecars (RFC 0040 §6.3): protocol requirements, not
 # integrity controls. The versions crates/web already locks.
-sha1 = "0.11"
-md-5 = "0.11"
+sha1.workspace = true
+md-5.workspace = true
 hex = { workspace = true }
 getrandom = "0.4"
 # The local gallery proxy (RFC 0011 §4.4): a loopback HTTP server, and the
@@ -77,7 +77,7 @@ tempfile          = { workspace = true }
 serde_json        = { workspace = true }
 reqwest           = { workspace = true, features = ["blocking"] }
 zip               = { workspace = true }
-mockito           = "1"
+mockito.workspace = true
 
 [lints]
 workspace = true

@@ -3,6 +3,10 @@ import { mount, flushPromises } from "@vue/test-utils";
 
 import GlobalBanner from "./GlobalBanner.vue";
 import type { GlobalBanner as Banner } from "@/composables/useBanner";
+import { client } from "@/client/client.gen";
+
+// The SDK builds a `Request`, which needs an absolute URL.
+client.setConfig({ baseUrl: "http://localhost" });
 
 const banner = (over: Partial<Banner> = {}): Banner => ({
   message: "Scheduled maintenance at 22:00 UTC",
@@ -15,7 +19,14 @@ const banner = (over: Partial<Banner> = {}): Banner => ({
 async function mountBanner(payload: Banner | null) {
   vi.stubGlobal(
     "fetch",
-    vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }))),
+    vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    ),
   );
   const wrapper = mount(GlobalBanner);
   await flushPromises();

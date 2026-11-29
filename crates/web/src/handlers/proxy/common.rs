@@ -5,6 +5,7 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 
 use batlehub_config::schema::RegistryMode;
+use batlehub_core::entities::RegistryKind;
 use batlehub_core::{
     entities::{NotificationEvent, NotificationEventType, PackageId},
     error::CoreError,
@@ -174,7 +175,14 @@ pub async fn append_signature_headers(
     version: &str,
 ) {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    if let Some(meta) = local_svc.get_version_meta(registry, name, version).await {
+    let meta = match local_svc.get_version_meta(registry, name, version).await {
+        Ok(meta) => meta,
+        Err(e) => {
+            tracing::warn!(error = %e, registry, name, version, "signature headers skipped");
+            None
+        }
+    };
+    if let Some(meta) = meta {
         if let Some(ref sig) = meta.signature_bytes {
             resp.insert_header(("X-Artifact-Signature", STANDARD.encode(sig)));
         }
@@ -311,10 +319,10 @@ pub async fn publish_and_respond(
 /// "registry does not exist" — the two cases are indistinguishable to the caller.
 pub fn require_registry_type(
     registry: &str,
-    expected: &str,
+    expected: RegistryKind,
     map: &RegistryMap,
 ) -> Result<(), AppError> {
-    match map.type_of(registry).as_deref() {
+    match map.type_of(registry) {
         Some(t) if t == expected => Ok(()),
         Some(_) => Err(AppError::not_found(format!(
             "registry '{registry}' is not a {expected} registry"
@@ -348,7 +356,11 @@ pub async fn proxy_gem_specs(
     map: &RegistryMap,
     mode_map: &RegistryModeMap,
 ) -> Result<HttpResponse, AppError> {
-    require_registry_type(registry, "rubygems", map)?;
+    require_registry_type(
+        registry,
+        batlehub_core::entities::RegistryKind::Rubygems,
+        map,
+    )?;
 
     if mode_map.get(registry) == RegistryMode::Local {
         return Err(AppError::not_found(
@@ -433,7 +445,7 @@ pub async fn proxy_release_document(
     // Forgejo asset's uuid is the handle a client builds its own download URL
     // from, and such a client never reads the URLs rewritten below. This is one
     // of the two places the uuid and the repository it belongs to are in hand
-    // together — see `services::forge_attachments`.
+    // together — see `services::forge::forge_attachments`.
     remember_forge_attachments(cache.as_ref(), &registry, &owner_repo, &doc).await;
     batlehub_core::services::blocking::forge::rewrite_release_urls(
         &mut doc,
@@ -450,7 +462,7 @@ pub async fn proxy_release_document(
 /// release or a list of them, and the listing pipeline's answer for the same
 /// routes — because a client may download from either and only one of them
 /// passes through `proxy_release_document`. Shape-gated inside
-/// [`batlehub_core::services::forge_attachments::from_document`], so a
+/// [`batlehub_core::services::forge::forge_attachments::from_document`], so a
 /// document of any other kind costs two field lookups and yields nothing.
 async fn remember_forge_attachments(
     cache: &dyn batlehub_core::ports::CacheStore,
@@ -458,9 +470,9 @@ async fn remember_forge_attachments(
     owner_repo: &str,
     doc: &serde_json::Value,
 ) {
-    let attachments = batlehub_core::services::forge_attachments::from_document(doc);
+    let attachments = batlehub_core::services::forge::forge_attachments::from_document(doc);
     if !attachments.is_empty() {
-        batlehub_core::services::forge_attachments::remember(
+        batlehub_core::services::forge::forge_attachments::remember(
             cache,
             registry,
             owner_repo,
@@ -572,7 +584,7 @@ pub async fn proxy_stream(
         ProxyResponse::Document(doc) => {
             let mut builder = HttpResponse::Ok();
             builder.content_type(doc.content_type.clone());
-            listing_headers(&mut builder, &doc);
+            synthesised_headers(&mut builder, doc.synthesised);
             if let Some(v) = &warned {
                 crate::handlers::security::verdict_headers(&mut builder, v, now);
             }
@@ -815,7 +827,7 @@ pub async fn serve_local_or_proxy_artifact(
 /// RBAC is enforced here rather than left to the local fetch: that fetch checks
 /// per-package `Visibility` only, not the registry rule chain the proxy
 /// fall-through would run.
-async fn local_first<T, F, Fut>(
+pub(crate) async fn local_first<T, F, Fut>(
     svc: &ProxyService,
     mode: RegistryMode,
     identity: &AuthIdentity,
@@ -848,8 +860,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_local_or_proxy_json<T, F, Fut>(
     svc: web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
+    mode: RegistryMode,
     identity: AuthIdentity,
     local_fetch: F,
     not_found_msg: String,
@@ -864,7 +875,7 @@ where
 {
     let local = local_first(
         &svc,
-        mode_map.get(registry),
+        mode,
         &identity,
         local_fetch,
         not_found_msg,
@@ -891,8 +902,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_local_or_proxy_document<T, F, Fut>(
     svc: web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
+    mode: RegistryMode,
     identity: AuthIdentity,
     local_fetch: F,
     not_found_msg: String,
@@ -909,7 +919,7 @@ where
 {
     let local = local_first(
         &svc,
-        mode_map.get(registry),
+        mode,
         &identity,
         local_fetch,
         not_found_msg,
@@ -940,49 +950,8 @@ where
 ///
 /// JSON only: the document must be one the caller can read fields out of, and a
 /// text document (a compact index, a simple page) is not that.
-#[allow(clippy::too_many_arguments)]
-pub async fn local_or_proxy_document_value<T, F, Fut>(
-    svc: &web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
-    identity: AuthIdentity,
-    local_fetch: F,
-    not_found_msg: String,
-    pkg: PackageId,
-    action: Action,
-    doc_kind: DocumentKind,
-    public_base: String,
-) -> Result<serde_json::Value, AppError>
-where
-    T: serde::Serialize,
-    F: FnOnce(batlehub_core::entities::Identity) -> Fut,
-    Fut: std::future::Future<Output = Result<T, CoreError>>,
-{
-    let local = local_first(
-        svc,
-        mode_map.get(registry),
-        &identity,
-        local_fetch,
-        not_found_msg,
-        &pkg,
-        action,
-    )
-    .await?;
-    if let Some(x) = local {
-        return serde_json::to_value(x)
-            .map_err(|e| AppError::internal(format!("could not render the local document: {e}")));
-    }
-
-    let doc =
-        fetch_proxy_document(svc.clone(), pkg, identity, action, doc_kind, public_base).await?;
-    doc.body.as_json().cloned().ok_or_else(|| {
-        AppError::internal("upstream document is not JSON and cannot be read as one".to_owned())
-    })
-}
-
-/// [`local_or_proxy_document_value`], keeping the **synthesised count** beside
-/// the value.
 ///
+/// The **synthesised count** comes back beside the value.
 /// A listing composed from the held set carries `X-BatleHub-Listing:
 /// synthesised` with the count beside it (RFC 0008-bis §4.2), and
 /// [`document_response`] sets those headers for a handler that returns the
@@ -993,8 +962,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn local_or_proxy_document_parts<T, F, Fut>(
     svc: &web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
+    mode: RegistryMode,
     identity: AuthIdentity,
     local_fetch: F,
     not_found_msg: String,
@@ -1010,7 +978,7 @@ where
 {
     let local = local_first(
         svc,
-        mode_map.get(registry),
+        mode,
         &identity,
         local_fetch,
         not_found_msg,
@@ -1033,14 +1001,25 @@ where
     Ok((value, synthesised))
 }
 
-/// Set the air-gap listing headers from a count [`local_or_proxy_document_parts`]
+/// Mark a listing response that was composed rather than fetched, from the
+/// held count a [`VersionDocument`] or [`local_or_proxy_document_parts`]
 /// carried out.
+///
+/// Every handler that builds its own response from a `fetch_proxy_document`
+/// result — rather than through [`document_response`] — has to call this for
+/// the kinds RFC 0008-bis synthesises for it.
 pub fn synthesised_headers(builder: &mut actix_web::HttpResponseBuilder, synthesised: Option<u32>) {
     if let Some(held) = synthesised {
         builder.insert_header((LISTING_HEADER, "synthesised"));
         builder.insert_header((LISTING_HELD_HEADER, held.to_string()));
     }
 }
+
+/// `X-BatleHub-Listing: synthesised` on a listing composed from the held
+/// set, with the count beside it (RFC 0008-bis §4.2). A held document —
+/// cached from upstream — carries neither.
+pub const LISTING_HEADER: &str = "X-BatleHub-Listing";
+pub const LISTING_HELD_HEADER: &str = "X-BatleHub-Listing-Held";
 
 /// Turn a filtered [`VersionDocument`] into an HTTP response in its own
 /// encoding.
@@ -1050,28 +1029,10 @@ pub fn synthesised_headers(builder: &mut actix_web::HttpResponseBuilder, synthes
 /// (cargo's sparse index) as well as JSON, and serving any of them as
 /// `application/json` — or, as the pre-`serve_local_or_proxy_document` packument
 /// route did, as `application/octet-stream` — breaks the client that asked.
-/// `X-BatleHub-Listing: synthesised` on a listing composed from the held
-/// set, with the count beside it (RFC 0008-bis §4.2). A held document —
-/// cached from upstream — carries neither.
-pub const LISTING_HEADER: &str = "X-BatleHub-Listing";
-pub const LISTING_HELD_HEADER: &str = "X-BatleHub-Listing-Held";
-
-/// Mark a listing response that was composed rather than fetched. Every
-/// handler that builds its own response from a `fetch_proxy_document`
-/// result — rather than through [`document_response`] — has to call this
-/// for the kinds RFC 0008-bis synthesises for it; the PyPI simple page
-/// does, the rest render kinds that are not composed yet (its phase 3).
-pub fn listing_headers(builder: &mut actix_web::HttpResponseBuilder, doc: &VersionDocument) {
-    if let Some(held) = doc.synthesised {
-        builder.insert_header((LISTING_HEADER, "synthesised"));
-        builder.insert_header((LISTING_HELD_HEADER, held.to_string()));
-    }
-}
-
 pub fn document_response(doc: VersionDocument) -> HttpResponse {
     let mut builder = HttpResponse::Ok();
     builder.content_type(doc.content_type.clone());
-    listing_headers(&mut builder, &doc);
+    synthesised_headers(&mut builder, doc.synthesised);
     match doc.body {
         DocumentBody::Json(v) => builder.json(v),
         DocumentBody::Text(s) => builder.body(s),
@@ -1085,25 +1046,38 @@ mod tests {
 
     fn map_with(registry: &str, type_: &str) -> RegistryMap {
         let mut m = HashMap::new();
-        m.insert(registry.to_owned(), type_.to_owned());
+        m.insert(
+            registry.to_owned(),
+            type_.parse().expect("a known registry kind"),
+        );
         RegistryMap::from(m)
     }
 
     #[test]
     fn require_registry_type_ok() {
         let map = map_with("r1", "nuget");
-        assert!(require_registry_type("r1", "nuget", &map).is_ok());
+        assert!(
+            require_registry_type("r1", batlehub_core::entities::RegistryKind::Nuget, &map).is_ok()
+        );
     }
 
     #[test]
     fn require_registry_type_wrong_type() {
         let map = map_with("r1", "cargo");
-        assert!(require_registry_type("r1", "nuget", &map).is_err());
+        assert!(
+            require_registry_type("r1", batlehub_core::entities::RegistryKind::Nuget, &map)
+                .is_err()
+        );
     }
 
     #[test]
     fn require_registry_type_unknown_registry() {
         let map = RegistryMap::from(HashMap::new());
-        assert!(require_registry_type("nonexistent", "nuget", &map).is_err());
+        assert!(require_registry_type(
+            "nonexistent",
+            batlehub_core::entities::RegistryKind::Nuget,
+            &map
+        )
+        .is_err());
     }
 }

@@ -435,7 +435,7 @@ pub async fn explore_package_detail(
     // feature flag) and the page size (global). Both are copied out of the guard
     // before the first `await` below, the rule every handler here follows.
     let (socket_badge_enabled, versions_per_page, upstream_detail_enabled) = {
-        let hot = local_svc.hot.read().await;
+        let hot = hot.read().await;
         (
             hot.feature_flags
                 .get(registry)
@@ -451,9 +451,7 @@ pub async fn explore_package_detail(
         if !socket_badge_enabled {
             return None;
         }
-        registry_type
-            .as_deref()
-            .and_then(|t| socket_badge_url(t, name, version))
+        registry_type.and_then(|t| socket_badge_url(t.as_str(), name, version))
     };
 
     enforce_detail_gates(&hot, &local_svc, registry, name, &identity).await?;
@@ -461,169 +459,39 @@ pub async fn explore_package_detail(
     // Gate: beta channel membership
     let beta_member = beta_member_for(&local_svc, registry, &identity).await;
 
-    // Proxied versions from package_statuses
-    let proxied_filter = PackageFilter {
-        registry: Some(registry.clone()),
-        registries: vec![],
-        name_exact: Some(name.clone()),
-        name_contains: None,
-        blocked_only: false,
-        limit: 500,
-        offset: 0,
-        viewer: None,
-    };
-    let (proxied_summaries, upstream_unavailable) =
-        match admin_svc.list_packages(proxied_filter).await {
-            Ok(summaries) => (summaries, false),
-            Err(_) => (vec![], true),
-        };
+    let HeldRows {
+        mut versions,
+        upstream_unavailable,
+        published_locally,
+        blocked_versions,
+        absent_state,
+    } = held_rows(
+        &admin_svc,
+        &local_svc,
+        &proxy_svc,
+        registry,
+        name,
+        registry_type,
+    )
+    .await;
+    let kind = registry_type;
 
-    // Local versions from local_packages.
-    //
-    // The read is kept as a `Result` because two different things are drawn from
-    // it and they must fail in opposite directions — see `published_locally`
-    // below.
-    let local_versions_read = local_svc.backend.get_versions(registry, name).await;
-    if let Err(ref e) = local_versions_read {
-        tracing::warn!(
-            registry = %registry, package = %name, error = %e,
-            "explore detail: local version read failed; treating the package as hosted here"
-        );
-    }
-    let local_versions = local_versions_read.as_deref().unwrap_or_default().to_vec();
-
-    // Which versions have a stored README, in **one** query rather than a probe
-    // per row: the table can be hundreds of versions long and a lookup each
-    // would be that many round trips for one page load.
-    let readme_versions: std::collections::HashSet<String> = match proxy_svc.readme.as_ref() {
-        Some(svc) => svc
-            .repo
-            .list_versions_with_readme(registry, name)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-        None => Default::default(),
-    };
-    let kind = registry_type
-        .as_deref()
-        .and_then(|t| t.parse::<RegistryKind>().ok());
-    // A version we hold and that has no stored README is *unknown* rather than
-    // *none* when the kind reads its README out of the archive: the text exists,
-    // it just has not been read yet — for a `from_archive = false` registry, or
-    // for a version cached before this feature existed.
-    let absent_state = absent_readme_state_for(kind);
-    let readme_state = |version: &str| -> ReadmeState {
-        if readme_versions.contains(version) {
-            ReadmeState::Available
-        } else {
-            absent_state
-        }
-    };
-
-    // Whether this package is *published here*, which is what suppresses the
-    // discovery read — not whether we happen to hold some of its versions.
-    // Holding three versions out of forty is exactly the case where the missing
-    // rows are worth showing; the suppression is about provenance (§4.2).
-    //
-    // **A failed read counts as published.** `unwrap_or_default()` read a pool
-    // timeout or a Postgres restart as "not published here", which lifts the
-    // suppression — so one transient backend error was enough to send an
-    // internal package's name to the public upstream index on the next page
-    // view, which is precisely the disclosure §4.4/§7.7 exist to prevent. The
-    // cost of failing the other way is a page that shows fewer upstream rows
-    // while the database is down, and that is the right trade: we cannot tell
-    // whether the package is private, so we must not act as though it is not.
-    let published_locally = local_versions_read.map_or(true, |rows| !rows.is_empty());
-
-    let blocked_versions = blocked_version_map(&admin_svc, registry, name).await;
-
-    // Build version entries.
-    //
-    // ── What is deliberately *not* built here ──────────────────────────────
-    //
-    // Three fields — `vulnerabilities`, `license`, `socket_badge_url` — are left
-    // at their empty value and filled in by `enrich_page` after the list has
-    // been filtered and sliced. They used to be built in these loops, which cost
-    // one vulnerability read and one SBOM read *per version of the package*:
-    // 169 of each for `@babel/plugin-transform-runtime`, to serve a page showing
-    // 25 rows. Paginating the answer while still enriching every row would have
-    // moved the bytes and left the cost, which is most of the point.
-    //
-    // Nothing above the slice may depend on them: the sort is by pre-release and
-    // version string, and the default selection is by source. Both hold.
-    let mut versions = held_version_rows(proxied_summaries, local_versions, &readme_state);
-
-    // ── The discovery read ────────────────────────────────────────────────
-    //
-    // Everything above is exactly the code this endpoint had before RFC 0007,
-    // and the merge below only *adds* rows — so a bug in the new path cannot
-    // change what the page says about a version this instance holds (§6.4).
-    let suppress_upstream = published_locally;
-    let upstream = discovery_read(
+    let upstream = discover_upstream(
         &proxy_svc,
         &mode_map,
         registry,
         name,
         &identity,
         query.upstream,
-        // A package the local backend hosts is never asked about upstream, on
-        // any mode: on a hybrid registry a private package shares a namespace
-        // with a public index, and sending its name there on every page view
-        // would leak the existence of internal software to a third party — the
-        // same disclosure `sumdb_url = ""` exists for. It would also invite a
-        // dependency-confusion answer, where the page shows upstream's versions
-        // of a name that means something else here (§4.4, §7.7).
-        //
-        // A caller who may not read this registry at all is in the same
-        // position, and *this path cannot check it for itself*:
-        // `upstream_detail` goes through `request_prelude`, which validates the
-        // coordinate and snapshots the hot config and does **not** evaluate the
-        // registry's rules — `RbacRule` is applied in `handle`/
-        // `resolve_metadata_for`, neither of which is on this path. So the
-        // `action: "releases:read"` and the identity it threads through
-        // are never consulted, and an anonymous `GET` against a registry with
-        // `rbac.anonymous = []` made this server fetch upstream on their behalf
-        // and hand back the full version list, publish dates and deprecation
-        // strings. What stops that is the gate at the top of this handler: an
-        // unreachable registry is a `404` long before here, and the explore set
-        // it checks is a subset of the proxy set.
-        suppress_upstream,
+        published_locally,
+        &mut versions,
+        &blocked_versions,
+        absent_state,
     )
     .await;
 
-    merge_upstream_rows(
-        &mut versions,
-        upstream.detail.as_ref(),
-        &blocked_versions,
-        absent_state,
-    );
-
-    // Sort: stable versions first, then pre-release; within each group newest
-    // first.
-    //
-    // The comparator said `b.is_prerelease.cmp(&a.is_prerelease)`, which orders
-    // `false` after `true` and put every pre-release *above* every release —
-    // the opposite of the line above it, which has described the intent since
-    // this endpoint was written. It went unnoticed while the console received
-    // the whole list and sorted its own view of it; it stops being invisible
-    // the moment the answer is a page, because the order is then what decides
-    // which versions page one *is*. On a package like `chalk`, whose betas
-    // outnumber its releases, page one was entirely release candidates.
-    //
-    // The second key is a *version* comparison, not a string one, for the same
-    // reason the first was wrong: `"5.6.2" > "5.10.0"` lexicographically, so
-    // `chalk` led with 5.6.2 and `default_selection` below named it as the
-    // version the console should open on. That was invisible while the console
-    // received the whole list and sorted it; it is the answer now.
-    versions.sort_by(|a, b| {
-        a.is_prerelease
-            .cmp(&b.is_prerelease)
-            .then_with(|| super::newest_first(&a.version, &b.version))
-    });
-
     let VersionPage {
-        mut versions,
+        versions,
         page,
         per_page,
         total,
@@ -634,48 +502,20 @@ pub async fn explore_package_detail(
         selected_version,
         subject_version,
         subject_row,
-    } = paginate_versions(versions, &query, versions_per_page);
+    } = sort_and_page(versions, &query, versions_per_page);
 
-    enrich_page(
-        &mut versions,
+    let (versions, selected, scan_status_unavailable) = enrich_rows(
+        versions,
+        subject_row,
         &admin_svc,
         &sbom_svc,
+        &hot,
+        &identity,
         registry,
         name,
         &badge_for,
     )
     .await;
-
-    // The subject's row goes through the same enrichment as the page. When it is
-    // on the page there is nothing to do but take the enriched copy; when it is
-    // not, it is enriched alone — one extra vulnerability read and one licence
-    // read, for the one row the reader is actually looking at.
-    let mut selected = match subject_row {
-        Some(row) => match versions.iter().find(|r| r.version == row.version) {
-            Some(on_page) => Some(on_page.clone()),
-            None => {
-                let mut one = vec![row];
-                enrich_page(&mut one, &admin_svc, &sbom_svc, registry, name, &badge_for).await;
-                Some(one.remove(0))
-            }
-        },
-        None => None,
-    };
-
-    // RFC 0044: one batch for the page and the subject, wherever it is.
-    let coords: Vec<batlehub_core::entities::PackageId> = versions
-        .iter()
-        .chain(selected.as_ref())
-        .map(|v| batlehub_core::entities::PackageId::new(registry, name, &v.version))
-        .collect();
-    let (mut statuses, scan_status_unavailable) =
-        crate::handlers::security::scan_status_for(&hot, &identity.0, &coords).await;
-    if let Some(sel) = selected.as_mut() {
-        sel.scan_status = statuses.pop().flatten();
-    }
-    for (v, status) in versions.iter_mut().zip(statuses) {
-        v.scan_status = status;
-    }
 
     // The row the reader is actually looking at, which is what its links should
     // describe: npm carries `repository` per version, and a package that changed
@@ -735,6 +575,274 @@ pub async fn explore_package_detail(
         })
         .await,
     }))
+}
+
+/// Ask upstream about versions this instance does not hold, and merge them in
+/// beside the held rows (which it never changes).
+#[allow(clippy::too_many_arguments)]
+async fn discover_upstream(
+    proxy_svc: &ProxyService,
+    mode_map: &RegistryModeMap,
+    registry: &str,
+    name: &str,
+    identity: &AuthIdentity,
+    mode: UpstreamMode,
+    published_locally: bool,
+    versions: &mut Vec<ExploreVersionDto>,
+    blocked_versions: &std::collections::HashMap<String, (String, String, String)>,
+    absent_state: ReadmeState,
+) -> DiscoveryResult {
+    // ── The discovery read ────────────────────────────────────────────────
+    //
+    // Everything above is exactly the code this endpoint had before RFC 0007,
+    // and the merge below only *adds* rows — so a bug in the new path cannot
+    // change what the page says about a version this instance holds (§6.4).
+    let suppress_upstream = published_locally;
+    let upstream = discovery_read(
+        proxy_svc,
+        mode_map,
+        registry,
+        name,
+        identity,
+        mode,
+        // A package the local backend hosts is never asked about upstream, on
+        // any mode: on a hybrid registry a private package shares a namespace
+        // with a public index, and sending its name there on every page view
+        // would leak the existence of internal software to a third party — the
+        // same disclosure `sumdb_url = ""` exists for. It would also invite a
+        // dependency-confusion answer, where the page shows upstream's versions
+        // of a name that means something else here (§4.4, §7.7).
+        //
+        // A caller who may not read this registry at all is in the same
+        // position, and *this path cannot check it for itself*:
+        // `upstream_detail` goes through `request_prelude`, which validates the
+        // coordinate and snapshots the hot config and does **not** evaluate the
+        // registry's rules — `RbacRule` is applied in `handle`/
+        // `resolve_metadata_for`, neither of which is on this path. So the
+        // `action: "releases:read"` and the identity it threads through
+        // are never consulted, and an anonymous `GET` against a registry with
+        // `rbac.anonymous = []` made this server fetch upstream on their behalf
+        // and hand back the full version list, publish dates and deprecation
+        // strings. What stops that is the gate at the top of this handler: an
+        // unreachable registry is a `404` long before here, and the explore set
+        // it checks is a subset of the proxy set.
+        suppress_upstream,
+    )
+    .await;
+
+    merge_upstream_rows(
+        versions,
+        upstream.detail.as_ref(),
+        blocked_versions,
+        absent_state,
+    );
+    upstream
+}
+
+/// The rows this instance holds — proxied versions from `package_statuses` and
+/// local ones from `local_packages` — with their README state, plus whether
+/// the package is published here and which versions are blocked.
+async fn held_rows(
+    admin_svc: &AdminService,
+    local_svc: &LocalRegistryService,
+    proxy_svc: &ProxyService,
+    registry: &String,
+    name: &String,
+    kind: Option<batlehub_core::entities::RegistryKind>,
+) -> HeldRows {
+    // Proxied versions from package_statuses
+    let proxied_filter = PackageFilter {
+        registry: Some(registry.clone()),
+        registries: vec![],
+        name_exact: Some(name.clone()),
+        name_contains: None,
+        blocked_only: false,
+        limit: 500,
+        offset: 0,
+        viewer: None,
+    };
+    let (proxied_summaries, upstream_unavailable) =
+        match admin_svc.list_packages(proxied_filter).await {
+            Ok(summaries) => (summaries, false),
+            Err(_) => (vec![], true),
+        };
+
+    // Local versions from local_packages.
+    //
+    // The read is kept as a `Result` because two different things are drawn from
+    // it and they must fail in opposite directions — see `published_locally`
+    // below.
+    let local_versions_read = local_svc.backend.get_versions(registry, name).await;
+    if let Err(ref e) = local_versions_read {
+        tracing::warn!(
+            registry = %registry, package = %name, error = %e,
+            "explore detail: local version read failed; treating the package as hosted here"
+        );
+    }
+    let local_versions = local_versions_read.as_deref().unwrap_or_default().to_vec();
+
+    // Which versions have a stored README, in **one** query rather than a probe
+    // per row: the table can be hundreds of versions long and a lookup each
+    // would be that many round trips for one page load.
+    let readme_versions: std::collections::HashSet<String> = match proxy_svc.readme.as_ref() {
+        Some(svc) => svc
+            .repo
+            .list_versions_with_readme(registry, name)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        None => Default::default(),
+    };
+    // A version we hold and that has no stored README is *unknown* rather than
+    // *none* when the kind reads its README out of the archive: the text exists,
+    // it just has not been read yet — for a `from_archive = false` registry, or
+    // for a version cached before this feature existed.
+    let absent_state = absent_readme_state_for(kind);
+    let readme_state = |version: &str| -> ReadmeState {
+        if readme_versions.contains(version) {
+            ReadmeState::Available
+        } else {
+            absent_state
+        }
+    };
+
+    // Whether this package is *published here*, which is what suppresses the
+    // discovery read — not whether we happen to hold some of its versions.
+    // Holding three versions out of forty is exactly the case where the missing
+    // rows are worth showing; the suppression is about provenance (§4.2).
+    //
+    // **A failed read counts as published.** `unwrap_or_default()` read a pool
+    // timeout or a Postgres restart as "not published here", which lifts the
+    // suppression — so one transient backend error was enough to send an
+    // internal package's name to the public upstream index on the next page
+    // view, which is precisely the disclosure §4.4/§7.7 exist to prevent. The
+    // cost of failing the other way is a page that shows fewer upstream rows
+    // while the database is down, and that is the right trade: we cannot tell
+    // whether the package is private, so we must not act as though it is not.
+    let published_locally = local_versions_read.map_or(true, |rows| !rows.is_empty());
+
+    let blocked_versions = blocked_version_map(admin_svc, registry, name).await;
+
+    let versions = held_version_rows(proxied_summaries, local_versions, &readme_state);
+
+    HeldRows {
+        versions,
+        upstream_unavailable,
+        published_locally,
+        blocked_versions,
+        absent_state,
+    }
+}
+
+/// What [`held_rows`] hands the rest of the detail handler.
+struct HeldRows {
+    versions: Vec<ExploreVersionDto>,
+    upstream_unavailable: bool,
+    published_locally: bool,
+    blocked_versions: std::collections::HashMap<String, (String, String, String)>,
+    absent_state: ReadmeState,
+}
+
+/// Sort the rows and cut the requested page out of them.
+///
+/// ── What is deliberately *not* built here ──────────────────────────────
+///
+/// Three fields — `vulnerabilities`, `license`, `socket_badge_url` — are left
+/// at their empty value and filled in by `enrich_page` after the list has
+/// been filtered and sliced. They used to be built in these loops, which cost
+/// one vulnerability read and one SBOM read *per version of the package*:
+/// 169 of each for `@babel/plugin-transform-runtime`, to serve a page showing
+/// 25 rows. Paginating the answer while still enriching every row would have
+/// moved the bytes and left the cost, which is most of the point.
+///
+/// Nothing above the slice may depend on them: the sort is by pre-release and
+/// version string, and the default selection is by source. Both hold.
+fn sort_and_page(
+    mut versions: Vec<ExploreVersionDto>,
+    query: &PackageDetailQuery,
+    versions_per_page: u64,
+) -> VersionPage {
+    // Sort: stable versions first, then pre-release; within each group newest
+    // first.
+    //
+    // The comparator said `b.is_prerelease.cmp(&a.is_prerelease)`, which orders
+    // `false` after `true` and put every pre-release *above* every release —
+    // the opposite of the line above it, which has described the intent since
+    // this endpoint was written. It went unnoticed while the console received
+    // the whole list and sorted its own view of it; it stops being invisible
+    // the moment the answer is a page, because the order is then what decides
+    // which versions page one *is*. On a package like `chalk`, whose betas
+    // outnumber its releases, page one was entirely release candidates.
+    //
+    // The second key is a *version* comparison, not a string one, for the same
+    // reason the first was wrong: `"5.6.2" > "5.10.0"` lexicographically, so
+    // `chalk` led with 5.6.2 and `default_selection` below named it as the
+    // version the console should open on. That was invisible while the console
+    // received the whole list and sorted it; it is the answer now.
+    versions.sort_by(|a, b| {
+        a.is_prerelease
+            .cmp(&b.is_prerelease)
+            .then_with(|| super::newest_first(&a.version, &b.version))
+    });
+    paginate_versions(versions, query, versions_per_page)
+}
+
+/// Fill the page's (and the subject row's) vulnerabilities, licence, badge and
+/// scan status, in batches.
+#[allow(clippy::too_many_arguments)]
+async fn enrich_rows(
+    mut versions: Vec<ExploreVersionDto>,
+    subject_row: Option<ExploreVersionDto>,
+    admin_svc: &AdminService,
+    sbom_svc: &Option<web::Data<Arc<SbomService>>>,
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    identity: &AuthIdentity,
+    registry: &str,
+    name: &str,
+    badge_for: &impl Fn(&str) -> Option<String>,
+) -> (Vec<ExploreVersionDto>, Option<ExploreVersionDto>, bool) {
+    enrich_page(
+        &mut versions,
+        admin_svc,
+        sbom_svc,
+        registry,
+        name,
+        badge_for,
+    )
+    .await;
+
+    // The subject's row goes through the same enrichment as the page. When it is
+    // on the page there is nothing to do but take the enriched copy; when it is
+    // not, it is enriched alone — one extra vulnerability read and one licence
+    // read, for the one row the reader is actually looking at.
+    let mut selected = match subject_row {
+        Some(row) => match versions.iter().find(|r| r.version == row.version) {
+            Some(on_page) => Some(on_page.clone()),
+            None => {
+                let mut one = vec![row];
+                enrich_page(&mut one, admin_svc, sbom_svc, registry, name, badge_for).await;
+                Some(one.remove(0))
+            }
+        },
+        None => None,
+    };
+
+    // RFC 0044: one batch for the page and the subject, wherever it is.
+    let coords: Vec<batlehub_core::entities::PackageId> = versions
+        .iter()
+        .chain(selected.as_ref())
+        .map(|v| batlehub_core::entities::PackageId::new(registry, name, &v.version))
+        .collect();
+    let (mut statuses, scan_status_unavailable) =
+        crate::handlers::security::scan_status_for(hot, &identity.0, &coords).await;
+    if let Some(sel) = selected.as_mut() {
+        sel.scan_status = statuses.pop().flatten();
+    }
+    for (v, status) in versions.iter_mut().zip(statuses) {
+        v.scan_status = status;
+    }
+    (versions, selected, scan_status_unavailable)
 }
 
 /// Every blocked version of the package, by version string.

@@ -2,17 +2,17 @@
 //! survives a failed row read and keeps following the fill.
 //!
 //! Its own test binary: it takes `fill_leases` away from every connection
-//! for a moment, and needs the invalidation listener never started (the
-//! listener is process-global; `pg_fill_leases` starts it).
+//! for a moment. Its stores share no listener, so the follower polls.
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_fill_leases_poll
+
+mod common;
 
 use std::time::Duration;
 
 use futures::StreamExt;
 
 use batlehub_adapters::db::packages::{PgPackageRepository, PoolOptions};
-use batlehub_adapters::db::read_cache::CACHES;
 use batlehub_adapters::db::PgFillLeases;
 use batlehub_core::ports::{FillLeases, Phase, Taken};
 
@@ -21,10 +21,7 @@ use batlehub_core::ports::{FillLeases, Phase, Taken};
 /// reports the holder's next commit and the end once the table is back.
 #[tokio::test]
 async fn a_polling_follower_survives_a_failed_row_read() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        if std::env::var("BATLEHUB_REQUIRE_DB").is_ok_and(|v| v == "1") {
-            panic!("DATABASE_URL is not set and BATLEHUB_REQUIRE_DB=1: refusing to skip");
-        }
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };
@@ -38,6 +35,7 @@ async fn a_polling_follower_survives_a_failed_row_read() {
     )
     .await
     .expect("connect");
+    let caches = repo.read_caches();
     repo.run_migrations().await.expect("migrations");
     let pool = repo.pool();
     let ttl = Duration::from_secs(10);
@@ -49,7 +47,7 @@ async fn a_polling_follower_survives_a_failed_row_read() {
     };
     assert!(holder.commit(&k, fill, 1).await.unwrap());
 
-    assert!(!CACHES.live(), "the follower polls");
+    assert!(!caches.live(), "the follower polls");
     let mut follow = follower.follow(&k, fill);
     assert_eq!(follow.next().await.unwrap().unwrap().committed, 1);
 

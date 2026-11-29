@@ -64,6 +64,20 @@ pub struct UserToken {
     pub groups: Vec<String>,
 }
 
+/// A token to create, as [`UserTokenRepository::create_token`] takes it.
+///
+/// Named fields because `name` and `token_hash` are adjacent `&str`s that a
+/// positional call could swap without a compile error.
+pub struct NewUserToken<'a> {
+    pub id: Uuid,
+    pub owner: &'a TokenOwner,
+    pub name: &'a str,
+    pub token_hash: &'a str,
+    pub role: Role,
+    pub expires_at: DateTime<Utc>,
+    pub groups: &'a [String],
+}
+
 #[async_trait]
 pub trait UserTokenRepository: Send + Sync {
     /// `groups` must already have been capped to the creator's own — see
@@ -72,17 +86,7 @@ pub trait UserTokenRepository: Send + Sync {
     /// which is not here.
     ///
     /// [`snapshot_pat_groups`]: crate::entities::snapshot_pat_groups
-    #[allow(clippy::too_many_arguments)]
-    async fn create_token(
-        &self,
-        id: Uuid,
-        owner: &TokenOwner,
-        name: &str,
-        token_hash: &str,
-        role: Role,
-        expires_at: DateTime<Utc>,
-        groups: &[String],
-    ) -> Result<UserToken, CoreError>;
+    async fn create_token(&self, token: NewUserToken<'_>) -> Result<UserToken, CoreError>;
 
     /// Look up an active (non-expired, non-revoked) token by its SHA-256 hash.
     async fn find_by_hash(&self, token_hash: &str) -> Result<Option<UserToken>, CoreError>;

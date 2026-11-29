@@ -274,14 +274,14 @@ async fn handle_registry_list(app: &mut App, key: event::KeyEvent) {
                 &app.registry_list.nav.items,
             );
             let items =
-                crate::api::setup::scan_project_types(std::path::Path::new(&cwd), &targets, 2);
+                crate::local::setup::scan_project_types(std::path::Path::new(&cwd), &targets, 2);
             app.setup_wizard.set_items(items, cwd);
             app.prev_screen = Some(Screen::RegistryList);
             app.screen = Screen::SetupWizard;
         }
         KeyCode::Char('i') => {
             let server_url = app.client.base_url.clone();
-            let items = crate::api::ide::detect_ides(&server_url, &app.registry_list.nav.items);
+            let items = crate::local::ide::detect_ides(&server_url, &app.registry_list.nav.items);
             app.ide_setup.set_items(items);
             app.prev_screen = Some(Screen::RegistryList);
             app.screen = Screen::IdeSetup;

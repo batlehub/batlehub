@@ -8,7 +8,7 @@
 
 use super::{text, UpstreamDetail, UpstreamVersion};
 use crate::ports::VersionDocument;
-use crate::services::nodedist::{parse_index_date, IndexTab};
+use crate::services::protocols::nodedist::{parse_index_date, IndexTab};
 
 pub(super) fn read(doc: &VersionDocument) -> UpstreamDetail {
     let Some(body) = text(doc) else {

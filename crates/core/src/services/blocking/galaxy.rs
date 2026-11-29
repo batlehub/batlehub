@@ -29,7 +29,7 @@ use super::{best_latest, BlockedVersions};
 /// the client itself accepts.
 ///
 /// `links` is not touched here: the assembled document has already been
-/// collapsed to one page by `services::galaxy::collapse_to_one_page`, which
+/// collapsed to one page by `services::protocols::galaxy::collapse_to_one_page`, which
 /// runs whether or not anything is blocked. A `links.next` is an absolute path,
 /// and `urljoin`'d against a path-prefixed api_server it resolves to the root of
 /// the host — so no continuation this instance emits could be followed back to
@@ -121,7 +121,7 @@ pub fn strip_role_versions(doc: &mut Value, blocked: &BlockedVersions) -> Vec<St
 /// Null every pagination field of a v1 listing, whether or not anything was
 /// blocked.
 ///
-/// The counterpart of `services::galaxy::collapse_to_one_page` for the v1
+/// The counterpart of `services::protocols::galaxy::collapse_to_one_page` for the v1
 /// documents, and separate from the filter for the same reason: a relayed
 /// `next_link` is broken by the client's own URL joining regardless of policy.
 pub fn collapse_role_page(doc: &mut Value) {

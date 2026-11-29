@@ -384,14 +384,14 @@ pub struct HotConfig {
     /// so a reload takes effect on the next one. Absent means `proxy`, the
     /// documented default, and config validation refuses the option on any
     /// other kind.
-    pub galaxy_roles: HashMap<String, crate::services::galaxy::GalaxyRoleMode>,
+    pub galaxy_roles: HashMap<String, crate::services::protocols::galaxy::GalaxyRoleMode>,
     /// helm only: what an `oci://` index entry becomes in the served index
     /// (RFC 0029 §4.4). Here for `galaxy_roles`' reason — read on every index
     /// request. Absent means `drop`.
-    pub helm_oci_entries: HashMap<String, crate::services::helm::OciEntries>,
+    pub helm_oci_entries: HashMap<String, crate::services::protocols::helm::OciEntries>,
     /// helm only, hybrid only: whether a local chart hides the upstream chart
     /// of its name. Absent means `chart`.
-    pub helm_hybrid_merge: HashMap<String, crate::services::helm::HybridMerge>,
+    pub helm_hybrid_merge: HashMap<String, crate::services::protocols::helm::HybridMerge>,
     /// nix only: the registries that refuse to relay an unsigned narinfo
     /// (RFC 0028 §4.1).
     ///
@@ -577,7 +577,7 @@ pub struct HotConfig {
     /// `require-sigs = true`, but a fleet that has turned it off is a lab.
     /// Only ever consulted on the *publish* path — a relayed narinfo keeps the
     /// upstream's `Sig:` and is never re-signed.
-    pub nix_signing: HashMap<String, Arc<crate::services::nix::NixSigningKey>>,
+    pub nix_signing: HashMap<String, Arc<crate::services::protocols::nix::NixSigningKey>>,
     /// Per-registry SBOM generation configs (Clone, cheap).
     pub sbom: HashMap<String, SbomConfig>,
     /// Per-registry README capture configs (Clone, cheap).

@@ -240,22 +240,32 @@ pub struct CacheConfig {
     /// `"postgres"` stores entries in the `metadata_cache` table; survives restarts and
     /// is shared across multiple server instances.
     /// `"redis"` stores entries in Redis; survives restarts and is shared across instances.
-    #[serde(rename = "type", default = "default_cache_type")]
-    pub cache_type: String,
+    #[serde(rename = "type", default)]
+    pub cache_type: CacheBackend,
     /// Connection URL for the Redis cache backend (required when `type = "redis"`).
     /// Format: `redis://[:<password>@]<host>[:<port>][/<db>]`
     /// or `rediss://...` for TLS.
     pub url: Option<String>,
 }
 
-pub(super) fn default_cache_type() -> String {
-    "memory".to_owned()
+/// Backend selected by `[cache] type`. An unknown value is a load error, not a
+/// silent fallback to `memory`: a typo there would leave every replica of a
+/// multi-replica deployment on its own unshared cache.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheBackend {
+    #[default]
+    Memory,
+    Postgres,
+    Redis,
 }
 
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
-            cache_type: default_cache_type(),
+            cache_type: CacheBackend::Memory,
             url: None,
         }
     }

@@ -3,7 +3,7 @@
 
 use super::{json, UpstreamDetail, UpstreamVersion};
 use crate::ports::VersionDocument;
-use crate::services::mise_java::{coordinate, created_at, Row};
+use crate::services::protocols::mise_java::{coordinate, created_at, Row};
 
 pub(super) fn read(doc: &VersionDocument) -> UpstreamDetail {
     let mut versions: Vec<UpstreamVersion> = json(doc)

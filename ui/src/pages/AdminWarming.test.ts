@@ -1,14 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { authFetchMock, listRegistriesMock } = vi.hoisted(() => ({
-  authFetchMock: vi.fn(),
+const { getWarmingStatusMock, warmRegistryMock, listRegistriesMock } = vi.hoisted(() => ({
+  getWarmingStatusMock: vi.fn(),
+  warmRegistryMock: vi.fn(),
   listRegistriesMock: vi.fn(),
 }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch: authFetchMock }),
+vi.mock("@/client/sdk.gen", () => ({
+  listRegistries: listRegistriesMock,
+  getWarmingStatus: getWarmingStatusMock,
+  warmRegistry: warmRegistryMock,
 }));
-vi.mock("@/client/sdk.gen", () => ({ listRegistries: listRegistriesMock }));
 
 import AdminWarming from "./AdminWarming.vue";
 
@@ -17,14 +19,10 @@ const warmable = (name: string) => ({ name, latest_n: 3, concurrency: 4 });
 function routes(warmResult: Record<string, unknown>) {
   // Reset, not just re-implement: the call log is what "nothing was posted" is
   // asserted against, and it otherwise carries over from the previous test.
-  authFetchMock.mockReset();
-  authFetchMock.mockImplementation((url: string) =>
-    Promise.resolve({
-      ok: true,
-      json: async () =>
-        url.endsWith("/warming") ? { registries: [warmable("npm"), warmable("jb")] } : warmResult,
-    }),
-  );
+  getWarmingStatusMock.mockReset().mockResolvedValue({
+    data: { registries: [warmable("npm"), warmable("jb")] },
+  });
+  warmRegistryMock.mockReset().mockResolvedValue({ data: warmResult });
 }
 
 async function mountPage() {
@@ -117,13 +115,35 @@ describe("AdminWarming", () => {
 
     expect(row.text()).toMatch(/at least one package or path/i);
     // Refused here, not by the server: nothing was posted to `/warm`.
-    expect(authFetchMock.mock.calls.filter(([url]) => String(url).endsWith("/warm"))).toHaveLength(
-      0,
-    );
+    expect(warmRegistryMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's error when a warm run is refused", async () => {
+    warmRegistryMock.mockResolvedValue({
+      error: { error: "cache:warm required" },
+      response: { ok: false, status: 403 },
+    });
+    const wrapper = await mountPage();
+    const row = warmRow(wrapper, "npm");
+    await row.find("input").setValue("left-pad");
+    await row.find("button").trigger("click");
+    await flushPromises();
+
+    expect(warmRegistryMock).toHaveBeenCalledWith({
+      path: { registry: "npm" },
+      body: { packages: ["left-pad"], paths: [] },
+    });
+    expect(row.text()).toContain("cache:warm required");
+  });
+
+  it("names the status when the warming list cannot be loaded", async () => {
+    getWarmingStatusMock.mockResolvedValue({ error: {}, response: { ok: false, status: 500 } });
+    const wrapper = await mountPage();
+    expect(wrapper.text()).toContain("HTTP 500");
   });
 
   it("says nothing is configured rather than rendering an empty table", async () => {
-    authFetchMock.mockResolvedValue({ ok: true, json: async () => ({ registries: [] }) });
+    getWarmingStatusMock.mockResolvedValue({ data: { registries: [] } });
     const wrapper = await mountPage();
     expect(wrapper.text()).toMatch(/warm_packages/);
   });

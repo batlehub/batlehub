@@ -13,6 +13,8 @@
 //! a green suite that ran half of itself is the failure mode `task test:pg-*`
 //! exists to avoid.
 
+mod common;
+
 use std::sync::Arc;
 
 use batlehub_adapters::db::PgGrantRepository;
@@ -33,8 +35,8 @@ async fn stores(registry: &str) -> Vec<(&'static str, Arc<dyn GrantRepository>)>
     let mut out: Vec<(&'static str, Arc<dyn GrantRepository>)> =
         vec![("in-memory", InMemoryGrantRepository::new())];
 
-    match std::env::var("DATABASE_URL") {
-        Ok(url) => {
+    match common::require_db_url() {
+        Some(url) => {
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(2)
                 .connect(&url)
@@ -56,7 +58,7 @@ async fn stores(registry: &str) -> Vec<(&'static str, Arc<dyn GrantRepository>)>
                 .expect("clean");
             out.push(("postgres", Arc::new(PgGrantRepository::new(pool))));
         }
-        Err(_) => {
+        None => {
             eprintln!(
                 "note: DATABASE_URL is unset, so only the in-memory store was exercised. \
                  Run `task test:pg-grants` (or set DATABASE_URL) to check the Postgres one."
@@ -439,7 +441,7 @@ async fn grants_are_scoped_to_their_registry() {
 /// test is how a migration ships unrun.
 #[tokio::test]
 async fn ownership_rows_migrate_to_package_tier_grants() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("note: DATABASE_URL unset — the ownership migration was not exercised");
         return;
     };

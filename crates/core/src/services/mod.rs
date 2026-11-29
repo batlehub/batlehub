@@ -1,5 +1,4 @@
 pub mod admin;
-pub mod apk;
 pub mod audit_stream;
 pub mod audit_trail;
 pub mod authz;
@@ -7,48 +6,31 @@ pub mod blocking;
 pub mod bundle;
 pub mod cache_control;
 pub mod csv;
-pub mod devfile;
 pub mod document_cache;
 pub mod escaping;
 pub mod eviction;
 pub mod explore_cache;
 pub mod flags;
-pub mod forge_attachments;
-pub mod forge_refs;
-pub mod galaxy;
-pub mod godist;
+pub mod forge;
 pub mod grants_admin;
-pub mod helm;
 pub mod hot_config;
 pub mod integrity;
 pub mod listing_synthesis;
 pub mod local_registry;
 pub mod metrics;
-pub mod mise_java;
-pub mod mise_versions;
 pub mod mise_wire;
-pub mod nix;
-pub mod nodedist;
 pub mod openpgp;
 pub mod ownership_grants;
+pub mod protocols;
 pub mod proxy;
-pub mod pullability;
-pub mod pullers;
 pub mod pulls;
 pub mod quota;
 pub mod readme;
 pub mod release_import;
-pub mod rescan;
 pub mod retention;
-pub mod rustup;
 pub mod sbom;
-pub mod scan_status;
-pub mod scan_worker;
-pub mod scanners;
-pub mod sdkman;
 pub mod search;
-pub mod security_overview;
-pub mod security_rollup;
+pub mod security;
 pub mod shadow;
 pub mod signature;
 pub mod signed_url;
@@ -97,7 +79,7 @@ pub use local_registry::{
 };
 pub use metrics::ProxyMetrics;
 pub use proxy::{ProxyRequest, ProxyResponse, ProxyService, StreamedIndex};
-pub use pullers::{pullers_for, refused_for, Puller};
+pub use pulls::pullers::{pullers_for, refused_for, Puller};
 pub use pulls::{pulls_for, Pull};
 pub use quota::{
     QuotaCheck, QuotaEnforcement, QuotaService, QuotaState, RegistryQuotaConfig,
@@ -109,20 +91,22 @@ pub use release_import::{
     ImportFailure, ImportPrincipal, ImportReport, PostPublish, ReleaseImportService,
     ReleaseSelector, CONFIG_GROUP_PREFIX,
 };
-pub use rescan::{RescanReport, RescanScheduler, RESCAN_LEADER_KEY, RESCAN_TICK};
 pub use retention::{
     KeepReason, RetentionDecision, RetentionPolicy as RetentionRunPolicy, RetentionReport,
     RetentionService, DEFAULT_DOWNLOAD_SIGNAL_FLOOR, MAX_REPORTED_DECISIONS,
 };
 pub use sbom::{SbomProxiedOptions, SbomPublishOptions, SbomService};
-pub use scan_worker::{PassReport, ScanWorker, WorkerConfig};
-pub use scanners::{
+pub use search::{SearchHit, SearchMode, SearchResults};
+pub use security::rescan::{RescanReport, RescanScheduler, RESCAN_LEADER_KEY, RESCAN_TICK};
+pub use security::scan_worker::{PassReport, ScanWorker, WorkerConfig};
+pub use security::scanners::{
     BlockListScanner, FlagsScanner, ForgeProvenanceScanner, NamedScanner,
     RecordedVulnerabilityScanner, RuleAsScanner, UpstreamPresenceScanner, FORGE_PROVENANCE_SCANNER,
     UPSTREAM_PRESENCE_SCANNER, WRAPPED_GATES,
 };
-pub use search::{SearchHit, SearchMode, SearchResults};
-pub use security_rollup::{RollupOutcome, SecurityRollupService, SECURITY_ROLLUP_LEADER_KEY};
+pub use security::security_rollup::{
+    RollupOutcome, SecurityRollupService, SECURITY_ROLLUP_LEADER_KEY,
+};
 pub use signed_url::{
     Coordinate as SignedUrlCoordinate, SignedUrlError, SignedUrlService,
     DEFAULT_TTL_SECONDS as SIGNED_URL_DEFAULT_TTL_SECONDS,

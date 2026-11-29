@@ -45,7 +45,11 @@ pub async fn nuget_vuln_index(
     client: web::Data<reqwest::Client>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
 
     let base = vuln_base(&registry, &upstream_map);
     let url = format!("{base}/index.json");
@@ -84,7 +88,11 @@ pub async fn nuget_vuln_page(
     client: web::Data<reqwest::Client>,
 ) -> Result<impl Responder, AppError> {
     let (registry, page) = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
 
     // Reject page identifiers that aren't safe (digits + optional .json suffix).
     if !page

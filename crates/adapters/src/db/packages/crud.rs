@@ -122,8 +122,12 @@ pub(super) async fn covering_block_impl(
 /// [`covering_block_impl`] for many coordinates in one statement, into the
 /// read cache (`POST …/packages/access/batch`). Best effort: on an error, or
 /// with the cache not live, each coordinate is read on its own as before.
-pub(super) async fn prefetch_covering_blocks(pool: &PgPool, pkgs: &[PackageId]) {
-    let c = &crate::db::read_cache::CACHES.blocks;
+pub(super) async fn prefetch_covering_blocks(
+    pool: &PgPool,
+    caches: &crate::db::read_cache::ReadCaches,
+    pkgs: &[PackageId],
+) {
+    let c = &caches.blocks;
     let keys: Vec<crate::db::read_cache::BlockKey> = pkgs
         .iter()
         .map(|p| {

@@ -285,19 +285,19 @@ pub fn dispatch_multi(
         // a single version per stack and loses the stack (RFC 0035 §4.4).
         RegistryKind::Devfile => match ctx.document {
             DocumentKind::Versions => with_json(doc, |json| {
-                crate::services::devfile::strip_v2(json, blocked)
+                crate::services::protocols::devfile::strip_v2(json, blocked)
             }),
             DocumentKind::LEGACY_INDEX => with_json(doc, |json| {
-                crate::services::devfile::strip_legacy(json, blocked)
+                crate::services::protocols::devfile::strip_legacy(json, blocked)
             }),
             _ => Vec::new(),
         },
 
         // `index.yaml` lists every chart of the repository (RFC 0029 §6.2).
         RegistryKind::Helm => match ctx.document {
-            DocumentKind::Versions => {
-                with_json(doc, |json| crate::services::helm::strip(json, blocked))
-            }
+            DocumentKind::Versions => with_json(doc, |json| {
+                crate::services::protocols::helm::strip(json, blocked)
+            }),
             _ => Vec::new(),
         },
 
@@ -633,7 +633,7 @@ fn strip(
         // A row leaves when the coordinate mise would key it by is blocked;
         // every build of a blocked release goes with it (RFC 0048 §4.2 R5).
         RegistryKind::MiseJava => Some(with_json(doc, |json| {
-            crate::services::mise_java::strip_blocked(json, |c| blocked.contains(c))
+            crate::services::protocols::mise_java::strip_blocked(json, |c| blocked.contains(c))
         })),
 
         RegistryKind::Sdkman => Some(strip_sdkman(ctx, doc, blocked)),
@@ -819,12 +819,12 @@ pub fn normalize(kind: RegistryKind, version: &str) -> Cow<'_, str> {
         // `1.25.4`.
         RegistryKind::Godist => {
             let v = version.trim();
-            Cow::Borrowed(crate::services::godist::bare_version(v))
+            Cow::Borrowed(crate::services::protocols::godist::bare_version(v))
         }
         // Helm compares Masterminds versions, so `v1.21.2`, `1.21.2` and
         // `1.21.2+build` are one release and `helm install --version 1.21.2`
         // selects any of them from the index.
-        RegistryKind::Helm => crate::services::helm::canonical_version(version)
+        RegistryKind::Helm => crate::services::protocols::helm::canonical_version(version)
             .map_or(Cow::Borrowed(version), Cow::Owned),
         _ => Cow::Borrowed(version),
     }

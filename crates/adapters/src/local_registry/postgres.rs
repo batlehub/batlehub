@@ -3,6 +3,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
+use crate::db::DbResultExt;
+
 use batlehub_core::{
     entities::{CompactionReport, PublishedPackage, Tombstone},
     error::CoreError,
@@ -119,7 +121,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(STALE_PENDING.as_secs() as i64)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         sqlx::query(
             "INSERT INTO local_packages \
@@ -171,7 +173,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         if result.rows_affected() != 1 {
             return Err(lost_reservation(registry, name, version));
         }
@@ -190,7 +192,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -206,7 +208,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -231,7 +233,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(message)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -253,7 +255,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -267,7 +269,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -281,7 +283,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -314,7 +316,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(channel)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -350,7 +352,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(&filename)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -383,7 +385,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -406,7 +408,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(keep)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -429,7 +431,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(name)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         rows.into_iter().map(published_from_row).collect()
     }
@@ -453,7 +455,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(registry)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         rows.into_iter().map(published_from_row).collect()
     }
 
@@ -468,7 +470,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(name)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(row.is_some())
     }
 
@@ -494,7 +496,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(())
     }
 
@@ -526,7 +528,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(deleted_by)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -544,7 +546,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(version)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(row.as_ref().map(tombstone_from_row))
     }
 
@@ -564,7 +566,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(name)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(rows.iter().map(tombstone_from_row).collect())
     }
 
@@ -624,7 +626,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(secs)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         let total: i64 = sqlx::query(
             "SELECT COUNT(*) AS n FROM local_packages \
@@ -633,7 +635,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(registry)
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?
+        .db_err()?
         .get("n");
 
         let mut coordinates: Vec<String> = rows
@@ -667,7 +669,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(secs)
         .execute(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(result.rows_affected())
     }
 
@@ -688,7 +690,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(name)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
         Ok(row.map(|r| r.get::<String, _>("name")))
     }
 
@@ -702,7 +704,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(registry)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| CoreError::Database(e.to_string()))?;
+        .db_err()?;
 
         Ok(rows
             .into_iter()

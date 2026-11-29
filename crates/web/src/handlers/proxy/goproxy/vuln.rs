@@ -53,7 +53,11 @@ pub async fn goproxy_vuln_index(
     vuln_db: web::Data<VulnDbMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
 
     let base = vuln_db_base_or_disabled(&vuln_db, &registry)?;
 
@@ -88,7 +92,11 @@ pub async fn goproxy_vuln_entry(
     vuln_db: web::Data<VulnDbMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
 
     // Reject IDs that aren't safe alphanumeric-plus-dash identifiers.
     if !id
@@ -136,7 +144,11 @@ pub async fn goproxy_vuln_query(
     vuln_db: web::Data<VulnDbMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
 
     let body = collect_payload(payload).await?;
 
@@ -225,7 +237,11 @@ pub async fn goproxy_sumdb(
     client: web::Data<reqwest::Client>,
 ) -> Result<impl Responder, AppError> {
     let (registry, sub) = path.into_inner();
-    require_registry_type(&registry, "goproxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Goproxy,
+        &map,
+    )?;
 
     let base = sumdb.url_for(&registry).ok_or_else(|| {
         AppError::not_found(format!(

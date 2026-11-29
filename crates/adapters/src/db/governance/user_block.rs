@@ -16,11 +16,26 @@ use crate::db::DbResultExt;
 /// at the same database. Requires the migration in `028_user_blocks.sql`.
 pub struct PgUserBlockRepository {
     pool: PgPool,
+    read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 impl PgUserBlockRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            read_caches: Default::default(),
+        }
+    }
+
+    /// Read through `caches` — the set the server's invalidation listener
+    /// keeps fresh — instead of a private set no listener runs for, which
+    /// sends every read to the database.
+    pub fn with_read_caches(
+        mut self,
+        caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
+    ) -> Self {
+        self.read_caches = caches;
+        self
     }
 }
 
@@ -52,7 +67,7 @@ impl UserBlockRepository for PgUserBlockRepository {
         blocked_by: &str,
         reason: Option<&str>,
     ) -> Result<(), CoreError> {
-        let _clear = crate::db::read_cache::CACHES.user_blocks.clear_after();
+        let _clear = self.read_caches.user_blocks.clear_after();
         sqlx::query(
             "INSERT INTO user_blocks (user_id, blocked_by, reason) VALUES ($1, $2, $3) \
              ON CONFLICT (user_id) DO UPDATE \
@@ -70,7 +85,7 @@ impl UserBlockRepository for PgUserBlockRepository {
     }
 
     async fn unblock(&self, user_id: &str) -> Result<(), CoreError> {
-        let _clear = crate::db::read_cache::CACHES.user_blocks.clear_after();
+        let _clear = self.read_caches.user_blocks.clear_after();
         sqlx::query("DELETE FROM user_blocks WHERE user_id = $1")
             .bind(user_id)
             .execute(&self.pool)
@@ -80,7 +95,7 @@ impl UserBlockRepository for PgUserBlockRepository {
     }
 
     async fn is_blocked(&self, user_id: &str) -> Result<bool, CoreError> {
-        crate::db::read_cache::CACHES
+        self.read_caches
             .user_blocks
             .get_or_try(user_id.to_owned(), async {
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_blocks WHERE user_id = $1)")

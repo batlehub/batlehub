@@ -68,79 +68,46 @@ pub(super) fn map_package_summary(r: PgRow) -> PackageSummary {
     }
 }
 
+/// [`local_visibility_predicate_at`] at the listing queries' default positions `$4`–`$6`.
+pub(super) fn local_visibility_predicate() -> String {
+    local_visibility_predicate_at("$4", "$5", "$6")
+}
+
 /// SQL predicate restricting `local_packages lp` to rows the viewer may see.
 ///
-/// This is the listing-side counterpart of
-/// `LocalRegistryService::check_visibility`, and it has to agree with it exactly
-/// — a listing that is *more* permissive leaks the names and version counts of
-/// packages the same caller would get a `403` for on download, which is the whole
-/// bug this exists to fix.
-///
-/// The three rules, mirrored one for one:
+/// The listing-side counterpart of `LocalRegistryService::check_visibility`, and
+/// it has to agree with it: a listing *more* permissive leaks the names and
+/// version counts of packages the same caller would get a `403` for on download.
 ///
 /// | `visibility` | Rust (`check_visibility`)          | here                       |
 /// |--------------|------------------------------------|----------------------------|
 /// | `public`     | always allowed                     | `true`                     |
 /// | `internal`   | `has_role_at_least(User)`          | viewer is authenticated    |
 /// | `team`       | `check_team_visibility`            | longest-prefix claim match |
+/// | `private`    | grants on the package node         | never (admins only)        |
 ///
 /// Admins bypass everything, as they do in `check_visibility`.
 ///
-/// The `team` branch reproduces `find_namespace`'s matcher **character for
-/// character** — `N = prefix` or `SUBSTRING(N, 1, LENGTH(prefix)+1) = prefix ||
-/// '/'`, ordered by `LENGTH(prefix) DESC LIMIT 1`. Two details matter:
+/// The `team` branch reproduces `find_namespace`'s matcher character for
+/// character — `N = prefix` or `SUBSTRING(N, 1, LENGTH(prefix)+1) = prefix ||
+/// '/'`, ordered by `LENGTH(prefix) DESC LIMIT 1`:
 ///
 /// - `SUBSTRING(...)` rather than `LIKE prefix || '/%'`: a prefix containing `%`
-///   or `_` would otherwise act as a wildcard here while staying literal in
-///   Rust, making the listing more permissive than the download path.
-/// - Longest prefix **wins outright**. If the most specific claim belongs to a
-///   group the viewer is not in, access is denied even when a shorter claim would
-///   have matched. An `EXISTS` over *all* matching claims would quietly widen it.
+///   or `_` would otherwise act as a wildcard here while staying literal in Rust.
+/// - Longest prefix **wins outright**: if the most specific claim belongs to a
+///   group the viewer is not in, access is denied even when a shorter claim
+///   would have matched.
+/// - A `team` package with no claim at all is denied, as in
+///   `check_team_visibility`: the subquery yields no row.
 ///
-/// A `team` package with no claim at all is denied, matching
-/// `check_team_visibility`'s `None` arm (which denies rather than falling back).
-/// That follows here for free: the subquery yields no row.
+/// `private` is the one place this predicate is *narrower* than the download
+/// path, which also admits a read grant written on the package: hiding a
+/// package from someone entitled to it is the safe direction, disclosure is
+/// not. See RFC 0015 §6.3.
 ///
-/// # `private` is excluded, and the asymmetry with `check_visibility` is
-/// deliberate
-///
-/// RFC 0015 §4.5's fourth value matches none of the arms below, so a `private`
-/// row is invisible to every non-admin here. `check_visibility` is *wider*: it
-/// admits a caller holding a read grant written on the package itself, which is
-/// what `private` means — inherited grants do not apply, grants on the node do.
-///
-/// So this predicate refuses one caller the download path would serve. That is
-/// the safe direction and the doc comment above says why the other direction is
-/// not: a listing more permissive than the check discloses names the download
-/// path would refuse. A listing *less* permissive hides a package from someone
-/// entitled to it, which is a worse experience and not a disclosure.
-///
-/// Closing it is §6.3's "the SQL visibility predicate becomes a grant
-/// predicate", which is a hierarchical join rather than a column comparison and
-/// is the part of this design §11.7 measured separately before allowing it. It
-/// is not attempted inline here: the arm is written out explicitly so the
-/// exclusion is a decision in the SQL rather than a row that happened to match
-/// nothing.
-///
-/// Placeholders: `$4` = is_admin (bool), `$5` = is_authenticated (bool),
-/// `$6` = viewer's space-stripped group ids (text[]).
-///
-/// The numbering is today's, and it is only a default — see
-/// [`local_visibility_predicate_at`], which is where the body lives so that a
-/// query needing different positions gets the same rule rather than a second
-/// copy of it.
-pub(super) fn local_visibility_predicate() -> String {
-    local_visibility_predicate_at("$4", "$5", "$6")
-}
-
-/// [`local_visibility_predicate`] at explicit placeholder positions.
-///
-/// Parameterised because the aggregate queries bind fewer things than the
-/// listing ones and cannot spare `$1`–`$3`. The alternative was a second copy of
-/// the rule with different numbers, and a visibility rule that exists twice is
-/// one that will disagree with itself — which on this predicate means a listing
-/// more permissive than the download gate, the exact defect its own doc comment
-/// warns about.
+/// `admin` is a bool placeholder, `authed` a bool, `groups` the viewer's
+/// space-stripped group ids (`text[]`); positions vary because the aggregate
+/// queries bind fewer parameters than the listing ones.
 pub(super) fn local_visibility_predicate_at(admin: &str, authed: &str, groups: &str) -> String {
     format!(
         r#"
@@ -321,6 +288,10 @@ pub struct PgPackageRepository {
     /// Set by [`Self::start_access_batching`]; until then every access event
     /// is its own statement, which is what the integration tests read back.
     access_batch: std::sync::OnceLock<access_batch::AccessBatcher>,
+    /// This database's read caches, which every store built from [`Self::pool`]
+    /// should share ([`Self::read_caches`]) so one invalidation listener serves
+    /// them all.
+    pub(super) read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 /// Connection pool sizing, taken from `DatabaseConfig` (`crates/config/src/schema/server.rs`).
@@ -344,6 +315,7 @@ impl PgPackageRepository {
         Ok(Self {
             pool,
             access_batch: std::sync::OnceLock::new(),
+            read_caches: Default::default(),
         })
     }
 
@@ -371,6 +343,12 @@ impl PgPackageRepository {
 
     pub fn pool(&self) -> PgPool {
         self.pool.clone()
+    }
+
+    /// The read caches of this database, for the other stores built from
+    /// [`Self::pool`] and for `spawn_invalidation_listener`.
+    pub fn read_caches(&self) -> std::sync::Arc<crate::db::read_cache::ReadCaches> {
+        std::sync::Arc::clone(&self.read_caches)
     }
 }
 
@@ -422,20 +400,20 @@ impl PackageRepository for PgPackageRepository {
             pkg.version.clone(),
             pkg.artifact.clone(),
         );
-        crate::db::read_cache::CACHES
+        self.read_caches
             .blocks
             .get_or_try(key, crud::covering_block_impl(&self.pool, pkg))
             .await
     }
 
     async fn prefetch_covering_blocks(&self, pkgs: &[PackageId]) {
-        crud::prefetch_covering_blocks(&self.pool, pkgs).await
+        crud::prefetch_covering_blocks(&self.pool, &self.read_caches, pkgs).await
     }
 
     async fn blocked_versions(&self, registry: &str, name: &str) -> Result<Vec<String>, CoreError> {
         // Every listing asks, and almost always gets nothing back: the
         // 2026-11-28 soak ran this 24K times in 11 minutes, mostly empty.
-        crate::db::read_cache::CACHES
+        self.read_caches
             .blocked_versions
             .get_or_try(
                 (registry.to_owned(), name.to_owned()),
@@ -462,15 +440,15 @@ impl PackageRepository for PgPackageRepository {
     async fn set_status(&self, pkg: &PackageId, status: PackageStatus) -> Result<(), CoreError> {
         let r = crud::set_status_impl(&self.pool, pkg, status).await;
         // This replica's next read must not wait for its own notification.
-        crate::db::read_cache::CACHES.blocks.clear();
-        crate::db::read_cache::CACHES.blocked_versions.clear();
+        self.read_caches.blocks.clear();
+        self.read_caches.blocked_versions.clear();
         r
     }
 
     async fn delete_package(&self, pkg: &PackageId) -> Result<bool, CoreError> {
         let r = crud::delete_package_impl(&self.pool, pkg).await;
-        crate::db::read_cache::CACHES.blocks.clear();
-        crate::db::read_cache::CACHES.blocked_versions.clear();
+        self.read_caches.blocks.clear();
+        self.read_caches.blocked_versions.clear();
         r
     }
 

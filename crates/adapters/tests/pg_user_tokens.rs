@@ -10,6 +10,8 @@
 //! Requires a running PostgreSQL instance; set `DATABASE_URL` to opt in.
 //! Without it every test here is skipped rather than passing vacuously.
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use batlehub_adapters::db::packages::PoolOptions;
@@ -38,7 +40,7 @@ fn owner() -> TokenOwner {
 }
 
 async fn repo() -> Option<PgPackageRepository> {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL not set");
         return None;
     };
@@ -74,15 +76,15 @@ async fn a_snapshot_round_trips_through_every_read_path() {
     let groups = vec!["authentik:eng".to_owned(), "platform team".to_owned()];
 
     let created = repo
-        .create_token(
-            Uuid::new_v4(),
-            &owner,
-            "ci",
-            &h,
-            Role::User,
-            Utc::now() + Duration::days(30),
-            &groups,
-        )
+        .create_token(batlehub_core::ports::NewUserToken {
+            id: Uuid::new_v4(),
+            owner: &owner,
+            name: "ci",
+            token_hash: &h,
+            role: Role::User,
+            expires_at: Utc::now() + Duration::days(30),
+            groups: &groups,
+        })
         .await
         .expect("create");
     assert_eq!(created.groups, groups, "RETURNING must name the column");
@@ -108,15 +110,15 @@ async fn a_token_minted_with_no_groups_reads_back_empty() {
     let owner = owner();
     let h = hash("empty");
 
-    repo.create_token(
-        Uuid::new_v4(),
-        &owner,
-        "quiet",
-        &h,
-        Role::User,
-        Utc::now() + Duration::days(1),
-        &[],
-    )
+    repo.create_token(batlehub_core::ports::NewUserToken {
+        id: Uuid::new_v4(),
+        owner: &owner,
+        name: "quiet",
+        token_hash: &h,
+        role: Role::User,
+        expires_at: Utc::now() + Duration::days(1),
+        groups: &[],
+    })
     .await
     .expect("create");
 
@@ -140,15 +142,15 @@ async fn group_ids_survive_storage_verbatim() {
         "digital.pipeline".to_owned(),
     ];
 
-    repo.create_token(
-        Uuid::new_v4(),
-        &owner,
-        "literal",
-        &h,
-        Role::User,
-        Utc::now() + Duration::days(1),
-        &groups,
-    )
+    repo.create_token(batlehub_core::ports::NewUserToken {
+        id: Uuid::new_v4(),
+        owner: &owner,
+        name: "literal",
+        token_hash: &h,
+        role: Role::User,
+        expires_at: Utc::now() + Duration::days(1),
+        groups: &groups,
+    })
     .await
     .expect("create");
 
@@ -165,15 +167,15 @@ async fn a_revoked_token_stops_resolving_snapshot_and_all() {
     let h = hash("revoked");
     let id = Uuid::new_v4();
 
-    repo.create_token(
+    repo.create_token(batlehub_core::ports::NewUserToken {
         id,
-        &owner,
-        "doomed",
-        &h,
-        Role::User,
-        Utc::now() + Duration::days(1),
-        &["authentik:eng".to_owned()],
-    )
+        owner: &owner,
+        name: "doomed",
+        token_hash: &h,
+        role: Role::User,
+        expires_at: Utc::now() + Duration::days(1),
+        groups: &["authentik:eng".to_owned()],
+    })
     .await
     .expect("create");
 

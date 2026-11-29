@@ -33,7 +33,7 @@ use actix_web::{get, web, Responder};
 use batlehub_core::{
     entities::{Action, PackageId},
     ports::DocumentKind,
-    services::{nodedist::package_name_for_upstream, validate_path_safe, ProxyService},
+    services::{protocols::nodedist::package_name_for_upstream, validate_path_safe, ProxyService},
 };
 
 use super::common::{proxy_document, proxy_stream, require_registry_type};
@@ -82,7 +82,11 @@ pub async fn nodedist_index_tab(
     upstreams: web::Data<UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nodedist", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nodedist,
+        &map,
+    )?;
     let name = package_name(&registry, &upstreams);
     proxy_document(
         svc,
@@ -117,7 +121,11 @@ pub async fn nodedist_index_json(
     upstreams: web::Data<UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "nodedist", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nodedist,
+        &map,
+    )?;
     let name = package_name(&registry, &upstreams);
     proxy_document(
         svc,
@@ -157,7 +165,11 @@ pub async fn nodedist_file(
     upstreams: web::Data<UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, version, file) = path.into_inner();
-    require_registry_type(&registry, "nodedist", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nodedist,
+        &map,
+    )?;
     // Edge validation: both segments become a storage key. `validate_path_safe`
     // rejects `..`, separators and an empty value, for a clean `400` here
     // rather than a refusal three layers down.

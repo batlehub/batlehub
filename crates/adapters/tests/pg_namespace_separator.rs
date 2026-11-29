@@ -15,6 +15,8 @@
 //! Requires a running PostgreSQL instance; set `DATABASE_URL` to opt in. The
 //! `covers` arm runs regardless, so the file is never silently green.
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use batlehub_adapters::db::packages::PoolOptions;
@@ -106,7 +108,7 @@ async fn the_in_memory_store_agrees_with_covers() {
 /// second implementation of `covers` written in a different language.
 #[tokio::test]
 async fn the_postgres_store_agrees_with_covers() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };

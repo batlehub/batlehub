@@ -276,7 +276,7 @@ impl RegistryClient for FixedRegistry {
         if self.registry_type != "galaxy" {
             return Ok(None);
         }
-        let Some(id) = batlehub_core::services::galaxy::role_id_of(&pkg.name) else {
+        let Some(id) = batlehub_core::services::protocols::galaxy::role_id_of(&pkg.name) else {
             return Ok(None);
         };
         if id != "4567" {
@@ -701,8 +701,8 @@ impl RegistryClient for FixedRegistry {
                 })))
             }
             ("galaxy", DocumentKind::VERSION_DETAIL) => {
-                let name = batlehub_core::services::galaxy::package_of(package);
-                let version = batlehub_core::services::galaxy::address_of(package)
+                let name = batlehub_core::services::protocols::galaxy::package_of(package);
+                let version = batlehub_core::services::protocols::galaxy::address_of(package)
                     .unwrap_or("1.0.0");
                 let (ns, coll) = name.split_once('.').unwrap_or(("acme", "util"));
                 Ok(VersionDocument::json(serde_json::json!({
@@ -1164,8 +1164,8 @@ pub fn registry_map_for(pairs: &[(&str, &str)]) -> batlehub_web::RegistryMap {
     batlehub_web::RegistryMap::from(
         pairs
             .iter()
-            .map(|(n, t)| (n.to_string(), t.to_string()))
-            .collect::<std::collections::HashMap<String, String>>(),
+            .map(|(n, t)| (n.to_string(), t.parse().expect("a known registry kind")))
+            .collect::<std::collections::HashMap<String, batlehub_core::entities::RegistryKind>>(),
     )
 }
 pub fn test_auth_providers() -> Vec<Arc<dyn AuthProvider>> {
@@ -2038,17 +2038,35 @@ pub async fn make_app_with_defaults_and_access(
     // *denies* — and a permissive hierarchy would make it answer "allow" for
     // every caller, which is the defect RFC 0004-bis B4 records on this exact
     // endpoint.
+    //
+    // An `access` override narrows the hierarchy to match: in production one
+    // `[registries.rbac]` produces both the legacy table and the grants, so a
+    // registry the override closes must not stay readable through its grants.
+    let opened: Option<std::collections::HashSet<String>> = match &access {
+        Some(lock) => {
+            let a = lock.read().await;
+            Some(
+                a.anonymous
+                    .union(&a.user)
+                    .chain(a.admin.iter())
+                    .cloned()
+                    .collect(),
+            )
+        }
+        None => None,
+    };
     let grants = policies
         .keys()
         .map(|n| {
+            // A closed registry gets a hierarchy granting nothing, not none: an
+            // absent hierarchy constrains nothing (`holds_anywhere_in_registry`).
+            let perms = match &opened {
+                Some(o) if !o.contains(n) => RbacFixture::default(),
+                _ => rbac_policy_perms(),
+            };
             (
                 n.clone(),
-                Arc::new(fixture_grants(
-                    n,
-                    "generic",
-                    &RegistryMode::Hybrid,
-                    &rbac_policy_perms(),
-                )),
+                Arc::new(fixture_grants(n, "generic", &RegistryMode::Hybrid, &perms)),
             )
         })
         .collect();

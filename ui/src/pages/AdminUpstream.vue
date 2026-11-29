@@ -11,9 +11,13 @@
 import { useI18n } from "vue-i18n";
 import { ref, computed, onMounted, watch } from "vue";
 import { usePreselectRegistry } from "@/composables/usePreselectRegistry";
-import { useAuthFetch } from "@/composables/useAuthFetch";
 import { extractMessage } from "@/composables/useApi";
-import { API_BASE_URL } from "@/config";
+import {
+  listDisappeared,
+  recheckUpstream,
+  type UpstreamStatusPage,
+  type UpstreamStatusSummary,
+} from "@/client";
 import { PageHeader } from "@/components/ui/page-header";
 import { AsyncState } from "@/components/ui/async-state";
 import { Select } from "@/components/ui/select";
@@ -32,44 +36,6 @@ import {
 import { DateTime } from "@/components/ui/date-time";
 
 const { t } = useI18n();
-const { authFetch } = useAuthFetch();
-
-export interface UpstreamStatusSummary {
-  registry: string;
-  package_name: string;
-  version?: string | null;
-  state: "missing" | "disappeared";
-  first_missed_at: string;
-  last_checked_at: string;
-  confirmed_at?: string | null;
-  consecutive_misses: number;
-  last_error?: string | null;
-}
-
-export interface UpstreamStatusPage {
-  items: UpstreamStatusSummary[];
-  total: number;
-  page: number;
-  per_page: number;
-  policy: "audit" | "block";
-  registries: string[];
-  counts: {
-    registry: string;
-    missing: number;
-    disappeared: number;
-    /** RFC 0014 §13 O6: the registry's own `on_confirmed` row, else `policy`. */
-    policy: "audit" | "block";
-    overridden: boolean;
-  }[];
-}
-
-interface RecheckResponse {
-  probed: number;
-  missing: number;
-  inconclusive: number;
-  transitions: string[];
-  status?: UpstreamStatusSummary | null;
-}
 
 const data = ref<UpstreamStatusPage | null>(null);
 const loading = ref(false);
@@ -117,19 +83,23 @@ async function load() {
   loading.value = true;
   error.value = null;
   try {
-    const params = new URLSearchParams();
-    if (registryFilter.value) params.set("registry", registryFilter.value);
-    if (stateFilter.value) params.set("state", stateFilter.value);
-    params.set("page", String(page.value));
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/upstream/disappeared?${params}`);
-    if (res.status === 503) {
+    const res = await listDisappeared({
+      query: {
+        registry: registryFilter.value || undefined,
+        state: stateFilter.value || undefined,
+        page: page.value,
+      },
+    });
+    // no response: the request itself failed, as a rejected fetch did
+    if (!res.response) throw res.error;
+    if (res.response.status === 503) {
       notRunning.value = true;
       data.value = null;
       return;
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.data) throw new Error(`HTTP ${res.response.status}`);
     notRunning.value = false;
-    data.value = (await res.json()) as UpstreamStatusPage;
+    data.value = res.data;
   } catch (e) {
     error.value = extractMessage(e);
   } finally {
@@ -141,17 +111,18 @@ async function recheck(row: UpstreamStatusSummary) {
   const key = rowKey(row);
   rechecking.value = key;
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/upstream/recheck`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const {
+      data: out,
+      error,
+      response,
+    } = await recheckUpstream({
+      body: {
         registry: row.registry,
         package_name: row.package_name,
         version: row.version ?? undefined,
-      }),
+      },
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const out = (await res.json()) as RecheckResponse;
+    if (!out) throw response ? new Error(`HTTP ${response.status}`) : error;
     const noTransition = out.status
       ? t("adminUpstream.recheck.stillMissing", { misses: out.status.consecutive_misses })
       : t("adminUpstream.recheck.present");

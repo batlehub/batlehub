@@ -3,14 +3,14 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Subcommand;
 
-use crate::api::client_setup::{
+use crate::api::registry::{host_of, RegistryInfo, RegistryTargets};
+use crate::api::BatleHubClient;
+use crate::local::client_setup::{
     self, check_server_scheme, Cached, ClientId, EnvShell, MavenMirror, Options, ShellRc, State,
     TargetId, TargetPlan,
 };
-use crate::api::ide::detect_ides;
-use crate::api::registry::{host_of, RegistryInfo, RegistryTargets};
-use crate::api::setup::{api_registry_type, scan_project_types};
-use crate::api::BatleHubClient;
+use crate::local::ide::detect_ides;
+use crate::local::setup::{api_registry_type, scan_project_types};
 
 /// How long to wait for the registry list before falling back to placeholders.
 /// `setup` is a "tell me what to paste" command; it must not sit on a server

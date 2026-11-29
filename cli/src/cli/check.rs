@@ -13,10 +13,10 @@ use clap::Args;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::api::mise_plan::{host_platform, plan_from_lock, KnownRegistry};
 use crate::api::registry::RegistryInfo;
 use crate::api::BatleHubClient;
 use crate::exit::{CliError, ExitCode};
+use crate::local::mise_plan::{host_platform, plan_from_lock, KnownRegistry};
 use crate::render::{ctx, data, warn};
 
 /// What one batch request may carry (decision 37).

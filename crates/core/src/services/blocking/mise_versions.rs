@@ -6,7 +6,7 @@
 //! this proxy does not know survive, and a line the parser cannot read is kept.
 
 use super::BlockedVersions;
-use crate::services::mise_versions::{lines, precompiled_entry, Line};
+use crate::services::protocols::mise_versions::{lines, precompiled_entry, Line};
 
 /// Remove blocked entries from a `[versions]` table. Returns what was removed.
 pub fn strip_versions_toml(body: &mut String, blocked: &BlockedVersions) -> Vec<String> {

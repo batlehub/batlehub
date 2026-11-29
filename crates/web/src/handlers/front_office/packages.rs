@@ -6,7 +6,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use batlehub_core::{
     entities::{PackageFilter, PackageId, PackageStatus},
-    services::pullability::{
+    services::pulls::pullability::{
         Answer, Cause, CauseState, Headline, Pullability, PullabilityService, Scope,
     },
     services::{AdminService, LocalRegistryService, ProxyService},
@@ -79,11 +79,14 @@ pub async fn list_packages(
     identity: AuthIdentity,
     admin_svc: web::Data<Arc<AdminService>>,
     access: web::Data<crate::AccessConfigLock>,
+    hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    registry_map: web::Data<crate::RegistryMap>,
     // Optional: an app without a local registry service has no read set to
     // apply, and the extractor would otherwise refuse the request outright.
     local_svc: Option<web::Data<Arc<LocalRegistryService>>>,
 ) -> Result<impl Responder, AppError> {
-    let accessible = access.read().await.accessible_registries_for(&identity);
+    let accessible =
+        crate::access::visible_registries(&access, &hot, &registry_map, &identity).await;
 
     // An empty accessible set is **nothing**, not "no restriction".
     //
@@ -336,20 +339,8 @@ async fn scope_for(
     modes: &crate::RegistryModeMap,
     registries: &crate::RegistryMap,
 ) -> Scope {
-    let legacy = access
-        .read()
-        .await
-        .accessible_registries_for(identity)
-        .contains(registry);
     let visible = registries.contains(registry)
-        && (legacy
-            || batlehub_core::services::authz::holds_anywhere_in_registry(
-                hot,
-                registry,
-                identity,
-                batlehub_core::entities::Action::ReleasesRead,
-            )
-            .await
+        && (crate::access::sees_registry(access, hot, registry, identity).await
             || coordinate_grant(hot, registry, name, version, identity).await);
     Scope {
         visible,
@@ -520,7 +511,7 @@ pub async fn check_access_batch(
                 continue;
             }
             Ok(Err(e)) => return Err(e.into()),
-            Err(_) => batlehub_core::services::pullability::unanswered(
+            Err(_) => batlehub_core::services::pulls::pullability::unanswered(
                 &item.registry,
                 &item.name,
                 &item.version,

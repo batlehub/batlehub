@@ -3183,6 +3183,45 @@ mod discovery {
         assert_eq!(*fetches.lock().unwrap(), 1);
     }
 
+    /// `list_versions` promises no order, so the listing sorts what it gets:
+    /// oldest first, by version rather than by string (`1.10.0` after `1.9.0`).
+    #[tokio::test]
+    async fn a_list_versions_listing_is_sorted_oldest_first() {
+        struct Unordered;
+        #[async_trait]
+        impl RegistryClient for Unordered {
+            fn registry_type(&self) -> &str {
+                "openvsx"
+            }
+            async fn resolve_metadata(
+                &self,
+                _pkg: &PackageId,
+            ) -> Result<PackageMetadata, CoreError> {
+                Err(CoreError::Registry("not used".into()))
+            }
+            async fn list_versions(&self, _package: &str) -> Result<Vec<String>, CoreError> {
+                Ok(vec!["1.10.0".into(), "1.9.0".into(), "1.2.0".into()])
+            }
+            async fn fetch_artifact(&self, _pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+                Err(CoreError::Registry("not used".into()))
+            }
+        }
+        let svc = svc_with(Arc::new(Unordered), None);
+
+        let outcome = svc
+            .upstream_detail("r1", "pub.ext", &Identity::anonymous())
+            .await
+            .unwrap()
+            .expect("attempted");
+        let versions: Vec<&str> = outcome
+            .detail
+            .versions
+            .iter()
+            .map(|v| v.version.as_str())
+            .collect();
+        assert_eq!(versions, ["1.2.0", "1.9.0", "1.10.0"]);
+    }
+
     /// A kind with nothing to ask is not asked. `generic` is path-addressed:
     /// there is no package identity to ask about.
     #[tokio::test]

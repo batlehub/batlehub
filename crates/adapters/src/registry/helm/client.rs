@@ -26,7 +26,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::helm::{
+    services::protocols::helm::{
         chart_entries, find_entry, first_url, is_oci, parse_index, validate_chart_name,
         versions_of, CHART_ARTIFACT, INDEX_ADDRESS, PROV_ARTIFACT,
     },

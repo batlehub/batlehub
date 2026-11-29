@@ -247,7 +247,7 @@ fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec<String> {
         // from each row's vendor host.
         RegistryKind::MiseJava => resolve_urls(
             &reg.upstreams,
-            batlehub_core::services::mise_java::DEFAULT_UPSTREAM,
+            batlehub_core::services::protocols::mise_java::DEFAULT_UPSTREAM,
         ),
         RegistryKind::MiseVersions => resolve_urls(
             &reg.upstreams,
@@ -448,7 +448,7 @@ pub(super) fn build_registry_client(
     air_gapped: bool,
 ) -> anyhow::Result<Arc<dyn batlehub_core::ports::RegistryClient>> {
     let opts = upstream_options(reg, global_proxy);
-    let kind: RegistryKind = reg.registry_type.parse().map_err(anyhow::Error::msg)?;
+    let kind = reg.registry_type;
     let urls = default_upstreams(kind, reg);
     let cargo_index = cargo_index_url(reg);
     let broker_url = second_host(kind, reg);
@@ -493,7 +493,7 @@ pub(super) fn build_registry_client(
             air_gapped,
             &reg.name,
             Ok(Arc::new(FanoutRegistryClient::new(
-                &reg.registry_type,
+                reg.registry_type.as_str(),
                 clients,
             ))),
         )
@@ -504,10 +504,9 @@ pub(super) fn build_registry_client(
 /// release document.
 fn second_host(kind: RegistryKind, reg: &RegistryConfig) -> String {
     match kind {
-        RegistryKind::Godist => reg
-            .metadata_url
-            .clone()
-            .unwrap_or_else(|| batlehub_core::services::godist::DEFAULT_METADATA_URL.to_owned()),
+        RegistryKind::Godist => reg.metadata_url.clone().unwrap_or_else(|| {
+            batlehub_core::services::protocols::godist::DEFAULT_METADATA_URL.to_owned()
+        }),
         _ => reg
             .broker_url
             .clone()
@@ -522,7 +521,7 @@ fn second_host(kind: RegistryKind, reg: &RegistryConfig) -> String {
 pub(super) fn build_unguarded_client(
     reg: &RegistryConfig,
 ) -> anyhow::Result<Arc<dyn batlehub_core::ports::RegistryClient>> {
-    let kind: RegistryKind = reg.registry_type.parse().map_err(anyhow::Error::msg)?;
+    let kind = reg.registry_type;
     make_one(
         kind,
         &default_upstreams(kind, reg)[0],
@@ -696,7 +695,7 @@ pub(super) fn build_internal_scanners(
     // scanner asks. `None` in the tests that build a chain without one.
     client: Option<Arc<dyn batlehub_core::ports::RegistryClient>>,
 ) -> anyhow::Result<Vec<Arc<dyn ArtifactScanner>>> {
-    let registry_kind: Option<RegistryKind> = reg.registry_type.parse().ok();
+    let registry_kind = Some(reg.registry_type);
     let mut out: Vec<Arc<dyn ArtifactScanner>> = vec![Arc::new(BlockListScanner { repo })];
     if let Some(advisories) = advisories {
         out.push(Arc::new(batlehub_core::services::FlagsScanner {
@@ -790,10 +789,9 @@ pub(super) fn build_namespace_policies(
             // (`grants::canonical_prefix`), so `policy_in` — which brings the
             // request name to the same form — selects one namespace whatever
             // the spelling.
-            reg.registry_type.parse::<RegistryKind>().map_or_else(
-                |_| ns.match_prefix.clone(),
-                |k| k.canonical_package_name(&ns.match_prefix).into_owned(),
-            ),
+            reg.registry_type
+                .canonical_package_name(&ns.match_prefix)
+                .into_owned(),
             Arc::new(build_policy_with_rules(
                 reg,
                 &owned,
@@ -952,11 +950,7 @@ fn build_policy_with_rules(
     stores: GateStores,
     security: Option<SecurityWiring>,
 ) -> anyhow::Result<RegistryPolicy> {
-    // Best-effort: an unrecognized `registry_type` is already rejected by config
-    // validation before this runs, but rules that need the kind (e.g.
-    // TrustedPublisherRule) degrade to their fail-closed default rather than
-    // panicking if this ever sees one anyway.
-    let registry_kind: Option<RegistryKind> = reg.registry_type.parse().ok();
+    let registry_kind = Some(reg.registry_type);
     let mut rules: Vec<Box<dyn batlehub_core::rules::Rule>> = Vec::new();
     let rbac_perms = HashMap::from([
         (Role::Anonymous, reg.rbac.anonymous.clone()),
@@ -1343,12 +1337,6 @@ mod tests {
         );
         let proxy = build_cargo_index(&r, None).unwrap();
         assert_eq!(proxy.index_url, "https://my-mirror.example.com");
-    }
-
-    #[test]
-    fn build_registry_client_unknown_type_errors() {
-        let r = make_registry("not-a-real-type", "reg", "");
-        assert!(build_registry_client(&r, None, None, false).is_err());
     }
 
     #[test]

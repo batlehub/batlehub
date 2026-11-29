@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use batlehub_core::{
-    entities::Role,
     error::CoreError,
     ports::{TokenOwner, UserToken, UserTokenRepository},
 };
@@ -30,13 +28,7 @@ impl NullUserTokenRepository {
 impl UserTokenRepository for NullUserTokenRepository {
     async fn create_token(
         &self,
-        _id: Uuid,
-        _owner: &TokenOwner,
-        _name: &str,
-        _token_hash: &str,
-        _role: Role,
-        _expires_at: DateTime<Utc>,
-        _groups: &[String],
+        _: batlehub_core::ports::NewUserToken<'_>,
     ) -> Result<UserToken, CoreError> {
         Err(CoreError::Database(
             "NullUserTokenRepository does not support token creation".into(),
@@ -67,21 +59,22 @@ impl UserTokenRepository for NullUserTokenRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use batlehub_core::entities::Role;
     use chrono::Utc;
 
     #[tokio::test]
     async fn create_token_returns_err() {
         let repo = NullUserTokenRepository::arc();
         let result = repo
-            .create_token(
-                Uuid::new_v4(),
-                &TokenOwner::new("oidc", "alice"),
-                "my-token",
-                "hash",
-                Role::User,
-                Utc::now(),
-                &[],
-            )
+            .create_token(batlehub_core::ports::NewUserToken {
+                id: Uuid::new_v4(),
+                owner: &TokenOwner::new("oidc", "alice"),
+                name: "my-token",
+                token_hash: "hash",
+                role: Role::User,
+                expires_at: Utc::now(),
+                groups: &[],
+            })
             .await;
         assert!(result.is_err());
     }

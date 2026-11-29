@@ -3,6 +3,9 @@ use async_trait::async_trait;
 use crate::entities::Role;
 use crate::rules::{Rule, RuleContext, RuleDecision};
 
+/// The deny-latest rule's name: what `why`, the access log and the simulator record.
+pub const DENY_LATEST: &str = "deny_latest";
+
 /// Rejects requests that use the `"latest"` pseudo-version tag, encouraging
 /// consumers to pin explicit versions for supply-chain hygiene.
 ///
@@ -20,7 +23,7 @@ impl DenyLatestRule {
 #[async_trait]
 impl Rule for DenyLatestRule {
     fn name(&self) -> &str {
-        "deny_latest"
+        DENY_LATEST
     }
 
     async fn evaluate(&self, ctx: &RuleContext<'_>) -> RuleDecision {

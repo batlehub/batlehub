@@ -51,7 +51,7 @@ use batlehub_core::{
     entities::{Action, PackageId},
     error::CoreError,
     ports::{DocumentBody, DocumentKind},
-    services::devfile::{
+    services::protocols::devfile::{
         default_version, find_stack, index_address, layer_artifact, merge_hybrid, published_facts,
         read_bundle, self_link, starter_artifact, starter_of, validate_digest, validate_namespace,
         validate_stack, validate_starter, validate_version, version_entry, versions_of,
@@ -74,7 +74,7 @@ use crate::{
     RegistryModeMap,
 };
 
-const KIND: &str = "devfile";
+const KIND: batlehub_core::entities::RegistryKind = batlehub_core::entities::RegistryKind::Devfile;
 const API_VERSION: (&str, &str) = ("Docker-Distribution-Api-Version", "registry/2.0");
 /// What upstream serves a devfile and the index as. The body is YAML and JSON
 /// respectively; neither client reads the type.
@@ -776,12 +776,17 @@ async fn artifact_for_digest(
         // The same facts either way: `extra.devfile` on a proxied version,
         // `index_metadata.devfile` on a published one.
         let facts = if r.local {
-            let Some(row) = r
+            let row = match r
                 .local_svc
                 .get_version_meta(r.registry, stack, version)
                 .await
-            else {
-                continue;
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, registry = r.registry, stack, version, "local lookup failed; version skipped");
+                    continue;
+                }
             };
             if !want_manifest
                 && digest == format!("sha256:{}", hex::encode(Sha256::digest(CONFIG_BLOB)))

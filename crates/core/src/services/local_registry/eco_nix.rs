@@ -36,7 +36,7 @@ use bytes::Bytes;
 
 use crate::entities::Identity;
 use crate::error::CoreError;
-use crate::services::nix::{self, NarFacts, NarInfo, NixSigningKey};
+use crate::services::protocols::nix::{self, NarFacts, NarInfo, NixSigningKey};
 
 use super::{
     nix_nar_storage_key, nix_narinfo_storage_key, validate_package_name, validate_path_safe,

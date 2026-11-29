@@ -21,8 +21,8 @@ use futures::StreamExt;
 use batlehub_adapters::registry::galaxy::{publish::digest, read_collection_tarball};
 use batlehub_core::{
     entities::PublishedPackage,
-    services::galaxy::{artifact_filename, version_url},
     services::local_registry::PublishRequest,
+    services::protocols::galaxy::{artifact_filename, version_url},
     services::LocalRegistryService,
 };
 use serde::Serialize;
@@ -101,7 +101,11 @@ pub async fn galaxy_publish(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     require_local_mode(&registry, &modes)?;
 
     let form = collect_publish_form(&mut multipart).await?;
@@ -124,7 +128,8 @@ pub async fn galaxy_publish(
     let read = read_collection_tarball(&bytes).map_err(AppError::from)?;
     let info = &read.manifest.collection_info;
     let package = read.manifest.package().map_err(AppError::from)?;
-    batlehub_core::services::galaxy::validate_version(&info.version).map_err(AppError::from)?;
+    batlehub_core::services::protocols::galaxy::validate_version(&info.version)
+        .map_err(AppError::from)?;
 
     // The filename has to agree with what is inside: a tarball called
     // `acme-util-1.0.0.tar.gz` whose manifest says `2.0.0` would be stored
@@ -207,7 +212,11 @@ pub async fn galaxy_import_task(
     modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, task) = path.into_inner();
-    require_registry_type(&registry, "galaxy", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Galaxy,
+        &map,
+    )?;
     require_local_mode(&registry, &modes)?;
     batlehub_core::services::validate_path_safe("task", &task).map_err(AppError::from)?;
 

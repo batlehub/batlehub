@@ -99,12 +99,16 @@ pub fn package_names_for(kind: RegistryKind, name: &str) -> Vec<String> {
         }
         RegistryKind::Sdkman => vec![name.split('/').next().unwrap_or(name).to_owned()],
         // `java/{type}/{os}/{arch}` lists rows filed under `java`.
-        RegistryKind::MiseJava => vec![crate::services::mise_java::package_of(name).to_owned()],
+        RegistryKind::MiseJava => {
+            vec![crate::services::protocols::mise_java::package_of(name).to_owned()]
+        }
         RegistryKind::Terraform => vec![terraform_listing_name(name).to_owned()],
         // A galaxy version document is addressed `{collection}@{version}`,
         // because the `(package, document)` cache key has nowhere else to put
         // the version; the rows are the collection's (RFC 0031 §6.2).
-        RegistryKind::Galaxy => vec![crate::services::galaxy::package_of(name).to_owned()],
+        RegistryKind::Galaxy => {
+            vec![crate::services::protocols::galaxy::package_of(name).to_owned()]
+        }
         _ => vec![name.to_owned()],
     }
 }
@@ -302,7 +306,9 @@ pub fn render_registry(
             VersionDocument::text("text/x-nix-narinfo", nix_narinfo(name, held)?)
         }
         (RegistryKind::Devfile, "versions" | "legacy-index") => {
-            use crate::services::devfile::{compose_index, find_stack, is_index_address, Source};
+            use crate::services::protocols::devfile::{
+                compose_index, find_stack, is_index_address, Source,
+            };
             let held = devfile_held(held);
             if is_index_address(name) {
                 VersionDocument::json(compose_index(
@@ -340,10 +346,10 @@ pub fn render_registry(
 /// date or, for an import that left none, the receipt. `name` is the index
 /// address, or one chart for the console's discovery read.
 fn helm_index(name: &str, held: &[(String, HeldVersion)]) -> Option<Value> {
-    use crate::services::helm::{compose_index, composed_entry, INDEX_ADDRESS};
+    use crate::services::protocols::helm::{compose_index, composed_entry, INDEX_ADDRESS};
     let mut entries: Map<String, Value> = Map::new();
     for (chart, h) in held {
-        if h.artifact.as_deref() != Some(crate::services::helm::CHART_ARTIFACT)
+        if h.artifact.as_deref() != Some(crate::services::protocols::helm::CHART_ARTIFACT)
             || (name != INDEX_ADDRESS && chart != name)
         {
             continue;
@@ -386,8 +392,14 @@ fn helm_index(name: &str, held: &[(String, HeldVersion)]) -> Option<Value> {
 /// artifacts, and each `meta:` entry carries only what its own bytes said.
 fn devfile_held(
     held: &[(String, HeldVersion)],
-) -> Vec<(String, crate::services::devfile::HeldStackVersion)> {
-    let mut out: Vec<(String, crate::services::devfile::HeldStackVersion)> = Vec::new();
+) -> Vec<(
+    String,
+    crate::services::protocols::devfile::HeldStackVersion,
+)> {
+    let mut out: Vec<(
+        String,
+        crate::services::protocols::devfile::HeldStackVersion,
+    )> = Vec::new();
     for (stack, h) in held {
         let at = match out
             .iter()
@@ -397,7 +409,7 @@ fn devfile_held(
             None => {
                 out.push((
                     stack.clone(),
-                    crate::services::devfile::HeldStackVersion {
+                    crate::services::protocols::devfile::HeldStackVersion {
                         version: h.version.clone(),
                         facts: Map::new(),
                     },
@@ -482,7 +494,10 @@ fn nix_narinfo(store_hash: &str, held: &[(String, HeldVersion)]) -> Option<Strin
             if raw.len() == 32 {
                 put(
                     "FileHash",
-                    &format!("sha256:{}", crate::services::nix::nix32_encode(&raw)),
+                    &format!(
+                        "sha256:{}",
+                        crate::services::protocols::nix::nix32_encode(&raw)
+                    ),
                 );
             }
         }
@@ -764,10 +779,11 @@ pub fn document_by_version_key(kind: RegistryKind, name: &str) -> String {
 /// holds, because it is the client's URL joining that requires it and not the
 /// source of the document.
 fn galaxy_versions(name: &str, held: &[HeldVersion], base: &str) -> Option<Value> {
-    let (namespace, collection) = crate::services::galaxy::parse_collection(name).ok()?;
-    let entries: Vec<crate::services::galaxy::VersionEntry> = held
+    let (namespace, collection) =
+        crate::services::protocols::galaxy::parse_collection(name).ok()?;
+    let entries: Vec<crate::services::protocols::galaxy::VersionEntry> = held
         .iter()
-        .map(|h| crate::services::galaxy::VersionEntry {
+        .map(|h| crate::services::protocols::galaxy::VersionEntry {
             version: h.version.clone(),
             // An import leaves `published_at` unset on purpose (RFC 0008
             // §14.2), and nothing is invented here: an undated version is
@@ -781,7 +797,7 @@ fn galaxy_versions(name: &str, held: &[HeldVersion], base: &str) -> Option<Value
                 .map(str::to_owned),
         })
         .collect();
-    Some(crate::services::galaxy::compose_versions(
+    Some(crate::services::protocols::galaxy::compose_versions(
         base, namespace, collection, &entries,
     ))
 }
@@ -790,14 +806,15 @@ fn galaxy_versions(name: &str, held: &[HeldVersion], base: &str) -> Option<Value
 /// this instance actually knows about the collection — a held version's own
 /// date, or the day it was received.
 fn galaxy_collection(name: &str, held: &[HeldVersion], base: &str) -> Option<Value> {
-    let (namespace, collection) = crate::services::galaxy::parse_collection(name).ok()?;
+    let (namespace, collection) =
+        crate::services::protocols::galaxy::parse_collection(name).ok()?;
     let versions: Vec<String> = held.iter().map(|h| h.version.clone()).collect();
     let updated = held
         .iter()
         .map(|h| h.published_at.unwrap_or(h.received_at))
         .max()
         .map(|at| at.to_rfc3339());
-    Some(crate::services::galaxy::compose_collection(
+    Some(crate::services::protocols::galaxy::compose_collection(
         base,
         namespace,
         collection,
@@ -811,22 +828,23 @@ fn galaxy_collection(name: &str, held: &[HeldVersion], base: &str) -> Option<Val
 /// client hashes the bytes it downloads against it, so a made-up value would
 /// fail every install rather than degrade gracefully.
 fn galaxy_version_detail(listing: &str, held: &[HeldVersion], base: &str) -> Option<Value> {
-    let name = crate::services::galaxy::package_of(listing);
-    let version = crate::services::galaxy::address_of(listing)?;
-    let (namespace, collection) = crate::services::galaxy::parse_collection(name).ok()?;
+    let name = crate::services::protocols::galaxy::package_of(listing);
+    let version = crate::services::protocols::galaxy::address_of(listing)?;
+    let (namespace, collection) =
+        crate::services::protocols::galaxy::parse_collection(name).ok()?;
     let h = held.iter().find(|h| h.version == version)?;
     let mut doc = json!({
         "version": h.version,
-        "href": crate::services::galaxy::version_url(base, namespace, collection, &h.version),
-        "download_url": crate::services::galaxy::artifact_url(base, namespace, collection, &h.version),
+        "href": crate::services::protocols::galaxy::version_url(base, namespace, collection, &h.version),
+        "download_url": crate::services::protocols::galaxy::artifact_url(base, namespace, collection, &h.version),
         "artifact": {
-            "filename": crate::services::galaxy::artifact_filename(namespace, collection, &h.version),
+            "filename": crate::services::protocols::galaxy::artifact_filename(namespace, collection, &h.version),
             "sha256": h.checksum,
             "size": h.size,
         },
         "collection": {
             "name": collection,
-            "href": crate::services::galaxy::collection_url(base, namespace, collection),
+            "href": crate::services::protocols::galaxy::collection_url(base, namespace, collection),
         },
         "namespace": { "name": namespace },
         "metadata": { "dependencies": {} },
@@ -1298,7 +1316,7 @@ fn nodedist_index_tab(held: &[HeldVersion]) -> Option<String> {
 /// what the bundle verified at import. A `.sha256` row is not a file of the
 /// document, and a version with no archive held is not listed.
 fn godist_releases(held: &[HeldVersion]) -> Option<Value> {
-    use crate::services::godist::parse_file_name;
+    use crate::services::protocols::godist::parse_file_name;
     let mut versions: Vec<&str> = held.iter().map(|h| h.version.as_str()).collect();
     versions.sort_by(|a, b| newest_first(a, b));
     versions.dedup();
@@ -1346,7 +1364,7 @@ fn godist_releases(held: &[HeldVersion]) -> Option<Value> {
 /// own, as upstream serves them. A held archive without its row is
 /// downloadable by URL (a lock-driven install) and not listed.
 fn mise_java_rows(name: &str, held: &[HeldVersion]) -> Option<Value> {
-    let platform = crate::services::mise_java::Platform::from_listing_name(name)?;
+    let platform = crate::services::protocols::mise_java::Platform::from_listing_name(name)?;
     let wanted = format!(
         "{}/{}/{}",
         platform.release_type, platform.os, platform.arch

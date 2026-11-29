@@ -29,7 +29,7 @@
 use std::io::Write;
 
 use batlehub_core::error::CoreError;
-use batlehub_core::services::nix::{self, NarFacts, NarInfo};
+use batlehub_core::services::protocols::nix::{self, NarFacts, NarInfo};
 use sha2::{Digest, Sha256};
 
 /// Hard cap on the decompressed size of an uploaded NAR.

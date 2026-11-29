@@ -13,7 +13,7 @@ use actix_web::web;
 use batlehub_core::{
     entities::{Action, PackageId, RegistryKind},
     ports::DocumentKind,
-    services::rustup::{
+    services::protocols::rustup::{
         listing_package, render_manifest, Manifest, ManifestsTxt, ToolchainName, BACKTRACK_DAYS,
         RUST_PACKAGE,
     },

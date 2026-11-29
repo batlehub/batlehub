@@ -35,8 +35,9 @@ pub(crate) fn require_npm_or_cargo(
     registry: &str,
     map: &crate::RegistryMap,
 ) -> Result<(), crate::error::AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("npm") | Some("cargo") => Ok(()),
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Npm)
+        | Some(batlehub_core::entities::RegistryKind::Cargo) => Ok(()),
         Some(_) => Err(crate::error::AppError::not_found(format!(
             "registry '{registry}' is not an npm or cargo registry"
         ))),
@@ -50,8 +51,8 @@ pub(crate) fn require_npm(
     registry: &str,
     map: &crate::RegistryMap,
 ) -> Result<(), crate::error::AppError> {
-    match map.type_of(registry).as_deref() {
-        Some("npm") => Ok(()),
+    match map.type_of(registry) {
+        Some(batlehub_core::entities::RegistryKind::Npm) => Ok(()),
         Some(_) => Err(crate::error::AppError::not_found(format!(
             "registry '{registry}' is not an npm registry"
         ))),

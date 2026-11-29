@@ -63,7 +63,11 @@ pub async fn composer_upload(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "composer", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Composer,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     // Validate the version override early before buffering the payload.
@@ -160,7 +164,11 @@ pub async fn composer_yank(
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, vendor, package, version) = path.into_inner();
-    require_registry_type(&registry, "composer", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Composer,
+        &map,
+    )?;
     require_local_mode(&registry, &mode_map)?;
 
     let name = format!("{vendor}/{package}");

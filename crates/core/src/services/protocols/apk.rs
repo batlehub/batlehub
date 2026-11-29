@@ -39,7 +39,7 @@ fn is_release_suffix(token: &str) -> bool {
 /// the handler turns that into a `400` at the edge rather than guessing.
 ///
 /// ```
-/// use batlehub_core::services::apk::apk_coordinate;
+/// use batlehub_core::services::protocols::apk::apk_coordinate;
 /// assert_eq!(apk_coordinate("busybox-1.37.0-r20.apk"), Some(("busybox", "1.37.0-r20")));
 /// assert_eq!(apk_coordinate("py3-requests-2.32.4-r0.apk"), Some(("py3-requests", "2.32.4-r0")));
 /// assert_eq!(apk_coordinate("x-1.0.apk"), None);

@@ -14,7 +14,7 @@ use batlehub_core::entities::{Finding, FindingKind, ReasonCode, RegistryKind};
 use batlehub_core::ports::{
     ArtifactScanner, LookupFailure, ScanInput, ScannerError, VulnerabilityScanner,
 };
-use batlehub_core::services::scanners::as_known_malicious;
+use batlehub_core::services::security::scanners::as_known_malicious;
 
 /// The most component PURLs one artifact's SBOM may make the worker ask
 /// about. An `Upstream` or `Extracted` SBOM is attacker-supplied, so its

@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use batlehub_core::entities::{PackageFlag, Visibility};
@@ -45,6 +45,8 @@ const CAP: usize = 100_000;
 pub struct ReadCache<K, V> {
     map: Mutex<HashMap<K, (Instant, V)>>,
     generation: AtomicU64,
+    /// The set's `live` flag, shared by every cache in one [`ReadCaches`].
+    live: Arc<AtomicBool>,
 }
 
 /// Taken before a database read; the read's row is cached only if no
@@ -53,15 +55,20 @@ pub struct ReadCache<K, V> {
 pub struct Ticket(Option<u64>);
 
 impl<K: Eq + Hash, V: Clone> ReadCache<K, V> {
-    fn new() -> Self {
+    fn new(live: &Arc<AtomicBool>) -> Self {
         Self {
             map: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            live: Arc::clone(live),
         }
     }
 
+    fn live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
     pub fn get(&self, key: &K) -> Option<V> {
-        if !CACHES.live() {
+        if !self.live() {
             return None;
         }
         let map = self.map.lock().ok()?;
@@ -70,11 +77,7 @@ impl<K: Eq + Hash, V: Clone> ReadCache<K, V> {
     }
 
     pub fn ticket(&self) -> Ticket {
-        Ticket(
-            CACHES
-                .live()
-                .then(|| self.generation.load(Ordering::Acquire)),
-        )
+        Ticket(self.live().then(|| self.generation.load(Ordering::Acquire)))
     }
 
     pub fn put(&self, ticket: Ticket, key: K, value: V) {
@@ -82,7 +85,7 @@ impl<K: Eq + Hash, V: Clone> ReadCache<K, V> {
         let Ok(mut map) = self.map.lock() else { return };
         // Checked under the lock `clear` also takes, so a clear cannot land
         // between this check and the insert.
-        if !CACHES.live() || self.generation.load(Ordering::Acquire) != generation {
+        if !self.live() || self.generation.load(Ordering::Acquire) != generation {
             return;
         }
         if map.len() >= CAP {
@@ -112,7 +115,7 @@ impl<K: Eq + Hash, V: Clone> ReadCache<K, V> {
     where
         K: 'a,
     {
-        if !CACHES.live() {
+        if !self.live() {
             return Vec::new();
         }
         keys.into_iter().filter(|k| self.get(k).is_none()).collect()
@@ -162,8 +165,11 @@ impl<K: Eq + Hash, V: Clone> Drop for ClearAfter<'_, K, V> {
 /// `(registry, name, version, artifact)`, as `covering_block` reads it.
 pub type BlockKey = (String, String, String, Option<String>);
 
+/// The read caches of one database, made usable by the invalidation listener
+/// [`spawn_invalidation_listener`] runs for them. A set no listener runs for
+/// is never live, so every read through it goes to the database.
 pub struct ReadCaches {
-    live: AtomicBool,
+    live: Arc<AtomicBool>,
     /// `package_statuses`: the covering block reason, `None` included.
     pub blocks: ReadCache<BlockKey, Option<String>>,
     /// `package_statuses`: the blocked versions of `(registry, name)`, empty
@@ -181,6 +187,22 @@ pub struct ReadCaches {
     /// `artifact_dedup_refs` ⋈ `artifact_dedup_index` ⋈ `artifact_storage`:
     /// logical key → (content key, backend name); a miss is never cached.
     pub dedup: ReadCache<String, (String, String)>,
+}
+
+impl Default for ReadCaches {
+    fn default() -> Self {
+        let live = Arc::new(AtomicBool::new(false));
+        Self {
+            blocks: ReadCache::new(&live),
+            blocked_versions: ReadCache::new(&live),
+            flags: ReadCache::new(&live),
+            visibility: ReadCache::new(&live),
+            tokens: ReadCache::new(&live),
+            user_blocks: ReadCache::new(&live),
+            dedup: ReadCache::new(&live),
+            live,
+        }
+    }
 }
 
 impl ReadCaches {
@@ -228,31 +250,24 @@ impl ReadCaches {
     }
 }
 
-pub static CACHES: LazyLock<ReadCaches> = LazyLock::new(|| ReadCaches {
-    live: AtomicBool::new(false),
-    blocks: ReadCache::new(),
-    blocked_versions: ReadCache::new(),
-    flags: ReadCache::new(),
-    visibility: ReadCache::new(),
-    tokens: ReadCache::new(),
-    user_blocks: ReadCache::new(),
-    dedup: ReadCache::new(),
-});
-
-/// Start the `LISTEN` loop that makes [`CACHES`] usable. Until it connects
+/// Start the `LISTEN` loop that makes `caches` usable. Until it connects
 /// and has seen its own heartbeat delivered, and whenever it is disconnected,
 /// every read goes to the database.
 ///
 /// `listen_url` (`[database] listen_url`) gives the listener its own session
 /// connection; absent, it holds one connection of `pool`.
 #[cfg(feature = "db-postgres")]
-pub fn spawn_invalidation_listener(pool: sqlx::PgPool, listen_url: Option<String>) {
+pub fn spawn_invalidation_listener(
+    pool: sqlx::PgPool,
+    listen_url: Option<String>,
+    caches: Arc<ReadCaches>,
+) {
     tokio::spawn(async move {
         let mut backoff = Duration::from_secs(1);
         let mut quiet = false;
         loop {
-            let was_live = CACHES.live();
-            match listen(&pool, listen_url.as_deref()).await {
+            let was_live = caches.live();
+            match listen(&pool, listen_url.as_deref(), &caches).await {
                 Ok(()) => backoff = Duration::from_secs(1),
                 // Once per outage at warn, then quietly until it recovers: a
                 // pooler that never delivers would otherwise log forever.
@@ -262,10 +277,10 @@ pub fn spawn_invalidation_listener(pool: sqlx::PgPool, listen_url: Option<String
                 }
                 Err(e) => tracing::debug!(error = %e, "read cache listener still down"),
             }
-            if CACHES.live() {
+            if caches.live() {
                 quiet = false;
             }
-            CACHES.set_live(false);
+            caches.set_live(false);
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
@@ -279,7 +294,11 @@ pub fn spawn_invalidation_listener(pool: sqlx::PgPool, listen_url: Option<String
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
 #[cfg(feature = "db-postgres")]
-async fn listen(pool: &sqlx::PgPool, listen_url: Option<&str>) -> Result<(), sqlx::Error> {
+async fn listen(
+    pool: &sqlx::PgPool,
+    listen_url: Option<&str>,
+    caches: &ReadCaches,
+) -> Result<(), sqlx::Error> {
     use sqlx::postgres::PgListener;
     let mut listener = match listen_url {
         Some(url) => PgListener::connect(url).await?,
@@ -314,7 +333,7 @@ async fn listen(pool: &sqlx::PgPool, listen_url: Option<&str>) -> Result<(), sql
             ))
         }
     }
-    CACHES.set_live(true);
+    caches.set_live(true);
     tracing::info!("read cache on: invalidation listener connected");
     let mut tick = tokio::time::interval(HEARTBEAT);
     tick.tick().await;
@@ -329,7 +348,7 @@ async fn listen(pool: &sqlx::PgPool, listen_url: Option<&str>) -> Result<(), sql
                 Some(n) if n.channel() == crate::db::ops::fill_lease::FILL_CHANNEL => {
                     crate::db::ops::fill_lease::route_notification(n.payload());
                 }
-                Some(n) => CACHES.invalidate(n.payload()),
+                Some(n) => caches.invalidate(n.payload()),
                 // The connection was lost (sqlx reconnects quietly): whatever
                 // was notified meanwhile is gone, so the caller drops `live`.
                 None => return Err(sqlx::Error::PoolClosed),
@@ -363,23 +382,23 @@ async fn heartbeat(pool: &sqlx::PgPool) -> Result<String, sqlx::Error> {
 mod tests {
     use super::*;
 
-    // One test: CACHES is process-global and these flip `live`.
     #[test]
     fn a_read_is_cached_only_while_live_and_not_across_an_invalidation() {
-        let c = &CACHES.user_blocks;
+        let caches = ReadCaches::default();
+        let c = &caches.user_blocks;
         // Not live: nothing is stored, nothing is served.
         let t = c.ticket();
         c.put(t, "u".into(), true);
         assert_eq!(c.get(&"u".to_string()), None);
 
-        CACHES.set_live(true);
+        caches.set_live(true);
         let t = c.ticket();
         c.put(t, "u".into(), true);
         assert_eq!(c.get(&"u".to_string()), Some(true));
 
         // The race: ticket, invalidation, then the stale put.
         let t = c.ticket();
-        CACHES.invalidate("user_blocks");
+        caches.invalidate("user_blocks");
         assert_eq!(c.get(&"u".to_string()), None);
         c.put(t, "u".into(), false);
         assert_eq!(
@@ -389,26 +408,26 @@ mod tests {
         );
 
         // Only the notified table's cache is cleared.
-        let tb = CACHES.blocks.ticket();
+        let tb = caches.blocks.ticket();
         let key: BlockKey = ("r".into(), "n".into(), "1".into(), None);
-        CACHES.blocks.put(tb, key.clone(), None);
-        let tv = CACHES.blocked_versions.ticket();
+        caches.blocks.put(tb, key.clone(), None);
+        let tv = caches.blocked_versions.ticket();
         let pkg = ("r".to_string(), "n".to_string());
-        CACHES.blocked_versions.put(tv, pkg.clone(), vec![]);
-        CACHES.invalidate("user_tokens");
-        assert_eq!(CACHES.blocked_versions.get(&pkg), Some(vec![]));
-        assert_eq!(CACHES.blocks.get(&key), Some(None));
-        CACHES.invalidate("artifact_storage");
-        assert_eq!(CACHES.blocks.get(&key), Some(None));
+        caches.blocked_versions.put(tv, pkg.clone(), vec![]);
+        caches.invalidate("user_tokens");
+        assert_eq!(caches.blocked_versions.get(&pkg), Some(vec![]));
+        assert_eq!(caches.blocks.get(&key), Some(None));
+        caches.invalidate("artifact_storage");
+        assert_eq!(caches.blocks.get(&key), Some(None));
         // A block notification clears the blocked-version lists with the reasons.
-        CACHES.invalidate("package_statuses");
-        assert_eq!(CACHES.blocked_versions.get(&pkg), None);
-        assert_eq!(CACHES.blocks.get(&key), None);
-        let tb = CACHES.blocks.ticket();
-        CACHES.blocks.put(tb, key.clone(), None);
-        CACHES.invalidate("some_future_table");
+        caches.invalidate("package_statuses");
+        assert_eq!(caches.blocked_versions.get(&pkg), None);
+        assert_eq!(caches.blocks.get(&key), None);
+        let tb = caches.blocks.ticket();
+        caches.blocks.put(tb, key.clone(), None);
+        caches.invalidate("some_future_table");
         assert_eq!(
-            CACHES.blocks.get(&key),
+            caches.blocks.get(&key),
             None,
             "an unknown payload clears all"
         );
@@ -416,9 +435,9 @@ mod tests {
         // Going down clears everything and stops serving.
         let t = c.ticket();
         c.put(t, "u".into(), true);
-        CACHES.set_live(false);
-        CACHES.live.store(true, Ordering::Release);
+        caches.set_live(false);
+        caches.live.store(true, Ordering::Release);
         assert_eq!(c.get(&"u".to_string()), None, "set_live(false) cleared it");
-        CACHES.set_live(false);
+        caches.set_live(false);
     }
 }

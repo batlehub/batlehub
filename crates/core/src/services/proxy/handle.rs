@@ -325,7 +325,7 @@ impl ProxyService {
         };
         // A ref is resolved against the forge: never under the batch's
         // cache-only answer, which judges the coordinate as written.
-        let resolved = if crate::services::pullability::cache_only() {
+        let resolved = if crate::services::pulls::pullability::cache_only() {
             None
         } else {
             self.resolve_forge_ref(&mut req).await?
@@ -776,7 +776,7 @@ impl ProxyService {
         {
             return Ok(None);
         }
-        let resolved = crate::services::forge_refs::resolve_ref(
+        let resolved = crate::services::forge::forge_refs::resolve_ref(
             &registry,
             forge,
             store.as_ref(),
@@ -789,6 +789,39 @@ impl ProxyService {
             req.package_id = coord.rewrite_onto(&req.package_id, &resolved.sha);
         }
         Ok(Some(resolved))
+    }
+
+    /// Every refusal's exit: the audit record, the `denied` metric and
+    /// `ProxyResponse::Denied` rather than an error, so the caller's 403 always
+    /// has its row in the access log.
+    async fn deny(
+        &self,
+        req: ProxyRequest,
+        refusal: Refusal,
+        registry_label: &std::sync::Arc<str>,
+        start: Instant,
+    ) -> ProxyResponse {
+        super::warn_if_audit_failed(
+            self.repo
+                .record_access(
+                    AccessEvent::denied_download(
+                        req.package_id,
+                        req.identity.user_id,
+                        req.identity.role,
+                        refusal.reason.clone(),
+                    )
+                    .with_ip_ua(req.ip_address, req.user_agent)
+                    .with_reason_code(refusal.code),
+                )
+                .await,
+            "denied download",
+        );
+        super::finish_request(registry_label, "denied", start);
+        ProxyResponse::Denied {
+            reason: refusal.reason,
+            verdict: refusal.verdict,
+            credential: refusal.credential,
+        }
     }
 
     async fn handle_resolved(
@@ -848,28 +881,13 @@ impl ProxyService {
         )
         .await
         {
-            let credential = matches!(&e, CoreError::AccessDenied(d) if d.credential);
-            let reason = e.to_string();
-            super::warn_if_audit_failed(
-                self.repo
-                    .record_access(
-                        AccessEvent::denied_download(
-                            req.package_id,
-                            req.identity.user_id,
-                            req.identity.role,
-                            reason.clone(),
-                        )
-                        .with_ip_ua(req.ip_address.clone(), req.user_agent.clone()),
-                    )
-                    .await,
-                "denied download",
-            );
-            super::finish_request(&registry_label, "denied", start);
-            return Ok(ProxyResponse::Denied {
-                reason,
+            let refusal = Refusal {
+                credential: matches!(&e, CoreError::AccessDenied(d) if d.credential),
+                reason: e.to_string(),
+                code: None,
                 verdict: None,
-                credential,
-            });
+            };
+            return Ok(self.deny(req, refusal, &registry_label, start).await);
         }
         // ── 1b. The package allowlist's name half (RFC 0051 §5.1) ─────────────
         //
@@ -883,28 +901,13 @@ impl ProxyService {
             &req.identity,
             req.action,
         ) {
-            let reason = denial.to_string();
-            super::warn_if_audit_failed(
-                self.repo
-                    .record_access(
-                        AccessEvent::denied_download(
-                            req.package_id,
-                            req.identity.user_id,
-                            req.identity.role,
-                            reason.clone(),
-                        )
-                        .with_ip_ua(req.ip_address.clone(), req.user_agent.clone())
-                        .with_reason_code(Some(crate::rules::PACKAGE_NOT_ALLOWED.to_owned())),
-                    )
-                    .await,
-                "denied download",
-            );
-            super::finish_request(&registry_label, "denied", start);
-            return Ok(ProxyResponse::Denied {
-                reason,
+            let refusal = Refusal {
+                reason: denial.to_string(),
+                code: Some(crate::rules::PACKAGE_NOT_ALLOWED.to_owned()),
                 verdict: None,
                 credential: false,
-            });
+            };
+            return Ok(self.deny(req, refusal, &registry_label, start).await);
         }
         // ── 2. Resolve metadata (cache-first) ─────────────────────────────────
         //
@@ -954,32 +957,18 @@ impl ProxyService {
         if let RuleDecision::Deny { reason } = decision {
             // The stable code `why --last` shows the person refused (RFC 0040
             // decision 39), from the same mapping `why` itself uses.
-            let code = crate::services::pullability::reason_code_for(
-                refused_by.as_deref().unwrap_or(""),
+            let code = crate::services::pulls::pullability::reason_code_for(
+                refused_by.as_deref(),
                 verdict.as_ref(),
                 &metadata,
             );
-            super::warn_if_audit_failed(
-                self.repo
-                    .record_access(
-                        AccessEvent::denied_download(
-                            req.package_id,
-                            req.identity.user_id,
-                            req.identity.role,
-                            reason.clone(),
-                        )
-                        .with_ip_ua(req.ip_address.clone(), req.user_agent.clone())
-                        .with_reason_code(code),
-                    )
-                    .await,
-                "denied download",
-            );
-            super::finish_request(&registry_label, "denied", start);
-            return Ok(ProxyResponse::Denied {
+            let refusal = Refusal {
                 reason,
+                code,
                 verdict: verdict.map(Box::new),
                 credential: false,
-            });
+            };
+            return Ok(self.deny(req, refusal, &registry_label, start).await);
         }
         let warned = verdict
             .filter(|v| v.state == crate::entities::VerdictState::Warned)
@@ -1490,7 +1479,7 @@ impl ProxyService {
                     .find_map(|r| r.listing_age_gate(&req.identity))
             });
             if let (Some(gate), Some(body)) = (gate, doc.body.as_text()) {
-                blocked.extend(crate::services::mise_versions::younger_than(
+                blocked.extend(crate::services::protocols::mise_versions::younger_than(
                     body,
                     gate,
                     chrono::Utc::now(),
@@ -1509,8 +1498,11 @@ impl ProxyService {
                     .find_map(|r| r.listing_age_gate(&req.identity))
             });
             if let (Some(gate), Some(body)) = (gate, doc.body.as_json()) {
-                let young =
-                    crate::services::mise_java::younger_than(body, gate, chrono::Utc::now());
+                let young = crate::services::protocols::mise_java::younger_than(
+                    body,
+                    gate,
+                    chrono::Utc::now(),
+                );
                 too_young = young.len();
                 blocked.extend(young);
             }
@@ -1519,7 +1511,7 @@ impl ProxyService {
         let removed = crate::services::blocking::dispatch(&ctx, &mut doc, &blocked);
         crate::services::blocking::rewrite_urls(&ctx, &mut doc);
         if kind == crate::entities::RegistryKind::MiseJava {
-            crate::services::mise_java::record_served(
+            crate::services::protocols::mise_java::record_served(
                 &req.package_id.registry,
                 name,
                 &doc,
@@ -1747,7 +1739,10 @@ impl ProxyService {
     /// so a reload takes effect on the next request — `deny_components`' rule,
     /// one kind over. `proxy` for a registry that set nothing, which is the
     /// documented default.
-    pub async fn galaxy_roles(&self, registry: &str) -> crate::services::galaxy::GalaxyRoleMode {
+    pub async fn galaxy_roles(
+        &self,
+        registry: &str,
+    ) -> crate::services::protocols::galaxy::GalaxyRoleMode {
         self.hot
             .read()
             .await
@@ -1760,7 +1755,10 @@ impl ProxyService {
     /// What an `oci://` entry of this `helm` registry's index becomes
     /// (RFC 0029 §4.4) — `galaxy_roles`' rule: read per request, `drop` when
     /// unset.
-    pub async fn helm_oci_entries(&self, registry: &str) -> crate::services::helm::OciEntries {
+    pub async fn helm_oci_entries(
+        &self,
+        registry: &str,
+    ) -> crate::services::protocols::helm::OciEntries {
         self.hot
             .read()
             .await
@@ -1772,7 +1770,10 @@ impl ProxyService {
 
     /// How this hybrid `helm` registry composes a local chart with the
     /// upstream one of its name — read per request, `chart` when unset.
-    pub async fn helm_hybrid_merge(&self, registry: &str) -> crate::services::helm::HybridMerge {
+    pub async fn helm_hybrid_merge(
+        &self,
+        registry: &str,
+    ) -> crate::services::protocols::helm::HybridMerge {
         self.hot
             .read()
             .await
@@ -1792,7 +1793,7 @@ impl ProxyService {
     pub async fn nix_signing_key(
         &self,
         registry: &str,
-    ) -> Option<Arc<crate::services::nix::NixSigningKey>> {
+    ) -> Option<Arc<crate::services::protocols::nix::NixSigningKey>> {
         self.hot.read().await.nix_signing.get(registry).cloned()
     }
 
@@ -2440,4 +2441,14 @@ fn decode_cached_document(key: &str, extra: serde_json::Value) -> Option<Version
             None
         }
     }
+}
+
+/// What [`ProxyService::deny`] records and answers with.
+struct Refusal {
+    reason: String,
+    /// The stable reason code `why --last` shows.
+    code: Option<String>,
+    verdict: Option<Box<crate::entities::Verdict>>,
+    /// A credential might lift it (a grant refusal), as against a rule's.
+    credential: bool,
 }

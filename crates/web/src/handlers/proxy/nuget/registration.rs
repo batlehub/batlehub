@@ -43,7 +43,11 @@ pub async fn nuget_registration(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, id_raw) = path.into_inner();
-    require_registry_type(&registry, "nuget", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Nuget,
+        &map,
+    )?;
 
     let id = id_raw.to_lowercase();
     let mode = mode_map.get(&registry);

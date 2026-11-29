@@ -7,7 +7,7 @@
 //! The channel manifest deliberately has none: it is 900 KB, the read path
 //! needs four fields out of it, and building a value tree would end the
 //! byte-exact property its `.asc` and its sidecar depend on (§6.2). It is
-//! indexed by section in `batlehub_core::services::rustup::Manifest` instead.
+//! indexed by section in `batlehub_core::services::protocols::rustup::Manifest` instead.
 
 use serde::Deserialize;
 

@@ -44,7 +44,7 @@ use batlehub_core::{
     entities::{PackageId, PackageMetadata},
     error::CoreError,
     ports::{DocumentKind, FetchedArtifact, RegistryClient, VersionDocument},
-    services::mise_java::{
+    services::protocols::mise_java::{
         coordinate, count_dropped, created_at, filter_document, host_path, index_key,
         normalise_checksum, parse_document, search_order, vendor_allows, ChecksumClass, Platform,
         Row, JAVA_PACKAGE, MAX_DOCUMENT_BYTES,
@@ -89,7 +89,9 @@ impl MiseJavaOptions {
         redirect_hosts: Option<&[String]>,
         release_types: Option<&[String]>,
     ) -> Self {
-        use batlehub_core::services::mise_java::{DEFAULT_REDIRECT_HOSTS, DEFAULT_VENDOR_HOSTS};
+        use batlehub_core::services::protocols::mise_java::{
+            DEFAULT_REDIRECT_HOSTS, DEFAULT_VENDOR_HOSTS,
+        };
         let or = |v: Option<&[String]>, d: &[&str]| {
             v.map(<[String]>::to_vec)
                 .unwrap_or_else(|| d.iter().map(|s| (*s).to_owned()).collect())

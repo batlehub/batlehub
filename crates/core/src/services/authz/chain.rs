@@ -316,7 +316,7 @@ async fn authorize_grants(
     if let Some(node) = active_shadow(&path) {
         // A pullability answer is not traffic: it must not add to the
         // evidence a shadow is watched for (RFC 0040 §6.1, T2b).
-        if !crate::services::pullability::evaluate_only() {
+        if !crate::services::pulls::pullability::evaluate_only() {
             record_shadowed(hot, package_id, &subject, action, node).await;
         }
         return Ok(());
@@ -953,8 +953,8 @@ pub async fn authorize_read_against_coded(
     )
     .await;
     if let RuleDecision::Deny { reason } = decision {
-        *code = crate::services::pullability::reason_code_for(
-            refused_by.as_deref().unwrap_or(""),
+        *code = crate::services::pulls::pullability::reason_code_for(
+            refused_by.as_deref(),
             verdict.as_ref(),
             metadata,
         );
@@ -1105,8 +1105,11 @@ pub async fn exempt_gates_in(
 /// coordinate from `published_at`, and judging a synthetic `None` would hold
 /// every hybrid read open-ended instead of letting it fall through to the
 /// path that resolves the real date.
-const METADATA_DERIVED_RULES: &[&str] =
-    &["release_age_gate", "require_signed_release", "verdict_gate"];
+const METADATA_DERIVED_RULES: &[&str] = &[
+    crate::rules::RELEASE_AGE_GATE,
+    crate::rules::REQUIRE_SIGNED_RELEASE,
+    crate::rules::VERDICT_GATE,
+];
 
 /// The chain for a coordinate this instance holds **no version row for**.
 ///
@@ -1174,7 +1177,7 @@ pub async fn authorize_unheld_read_coded(
     if let (RuleDecision::Deny { reason }, Some(rule)) =
         evaluate_chain(hot, running, package_id, &ctx).await
     {
-        *code = crate::services::pullability::reason_code_for(&rule, None, &metadata);
+        *code = crate::services::pulls::pullability::reason_code_for(Some(&rule), None, &metadata);
         return Err(CoreError::access_denied(reason));
     }
     Ok(())
@@ -1207,7 +1210,11 @@ pub async fn authorize_unpinned(
         cache_entry: None,
         requested_version: Some("latest"),
     };
-    for rule in policy.rules.iter().filter(|r| r.name() == "deny_latest") {
+    for rule in policy
+        .rules
+        .iter()
+        .filter(|r| r.name() == crate::rules::DENY_LATEST)
+    {
         if let RuleDecision::Deny { reason } = rule.evaluate(&ctx).await {
             return Err(CoreError::access_denied(reason));
         }

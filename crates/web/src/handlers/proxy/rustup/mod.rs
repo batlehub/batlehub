@@ -39,7 +39,9 @@ use actix_web::{get, web, HttpRequest, HttpResponse, Responder};
 use batlehub_core::{
     entities::{Action, PackageId},
     ports::DocumentKind,
-    services::rustup::{coordinate_of, sidecar_line, ToolchainName, RUSTUP_PACKAGE, RUST_PACKAGE},
+    services::protocols::rustup::{
+        coordinate_of, sidecar_line, ToolchainName, RUSTUP_PACKAGE, RUST_PACKAGE,
+    },
     services::{validate_path_safe, ProxyService},
 };
 
@@ -140,7 +142,7 @@ async fn channel_document(
                 svc.clone(),
                 PackageId::new(
                     registry,
-                    batlehub_core::services::rustup::listing_package(&channel),
+                    batlehub_core::services::protocols::rustup::listing_package(&channel),
                     "signature",
                 ),
                 identity,
@@ -183,7 +185,11 @@ pub async fn rustup_dist_root(
     upstreams: web::Data<UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, file) = path.into_inner();
-    require_registry_type(&registry, "rustup", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rustup,
+        &map,
+    )?;
     validate_path_safe("file", &file).map_err(AppError::from)?;
 
     if file == "channel-rust-stable-date.txt" {
@@ -238,7 +244,11 @@ pub async fn rustup_dist_dated(
     upstreams: web::Data<UpstreamMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, date, file) = path.into_inner();
-    require_registry_type(&registry, "rustup", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rustup,
+        &map,
+    )?;
     validate_path_safe("date", &date).map_err(AppError::from)?;
     validate_path_safe("file", &file).map_err(AppError::from)?;
 
@@ -305,7 +315,11 @@ pub async fn rustup_manifests_txt(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rustup", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rustup,
+        &map,
+    )?;
     let public_base = registry_public_base(&req, &registry);
     proxy_document(
         svc,
@@ -340,7 +354,11 @@ pub async fn rustup_release_stable(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
-    require_registry_type(&registry, "rustup", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rustup,
+        &map,
+    )?;
     let public_base = registry_public_base(&req, &registry);
     proxy_document(
         svc,
@@ -380,7 +398,11 @@ pub async fn rustup_archive(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, version, triple, file) = path.into_inner();
-    require_registry_type(&registry, "rustup", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rustup,
+        &map,
+    )?;
     validate_path_safe("version", &version).map_err(AppError::from)?;
     validate_path_safe("triple", &triple).map_err(AppError::from)?;
     validate_path_safe("file", &file).map_err(AppError::from)?;
@@ -431,7 +453,11 @@ pub async fn rustup_bootstrap(
     map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, triple, file) = path.into_inner();
-    require_registry_type(&registry, "rustup", &map)?;
+    require_registry_type(
+        &registry,
+        batlehub_core::entities::RegistryKind::Rustup,
+        &map,
+    )?;
     validate_path_safe("triple", &triple).map_err(AppError::from)?;
     validate_path_safe("file", &file).map_err(AppError::from)?;
 

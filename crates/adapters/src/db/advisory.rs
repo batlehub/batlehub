@@ -24,6 +24,7 @@ use super::DbResultExt;
 
 pub struct PgAdvisoryRepository {
     pool: PgPool,
+    read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
 }
 
 impl PgAdvisoryRepository {
@@ -49,7 +50,21 @@ impl PgAdvisoryRepository {
     }
 
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            read_caches: Default::default(),
+        }
+    }
+
+    /// Read through `caches` — the set the server's invalidation listener
+    /// keeps fresh — instead of a private set no listener runs for, which
+    /// sends every read to the database.
+    pub fn with_read_caches(
+        mut self,
+        caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
+    ) -> Self {
+        self.read_caches = caches;
+        self
     }
 }
 
@@ -91,7 +106,7 @@ fn row_to_flag(r: &sqlx::postgres::PgRow) -> PackageFlag {
 #[async_trait]
 impl AdvisoryRepository for PgAdvisoryRepository {
     async fn upsert_flag(&self, flag: PackageFlag) -> Result<(Uuid, bool), CoreError> {
-        let _clear = crate::db::read_cache::CACHES.flags.clear_after();
+        let _clear = self.read_caches.flags.clear_after();
         // `xmax = 0` is true for a row this statement inserted and false for
         // one it updated: the one-statement way to learn which happened.
         let row = sqlx::query(
@@ -141,7 +156,7 @@ impl AdvisoryRepository for PgAdvisoryRepository {
         external_id: &str,
         now: DateTime<Utc>,
     ) -> Result<bool, CoreError> {
-        let _clear = crate::db::read_cache::CACHES.flags.clear_after();
+        let _clear = self.read_caches.flags.clear_after();
         let res = sqlx::query(
             "UPDATE package_flags SET revoked_at = $3, updated_at = $3
              WHERE source = $1 AND external_id = $2 AND revoked_at IS NULL",
@@ -235,7 +250,8 @@ impl AdvisoryRepository for PgAdvisoryRepository {
         now: DateTime<Utc>,
     ) -> Result<Vec<PackageFlag>, CoreError> {
         // Cached unexpired as of the read; expiry is re-applied at `now`.
-        let flags = crate::db::read_cache::CACHES
+        let flags = self
+            .read_caches
             .flags
             .get_or_try(
                 (registry.to_owned(), name.to_owned()),
@@ -249,7 +265,7 @@ impl AdvisoryRepository for PgAdvisoryRepository {
     }
 
     async fn prefetch_live_flags(&self, packages: &[(String, String)], now: DateTime<Utc>) {
-        let c = &crate::db::read_cache::CACHES.flags;
+        let c = &self.read_caches.flags;
         let missing = c.missing(packages);
         if missing.is_empty() {
             return;
