@@ -68,79 +68,46 @@ pub(super) fn map_package_summary(r: PgRow) -> PackageSummary {
     }
 }
 
+/// [`local_visibility_predicate_at`] at the listing queries' default positions `$4`–`$6`.
+pub(super) fn local_visibility_predicate() -> String {
+    local_visibility_predicate_at("$4", "$5", "$6")
+}
+
 /// SQL predicate restricting `local_packages lp` to rows the viewer may see.
 ///
-/// This is the listing-side counterpart of
-/// `LocalRegistryService::check_visibility`, and it has to agree with it exactly
-/// — a listing that is *more* permissive leaks the names and version counts of
-/// packages the same caller would get a `403` for on download, which is the whole
-/// bug this exists to fix.
-///
-/// The three rules, mirrored one for one:
+/// The listing-side counterpart of `LocalRegistryService::check_visibility`, and
+/// it has to agree with it: a listing *more* permissive leaks the names and
+/// version counts of packages the same caller would get a `403` for on download.
 ///
 /// | `visibility` | Rust (`check_visibility`)          | here                       |
 /// |--------------|------------------------------------|----------------------------|
 /// | `public`     | always allowed                     | `true`                     |
 /// | `internal`   | `has_role_at_least(User)`          | viewer is authenticated    |
 /// | `team`       | `check_team_visibility`            | longest-prefix claim match |
+/// | `private`    | grants on the package node         | never (admins only)        |
 ///
 /// Admins bypass everything, as they do in `check_visibility`.
 ///
-/// The `team` branch reproduces `find_namespace`'s matcher **character for
-/// character** — `N = prefix` or `SUBSTRING(N, 1, LENGTH(prefix)+1) = prefix ||
-/// '/'`, ordered by `LENGTH(prefix) DESC LIMIT 1`. Two details matter:
+/// The `team` branch reproduces `find_namespace`'s matcher character for
+/// character — `N = prefix` or `SUBSTRING(N, 1, LENGTH(prefix)+1) = prefix ||
+/// '/'`, ordered by `LENGTH(prefix) DESC LIMIT 1`:
 ///
 /// - `SUBSTRING(...)` rather than `LIKE prefix || '/%'`: a prefix containing `%`
-///   or `_` would otherwise act as a wildcard here while staying literal in
-///   Rust, making the listing more permissive than the download path.
-/// - Longest prefix **wins outright**. If the most specific claim belongs to a
-///   group the viewer is not in, access is denied even when a shorter claim would
-///   have matched. An `EXISTS` over *all* matching claims would quietly widen it.
+///   or `_` would otherwise act as a wildcard here while staying literal in Rust.
+/// - Longest prefix **wins outright**: if the most specific claim belongs to a
+///   group the viewer is not in, access is denied even when a shorter claim
+///   would have matched.
+/// - A `team` package with no claim at all is denied, as in
+///   `check_team_visibility`: the subquery yields no row.
 ///
-/// A `team` package with no claim at all is denied, matching
-/// `check_team_visibility`'s `None` arm (which denies rather than falling back).
-/// That follows here for free: the subquery yields no row.
+/// `private` is the one place this predicate is *narrower* than the download
+/// path, which also admits a read grant written on the package: hiding a
+/// package from someone entitled to it is the safe direction, disclosure is
+/// not. See RFC 0015 §6.3.
 ///
-/// # `private` is excluded, and the asymmetry with `check_visibility` is
-/// deliberate
-///
-/// RFC 0015 §4.5's fourth value matches none of the arms below, so a `private`
-/// row is invisible to every non-admin here. `check_visibility` is *wider*: it
-/// admits a caller holding a read grant written on the package itself, which is
-/// what `private` means — inherited grants do not apply, grants on the node do.
-///
-/// So this predicate refuses one caller the download path would serve. That is
-/// the safe direction and the doc comment above says why the other direction is
-/// not: a listing more permissive than the check discloses names the download
-/// path would refuse. A listing *less* permissive hides a package from someone
-/// entitled to it, which is a worse experience and not a disclosure.
-///
-/// Closing it is §6.3's "the SQL visibility predicate becomes a grant
-/// predicate", which is a hierarchical join rather than a column comparison and
-/// is the part of this design §11.7 measured separately before allowing it. It
-/// is not attempted inline here: the arm is written out explicitly so the
-/// exclusion is a decision in the SQL rather than a row that happened to match
-/// nothing.
-///
-/// Placeholders: `$4` = is_admin (bool), `$5` = is_authenticated (bool),
-/// `$6` = viewer's space-stripped group ids (text[]).
-///
-/// The numbering is today's, and it is only a default — see
-/// [`local_visibility_predicate_at`], which is where the body lives so that a
-/// query needing different positions gets the same rule rather than a second
-/// copy of it.
-pub(super) fn local_visibility_predicate() -> String {
-    local_visibility_predicate_at("$4", "$5", "$6")
-}
-
-/// [`local_visibility_predicate`] at explicit placeholder positions.
-///
-/// Parameterised because the aggregate queries bind fewer things than the
-/// listing ones and cannot spare `$1`–`$3`. The alternative was a second copy of
-/// the rule with different numbers, and a visibility rule that exists twice is
-/// one that will disagree with itself — which on this predicate means a listing
-/// more permissive than the download gate, the exact defect its own doc comment
-/// warns about.
+/// `admin` is a bool placeholder, `authed` a bool, `groups` the viewer's
+/// space-stripped group ids (`text[]`); positions vary because the aggregate
+/// queries bind fewer parameters than the listing ones.
 pub(super) fn local_visibility_predicate_at(admin: &str, authed: &str, groups: &str) -> String {
     format!(
         r#"

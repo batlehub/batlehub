@@ -223,11 +223,12 @@ impl From<CoreError> for AppError {
             // Upstream served bytes that fail their advertised checksum (or
             // provided none when one is required) → 502, never the bad artifact.
             CoreError::IntegrityFailure(msg) => Self::with_status(StatusCode::BAD_GATEWAY, msg),
-            // Dependency unavailability → 503 so load-balancers can retry elsewhere.
-            CoreError::Storage(msg) | CoreError::Cache(msg) => {
-                Self::with_status(StatusCode::SERVICE_UNAVAILABLE, msg)
-            }
-            CoreError::Database(msg) => Self::with_status(StatusCode::SERVICE_UNAVAILABLE, msg),
+            // Dependency unavailability → 503 so load-balancers can retry
+            // elsewhere. The driver's text (SQL, hosts, paths) goes to the log,
+            // never to the client.
+            CoreError::Storage(msg) => dependency_unavailable("storage", &msg),
+            CoreError::Cache(msg) => dependency_unavailable("cache", &msg),
+            CoreError::Database(msg) => dependency_unavailable("database", &msg),
             // Reaching HTTP at all means a handler asked a registry type for
             // something its protocol has no answer for; 501 says that plainly
             // rather than dressing a capability gap up as a server fault.
@@ -238,6 +239,15 @@ impl From<CoreError> for AppError {
             }
         }
     }
+}
+
+/// The fixed `503` a failing database, storage or cache backend answers with.
+fn dependency_unavailable(kind: &'static str, msg: &str) -> AppError {
+    tracing::error!(error = %msg, kind, "dependency unavailable");
+    AppError::with_status(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "service temporarily unavailable",
+    )
 }
 
 #[cfg(test)]
@@ -280,18 +290,21 @@ mod tests {
     fn from_core_database_error_maps_to_503() {
         let e = AppError::from(CoreError::Database("db error".into()));
         assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!e.message.contains("db error"), "{}", e.message);
     }
 
     #[test]
     fn from_core_storage_error_maps_to_503() {
         let e = AppError::from(CoreError::Storage("backend down".into()));
         assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!e.message.contains("backend down"), "{}", e.message);
     }
 
     #[test]
     fn from_core_cache_error_maps_to_503() {
         let e = AppError::from(CoreError::Cache("cache unavailable".into()));
         assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!e.message.contains("cache unavailable"), "{}", e.message);
     }
 
     #[test]
