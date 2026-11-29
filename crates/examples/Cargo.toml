@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# No library source — this crate exists only to host the structure integration test.
+# No library source — this crate hosts four integration suites: smoke,
+# real_proxy, local_registry and structure (see tests/).
 
 [dev-dependencies]
 toml.workspace = true

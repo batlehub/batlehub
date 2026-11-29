@@ -1,3 +1,6 @@
+//! actix-web handlers, middleware, extractors and the hot-reload routing
+//! state; [`configure_app`] wires them together.
+
 pub mod access;
 pub mod badges;
 pub mod error;

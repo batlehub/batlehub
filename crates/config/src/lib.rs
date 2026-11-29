@@ -1,3 +1,6 @@
+//! The TOML config schema (`AppConfig`, `RegistryConfig`, …), the layered
+//! loader and the JSON Schema; read only by the server and `batlehub-web`.
+
 mod json_schema;
 pub mod reload_keys;
 mod render;
