@@ -7,6 +7,8 @@
 //!
 //! Tests are skipped (not failed) when `DATABASE_URL` is unset.
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -18,7 +20,7 @@ use batlehub_core::ports::RateLimitStore;
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    common::require_db_url()
 }
 
 // Each test gets an isolated key prefix to allow parallel execution without

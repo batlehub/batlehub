@@ -4,6 +4,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_upstream_status
 
+mod common;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,7 +23,7 @@ use batlehub_core::{
 static TEST_ID: AtomicU64 = AtomicU64::new(0);
 
 async fn fixture() -> Option<(PgPool, String)> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = common::require_db_url()?;
     let id = TEST_ID.fetch_add(1, Ordering::Relaxed);
     let registry = format!("audit-t{}-{id}", std::process::id());
     let pool = PgPool::connect(&url).await.expect("connect");

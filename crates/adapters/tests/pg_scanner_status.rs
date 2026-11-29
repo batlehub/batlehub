@@ -4,6 +4,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_scanner_status
 
+mod common;
+
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
 
@@ -12,7 +14,7 @@ use batlehub_core::ports::{ScannerStatus, ScannerStatusRepository};
 
 #[tokio::test]
 async fn timestamps_only_move_forward() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };
@@ -59,7 +61,7 @@ async fn timestamps_only_move_forward() {
 /// closes it, and an error older than that success does not reopen it.
 #[tokio::test]
 async fn the_breaker_only_extends_until_a_success() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };

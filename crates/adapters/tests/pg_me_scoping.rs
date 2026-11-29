@@ -12,6 +12,8 @@
 //!   DATABASE_URL=postgresql://postgres:pass@localhost/postgres \
 //!     cargo test -p batlehub-adapters --test pg_me_scoping
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Duration, Utc};
@@ -26,7 +28,7 @@ use batlehub_core::{
 };
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    common::require_db_url()
 }
 
 static TEST_ID: AtomicU64 = AtomicU64::new(0);

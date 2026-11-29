@@ -13,6 +13,8 @@
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
 //!     cargo test -p batlehub-adapters --test pg_hot_path
 
+mod common;
+
 use chrono::Utc;
 use uuid::Uuid;
 
@@ -24,7 +26,7 @@ use batlehub_core::{
 };
 
 async fn repo() -> Option<(PgPackageRepository, String)> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = common::require_db_url()?;
     let repo = PgPackageRepository::new(
         &url,
         PoolOptions {

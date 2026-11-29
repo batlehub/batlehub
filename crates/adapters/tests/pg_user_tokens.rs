@@ -10,6 +10,8 @@
 //! Requires a running PostgreSQL instance; set `DATABASE_URL` to opt in.
 //! Without it every test here is skipped rather than passing vacuously.
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use batlehub_adapters::db::packages::PoolOptions;
@@ -38,7 +40,7 @@ fn owner() -> TokenOwner {
 }
 
 async fn repo() -> Option<PgPackageRepository> {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL not set");
         return None;
     };

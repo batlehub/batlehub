@@ -4,10 +4,12 @@
 //!
 //! Skipped when `DATABASE_URL` is unset, like the other `pg_*` suites.
 
+mod common;
+
 use batlehub_adapters::db::governance::grants::{scope_bare_user_principals, BareUserPrincipals};
 
 async fn pool() -> Option<sqlx::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = common::require_db_url()?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect(&url)

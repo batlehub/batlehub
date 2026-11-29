@@ -853,18 +853,25 @@ async fn a_failed_status_write_is_retried_by_the_next_outcome() {
     });
     lab.hot.write().await.scanner_status =
         Some(Arc::clone(&status_repo) as Arc<dyn batlehub_core::ports::ScannerStatusRepository>);
+    // One status write per scanner per round: `block_list` and `osv`.
+    const WRITES_PER_ROUND: usize = 2;
     for version in ["1.0.0", "1.1.0"] {
+        let before = status_repo.calls.load(Ordering::SeqCst);
         status(&app, &tarball(version)).await;
         lab.worker.run_once().await.unwrap();
-        for _ in 0..100 {
-            if status_repo.calls.load(Ordering::SeqCst) > 0 {
+        // Every write of this round has landed (and failed) before the store
+        // comes back. The writes are spawned, so poll for them; on this
+        // single-threaded runtime a write that has counted has also dropped
+        // its throttle mark, in the same poll.
+        let mut landed = false;
+        for _ in 0..200 {
+            if status_repo.calls.load(Ordering::SeqCst) >= before + WRITES_PER_ROUND {
+                landed = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Let every write of this round land (and fail) before the store
-        // comes back.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(landed, "round {version}: its status writes never landed");
         status_repo.down.store(false, Ordering::SeqCst);
     }
     for _ in 0..100 {

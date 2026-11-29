@@ -403,6 +403,8 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       S3_TEST_ENDPOINT: http://localhost:9000
       AWS_ACCESS_KEY_ID: rustfsadmin
       AWS_SECRET_ACCESS_KEY: rustfsadmin
@@ -467,6 +469,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       # Pinned IDE builds — the cache key below must move with these.
       VSCODE_VERSION: "1.136.2"
       IDEA_VERSION: "2026.1.3"
@@ -537,6 +541,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       BATLEHUB_VSX_REF: main
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -618,6 +624,8 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       S3_TEST_ENDPOINT: http://localhost:9100
       AWS_ACCESS_KEY_ID: rustfsadmin
       AWS_SECRET_ACCESS_KEY: rustfsadmin
@@ -734,6 +742,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -821,6 +831,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       # The Bundler generation under test. 4.x is the one whose compact-index
       # updater sends `Range` with an opaque `If-None-Match` and refuses to
       # append a partial response carrying no `Repr-Digest` (RFC 0009 §13.24) —
@@ -1015,6 +1027,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       # Pinned clients, for the same reason `heavy-bundler` pins Bundler: what
       # these assert is one client generation's behaviour, and an unannounced
       # upgrade turning a suite red should name itself here rather than look
@@ -1273,6 +1287,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       # Same pins, and the same reason, as `heavy-client`: what these assert is
       # one client generation's behaviour. Kept in step with that job by being
       # spelled the same way rather than shared, because a matrix cannot inherit
@@ -1412,6 +1428,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       MISE_VERSION: "2026.11.3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1576,6 +1594,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+      # A pg_* suite fails rather than skipping green without a database.
+      BATLEHUB_REQUIRE_DB: "1"
       # The same pins, and the same reason, as the two matrices above: what
       # these assert is one client generation's behaviour. Spelled again rather
       # than shared, because a matrix cannot inherit another matrix's env.

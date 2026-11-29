@@ -3,6 +3,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_housekeeping
 
+mod common;
+
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -16,7 +18,7 @@ async fn exists(pool: &PgPool, sql: &'static str, key: &str) -> bool {
 
 #[tokio::test]
 async fn sweep_deletes_only_past_cutoff_rows() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("DATABASE_URL unset; skipping");
         return;
     };

@@ -8,6 +8,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_read_cache_undelivered
 
+mod common;
+
 use std::time::Duration;
 
 use batlehub_adapters::db::packages::{PgPackageRepository, PoolOptions};
@@ -15,12 +17,9 @@ use batlehub_adapters::db::read_cache::{self, CACHES};
 
 #[tokio::test]
 async fn a_listener_that_never_hears_its_heartbeat_keeps_the_cache_off() {
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) if std::env::var("BATLEHUB_REQUIRE_DB").is_ok_and(|v| v == "1") => {
-            panic!("DATABASE_URL is not set and BATLEHUB_REQUIRE_DB=1: refusing to skip")
-        }
-        Err(_) => {
+    let url = match common::require_db_url() {
+        Some(u) => u,
+        None => {
             eprintln!("skipping: DATABASE_URL is not set");
             return;
         }

@@ -7,6 +7,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_fill_leases_poll
 
+mod common;
+
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -21,10 +23,7 @@ use batlehub_core::ports::{FillLeases, Phase, Taken};
 /// reports the holder's next commit and the end once the table is back.
 #[tokio::test]
 async fn a_polling_follower_survives_a_failed_row_read() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        if std::env::var("BATLEHUB_REQUIRE_DB").is_ok_and(|v| v == "1") {
-            panic!("DATABASE_URL is not set and BATLEHUB_REQUIRE_DB=1: refusing to skip");
-        }
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };

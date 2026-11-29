@@ -6,13 +6,15 @@
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
 //!     cargo test -p batlehub-adapters --test pg_cluster_state
 
+mod common;
+
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::{PgClusterState, PgPackageRepository};
 use batlehub_core::ports::ClusterStatePort;
 use uuid::Uuid;
 
 async fn state() -> Option<PgClusterState> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = common::require_db_url()?;
     let repo = PgPackageRepository::new(
         &url,
         PoolOptions {
@@ -84,7 +86,7 @@ async fn counters_and_config_reports_round_trip() {
 }
 
 async fn state_pool() -> sqlx::PgPool {
-    sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+    sqlx::PgPool::connect(&common::require_db_url().unwrap())
         .await
         .unwrap()
 }

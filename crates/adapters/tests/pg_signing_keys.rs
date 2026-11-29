@@ -10,6 +10,8 @@
 //! it the Postgres arm is skipped and the in-memory arm still runs, so the file
 //! is never silently green.
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -42,7 +44,7 @@ fn key(id: &str) -> SigningKey {
 async fn stores() -> Vec<(&'static str, Arc<dyn SigningKeyPort>)> {
     let mut out: Vec<(&'static str, Arc<dyn SigningKeyPort>)> =
         vec![("in-memory", InMemorySigningKeyStore::new())];
-    if let Ok(url) = std::env::var("DATABASE_URL") {
+    if let Some(url) = common::require_db_url() {
         let repo = PgPackageRepository::new(
             &url,
             PoolOptions {

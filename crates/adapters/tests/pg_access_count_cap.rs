@@ -7,13 +7,15 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_access_count_cap
 
+mod common;
+
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::PgPackageRepository;
 use batlehub_core::entities::{PackageFilter, ACCESS_COUNT_CAP};
 use batlehub_core::ports::PackageRepository;
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    common::require_db_url()
 }
 
 /// One listed version with `n` downloads, the newest an hour ago.

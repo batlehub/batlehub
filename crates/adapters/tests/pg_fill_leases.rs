@@ -7,6 +7,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_fill_leases
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,10 +33,7 @@ static SWEEP: std::sync::LazyLock<tokio::sync::RwLock<()>> =
     std::sync::LazyLock::new(|| tokio::sync::RwLock::new(()));
 
 async fn repo() -> Option<PgPackageRepository> {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        if std::env::var("BATLEHUB_REQUIRE_DB").is_ok_and(|v| v == "1") {
-            panic!("DATABASE_URL is not set and BATLEHUB_REQUIRE_DB=1: refusing to skip");
-        }
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return None;
     };

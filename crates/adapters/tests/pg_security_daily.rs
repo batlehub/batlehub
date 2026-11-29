@@ -4,6 +4,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_security_daily
 
+mod common;
+
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
 
@@ -13,7 +15,7 @@ use batlehub_core::ports::{DailyEvents, SecurityDailyRepository, VerdictReposito
 
 #[tokio::test]
 async fn the_rollup_sql_counts_and_keeps_its_rows() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };
@@ -110,7 +112,7 @@ async fn the_rollup_sql_counts_and_keeps_its_rows() {
 /// partly purged day never lowers the stored count.
 #[tokio::test]
 async fn a_purged_day_is_null_and_a_stored_count_never_shrinks() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };

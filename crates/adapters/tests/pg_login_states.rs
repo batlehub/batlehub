@@ -4,6 +4,8 @@
 //!
 //!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_login_states
 
+mod common;
+
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::PgPackageRepository;
 use batlehub_core::ports::{LoginState, LoginStateStore};
@@ -11,7 +13,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn return_to_round_trips_and_is_taken_once() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
+    let Some(url) = common::require_db_url() else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
