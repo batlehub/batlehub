@@ -1,5 +1,5 @@
 # ── Build stage ───────────────────────────────────────────────────────────────
-FROM registry.access.redhat.com/hi/rust:latest-builder@sha256:8055c3dede8892b3685e99f690c7ec3772ce815add533a9c9e05f000f8b9e3ba AS chef
+FROM registry.access.redhat.com/hi/rust:latest-builder@sha256:a7be68d4051a5ae6b339af3626505a150b982bbcfb6876ee94e7e1e453679af4 AS chef
 
 RUN dnf install -y awk gcc make openssl-devel pkgconfig && dnf clean all
 
