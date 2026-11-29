@@ -577,7 +577,7 @@ pub async fn proxy_stream(
         ProxyResponse::Document(doc) => {
             let mut builder = HttpResponse::Ok();
             builder.content_type(doc.content_type.clone());
-            listing_headers(&mut builder, &doc);
+            synthesised_headers(&mut builder, doc.synthesised);
             if let Some(v) = &warned {
                 crate::handlers::security::verdict_headers(&mut builder, v, now);
             }
@@ -820,7 +820,7 @@ pub async fn serve_local_or_proxy_artifact(
 /// RBAC is enforced here rather than left to the local fetch: that fetch checks
 /// per-package `Visibility` only, not the registry rule chain the proxy
 /// fall-through would run.
-async fn local_first<T, F, Fut>(
+pub(crate) async fn local_first<T, F, Fut>(
     svc: &ProxyService,
     mode: RegistryMode,
     identity: &AuthIdentity,
@@ -853,8 +853,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_local_or_proxy_json<T, F, Fut>(
     svc: web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
+    mode: RegistryMode,
     identity: AuthIdentity,
     local_fetch: F,
     not_found_msg: String,
@@ -869,7 +868,7 @@ where
 {
     let local = local_first(
         &svc,
-        mode_map.get(registry),
+        mode,
         &identity,
         local_fetch,
         not_found_msg,
@@ -896,8 +895,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_local_or_proxy_document<T, F, Fut>(
     svc: web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
+    mode: RegistryMode,
     identity: AuthIdentity,
     local_fetch: F,
     not_found_msg: String,
@@ -914,7 +912,7 @@ where
 {
     let local = local_first(
         &svc,
-        mode_map.get(registry),
+        mode,
         &identity,
         local_fetch,
         not_found_msg,
@@ -945,49 +943,8 @@ where
 ///
 /// JSON only: the document must be one the caller can read fields out of, and a
 /// text document (a compact index, a simple page) is not that.
-#[allow(clippy::too_many_arguments)]
-pub async fn local_or_proxy_document_value<T, F, Fut>(
-    svc: &web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
-    identity: AuthIdentity,
-    local_fetch: F,
-    not_found_msg: String,
-    pkg: PackageId,
-    action: Action,
-    doc_kind: DocumentKind,
-    public_base: String,
-) -> Result<serde_json::Value, AppError>
-where
-    T: serde::Serialize,
-    F: FnOnce(batlehub_core::entities::Identity) -> Fut,
-    Fut: std::future::Future<Output = Result<T, CoreError>>,
-{
-    let local = local_first(
-        svc,
-        mode_map.get(registry),
-        &identity,
-        local_fetch,
-        not_found_msg,
-        &pkg,
-        action,
-    )
-    .await?;
-    if let Some(x) = local {
-        return serde_json::to_value(x)
-            .map_err(|e| AppError::internal(format!("could not render the local document: {e}")));
-    }
-
-    let doc =
-        fetch_proxy_document(svc.clone(), pkg, identity, action, doc_kind, public_base).await?;
-    doc.body.as_json().cloned().ok_or_else(|| {
-        AppError::internal("upstream document is not JSON and cannot be read as one".to_owned())
-    })
-}
-
-/// [`local_or_proxy_document_value`], keeping the **synthesised count** beside
-/// the value.
 ///
+/// The **synthesised count** comes back beside the value.
 /// A listing composed from the held set carries `X-BatleHub-Listing:
 /// synthesised` with the count beside it (RFC 0008-bis §4.2), and
 /// [`document_response`] sets those headers for a handler that returns the
@@ -998,8 +955,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn local_or_proxy_document_parts<T, F, Fut>(
     svc: &web::Data<Arc<ProxyService>>,
-    mode_map: &RegistryModeMap,
-    registry: &str,
+    mode: RegistryMode,
     identity: AuthIdentity,
     local_fetch: F,
     not_found_msg: String,
@@ -1015,7 +971,7 @@ where
 {
     let local = local_first(
         svc,
-        mode_map.get(registry),
+        mode,
         &identity,
         local_fetch,
         not_found_msg,
@@ -1038,14 +994,25 @@ where
     Ok((value, synthesised))
 }
 
-/// Set the air-gap listing headers from a count [`local_or_proxy_document_parts`]
+/// Mark a listing response that was composed rather than fetched, from the
+/// held count a [`VersionDocument`] or [`local_or_proxy_document_parts`]
 /// carried out.
+///
+/// Every handler that builds its own response from a `fetch_proxy_document`
+/// result — rather than through [`document_response`] — has to call this for
+/// the kinds RFC 0008-bis synthesises for it.
 pub fn synthesised_headers(builder: &mut actix_web::HttpResponseBuilder, synthesised: Option<u32>) {
     if let Some(held) = synthesised {
         builder.insert_header((LISTING_HEADER, "synthesised"));
         builder.insert_header((LISTING_HELD_HEADER, held.to_string()));
     }
 }
+
+/// `X-BatleHub-Listing: synthesised` on a listing composed from the held
+/// set, with the count beside it (RFC 0008-bis §4.2). A held document —
+/// cached from upstream — carries neither.
+pub const LISTING_HEADER: &str = "X-BatleHub-Listing";
+pub const LISTING_HELD_HEADER: &str = "X-BatleHub-Listing-Held";
 
 /// Turn a filtered [`VersionDocument`] into an HTTP response in its own
 /// encoding.
@@ -1055,28 +1022,10 @@ pub fn synthesised_headers(builder: &mut actix_web::HttpResponseBuilder, synthes
 /// (cargo's sparse index) as well as JSON, and serving any of them as
 /// `application/json` — or, as the pre-`serve_local_or_proxy_document` packument
 /// route did, as `application/octet-stream` — breaks the client that asked.
-/// `X-BatleHub-Listing: synthesised` on a listing composed from the held
-/// set, with the count beside it (RFC 0008-bis §4.2). A held document —
-/// cached from upstream — carries neither.
-pub const LISTING_HEADER: &str = "X-BatleHub-Listing";
-pub const LISTING_HELD_HEADER: &str = "X-BatleHub-Listing-Held";
-
-/// Mark a listing response that was composed rather than fetched. Every
-/// handler that builds its own response from a `fetch_proxy_document`
-/// result — rather than through [`document_response`] — has to call this
-/// for the kinds RFC 0008-bis synthesises for it; the PyPI simple page
-/// does, the rest render kinds that are not composed yet (its phase 3).
-pub fn listing_headers(builder: &mut actix_web::HttpResponseBuilder, doc: &VersionDocument) {
-    if let Some(held) = doc.synthesised {
-        builder.insert_header((LISTING_HEADER, "synthesised"));
-        builder.insert_header((LISTING_HELD_HEADER, held.to_string()));
-    }
-}
-
 pub fn document_response(doc: VersionDocument) -> HttpResponse {
     let mut builder = HttpResponse::Ok();
     builder.content_type(doc.content_type.clone());
-    listing_headers(&mut builder, &doc);
+    synthesised_headers(&mut builder, doc.synthesised);
     match doc.body {
         DocumentBody::Json(v) => builder.json(v),
         DocumentBody::Text(s) => builder.body(s),

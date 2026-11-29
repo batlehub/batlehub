@@ -163,7 +163,7 @@ async fn composed_metadata_checksum(
     let digest = digest_hex(algo, &bytes);
     let mut builder = HttpResponse::Ok();
     builder.content_type("text/plain; charset=utf-8");
-    crate::handlers::proxy::common::listing_headers(&mut builder, &doc);
+    crate::handlers::proxy::common::synthesised_headers(&mut builder, doc.synthesised);
     Some(builder.body(digest))
 }
 

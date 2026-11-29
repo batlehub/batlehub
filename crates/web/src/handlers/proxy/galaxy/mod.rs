@@ -225,8 +225,7 @@ async fn versions_document(
 
     local_or_proxy_document_parts(
         svc,
-        modes,
-        registry,
+        modes.get(registry),
         identity.clone(),
         local,
         format!("collection '{package}' has no published versions"),
@@ -334,8 +333,7 @@ pub async fn galaxy_collection(
 
     let (mut doc, synthesised) = local_or_proxy_document_parts(
         &svc,
-        &modes,
-        &registry,
+        modes.get(&registry),
         identity.clone(),
         local,
         format!("collection '{package}' has no published versions"),
@@ -471,8 +469,7 @@ pub async fn galaxy_version_detail(
 
     let (mut doc, synthesised) = local_or_proxy_document_parts(
         &svc,
-        &modes,
-        &registry,
+        modes.get(&registry),
         identity.clone(),
         local,
         format!("{package} {version} is not published here"),

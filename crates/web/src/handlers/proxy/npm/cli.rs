@@ -28,7 +28,7 @@ use batlehub_core::entities::PackageId;
 use batlehub_core::services::{LocalRegistryService, ProxyService};
 
 use super::require_npm;
-use crate::handlers::proxy::common::{local_or_proxy_document_value, registry_public_base};
+use crate::handlers::proxy::common::{local_or_proxy_document_parts, registry_public_base};
 use crate::handlers::schemas::ProtocolDocument;
 use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryModeMap};
 use batlehub_core::entities::Action;
@@ -146,10 +146,9 @@ pub async fn npm_dist_tags(
     let pkg = PackageId::listing(&registry, &package, "latest");
     let (fetch_registry, fetch_package, base) =
         (registry.clone(), package.clone(), public_base.clone());
-    let doc = local_or_proxy_document_value(
+    let (doc, _) = local_or_proxy_document_parts(
         &svc,
-        &mode_map,
-        &registry,
+        mode_map.get(&registry),
         identity,
         move |identity: batlehub_core::entities::Identity| async move {
             local_svc

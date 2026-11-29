@@ -200,8 +200,7 @@ pub async fn composer_p2_metadata(
     };
     serve_local_or_proxy_document(
         svc,
-        &mode_map,
-        &registry,
+        mode_map.get(&registry),
         identity,
         move |identity: batlehub_core::entities::Identity| async move {
             local_svc

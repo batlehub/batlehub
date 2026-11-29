@@ -161,7 +161,7 @@ pub async fn pypi_simple_package(
 
     let mut builder = HttpResponse::Ok();
     builder.content_type(content_type);
-    crate::handlers::proxy::common::listing_headers(&mut builder, &doc);
+    crate::handlers::proxy::common::synthesised_headers(&mut builder, doc.synthesised);
     Ok(builder.body(rewritten))
 }
 

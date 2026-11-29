@@ -51,8 +51,7 @@ pub async fn get_packument(
         // this route would have served the `latest` tarball as the packument.
         return serve_local_or_proxy_document(
             svc,
-            &mode_map,
-            &registry,
+            mode_map.get(&registry),
             identity,
             move |identity: batlehub_core::entities::Identity| async move {
                 local_svc
@@ -110,8 +109,7 @@ pub async fn get_version(
             (registry.clone(), package.clone(), version.clone());
         return serve_local_or_proxy_json(
             svc,
-            &mode_map,
-            &registry,
+            mode_map.get(&registry),
             identity,
             move |identity: batlehub_core::entities::Identity| async move {
                 local_svc

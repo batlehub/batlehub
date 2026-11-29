@@ -10,7 +10,7 @@ use batlehub_core::{
 
 use super::common::{
     collect_payload, document_response, extract_signature_headers, fetch_proxy_document,
-    proxy_gem_specs, proxy_stream, require_local_mode, require_registry_type,
+    local_first, proxy_gem_specs, proxy_stream, require_local_mode, require_registry_type,
     serve_local_or_proxy_artifact, serve_local_or_proxy_document, ArtifactSignature,
     LocalOrProxyArtifactOpts,
 };

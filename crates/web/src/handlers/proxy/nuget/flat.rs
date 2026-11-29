@@ -6,13 +6,12 @@ use bytes::Bytes;
 use batlehub_config::schema::RegistryMode;
 use batlehub_core::{
     entities::PackageId,
-    error::CoreError,
     ports::DocumentKind,
     services::{artifact_storage_key, validate_coordinate, LocalRegistryService, ProxyService},
 };
 
 use super::super::common::{
-    append_signature_headers, proxy_document, proxy_stream, require_registry_type,
+    append_signature_headers, local_first, proxy_document, proxy_stream, require_registry_type,
 };
 use super::nuspec::{content_type_for, extract_nuspec_from_nupkg};
 use crate::handlers::schemas::{ArtifactBytes, UpstreamDocument};
@@ -58,37 +57,31 @@ pub async fn nuget_flat_versions(
     let id = id_raw.to_lowercase();
     let mode = mode_map.get(&registry);
 
-    if matches!(mode, RegistryMode::Local | RegistryMode::Hybrid) {
-        // Enforce registry RBAC before the local version listing (the proxy
-        // fall-through runs the rule chain; a local hit otherwise bypasses it).
-        svc.authorize_read(
-            &PackageId::listing(&registry, &id, "__index__"),
-            &identity.0,
-            Action::ReleasesRead,
-        )
-        .await
-        .map_err(AppError::from)?;
-        match local_svc
-            .get_nuget_versions(&registry, &id, &identity)
-            .await
-        {
-            Ok(versions) => {
-                let version_list: Vec<&str> = versions
-                    .iter()
-                    .filter(|v| !v.yanked)
-                    .map(|v| v.version.as_str())
-                    .collect();
-                let body = serde_json::json!({ "versions": version_list });
-                return Ok(HttpResponse::Ok()
-                    .content_type("application/json")
-                    .json(body));
-            }
-            Err(CoreError::NotFound(_)) if mode == RegistryMode::Hybrid => {
-                // fall through to upstream proxy
-            }
-            Err(CoreError::NotFound(msg)) => return Err(AppError::not_found(msg)),
-            Err(e) => return Err(AppError::from(e)),
-        }
+    let (fetch_registry, fetch_id) = (registry.clone(), id.clone());
+    if let Some(versions) = local_first(
+        &svc,
+        mode,
+        &identity,
+        |ident| async move {
+            local_svc
+                .get_nuget_versions(&fetch_registry, &fetch_id, &ident)
+                .await
+        },
+        format!("NuGet package '{id}' not found in local registry '{registry}'"),
+        &PackageId::listing(&registry, &id, "__index__"),
+        Action::ReleasesRead,
+    )
+    .await?
+    {
+        let version_list: Vec<&str> = versions
+            .iter()
+            .filter(|v| !v.yanked)
+            .map(|v| v.version.as_str())
+            .collect();
+        let body = serde_json::json!({ "versions": version_list });
+        return Ok(HttpResponse::Ok()
+            .content_type("application/json")
+            .json(body));
     }
 
     // Proxy mode or hybrid miss. `proxy_document` rather than `proxy_stream`:

@@ -1,11 +1,10 @@
 use super::{
-    document_response, fetch_proxy_document, get, proxy_stream, require_registry_type,
+    document_response, fetch_proxy_document, get, local_first, proxy_stream, require_registry_type,
     serve_local_or_proxy_artifact, serve_local_or_proxy_document, web, AppError, Arc, AuthIdentity,
     HttpResponse, LocalOrProxyArtifactOpts, LocalRegistryService, PackageId, ProxyService,
     RegistryMap, RegistryModeMap, Responder,
 };
-use batlehub_config::schema::RegistryMode;
-use batlehub_core::{error::CoreError, ports::DocumentKind};
+use batlehub_core::ports::DocumentKind;
 
 use crate::handlers::schemas::{ArtifactBytes, UpstreamDocument};
 use batlehub_core::entities::Action;
@@ -105,23 +104,25 @@ pub async fn gem_info(
     let not_found_msg = format!("gem '{name}' not found");
     let mode = mode_map.get(&registry);
 
-    if matches!(mode, RegistryMode::Local | RegistryMode::Hybrid) {
-        svc.authorize_read(&pkg, &identity.0, Action::ReleasesRead)
-            .await
-            .map_err(AppError::from)?;
-        match local_svc
-            .get_rubygems_gem_info(&registry, &name, &identity)
-            .await
-        {
-            Ok(json) => {
-                return Ok(HttpResponse::Ok()
-                    .content_type("application/json")
-                    .json(json))
-            }
-            Err(CoreError::NotFound(_)) if mode == RegistryMode::Hybrid => {}
-            Err(CoreError::NotFound(_)) => return Err(AppError::not_found(not_found_msg)),
-            Err(e) => return Err(AppError::from(e)),
-        }
+    let (fetch_registry, fetch_name) = (registry.clone(), name.clone());
+    if let Some(json) = local_first(
+        &svc,
+        mode,
+        &identity,
+        |ident| async move {
+            local_svc
+                .get_rubygems_gem_info(&fetch_registry, &fetch_name, &ident)
+                .await
+        },
+        not_found_msg,
+        &pkg,
+        Action::ReleasesRead,
+    )
+    .await?
+    {
+        return Ok(HttpResponse::Ok()
+            .content_type("application/json")
+            .json(json));
     }
 
     proxy_gem_info(svc, registry, name, identity).await
@@ -247,8 +248,7 @@ pub async fn gem_versions(
     // a blocked version and then be refused the `.gem`.
     serve_local_or_proxy_document(
         svc,
-        &mode_map,
-        &registry,
+        mode_map.get(&registry),
         identity,
         move |identity: batlehub_core::entities::Identity| async move {
             local_svc
