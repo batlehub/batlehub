@@ -1,15 +1,9 @@
 import { onMounted, onUnmounted, ref, type Ref } from "vue";
+import { getBanner, type GlobalBanner } from "@/client";
 
-export interface GlobalBanner {
-  message: string;
-  level: "info" | "warning" | "error";
-  set_at: string;
-  set_by: string;
-}
+export type { GlobalBanner };
 
 const POLL_INTERVAL_MS = 30_000;
-const API_BASE =
-  (import.meta as unknown as { env: Record<string, string> }).env.VITE_API_BASE_URL ?? "";
 
 export function useBanner(): { banner: Ref<GlobalBanner | null> } {
   const banner = ref<GlobalBanner | null>(null);
@@ -17,10 +11,9 @@ export function useBanner(): { banner: Ref<GlobalBanner | null> } {
 
   async function fetchBanner() {
     try {
-      const resp = await fetch(`${API_BASE}/api/v1/banner`);
-      if (resp.ok) {
-        banner.value = (await resp.json()) as GlobalBanner | null;
-      }
+      const { data, error } = await getBanner();
+      // a non-2xx keeps the banner already shown, as a network error does
+      if (!error) banner.value = data ?? null;
     } catch {
       // ignore network errors — the banner is non-critical
     }

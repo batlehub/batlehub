@@ -22,7 +22,8 @@ export interface UpstreamRow {
   consecutive_misses: number;
 }
 export interface UpstreamPackageStatus {
-  policy: "audit" | "block";
+  /** `audit` or `block`; a `string` so the generated `UpstreamPackageStatus` fits. */
+  policy: string;
   rows: UpstreamRow[];
 }
 

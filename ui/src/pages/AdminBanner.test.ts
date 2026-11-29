@@ -4,20 +4,19 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 const sdk = vi.hoisted(() => ({
   setBannerMock: vi.fn(),
   clearBannerMock: vi.fn(),
+  getBannerMock: vi.fn(),
 }));
 vi.mock("@/client/sdk.gen", () => ({
   setBanner: sdk.setBannerMock,
   clearBanner: sdk.clearBannerMock,
+  getBanner: sdk.getBannerMock,
 }));
 
 import AdminBanner from "./AdminBanner.vue";
 
-/** `useBanner` polls raw `fetch`; this is what it finds. */
+/** `useBanner` polls `getBanner`; this is what it finds. */
 function stubBanner(body: unknown) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))),
-  );
+  sdk.getBannerMock.mockReset().mockResolvedValue({ data: body });
 }
 
 /** `Select` is radix: stubbed as a native select so the level can be picked with `setValue`. */

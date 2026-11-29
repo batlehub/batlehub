@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 
-const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch: authFetchMock }),
-}));
+/**
+ * The config endpoints the page reads through the generated client, funnelled
+ * into one mock keyed by path so a test can route and inspect them by URL.
+ */
+const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
 
 const sdk = vi.hoisted(() => ({
   applyPendingReloadMock: vi.fn(),
@@ -17,6 +18,11 @@ vi.mock("@/client/sdk.gen", () => ({
   discardPendingReload: sdk.discardPendingReloadMock,
   reloadConfig: sdk.reloadConfigMock,
   listConfigChanges: sdk.listConfigChangesMock,
+  getConfigWarnings: () => apiMock("/admin/config/warnings"),
+  getConfigContent: () => apiMock("/admin/config/content"),
+  getPendingReload: () => apiMock("/admin/config/pending"),
+  validateConfigContent: (opts: unknown) => apiMock("/admin/config/validate", opts),
+  loadConfigFromContent: (opts: unknown) => apiMock("/admin/config/from-content", opts),
 }));
 
 /**
@@ -62,7 +68,7 @@ const warning = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** One `authFetch` reply: what the endpoint answered, and how. */
+/** One endpoint reply: what it answered, and how. */
 type Reply = { status?: number; json?: unknown };
 
 /**
@@ -70,6 +76,12 @@ type Reply = { status?: number; json?: unknown };
  * about; `over` replaces any other endpoint's reply by URL fragment, so a test
  * that cares about the editor does not have to restate the rest of the page.
  */
+/** The generated client's result: `data` on 2xx, the parsed body as `error` otherwise. */
+const sdkResult = (json: unknown, status: number) =>
+  status < 400
+    ? { data: json, response: { ok: true, status } }
+    : { error: json ?? {}, response: { ok: false, status } };
+
 function routes(pendingBody: unknown | null, over: Record<string, Reply> = {}) {
   const replies: Record<string, Reply> = {
     "/config/pending":
@@ -81,15 +93,10 @@ function routes(pendingBody: unknown | null, over: Record<string, Reply> = {}) {
     ...over,
   };
 
-  authFetchMock.mockImplementation((url: string) => {
+  apiMock.mockImplementation((url: string) => {
     const key = Object.keys(replies).find((k) => url.includes(k));
     const reply = key ? replies[key] : { json: {} };
-    const status = reply.status ?? 200;
-    return Promise.resolve({
-      ok: status < 400,
-      status,
-      json: async () => reply.json,
-    });
+    return Promise.resolve(sdkResult(reply.json, reply.status ?? 200));
   });
 }
 
@@ -99,7 +106,7 @@ function routes(pendingBody: unknown | null, over: Record<string, Reply> = {}) {
  * The page installs a 5 s `setInterval(fetchPending)` and `useBanner` a 30 s
  * one, both cleared only in `onUnmounted`. Mounting ~30 times without
  * unmounting left ~60 live intervals firing into *later* tests' mocks, which
- * makes `authFetchMock`'s call count depend on how long the suite ran rather
+ * makes `apiMock`'s call count depend on how long the suite ran rather
  * than on what the test did.
  */
 const mounted: VueWrapper[] = [];
@@ -187,7 +194,7 @@ function stubBanner(body: unknown) {
  */
 describe("AdminConfigReload", () => {
   beforeEach(() => {
-    authFetchMock.mockReset();
+    apiMock.mockReset();
     nav.query = {};
     nav.leaveGuards.length = 0;
     stubBanner(null);
@@ -548,8 +555,8 @@ describe("AdminConfigReload", () => {
     await button(wrapper, "Create pending reload")!.trigger("click");
     await flushPromises();
 
-    const call = authFetchMock.mock.calls.find(([url]) => String(url).includes("/from-content"));
-    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ base_hash: "abc123" });
+    const call = apiMock.mock.calls.find(([url]) => String(url).includes("/from-content"));
+    expect(call?.[1]?.body).toMatchObject({ base_hash: "abc123" });
   });
 
   it("says why the config could not be read instead of showing an empty editor", async () => {
@@ -713,16 +720,11 @@ describe("AdminConfigReload", () => {
       nav.query = { registry: "npm" };
       let release!: () => void;
       routes(null);
-      const base = authFetchMock.getMockImplementation()!;
-      authFetchMock.mockImplementation((url: string) =>
+      const base = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((url: string) =>
         url.includes("/config/content")
           ? new Promise((resolve) => {
-              release = () =>
-                resolve({
-                  ok: true,
-                  status: 200,
-                  json: async () => ({ content: CONTENT, is_readonly: false }),
-                });
+              release = () => resolve(sdkResult({ content: CONTENT, is_readonly: false }, 200));
             })
           : base(url),
       );
@@ -753,7 +755,8 @@ describe("AdminConfigReload", () => {
       await flushPromises();
       expect(document.activeElement).not.toBe(editor(w));
       expect(notice(w).text()).toContain("defined in another config layer");
-      expect(authFetchMock.mock.calls.some(([url]) => String(url).includes(".."))).toBe(false);
+      // Neither a path nor a request body carries the name.
+      expect(JSON.stringify(apiMock.mock.calls)).not.toContain("..");
     });
 
     it("sets no caret while a reload is staged, and says why", async () => {
@@ -816,8 +819,7 @@ describe("AdminConfigReload", () => {
     });
 
     const contentReads = () =>
-      authFetchMock.mock.calls.filter(([url]) => String(url).endsWith("/admin/config/content"))
-        .length;
+      apiMock.mock.calls.filter(([url]) => String(url).endsWith("/admin/config/content")).length;
     const rereadDialog = (w: Page) =>
       w
         .findAllComponents(DestructiveConfirm)

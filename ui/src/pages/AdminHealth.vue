@@ -2,12 +2,15 @@
 import { useI18n } from "vue-i18n";
 import { computed, nextTick, onMounted, ref } from "vue";
 import { usePreselectRegistry } from "@/composables/usePreselectRegistry";
-import { registryHealth, clearRegistryCache, invalidateExploreCache } from "@/client/sdk.gen";
-import type { RegistryHealthDto } from "@/client/types.gen";
+import {
+  registryHealth,
+  clearRegistryCache,
+  invalidateExploreCache,
+  listDisappeared,
+} from "@/client/sdk.gen";
+import type { RegistryHealthDto, UpstreamStatusPage } from "@/client/types.gen";
 import { useApi, extractMessage } from "@/composables/useApi";
 import { useAuth } from "@/composables/useAuth";
-import { useAuthFetch } from "@/composables/useAuthFetch";
-import { API_BASE_URL } from "@/config";
 import {
   formatBytes as fmtBytes,
   formatDate as fmtDate,
@@ -125,24 +128,16 @@ function toggleErrors(registry: string) {
  * are confirmed gone. Absent (`503`) when the audit is not running here,
  * which is a fact about this process and not an error.
  */
-interface UpstreamSummary {
-  policy: "audit" | "block";
-  counts: { registry: string; missing: number; disappeared: number }[];
-}
-const { authFetch } = useAuthFetch();
-const upstream = ref<UpstreamSummary | null>(null);
+const upstream = ref<UpstreamStatusPage | null>(null);
 const UPSTREAM_POLICY_KEYS: Record<string, string> = {
   audit: "adminHealth.upstreamPolicyAudit",
   block: "adminHealth.upstreamPolicyBlock",
 };
 async function loadUpstream() {
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/v1/admin/upstream/disappeared?per_page=1`);
-    if (!res?.ok) {
-      upstream.value = null;
-      return;
-    }
-    upstream.value = (await res.json()) as UpstreamSummary;
+    const { data } = await listDisappeared({ query: { per_page: 1 } });
+    // no data: a non-2xx (503 when the audit is off) or a failed request
+    upstream.value = data ?? null;
   } catch {
     upstream.value = null;
   }

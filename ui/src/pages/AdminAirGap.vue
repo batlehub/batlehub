@@ -2,8 +2,7 @@
 import { ref, onMounted, computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { useAuthFetch } from "@/composables/useAuthFetch";
-import { API_BASE_URL } from "@/config";
+import { listBundles, listMissing, type BundleImport, type RecordedMiss } from "@/client";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/badge";
 import { AsyncState } from "@/components/ui/async-state";
@@ -31,33 +30,9 @@ import { DateTime } from "@/components/ui/date-time";
  * log there means "nothing refuses", not "nothing is missing".
  */
 const { t } = useI18n();
-const { authFetch } = useAuthFetch();
 
-type Bundle = {
-  bundle_id: string;
-  signer_key: string;
-  imported_at: string;
-  imported_by?: string | null;
-  entries: number;
-  blobs: number;
-  rejected: number;
-  rejected_sample?: string | null;
-};
-
-type Miss = {
-  registry: string;
-  storage_key: string;
-  kind: string;
-  coordinate?: string | null;
-  first_seen: string;
-  last_seen: string;
-  count: number;
-  requested_version?: string | null;
-  held_versions?: string[];
-};
-
-const bundles = ref<Bundle[]>([]);
-const misses = ref<Miss[]>([]);
+const bundles = ref<BundleImport[]>([]);
+const misses = ref<RecordedMiss[]>([]);
 const total = ref(0);
 const airGapped = ref(false);
 /**
@@ -76,18 +51,17 @@ async function load() {
   loading.value = true;
   error.value = null;
   try {
-    const [b, m] = await Promise.all([
-      authFetch(`${API_BASE_URL}/api/v1/admin/bundle`),
-      authFetch(`${API_BASE_URL}/api/v1/admin/air-gap/missing?per_page=100`),
-    ]);
-    if (b.ok) bundles.value = (await b.json()).items ?? [];
-    if (m.ok) {
-      const body = await m.json();
+    const [b, m] = await Promise.all([listBundles(), listMissing({ query: { per_page: 100 } })]);
+    // no response: the request itself failed, as a rejected fetch did
+    if (!b.response || !m.response) throw b.error ?? m.error;
+    if (b.data) bundles.value = b.data.items ?? [];
+    if (m.data) {
+      const body = m.data;
       misses.value = body.items ?? [];
       total.value = body.total ?? 0;
       airGapped.value = body.air_gapped ?? false;
       emptyRegistries.value = body.empty_registries ?? [];
-    } else if (m.status !== 503) {
+    } else if (m.response.status !== 503) {
       error.value = t("airGap.loadFailed");
     }
   } catch {

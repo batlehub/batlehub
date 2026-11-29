@@ -1,21 +1,24 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn() }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch }),
+const { listBundles, listMissing } = vi.hoisted(() => ({
+  listBundles: vi.fn(),
+  listMissing: vi.fn(),
 }));
+vi.mock("@/client/sdk.gen", () => ({ listBundles, listMissing }));
 
 import AdminAirGap from "./AdminAirGap.vue";
+import { i18n } from "@/i18n";
+
+const LOAD_FAILED = i18n.global.t("airGap.loadFailed");
 
 function ok(body: unknown) {
-  return { ok: true, status: 200, json: async () => body };
+  return { data: body, response: { ok: true, status: 200 } };
 }
 
 function respond(bundles: unknown, missing: unknown) {
-  authFetch.mockImplementation((url: unknown) =>
-    Promise.resolve(String(url).includes("/bundle") ? ok(bundles) : ok(missing)),
-  );
+  listBundles.mockResolvedValue(ok(bundles));
+  listMissing.mockResolvedValue(ok(missing));
 }
 
 const BUNDLE = {
@@ -40,7 +43,10 @@ const MISS = {
 };
 
 describe("AdminAirGap", () => {
-  beforeEach(() => authFetch.mockReset());
+  beforeEach(() => {
+    listBundles.mockReset();
+    listMissing.mockReset();
+  });
 
   it("shows what came across the gap and what the next bundle needs", async () => {
     respond({ items: [BUNDLE] }, { items: [MISS], total: 1, air_gapped: true });
@@ -124,5 +130,34 @@ describe("AdminAirGap", () => {
     await w.find('[data-testid="air-gap-copy"]').trigger("click");
     await flushPromises();
     expect(clipboard).toHaveBeenCalledWith("npm-mirror\tnpm-mirror/left-pad/1.3.1/left-pad.tgz\t7");
+  });
+
+  it("asks for the first hundred misses", async () => {
+    respond({ items: [] }, { items: [], total: 0, air_gapped: true });
+    mount(AdminAirGap, { global: { stubs: {} } });
+    await flushPromises();
+    expect(listMissing).toHaveBeenCalledWith({ query: { per_page: 100 } });
+  });
+
+  /** 503 is the miss log being off, not a failure; any other refusal is. */
+  it("stays quiet on a 503 from the miss log and reports any other failure", async () => {
+    listBundles.mockResolvedValue(ok({ items: [] }));
+    listMissing.mockResolvedValue({ error: {}, response: { ok: false, status: 503 } });
+    const w = mount(AdminAirGap, { global: { stubs: {} } });
+    await flushPromises();
+    expect(w.text()).not.toContain(LOAD_FAILED);
+
+    listMissing.mockResolvedValue({ error: {}, response: { ok: false, status: 500 } });
+    const w2 = mount(AdminAirGap, { global: { stubs: {} } });
+    await flushPromises();
+    expect(w2.text()).toContain(LOAD_FAILED);
+  });
+
+  it("reports a request that never reached the server", async () => {
+    listBundles.mockResolvedValue({ error: new TypeError("Failed to fetch") });
+    listMissing.mockResolvedValue(ok({ items: [], total: 0, air_gapped: true }));
+    const w = mount(AdminAirGap, { global: { stubs: {} } });
+    await flushPromises();
+    expect(w.text()).toContain(LOAD_FAILED);
   });
 });

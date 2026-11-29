@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch: authFetchMock }),
+const { listDisappeared, recheckUpstream } = vi.hoisted(() => ({
+  listDisappeared: vi.fn(),
+  recheckUpstream: vi.fn(),
 }));
+vi.mock("@/client/sdk.gen", () => ({ listDisappeared, recheckUpstream }));
 
 import AdminUpstream from "./AdminUpstream.vue";
 
@@ -53,15 +54,15 @@ function page(items: Row[], policy: "audit" | "block" = "audit") {
   };
 }
 
+/** The generated client's result: `data` on 2xx, `error` otherwise, `response` always. */
+const result = (body: unknown, status: number) =>
+  status < 400
+    ? { data: body, response: { ok: true, status } }
+    : { error: {}, response: { ok: false, status } };
+
 function serve(listing: unknown, recheck?: unknown, status = 200) {
-  authFetchMock.mockReset();
-  authFetchMock.mockImplementation((_url: string, init?: RequestInit) =>
-    Promise.resolve({
-      ok: status < 400,
-      status,
-      json: async () => (init?.method === "POST" ? recheck : listing),
-    }),
-  );
+  listDisappeared.mockReset().mockResolvedValue(result(listing, status));
+  recheckUpstream.mockReset().mockResolvedValue(result(recheck, status));
 }
 
 async function mountPage() {
@@ -142,9 +143,9 @@ describe("AdminUpstream", () => {
     const w = await mountPage();
     await w.find("#upstream-state-filter").setValue("disappeared");
     await flushPromises();
-    const urls = authFetchMock.mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes("state=disappeared"))).toBe(true);
-    expect(urls.some((u) => u.includes("page=0"))).toBe(true);
+    const queries = listDisappeared.mock.calls.map((c) => c[0].query);
+    expect(queries.some((q) => q.state === "disappeared")).toBe(true);
+    expect(queries.some((q) => q.page === 0)).toBe(true);
   });
 
   it("recheck posts the coordinate and reports the probe's outcome", async () => {
@@ -158,14 +159,28 @@ describe("AdminUpstream", () => {
     const w = await mountPage();
     await w.find('[data-testid="upstream-recheck"]').trigger("click");
     await flushPromises();
-    const post = authFetchMock.mock.calls.find((c) => (c[1] as RequestInit)?.method === "POST")!;
-    expect(String(post[0])).toContain("/api/v1/admin/upstream/recheck");
-    expect(JSON.parse(String((post[1] as RequestInit).body))).toEqual({
-      registry: "npm",
-      package_name: "gone",
-      version: "1.3.1",
+    expect(recheckUpstream).toHaveBeenCalledWith({
+      body: { registry: "npm", package_name: "gone", version: "1.3.1" },
     });
     expect(w.text()).toMatch(/reappeared/i);
+  });
+});
+
+describe("AdminUpstream failures", () => {
+  it("names the status when the listing fails with anything but 503", async () => {
+    serve(undefined, undefined, 500);
+    const w = await mountPage();
+    expect(w.text()).toContain("HTTP 500");
+    expect(w.find('[data-testid="upstream-not-running"]').exists()).toBe(false);
+  });
+
+  it("reports a failed recheck on its row", async () => {
+    serve(page([row({ package_name: "gone" })]));
+    recheckUpstream.mockResolvedValue({ error: {}, response: { ok: false, status: 404 } });
+    const w = await mountPage();
+    await w.find('[data-testid="upstream-recheck"]').trigger("click");
+    await flushPromises();
+    expect(w.text()).toContain("HTTP 404");
   });
 });
 

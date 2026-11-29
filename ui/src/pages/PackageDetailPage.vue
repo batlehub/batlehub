@@ -2,7 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { ref, computed, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
-import { listRegistries } from "@/client/sdk.gen";
+import { exploreForgeRefs, getUpstreamStatus, listRegistries } from "@/client/sdk.gen";
 import type { RegistryInfo } from "@/client/types.gen";
 import { useAuth } from "@/composables/useAuth";
 import ReadmePanel from "@/components/package/ReadmePanel.vue";
@@ -212,11 +212,12 @@ async function loadUpstreamStatus() {
   upstreamStatus.value = null;
   if (!canReadUpstream.value || !registry.value || !name.value) return;
   try {
-    const resp = await authFetch(
-      `${API_BASE_URL}/api/v1/admin/upstream/status/${encodeURIComponent(registry.value)}/${encodeURIComponent(name.value)}`,
-    );
-    if (!resp?.ok) return;
-    upstreamStatus.value = (await resp.json()) as UpstreamPackageStatus;
+    const { data } = await getUpstreamStatus({
+      path: { registry: registry.value, name: name.value },
+    });
+    // no data: a non-2xx (503 audit off, 404 not audited) or a failed request
+    if (!data) return;
+    upstreamStatus.value = data;
   } catch {
     upstreamStatus.value = null;
   }
@@ -235,11 +236,10 @@ async function loadRefShas() {
   refShas.value = {};
   if (!registryType.value || !FORGE_TYPES.has(registryType.value)) return;
   try {
-    const resp = await authFetch(
-      `${API_BASE_URL}/api/v1/explore/${encodeURIComponent(registry.value)}/${encodeURIComponent(name.value)}/refs`,
-    );
-    if (!resp?.ok) return;
-    const data = (await resp.json()) as { refs?: { git_ref: string; sha: string }[] };
+    const { data } = await exploreForgeRefs({
+      path: { registry: registry.value, name: name.value },
+    });
+    if (!data) return;
     const map: Record<string, string> = {};
     for (const r of data.refs ?? []) map[r.git_ref] = r.sha;
     refShas.value = map;

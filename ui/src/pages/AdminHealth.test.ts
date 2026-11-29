@@ -1,21 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { registryHealthMock, clearCacheMock, invalidateMock } = vi.hoisted(() => ({
-  registryHealthMock: vi.fn(),
-  clearCacheMock: vi.fn(),
-  invalidateMock: vi.fn(),
-}));
+// RFC 0014's card reads the audit listing; `503` — the audit not running in
+// this process — is the default, and the card stays away.
+const { registryHealthMock, clearCacheMock, invalidateMock, listDisappearedMock } = vi.hoisted(
+  () => ({
+    registryHealthMock: vi.fn(),
+    clearCacheMock: vi.fn(),
+    invalidateMock: vi.fn(),
+    listDisappearedMock: vi.fn(),
+  }),
+);
 vi.mock("@/client/sdk.gen", () => ({
   registryHealth: registryHealthMock,
   clearRegistryCache: clearCacheMock,
   invalidateExploreCache: invalidateMock,
-}));
-// RFC 0014's card reads the audit listing; `503` — the audit not running in
-// this process — is the default, and the card stays away.
-const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch: authFetchMock }),
+  listDisappeared: listDisappearedMock,
 }));
 
 import AdminHealth from "./AdminHealth.vue";
@@ -55,7 +55,9 @@ describe("AdminHealth", () => {
     registryHealthMock.mockReset().mockResolvedValue({ data: [health()] });
     clearCacheMock.mockReset().mockResolvedValue({ data: { cleared: 1 } });
     invalidateMock.mockReset().mockResolvedValue({ data: {} });
-    authFetchMock.mockReset().mockResolvedValue({ ok: false, status: 503 });
+    listDisappearedMock
+      .mockReset()
+      .mockResolvedValue({ error: {}, response: { ok: false, status: 503 } });
   });
 
   /**
@@ -67,10 +69,9 @@ describe("AdminHealth", () => {
     const w = await mountPage();
     expect(w.find('[data-testid="upstream-card"]').exists()).toBe(false);
 
-    authFetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
+    listDisappearedMock.mockResolvedValue({
+      response: { ok: true, status: 200 },
+      data: {
         items: [],
         total: 3,
         page: 0,
@@ -78,9 +79,10 @@ describe("AdminHealth", () => {
         policy: "block",
         registries: ["npm"],
         counts: [{ registry: "npm", missing: 2, disappeared: 1 }],
-      }),
+      },
     });
     const w2 = await mountPage();
+    expect(listDisappearedMock).toHaveBeenLastCalledWith({ query: { per_page: 1 } });
     const card = w2.find('[data-testid="upstream-card"]');
     expect(card.exists()).toBe(true);
     expect(card.text()).toContain("block");

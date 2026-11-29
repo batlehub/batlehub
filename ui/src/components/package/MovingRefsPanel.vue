@@ -3,8 +3,7 @@ import { ref, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { GitBranch } from "@lucide/vue";
 
-import { useAuthFetch } from "@/composables/useAuthFetch";
-import { API_BASE_URL } from "@/config";
+import { exploreForgeRefs, type ForgeRefDto } from "@/client";
 import { AsyncState } from "@/components/ui/async-state";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -33,18 +32,9 @@ import { formatDate } from "@/lib/format";
  */
 const props = defineProps<{ registry: string; name: string }>();
 
-type ForgeRef = {
-  git_ref: string;
-  ref_kind: string;
-  sha: string;
-  resolved_at: string;
-  previous_sha?: string | null;
-};
-
 const { t } = useI18n();
-const { authFetch } = useAuthFetch();
 
-const refs = ref<ForgeRef[]>([]);
+const refs = ref<ForgeRefDto[]>([]);
 const remembered = ref(true);
 const isForge = ref(false);
 const loading = ref(false);
@@ -56,16 +46,14 @@ async function load() {
   // only the endpoint's 404 says whether this registry is a forge at all.
   loading.value = true;
   try {
-    const resp = await authFetch(
-      `${API_BASE_URL}/api/v1/explore/${encodeURIComponent(props.registry)}/${encodeURIComponent(
-        props.name,
-      )}/refs`,
-    );
-    if (!resp.ok) {
+    const { data } = await exploreForgeRefs({
+      path: { registry: props.registry, name: props.name },
+    });
+    // no data: a non-2xx (404 on a non-forge) or a failed request
+    if (!data) {
       isForge.value = false;
       return;
     }
-    const data = await resp.json();
     isForge.value = true;
     refs.value = data.refs ?? [];
     remembered.value = data.remembered ?? true;

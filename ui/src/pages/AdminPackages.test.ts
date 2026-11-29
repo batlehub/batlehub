@@ -8,13 +8,13 @@ const mocks = vi.hoisted(() => ({
   unblockPackage: vi.fn(),
   bulkBlockPackages: vi.fn(),
   bulkUnblockPackages: vi.fn(),
+  deletePackage: vi.fn(),
+  bulkDeletePackages: vi.fn(),
 }));
 vi.mock("@/client/sdk.gen", () => mocks);
 
-const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
-vi.mock("@/composables/useAuthFetch", () => ({
-  useAuthFetch: () => ({ authFetch: authFetchMock }),
-}));
+/** The generated client's result for a 2xx. */
+const okResult = (data: unknown = {}) => ({ data, response: { ok: true, status: 200 } });
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -181,7 +181,8 @@ describe("AdminPackages", () => {
     mocks.bulkUnblockPackages
       .mockReset()
       .mockResolvedValue({ data: { succeeded_count: 1, failed_count: 0 } });
-    authFetchMock.mockReset();
+    mocks.deletePackage.mockReset();
+    mocks.bulkDeletePackages.mockReset();
   });
 
   afterEach(() => {
@@ -410,7 +411,7 @@ describe("AdminPackages", () => {
    * so the friction is proportional: the operator types the package's name.
    */
   it("makes a single delete type-to-confirm, then deletes it", async () => {
-    authFetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    mocks.deletePackage.mockResolvedValue(okResult());
     const wrapper = await mountPage();
 
     await rowButton(wrapper, /^Delete$/).trigger("click");
@@ -421,9 +422,8 @@ describe("AdminPackages", () => {
 
     await confirmDialog(wrapper);
 
-    const [url, init] = authFetchMock.mock.calls[0];
-    expect(url).toContain("/api/v1/admin/packages/delete");
-    expect(JSON.parse(init.body)).toEqual({
+    const [{ body }] = mocks.deletePackage.mock.calls[0];
+    expect(body).toEqual({
       registry: "npm",
       name: "left-pad",
       version: "1.0.0",
@@ -432,10 +432,9 @@ describe("AdminPackages", () => {
   });
 
   it("surfaces the server's reason for refusing a delete", async () => {
-    authFetchMock.mockResolvedValue({
-      ok: false,
-      status: 409,
-      json: async () => ({ error: "package is referenced by a lockfile" }),
+    mocks.deletePackage.mockResolvedValue({
+      error: { error: "package is referenced by a lockfile" },
+      response: { ok: false, status: 409 },
     });
     const wrapper = await mountPage();
 
@@ -446,7 +445,7 @@ describe("AdminPackages", () => {
   });
 
   it("falls back to the status code when a failed delete says nothing", async () => {
-    authFetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+    mocks.deletePackage.mockResolvedValue({ error: {}, response: { ok: false, status: 500 } });
     const wrapper = await mountPage();
 
     await rowButton(wrapper, /^Delete$/).trigger("click");
@@ -599,11 +598,7 @@ describe("AdminPackages", () => {
   });
 
   it("purges the selection's records and cached artifacts", async () => {
-    authFetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ succeeded_count: 1, failed_count: 0 }),
-    });
+    mocks.bulkDeletePackages.mockResolvedValue(okResult({ succeeded_count: 1, failed_count: 0 }));
     const wrapper = await mountPage();
 
     await selectAll(wrapper);
@@ -613,9 +608,8 @@ describe("AdminPackages", () => {
     expect(dialog(wrapper).props("confirmName")).toBe("delete");
     await confirmDialog(wrapper);
 
-    const [url, init] = authFetchMock.mock.calls[0];
-    expect(url).toContain("/api/v1/admin/packages/bulk-delete");
-    expect(JSON.parse(init.body).items).toHaveLength(1);
+    const [{ body }] = mocks.bulkDeletePackages.mock.calls[0];
+    expect(body.items).toHaveLength(1);
     expect(wrapper.text()).toContain("Deleted 1 package.");
   });
 
@@ -625,11 +619,7 @@ describe("AdminPackages", () => {
    * gate is the package's own name.
    */
   it("accepts the bulk delete keyword typed in upper case", async () => {
-    authFetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ succeeded_count: 1, failed_count: 0 }),
-    });
+    mocks.bulkDeletePackages.mockResolvedValue(okResult({ succeeded_count: 1, failed_count: 0 }));
     const wrapper = await mountPage();
 
     await selectAll(wrapper);
@@ -640,11 +630,12 @@ describe("AdminPackages", () => {
     confirmButton("Delete").click();
     await flushPromises();
 
-    expect(authFetchMock.mock.calls[0][0]).toContain("/api/v1/admin/packages/bulk-delete");
+    expect(mocks.bulkDeletePackages).toHaveBeenCalledTimes(1);
   });
 
   it("reports a bulk delete that never reached the server", async () => {
-    authFetchMock.mockRejectedValue(new Error("network unreachable"));
+    // No response: the client resolves with the fetch failure as its error.
+    mocks.bulkDeletePackages.mockResolvedValue({ error: new Error("network unreachable") });
     const wrapper = await mountPage();
 
     await selectAll(wrapper);
@@ -655,6 +646,32 @@ describe("AdminPackages", () => {
     // Shown as the failure it is, not in the result line beside "Deleted N".
     expect(wrapper.find("p.text-destructive").text()).toContain("network unreachable");
     expect(wrapper.find("output").exists()).toBe(false);
+  });
+
+  it("reports a refused bulk delete as a failure, not as a result", async () => {
+    mocks.bulkDeletePackages.mockResolvedValue({
+      error: { error: "Forbidden", message: "releases:delete required" },
+      response: { ok: false, status: 403 },
+    });
+    const wrapper = await mountPage();
+
+    await selectAll(wrapper);
+    await barButton(wrapper, /^Delete selected$/i).trigger("click");
+    await confirmDialog(wrapper);
+
+    expect(wrapper.find("p.text-destructive").text()).toContain("releases:delete required");
+    expect(wrapper.text()).not.toContain("Deleted 0");
+  });
+
+  it("names the status of a bulk delete that failed silently", async () => {
+    mocks.bulkDeletePackages.mockResolvedValue({ error: {}, response: { ok: false, status: 500 } });
+    const wrapper = await mountPage();
+
+    await selectAll(wrapper);
+    await barButton(wrapper, /^Delete selected$/i).trigger("click");
+    await confirmDialog(wrapper);
+
+    expect(wrapper.find("p.text-destructive").text()).toContain("HTTP 500");
   });
 
   it("carries the artifact through the row's links and its identity", async () => {
@@ -670,7 +687,7 @@ describe("AdminPackages", () => {
         }),
       ]),
     );
-    authFetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    mocks.deletePackage.mockResolvedValue(okResult());
     const wrapper = await mountPage();
 
     const row = wrapper.find("tbody tr");
@@ -705,16 +722,15 @@ describe("AdminPackages", () => {
         }),
       ]),
     );
-    authFetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    mocks.deletePackage.mockResolvedValue(okResult());
     const wrapper = await mountPage();
 
     await rowButton(wrapper, /^Delete$/).trigger("click");
     await flushPromises();
     await confirmDialog(wrapper);
 
-    const [url, init] = authFetchMock.mock.calls[0];
-    expect(url).toContain("/api/v1/admin/packages/delete");
-    expect(JSON.parse(init.body)).toMatchObject({
+    const [{ body }] = mocks.deletePackage.mock.calls[0];
+    expect(body).toMatchObject({
       registry: "maven",
       name: "com.example:lib",
       version: "1.0.0",
