@@ -14,9 +14,14 @@ use sha2::Digest as _;
 use super::protocol::GalleryQuery;
 use super::render::{openvsx_extension_json, openvsx_search_json, GalleryUrls};
 use super::{require_single_segment, require_vsx, source, vsx_kind};
-use crate::handlers::proxy::common::{collect_payload, registry_public_base, require_local_mode};
+use crate::handlers::proxy::common::{
+    collect_payload, dispatch_notification, registry_public_base, require_local_mode,
+};
 use crate::handlers::schemas::{ArtifactBytes, ProtocolDocument, UpstreamDocument};
-use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryModeMap};
+use crate::{
+    error::AppError, extractors::AuthIdentity, services::NotificationService, RegistryMap,
+    RegistryModeMap,
+};
 
 /// `ovsx publish` — `POST /api/-/publish`.
 ///
@@ -52,6 +57,7 @@ use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryMode
     ),
     security(("bearer_token" = [])),
 )]
+#[allow(clippy::too_many_arguments)]
 #[post("/proxy/{registry}/api/-/publish")]
 pub async fn openvsx_publish(
     req: HttpRequest,
@@ -61,6 +67,7 @@ pub async fn openvsx_publish(
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
     local_svc: web::Data<Arc<LocalRegistryService>>,
+    notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
     require_vsx(&registry, &map)?;
@@ -115,6 +122,14 @@ pub async fn openvsx_publish(
         &signed_bytes,
     )
     .await;
+    dispatch_notification(
+        &notification_svc,
+        batlehub_core::entities::NotificationEventType::PackagePublished,
+        &registry_name,
+        &extension_id,
+        Some(version.clone()),
+        identity.0.user_id.as_deref().unwrap_or_default(),
+    );
 
     let mut resp = HttpResponse::Created();
     for (name, value) in quota.headers() {

@@ -989,3 +989,83 @@ async fn a_lookup_by_extension_id_resolves() {
     assert_eq!(total_count(&by_id), 1);
     assert_eq!(first_extension(&by_id)["extensionName"], "tool");
 }
+
+/// Both VSIX publish routes fire `PackagePublished`, as every other publish
+/// handler does: the `PUT …/vsix` upload and `ovsx`'s `POST /api/-/publish`
+/// both skipped the dispatch, so a subscription on an openvsx registry never
+/// heard of a new extension.
+#[actix_web::test]
+async fn both_vsix_publish_routes_notify_subscribers() {
+    use batlehub_config::schema::{
+        NotificationChannelConfig, NotificationsConfig, WebhookChannelConfig,
+    };
+    use batlehub_core::entities::{NotificationEventType, NotificationSubscription};
+    use batlehub_web::services::NotificationService;
+    use std::sync::Arc;
+
+    let mut server = mockito::Server::new_async().await;
+    let hook = server
+        .mock("POST", "/hook")
+        .with_status(200)
+        .expect(2)
+        .create_async()
+        .await;
+    let svc = Arc::new(NotificationService::new(
+        Arc::new(batlehub_adapters::notification::InMemoryNotificationStore::new()),
+        &NotificationsConfig {
+            enabled: true,
+            channels: vec![NotificationChannelConfig::Webhook(WebhookChannelConfig {
+                name: "wh".to_owned(),
+                url: format!("{}/hook", server.url()),
+                secret: None,
+                timeout_secs: 5,
+            })],
+            inbound: vec![],
+        },
+    ));
+    svc.add_subscription(NotificationSubscription {
+        id: uuid::Uuid::new_v4(),
+        registry: Some("local-vsx".to_owned()),
+        package_name: None,
+        event_types: vec![NotificationEventType::PackagePublished],
+        channel_name: "wh".to_owned(),
+        created_by: "tester".to_owned(),
+        created_at: chrono::Utc::now(),
+        enabled: true,
+    })
+    .await
+    .unwrap();
+
+    let app = build_local_registry_app_with_defaults(
+        local_registry_app_parts("local-vsx", "openvsx", RegistryMode::Local, None),
+        batlehub_web::CargoIndexMap::default(),
+        ConfigureAppDefaults {
+            notification_svc: Some(Arc::clone(&svc)),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let put = TestRequest::put()
+        .uri(&format!("/proxy/local-vsx/{EXT}/{VERSION}/vsix"))
+        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+        .insert_header(("Content-Type", "application/octet-stream"))
+        .set_payload(make_vsix())
+        .to_request();
+    assert_eq!(call_service(&app, put).await.status(), 200, "PUT …/vsix");
+
+    let post = TestRequest::post()
+        .uri("/proxy/local-vsx/api/-/publish")
+        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+        .set_payload(make_vsix_version("2.0.0", false))
+        .to_request();
+    assert_eq!(
+        call_service(&app, post).await.status(),
+        201,
+        "POST /api/-/publish"
+    );
+
+    // Dispatch is fire-and-forget; shutdown awaits the in-flight deliveries.
+    svc.shutdown().await;
+    hook.assert_async().await;
+}

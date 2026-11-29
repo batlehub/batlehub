@@ -6,12 +6,15 @@ use sha2::{Digest, Sha256};
 use batlehub_core::services::{LocalRegistryService, ProxyService, PublishRequest};
 
 use super::common::{
-    attachment_disposition, collect_payload, extract_signature_headers, require_local_mode,
-    serve_local_or_proxy_artifact, ArtifactSignature, LocalOrProxyArtifactOpts,
+    attachment_disposition, collect_payload, dispatch_notification, extract_signature_headers,
+    require_local_mode, serve_local_or_proxy_artifact, ArtifactSignature, LocalOrProxyArtifactOpts,
 };
 use crate::handlers::schemas::{ArtifactBytes, OkResponse};
-use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryModeMap};
-use batlehub_core::entities::Action;
+use crate::{
+    error::AppError, extractors::AuthIdentity, services::NotificationService, RegistryMap,
+    RegistryModeMap,
+};
+use batlehub_core::entities::{Action, NotificationEventType};
 
 /// The `PackageId::artifact` sub-coordinate a VSIX is stored and read under.
 ///
@@ -121,6 +124,7 @@ pub async fn download_vsix(
     ),
     security(("bearer_token" = [])),
 )]
+#[allow(clippy::too_many_arguments)]
 #[put("/proxy/{registry}/{extension_id}/{version}/vsix")]
 pub async fn vsix_publish(
     req: HttpRequest,
@@ -130,6 +134,7 @@ pub async fn vsix_publish(
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
     local_svc: web::Data<Arc<LocalRegistryService>>,
+    notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, extension_id, version) = path.into_inner();
     require_openvsx(&registry, &map)?;
@@ -201,6 +206,14 @@ pub async fn vsix_publish(
         &signed_bytes,
     )
     .await;
+    dispatch_notification(
+        &notification_svc,
+        NotificationEventType::PackagePublished,
+        &registry_name,
+        &ext_name,
+        Some(version_name),
+        identity.0.user_id.as_deref().unwrap_or_default(),
+    );
 
     let mut resp = HttpResponse::Ok();
     for (name, value) in quota.headers() {
