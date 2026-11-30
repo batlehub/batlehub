@@ -156,6 +156,15 @@ resources:
 # startup error naming the variable.
 env: []
 
+# -- Where `BATLEHUB_ADMIN_TOKEN` (the default `config.auth` admin token) comes
+# from. Empty `existingSecret` means the chart generates a random token into
+# `<fullname>-admin-token`, keeps it across upgrades and leaves it in place on
+# uninstall. Read it with
+# `kubectl get secret <fullname>-admin-token -o jsonpath='{.data.token}' | base64 -d`.
+adminToken:
+  existingSecret: ""
+  key: token
+
 # Inject every key from a Secret or ConfigMap as env vars (bulk import):
 # envFrom:
 #   - secretRef:
@@ -253,11 +262,12 @@ config:
   # Each list entry becomes a [[auth]] TOML block. The "type" key is required.
   # Supported types: token | oidc | kubernetes | actions-oidc
   # -- One `[[auth]]` block per entry. Types: `token`, `oidc`, `kubernetes`,
-  # `actions-oidc`. Replace the default admin token before exposing the server.
+  # `actions-oidc`. The admin token is read from `BATLEHUB_ADMIN_TOKEN`, which
+  # the chart fills from `adminToken`: a random token unless you name a Secret.
   auth:
     - type: "token"
       tokens:
-        - value: "change-me-admin-token"
+        - value: "${BATLEHUB_ADMIN_TOKEN}"
           role: "admin"
           user_id: "admin"
     # OIDC provider (uncomment and fill in to enable):

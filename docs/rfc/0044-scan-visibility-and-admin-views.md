@@ -1383,6 +1383,12 @@ configuration] links to it. This RFC does not close that (decision 9). It
 is the remaining half of motivation 7 and a residual risk the author
 accepts.
 
+*Closed 2026-11-30, after this RFC:* the `content` endpoint now masks the
+literal secrets for a caller without `config:write` and marks the view
+read-only, so a `config:read` delegate no longer reads the admin token out of
+the file. The editor is unchanged for the holders of `config:write`, the only
+ones who could save.
+
 ### 7.5 Abuse and resource exhaustion
 
 - The list batch adds two indexed statements per page, `jobs_for` and

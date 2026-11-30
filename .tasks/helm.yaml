@@ -91,7 +91,7 @@ tasks:
             sys.exit("no config.toml Secret rendered")
         PY
           # The placeholders the examples deliberately leave to the environment.
-          out=$(OIDC_CLIENT_SECRET=placeholder "$bin" --config "$tmp/config.toml" explain-config 2>&1) || {
+          out=$(OIDC_CLIENT_SECRET=placeholder BATLEHUB_ADMIN_TOKEN=placeholder "$bin" --config "$tmp/config.toml" explain-config 2>&1) || {
             echo "$f: the rendered config does not load" >&2
             echo "$out" >&2
             exit 1
