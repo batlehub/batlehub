@@ -33,8 +33,15 @@ helm install batlehub ./helm/batlehub \
 Every key lives under `config`, which is the object serialised verbatim to
 `config.toml`. Helm accepts a `--set` for a key the chart does not have without
 complaining, so a mistyped path here installs quietly with the defaults — the
-placeholder database and the `change-me-admin-token` admin token. Check what you
-are about to install with `helm template` before `helm install`.
+placeholder database and a generated admin token. Check what you are about to
+install with `helm template` before `helm install`.
+
+The admin token is random, generated into the `<release>-batlehub-admin-token`
+Secret and kept across upgrades (`adminToken.existingSecret` names your own):
+
+```bash
+kubectl get secret <release>-batlehub-admin-token -o jsonpath='{.data.token}' | base64 -d
+```
 :::
 
 Past a first look, install from a values file rather than a wall of `--set`.

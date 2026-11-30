@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/helm.md
-sourceHash: 57ab3fb3d09a13dc
+sourceHash: de89824f6dc7be43
 ---
 
 # Chart Helm
@@ -40,9 +40,16 @@ helm install batlehub ./helm/batlehub \
 Toutes les clés vivent sous `config`, l'objet sérialisé tel quel dans
 `config.toml`. Helm accepte un `--set` sur une clé que le chart ne connaît pas
 sans rien dire : un chemin mal orthographié installe donc silencieusement les
-valeurs par défaut — la base d'exemple et le token d'admin
-`change-me-admin-token`. Vérifiez ce que vous vous apprêtez à installer avec
-`helm template` avant `helm install`.
+valeurs par défaut — la base d'exemple et un token d'admin généré. Vérifiez ce
+que vous vous apprêtez à installer avec `helm template` avant `helm install`.
+
+Le token d'admin est aléatoire, généré dans le Secret
+`<release>-batlehub-admin-token` et conservé d'une mise à jour à l'autre
+(`adminToken.existingSecret` désigne le vôtre) :
+
+```bash
+kubectl get secret <release>-batlehub-admin-token -o jsonpath='{.data.token}' | base64 -d
+```
 :::
 
 Passé un premier essai, installez depuis un fichier de valeurs plutôt qu'avec un

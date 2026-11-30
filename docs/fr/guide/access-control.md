@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/access-control.md
-sourceHash: dfa35e4b9d9da863
+sourceHash: eb204d3c6ff9d2b9
 ---
 
 # Contrôle d'accès
@@ -86,7 +86,7 @@ et chacun est désormais délégable seul.
 
 | Verbe | Ce qu'il autorise |
 | --- | --- |
-| `config:read` | lire la configuration en cours |
+| `config:read` | lire la configuration en cours, ses secrets littéraux masqués sauf si l'appelant détient aussi `config:write` |
 | `config:write` | la recharger, ou modifier un registre |
 | `system:read` | la santé, les métriques, le câblage des notifications |
 | `system:write` | modifier ce câblage |

@@ -19,5 +19,5 @@ BatleHub has been deployed.
 2. Verify the API is running:
   curl http://localhost:8080/api/openapi.json
 
-3. The default admin token is defined in your values under auth.tokens.
-   Change it before exposing the service publicly.
+3. The default admin token is generated into a Secret and kept across upgrades:
+  kubectl get secret --namespace {{ .Release.Namespace }} {{ include "batlehub.adminTokenSecretName" . }} -o jsonpath='{.data.{{ .Values.adminToken.key }}}' | base64 -d

@@ -585,6 +585,44 @@ async fn config_content_returns_the_file_verbatim() {
     assert_eq!(body["is_readonly"], false);
 }
 
+/// `config:read` is delegable without admin; the literal secrets in the file
+/// are not, or a reader takes the admin token out of it.
+#[actix_web::test]
+async fn a_config_read_only_holder_gets_the_secrets_masked() {
+    use batlehub_core::entities::{Action, GrantMap, Role, SubjectMatcher};
+    let content = format!(
+        "{MINIMAL_CONFIG}\n[[auth]]\ntype = \"token\"\n[[auth.tokens]]\nvalue = \"literal-admin-token\"\nrole = \"admin\"\n"
+    );
+    let file = config_file(&content);
+    let app = build_reload_app(ReloadAppOpts {
+        config_path: file.path().display().to_string(),
+        config_overlays: Vec::new(),
+        instance_grants: Some(
+            GrantMap::new().grant(SubjectMatcher::Role(Role::User), [Action::ConfigRead]),
+        ),
+        ..Default::default()
+    })
+    .await;
+
+    let get = |token| {
+        TestRequest::get()
+            .uri("/api/v1/admin/config/content")
+            .insert_header(("Authorization", bearer(token)))
+            .to_request()
+    };
+    let resp = call_service(&app, get(USER_TOKEN)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = read_body_json(resp).await;
+    let masked = body["content"].as_str().unwrap();
+    assert!(!masked.contains("literal-admin-token"), "{masked}");
+    assert!(masked.contains("********"), "{masked}");
+    assert_eq!(body["is_readonly"], true);
+
+    // The admin, who holds `config:write`, still gets the file as it is.
+    let body: Value = read_body_json(call_service(&app, get(ADMIN_TOKEN)).await).await;
+    assert_eq!(body["content"], content.as_str());
+}
+
 #[actix_web::test]
 async fn config_content_reports_readonly_when_hot_reload_is_disabled() {
     // A ConfigMap-mounted deployment: the file is readable, but nothing the

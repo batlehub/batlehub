@@ -92,6 +92,7 @@ pub async fn conda_repodata(
     // Ahead of the probe, as on the compressed routes and for the reason stated
     // there: a warm entry answers a `HEAD` without leaving the process at all.
     if let Some((cache_key, storage_key)) = &keys {
+        authorize_cached_index(&svc, &registry, &platform, &identity).await?;
         if let Ok(Some(entry)) = svc.cache.get(cache_key).await {
             let synthesised = entry
                 .metadata
@@ -1121,6 +1122,23 @@ const COMPRESSED_REPODATA_TTL: std::time::Duration = std::time::Duration::from_s
 /// In proxy mode the bytes derive from an upstream document that has its own
 /// TTL, so they are cached — but bounded, so a derived copy cannot outlive
 /// what it was derived from.
+/// The cache key names no caller, so a warm index answers whoever asks unless
+/// the hit is authorised here, as the miss path does (`releases:list`).
+async fn authorize_cached_index(
+    svc: &ProxyService,
+    registry: &str,
+    platform: &str,
+    identity: &AuthIdentity,
+) -> Result<(), AppError> {
+    svc.authorize_listing(
+        &PackageId::registry_document(registry, platform, "__repodata__"),
+        &identity.0,
+        Action::ReleasesList,
+    )
+    .await
+    .map_err(AppError::from)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve_compressed_repodata(
     req: HttpRequest,
@@ -1161,6 +1179,7 @@ async fn serve_compressed_repodata(
     // instead of being decoded into memory.
     let storage_key = index_storage_key(&registry, &platform, encoding.suffix(), &fingerprint);
     if cacheable {
+        authorize_cached_index(&svc, &registry, &platform, &identity).await?;
         if let Ok(Some(entry)) = svc.cache.get(&cache_key).await {
             // A composed repodata cached in its encoding is still composed:
             // the flag is stored beside the pointer.

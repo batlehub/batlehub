@@ -80,7 +80,7 @@ own:
 
 | Verb | What it authorises |
 | --- | --- |
-| `config:read` | read the running configuration |
+| `config:read` | read the running configuration, its literal secrets masked unless the caller also holds `config:write` |
 | `config:write` | reload it, or change a registry |
 | `system:read` | health, metrics, the notification wiring |
 | `system:write` | change that wiring |

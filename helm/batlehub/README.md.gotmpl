@@ -38,8 +38,10 @@ The chart needs a PostgreSQL database it does not create. Point
 
 The defaults start a working server, not a safe one. Three values decide that:
 
-- `config.auth` ships a single static admin token, literally `change-me-admin-token`.
-  Replace it, or replace the whole block with an OIDC provider.
+- `config.auth` ships a single static admin token, read from `BATLEHUB_ADMIN_TOKEN`.
+  The chart generates it at random into the `<fullname>-admin-token` Secret
+  (or reads `adminToken.existingSecret`); replace the block with an OIDC
+  provider for anything more than one administrator.
 - `config.database.url` carries a placeholder password and points at a host
   named `postgres`.
 - `config.server.trusted_proxies` is unset, which keeps the permissive

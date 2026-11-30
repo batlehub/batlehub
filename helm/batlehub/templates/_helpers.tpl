@@ -182,6 +182,22 @@ an integer field still reaches the server and is refused there, not truncated.
   The Secret holding the credentials layer: the one named in values, or the one
   this chart renders. Empty when the layer is off.
 */}}
+{{- define "batlehub.adminTokenSecretName" -}}
+{{- .Values.adminToken.existingSecret | default (printf "%s-admin-token" (include "batlehub.fullname" .)) -}}
+{{- end }}
+
+{{/*
+  The env entry `${BATLEHUB_ADMIN_TOKEN}` in `config.auth` expands from. Every
+  container that loads the config needs it: an unset variable is a load error.
+*/}}
+{{- define "batlehub.adminTokenEnv" -}}
+- name: BATLEHUB_ADMIN_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "batlehub.adminTokenSecretName" . }}
+      key: {{ .Values.adminToken.key }}
+{{- end }}
+
 {{- define "batlehub.credentialsSecretName" -}}
 {{- if .Values.credentials.enabled -}}
 {{- .Values.credentials.existingSecret | default (printf "%s-credentials" (include "batlehub.fullname" .)) -}}

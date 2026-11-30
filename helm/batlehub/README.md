@@ -27,8 +27,10 @@ The chart needs a PostgreSQL database it does not create. Point
 
 The defaults start a working server, not a safe one. Three values decide that:
 
-- `config.auth` ships a single static admin token, literally `change-me-admin-token`.
-  Replace it, or replace the whole block with an OIDC provider.
+- `config.auth` ships a single static admin token, read from `BATLEHUB_ADMIN_TOKEN`.
+  The chart generates it at random into the `<fullname>-admin-token` Secret
+  (or reads `adminToken.existingSecret`); replace the block with an OIDC
+  provider for anything more than one administrator.
 - `config.database.url` carries a placeholder password and points at a host
   named `postgres`.
 - `config.server.trusted_proxies` is unset, which keeps the permissive
@@ -85,6 +87,7 @@ server`, so workers do not count towards it.
 | ingress.tls | list | `[]` | TLS blocks for the Ingress. The certificate needs a SAN for every extra host, the wildcard included. |
 | resources | object | `{"limits":{"ephemeral-storage":"1Gi","memory":"512Mi"},"requests":{"cpu":"100m","ephemeral-storage":"256Mi","memory":"128Mi"}}` | Resource requests and limits for the proxy container. |
 | env | list | `[]` | Environment variables injected into the container. Reference them as `${VAR_NAME}` inside `config`; a placeholder with no variable behind it is a startup error naming the variable. |
+| adminToken | object | `{"existingSecret":"","key":"token"}` | Where `BATLEHUB_ADMIN_TOKEN` (the default `config.auth` admin token) comes from. Empty `existingSecret` means the chart generates a random token into `<fullname>-admin-token`, keeps it across upgrades and leaves it in place on uninstall. Read it with `kubectl get secret <fullname>-admin-token -o jsonpath='{.data.token}' | base64 -d`. |
 | envFrom | list | `[]` | Bulk-import every key of a Secret or ConfigMap as environment variables. |
 | nodeSelector | object | `{}` | Node selector for the proxy pod. |
 | tolerations | list | `[]` | Tolerations for the proxy pod. |
@@ -93,7 +96,7 @@ server`, so workers do not count towards it.
 | config.server | object | `{"host":"0.0.0.0","port":8080}` | The `[server]` block: bind address, CORS origins and the proxy-trust policy that host routing requires. |
 | config.database | object | `{"type":"postgresql","url":"postgresql://batlehub:changeme@postgres:5432/batlehub"}` | The `[database]` block. PostgreSQL is the only supported type. |
 | config.storage | object | `{"path":"/var/cache/batlehub","type":"filesystem"}` | The `[storage]` block: `filesystem` (the default, backed by `persistence`) or `s3`. S3 is the only backend several replicas can write to at once. |
-| config.auth | list | `[{"tokens":[{"role":"admin","user_id":"admin","value":"change-me-admin-token"}],"type":"token"}]` | One `[[auth]]` block per entry. Types: `token`, `oidc`, `kubernetes`, `actions-oidc`. Replace the default admin token before exposing the server. |
+| config.auth | list | `[{"tokens":[{"role":"admin","user_id":"admin","value":"${BATLEHUB_ADMIN_TOKEN}"}],"type":"token"}]` | One `[[auth]]` block per entry. Types: `token`, `oidc`, `kubernetes`, `actions-oidc`. The admin token is read from `BATLEHUB_ADMIN_TOKEN`, which the chart fills from `adminToken`: a random token unless you name a Secret. |
 | config.registries | list | `[{"name":"npm","rbac":{"admin":["*"],"anonymous":["releases:read","source:read"],"user":["releases:read","source:read"]},"type":"npm"}]` | One `[[registries]]` block per entry, each with its own type, mode and RBAC. See the registry table in the repository README. |
 | credentials | object | disabled | A second config file merged over `config`, for the values with a different lifecycle from the rest. Either rendered into a chart-managed Secret from `credentials.config`, or read from `credentials.existingSecret`. |
 | writableConfig | object | `{"enabled":false,"initImage":{"pullPolicy":"IfNotPresent","repository":"docker.io/library/busybox","tag":"1.37.0"},"persistence":{"accessMode":"ReadWriteOnce","existingClaim":"","size":"16Mi","storageClass":""},"seed":"IfNotPresent"}` | Keep the first config file on a writable volume the server can rewrite, seeded from the chart's config by an init container. |

@@ -358,11 +358,82 @@ pub async fn get_config_content(
                 "reading config file: {e}"
             ))),
         })?;
+    // `config:read` is delegable on its own; the literal secrets in the file
+    // (a static admin token, upstream credentials) are not, or reading them
+    // is the way to `admin`. A holder of `config:write` could rewrite them
+    // anyway, so only they get the file as it is.
+    let writer = crate::handlers::back_office::require_verb(
+        &identity,
+        batlehub_core::entities::Action::ConfigWrite,
+        None,
+        &hot,
+    )
+    .await
+    .is_ok();
+    let (content, is_readonly) = if writer {
+        (content, !reload_svc.hot_reload_enabled)
+    } else {
+        let masked = mask_config_secrets(&content).map_err(|_| {
+            AppError::forbidden(
+                "the config file does not parse, so its secrets cannot be masked: \
+                 reading it needs 'config:write'",
+            )
+        })?;
+        (masked, true)
+    };
     Ok(web::Json(ConfigContentResponse {
         content_hash: crate::services::content_hash(&content),
         content,
-        is_readonly: !reload_svc.hot_reload_enabled,
+        is_readonly,
     }))
+}
+
+const MASK: &str = "********";
+
+/// `content` re-serialised with every secret-looking string replaced by
+/// [`MASK`]: keys named like a credential, every `value` (a static token, a
+/// custom header's value) and the password of a URL's userinfo. A
+/// `${VAR}` placeholder is left, since it names a variable and holds nothing.
+/// Comments and layout are lost; the result is a read-only view.
+fn mask_config_secrets(content: &str) -> Result<String, toml::de::Error> {
+    let mut doc: toml::Table = toml::from_str(content)?;
+    for (k, v) in doc.iter_mut() {
+        mask_value(k, v);
+    }
+    Ok(toml::to_string_pretty(&doc).unwrap_or_default())
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k == "value"
+        || k.ends_with("_key")
+        || ["secret", "password", "token", "credential", "private"]
+            .iter()
+            .any(|w| k.contains(w))
+}
+
+fn mask_value(key: &str, v: &mut toml::Value) {
+    match v {
+        toml::Value::String(s) if s.contains("${") => {}
+        toml::Value::String(s) if is_secret_key(key) => *s = MASK.to_owned(),
+        toml::Value::String(s) => {
+            if let Some(masked) = mask_url_password(s) {
+                *s = masked;
+            }
+        }
+        toml::Value::Array(items) => items.iter_mut().for_each(|i| mask_value(key, i)),
+        toml::Value::Table(t) => t.iter_mut().for_each(|(k, i)| mask_value(k, i)),
+        _ => {}
+    }
+}
+
+/// `scheme://user:pass@host…` → `scheme://user:********@host…`.
+fn mask_url_password(s: &str) -> Option<String> {
+    let start = s.find("://")? + 3;
+    let authority_end = s[start..].find('/').map_or(s.len(), |i| start + i);
+    let at = s[start..authority_end].rfind('@')? + start;
+    let colon = s[start..at].find(':')? + start;
+    Some(format!("{}{MASK}{}", &s[..=colon], &s[at..]))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -698,5 +769,53 @@ mod tests {
             banner: None,
         }));
         assert!(require_hot_reload(&svc).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::mask_config_secrets;
+
+    #[test]
+    fn literal_secrets_are_masked_and_placeholders_kept() {
+        let toml = r#"
+[database]
+url = "postgresql://batlehub:hunter2@db:5432/batlehub"
+
+[[auth]]
+type = "token"
+[[auth.tokens]]
+value = "plain-admin-token"
+role = "admin"
+
+[[auth]]
+type = "oidc"
+client_id = "batlehub"
+client_secret = "${OIDC_CLIENT_SECRET}"
+
+[[registries]]
+name = "npm"
+upstream_auth = { type = "basic", username = "me", password = "s3cret" }
+
+[audit]
+seal_signing_key = "deadbeef"
+"#;
+        let out = mask_config_secrets(toml).unwrap();
+        for leaked in ["hunter2", "plain-admin-token", "s3cret", "deadbeef"] {
+            assert!(!out.contains(leaked), "{leaked} leaked");
+        }
+        for kept in [
+            "${OIDC_CLIENT_SECRET}",
+            "batlehub:********@db",
+            "role = \"admin\"",
+            "username = \"me\"",
+        ] {
+            assert!(out.contains(kept), "{kept} missing");
+        }
+    }
+
+    #[test]
+    fn an_unparsable_file_is_refused_not_passed_through() {
+        assert!(mask_config_secrets("value = \"x").is_err());
     }
 }

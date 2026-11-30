@@ -210,10 +210,11 @@ spec:
             - --config
             - /etc/batlehub/credentials/{{ .Values.credentials.key }}
             {{- end }}
-          {{- with .Values.env }}
           env:
+            {{- include "batlehub.adminTokenEnv" . | nindent 12 }}
+            {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- end }}
           {{- with .Values.envFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}
