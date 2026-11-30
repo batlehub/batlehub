@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/composer.md
-sourceHash: 8d8d85f92c69f1ad
+sourceHash: dafd78a85a90c5e2
 ---
 
 # Composer (PHP)
@@ -23,19 +23,24 @@ natif — sous contrôle du RBAC et du garde-fou d'âge de publication.
 
 ## Mise en place du proxy
 
-Ajoutez une entrée de dépôt à `composer.json`. Remplacez `<registry>` par le nom
-de registre que vous avez configuré :
+Ajoutez une entrée de dépôt à `composer.json` et désactivez packagist.org.
+Remplacez `<registry>` par le nom de registre que vous avez configuré :
 
 ```json
 {
-  "repositories": [
-    {
+  "repositories": {
+    "batlehub": {
       "type": "composer",
       "url": "https://batlehub.example.com/proxy/<registry>/"
-    }
-  ]
+    },
+    "packagist.org": false
+  }
 }
 ```
+
+Packagist.org laissé actif, Composer s'y rabat pour un paquet que BatleHub
+refuse : le blocage, la quarantaine ou la liste d'autorisation qui l'a refusé
+est alors contourné sans bruit.
 
 Installez comme d'habitude :
 
@@ -149,8 +154,8 @@ mot de passe et le compare au token que vous avez configuré.
 
 ```json
 {
-  "repositories": [
-    {
+  "repositories": {
+    "batlehub": {
       "type": "composer",
       "url": "https://batlehub.example.com/proxy/internal-composer/",
       "options": {
@@ -158,8 +163,9 @@ mot de passe et le compare au token que vous avez configuré.
           "header": ["Authorization: Bearer <your-token>"]
         }
       }
-    }
-  ]
+    },
+    "packagist.org": false
+  }
 }
 ```
 
@@ -170,12 +176,13 @@ exigez le paquet :
 
 ```json
 {
-  "repositories": [
-    {
+  "repositories": {
+    "batlehub": {
       "type": "composer",
       "url": "https://batlehub.example.com/proxy/internal-composer/"
-    }
-  ],
+    },
+    "packagist.org": false
+  },
   "require": {
     "my-vendor/my-package": "^1.0"
   }

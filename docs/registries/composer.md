@@ -15,18 +15,21 @@ Proxy and cache Packagist for PHP Composer, or host private packages. BatleHub i
 
 ## Proxy setup
 
-Add a repository entry to `composer.json`. Replace `<registry>` with your configured registry name:
+Add a repository entry to `composer.json` and turn packagist.org off. Replace `<registry>` with your configured registry name:
 
 ```json
 {
-  "repositories": [
-    {
+  "repositories": {
+    "batlehub": {
       "type": "composer",
       "url": "https://batlehub.example.com/proxy/<registry>/"
-    }
-  ]
+    },
+    "packagist.org": false
+  }
 }
 ```
+
+With packagist.org left on, Composer falls back to it for a package BatleHub refuses, so the block, quarantine or allowlist that refused it is silently bypassed.
 
 Install as usual:
 
@@ -130,8 +133,8 @@ Composer sends this as `Authorization: Basic base64("token:<your-token>")`. Batl
 
 ```json
 {
-  "repositories": [
-    {
+  "repositories": {
+    "batlehub": {
       "type": "composer",
       "url": "https://batlehub.example.com/proxy/internal-composer/",
       "options": {
@@ -139,8 +142,9 @@ Composer sends this as `Authorization: Basic base64("token:<your-token>")`. Batl
           "header": ["Authorization: Bearer <your-token>"]
         }
       }
-    }
-  ]
+    },
+    "packagist.org": false
+  }
 }
 ```
 
@@ -150,12 +154,13 @@ With credentials configured, add the repository to `composer.json` and require t
 
 ```json
 {
-  "repositories": [
-    {
+  "repositories": {
+    "batlehub": {
       "type": "composer",
       "url": "https://batlehub.example.com/proxy/internal-composer/"
-    }
-  ],
+    },
+    "packagist.org": false
+  },
   "require": {
     "my-vendor/my-package": "^1.0"
   }

@@ -111,20 +111,18 @@ Module paths may contain slashes — the URL pattern captures everything before 
 ### Configure the go toolchain
 
 ```sh
-export GONOSUMCHECK="*"
-export GONOSUMDB="*"
-export GOPROXY="https://batlehub.example.com/proxy/internal-go,direct"
+export GOPROXY="https://batlehub.example.com/proxy/internal-go"
+export GONOSUMDB="example.com/mymod"
 ```
 
 Or save permanently with `go env -w`:
 
 ```sh
-go env -w GONOSUMCHECK="*"
-go env -w GONOSUMDB="*"
-go env -w GOPROXY="https://batlehub.example.com/proxy/internal-go,direct"
+go env -w GOPROXY="https://batlehub.example.com/proxy/internal-go"
+go env -w GONOSUMDB="example.com/mymod"
 ```
 
-`GONOSUMCHECK` and `GONOSUMDB` disable the checksum database for private modules. The `,direct` fallback tells the go tool to reach the internet directly if the proxy returns a 404 — remove it if BatleHub should be the only source.
+`GONOSUMDB` names the modules published here, which the public checksum database has never seen; everything else is still verified, through BatleHub. As in [Proxy setup](#proxy-setup), there is no `,direct` fallback: a module the proxy refuses fails instead of being fetched around it.
 
 ### Verify
 

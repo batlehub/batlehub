@@ -789,8 +789,9 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
     description:
       `Set <code>GOPROXY</code> to route ` +
       `Go module downloads through this proxy. Modules are cached after the first download. ` +
-      `Append <code>,direct</code> so the ` +
-      `go tool falls back to the original source when the proxy returns 404.`,
+      `There is no <code>,direct</code> fallback: a module the proxy refuses fails ` +
+      `instead of being fetched around it. A <code>local</code> registry is the one ` +
+      `exception, since it serves only what was published to it.`,
     snippets: [
       {
         key: "go",
@@ -800,14 +801,24 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
           const proxyUrl = withCredentials(`${ctx.registryUrl}`, ctx);
           return [
             `# Shell / CI environment — set before running go commands`,
-            `export GONOSUMCHECK="*"`,
-            `export GONOSUMDB="*"`,
-            `export GOPROXY="${proxyUrl},direct"`,
+            // A local registry holds only what was published to it: a project's
+            // public modules have nowhere to come from but their origin. Every
+            // other mode proxies them, so a refusal must fail (RFC 0038 §4.2).
+            ...(ctx.mode === "local"
+              ? [
+                  `# A local registry serves only modules published here, so public`,
+                  `# modules fall back to their origin.`,
+                  `export GOPROXY="${proxyUrl},direct"`,
+                ]
+              : [`export GOPROXY="${proxyUrl}"`]),
           ].join("\n");
         },
         note:
           `The proxy implements the ` +
-          `<a href="https://go.dev/ref/mod#goproxy-protocol">GOPROXY protocol</a>. ` +
+          `<a href="https://go.dev/ref/mod#goproxy-protocol">GOPROXY protocol</a>, ` +
+          `checksum database included, so public modules keep being verified. ` +
+          `For private modules published here, set <code>GONOSUMDB</code> to their path ` +
+          `prefix (e.g. <code>example.com/internal/*</code>), not to <code>*</code>. ` +
           `Module zip archives are cached permanently after first download. ` +
           `<code>@latest</code> and ` +
           `<code>@v/list</code> responses are also cached — ` +
@@ -1105,11 +1116,12 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
         template: (ctx) => {
           const { registryUrl, isAuthenticated, token } = ctx;
           const lines = [
-            `// composer.json — add inside the root object`,
-            `"repositories": [`,
-            `  {`,
+            `// composer.json — add inside the root object. packagist.org is turned off`,
+            `// so a package the proxy refuses fails instead of falling back to it.`,
+            `"repositories": {`,
+            `  "batlehub": {`,
             `    "type": "composer",`,
-            `    "url": "${registryUrl}/",`,
+            `    "url": "${registryUrl}/"${isAuthenticated ? "," : ""}`,
           ];
           if (isAuthenticated) {
             lines.push(
@@ -1120,7 +1132,7 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
               `    }`,
             );
           }
-          lines.push(`  }`, `]`);
+          lines.push(`  },`, `  "packagist.org": false`, `}`);
           return lines.join("\n");
         },
       },
