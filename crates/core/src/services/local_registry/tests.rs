@@ -2969,6 +2969,49 @@ mod write_verbs {
         }
     }
 
+    /// A Maven version's jar, sources and javadoc are each charged as they are
+    /// PUT, under the version's key: deleting it gives all their bytes back.
+    #[tokio::test]
+    async fn deleting_a_maven_version_refunds_every_files_bytes() {
+        let mut s = svc_with(
+            InMemBackend::arc(),
+            registry_granting(&[Action::ReleasesPublish, Action::ReleasesDelete]),
+        );
+        let storage = super::MemStore::arc();
+        s.storage = storage.clone();
+        let mut configs = HashMap::new();
+        configs.insert(
+            "npm".to_owned(),
+            RegistryQuotaConfig {
+                max_storage_bytes_per_user: Some(1_000),
+                max_packages_per_user: None,
+                warn_threshold: 0.8,
+                enforcement: QuotaEnforcement::Block,
+            },
+        );
+        s.quota = Some(Arc::new(QuotaService::new(MockQuotaRepo::arc(), configs)));
+        s.publish(super::publish_req("npm", "g:a", "1.0", user()))
+            .await
+            .unwrap();
+        s.hot.write().await.registries.insert(
+            "npm".to_owned(),
+            Arc::new(super::storage_key_collisions::KindClient("maven")),
+        );
+        let key = artifact_storage_key("npm", "g:a", "1.0");
+        storage.put(&format!("{key}/a-1.0.jar"), Bytes::from_static(b"12345678"));
+        storage.put(
+            &format!("{key}/a-1.0-sources.jar"),
+            Bytes::from_static(b"123"),
+        );
+        // A sibling version's files are not this one's.
+        storage.put(&format!("{key}.1/a-1.0.1.jar"), Bytes::from_static(b"1"));
+
+        let refund = s.quota_refund("npm", "g:a", "1.0").await;
+        let bytes: u64 = refund.iter().map(|(_, b)| *b).sum();
+        // MemStore reports no size for the main key, so only the files count.
+        assert_eq!(bytes, 8 + 3);
+    }
+
     /// npm stores the client's own manifest as `index_metadata`, whose `files`
     /// is a list of paths, not slots: deleting the version refunds one slot,
     /// and an entry naming another publisher refunds nobody.

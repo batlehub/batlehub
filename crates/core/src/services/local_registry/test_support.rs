@@ -210,8 +210,13 @@ impl StorageBackend for MemStore {
         data.retain(|k, _| !k.starts_with(prefix));
         Ok(before - data.len())
     }
-    async fn stat_by_prefix(&self, _: &str) -> Result<(u64, u64), CoreError> {
-        Ok((0, 0))
+    async fn stat_by_prefix(&self, prefix: &str) -> Result<(u64, u64), CoreError> {
+        let data = self.data.lock().unwrap();
+        let sizes = data
+            .iter()
+            .filter(|(k, _)| k.starts_with(prefix))
+            .map(|(_, v)| v.len() as u64);
+        Ok(sizes.fold((0, 0), |(n, b), s| (n + 1, b + s)))
     }
     /// Really lists. It answered `vec![]` until the `nix` staging sweep needed
     /// it, and a double that lies about the one call a feature depends on

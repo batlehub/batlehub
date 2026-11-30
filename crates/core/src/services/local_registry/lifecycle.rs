@@ -689,7 +689,7 @@ impl LocalRegistryService {
     /// original publisher (not the deleter) and the stored artifact's size,
     /// then one entry per extra PyPI file, each charged a slot of its own by
     /// `add_pypi_file`. Empty when no quota is configured.
-    async fn quota_refund(
+    pub(super) async fn quota_refund(
         &self,
         registry: &str,
         name: &str,
@@ -714,13 +714,13 @@ impl LocalRegistryService {
         let mut refund = Vec::new();
         // Only PyPI's `files` is ours (`add_pypi_file`); npm, composer and
         // terraform store the client's own manifest, whose `files` is not a slot.
-        let is_pypi = {
+        let kind = {
             let hot = self.hot.read().await;
             hot.registries
                 .get(registry)
                 .and_then(|client| client.registry_type().parse::<RegistryKind>().ok())
-                == Some(RegistryKind::Pypi)
         };
+        let is_pypi = kind == Some(RegistryKind::Pypi);
         let files = row
             .index_metadata
             .get("files")
@@ -745,16 +745,18 @@ impl LocalRegistryService {
         let Some(publisher) = row.published_by else {
             return refund;
         };
-        // shortcut: a multi-file version (Maven) refunds the main key's size only;
-        // the version still counts as one package back, which is what the cap limits.
-        let bytes = match self
-            .storage
-            .retrieve(&artifact_storage_key(registry, name, version))
-            .await
-        {
+        let key = artifact_storage_key(registry, name, version);
+        let mut bytes = match self.storage.retrieve(&key).await {
             Ok(Some(stored)) => stored.meta.size.unwrap_or(0),
             _ => 0,
         };
+        // Maven's jar, sources, javadoc… are each charged as they are PUT
+        // (`maven_artifact_storage_key`, under the version), so they go back too.
+        if kind == Some(RegistryKind::Maven) {
+            if let Ok((_, extra)) = self.storage.stat_by_prefix(&format!("{key}/")).await {
+                bytes = bytes.saturating_add(extra);
+            }
+        }
         refund.push((who(publisher), bytes));
         refund
     }
