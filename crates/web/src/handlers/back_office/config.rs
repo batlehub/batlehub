@@ -802,7 +802,7 @@ seal_signing_key = "deadbeef"
 "#;
         let out = mask_config_secrets(toml).unwrap();
         for leaked in ["hunter2", "plain-admin-token", "s3cret", "deadbeef"] {
-            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+            assert!(!out.contains(leaked), "{leaked} leaked");
         }
         for kept in [
             "${OIDC_CLIENT_SECRET}",
@@ -810,7 +810,7 @@ seal_signing_key = "deadbeef"
             "role = \"admin\"",
             "username = \"me\"",
         ] {
-            assert!(out.contains(kept), "{kept} missing:\n{out}");
+            assert!(out.contains(kept), "{kept} missing");
         }
     }
 
