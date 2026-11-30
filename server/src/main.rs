@@ -1,3 +1,4 @@
+// Full-suite run on main 248e5a6d (heavy, soak, breaking-point, profile); not for merge.
 mod allocator;
 mod builders;
 mod db_metrics;
