@@ -78,10 +78,10 @@ impl StorageBackend for S3StorageBackend {
                 buf.extend_from_slice(&chunk);
 
                 while buf.len() >= PART_SIZE {
-                    if upload_id.is_none() {
-                        upload_id = Some(self.create_multipart(&obj_key, &meta).await?);
-                    }
-                    let id = upload_id.as_deref().unwrap();
+                    let id: &str = match upload_id {
+                        Some(ref id) => id,
+                        None => upload_id.insert(self.create_multipart(&obj_key, &meta).await?),
+                    };
                     let part = buf.split_to(PART_SIZE).freeze();
                     completed.push(
                         self.upload_one_part(&obj_key, id, part_number, part)
