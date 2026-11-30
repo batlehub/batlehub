@@ -30,7 +30,7 @@ ARG YARA_X_SHA256=d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3c
 # ── Build stage: the server binary, as the proxy image builds it ─────────────
 # cargo-chef for the same reason as in `Containerfile`: the recipe survives the
 # version bump, so the dependency layer is not cold on every release.
-FROM rust:1.98-slim-bookworm@sha256:ebd900bae66fd508b466cef82d64a83a5fb34682e4c8b2797a42908bddc95a57 AS chef
+FROM rust:1.100-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS chef
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl libssl-dev make pkg-config \
@@ -64,7 +64,7 @@ FROM scratch AS server
 COPY --from=builder /build/target/release/batlehub /batlehub
 
 # ── Scanner toolchains ───────────────────────────────────────────────────────
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS tools
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
 ARG POSTMORTEM_VERSION
 ARG TRIVY_VERSION
 ARG YARA_X_VERSION
@@ -109,7 +109,7 @@ RUN releases="https://github.com/VirusTotal/yara-x/releases/download" \
 # image builds on this one. Still no shell on the entrypoint path — the runner
 # passes argv directly — and the process runs as the same non-root uid as the
 # proxy.
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 # `upgrade` before `install`, and it is not belt-and-braces: the base is pinned
 # by digest, and Debian publishes security fixes into `bookworm-security` for
 # weeks before a rebuilt `bookworm-slim` carries them. Without this the daily
