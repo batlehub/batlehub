@@ -130,6 +130,7 @@ pub async fn my_downloads(
     // than losing the list.
     let blocked: HashSet<String> = admin_svc
         .list_packages(PackageFilter {
+            readable: vec![],
             registry: None,
             registries: vec![],
             name_exact: None,

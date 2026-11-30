@@ -140,6 +140,7 @@ impl Fixture {
             limit: 100,
             offset: 0,
             viewer,
+            readable: vec![],
         }
     }
 
@@ -626,4 +627,83 @@ async fn the_package_listing_hides_a_downloaded_team_package_from_non_members() 
     let both = (vec!["secret-pkg".to_owned(), "upstream-pkg".to_owned()], 2);
     assert_eq!(f.listed_to(Some(user(&["team-a"]))).await, both);
     assert_eq!(f.listed_to(None).await, both, "the unfiltered back office");
+}
+
+/// TD-0007 M1: the grant tier's per-package gate is applied by the queries,
+/// so a sealed namespace is neither listed nor counted. A package-tier grant
+/// survives the seal; a registry the scopes do not name is unrestricted; a
+/// `%` in a prefix is literal.
+#[tokio::test]
+async fn a_readable_scope_hides_a_sealed_namespace_from_page_and_total() {
+    use batlehub_core::entities::{PackageFilter, ReadableRule, ReadableScope};
+    let url = require_db!();
+    let f = fixture(&url).await;
+    for name in ["acme/a", "acme/b", "open", "x%y/z"] {
+        f.publish(name, Visibility::Public).await;
+    }
+    // Only in `package_statuses`, as a proxied package is.
+    f.record_download("acme/proxied").await;
+    let scope = ReadableScope {
+        registry: f.registry.clone(),
+        default: true,
+        rules: vec![
+            ReadableRule {
+                prefix: "acme".into(),
+                separator: "/".into(),
+                readable: false,
+            },
+            ReadableRule {
+                prefix: "x_y".into(),
+                separator: "/".into(),
+                readable: false,
+            },
+        ],
+        packages: vec!["acme/b".into()],
+    };
+    let filter = ExploreFilter {
+        readable: vec![scope.clone()],
+        ..f.filter(admin())
+    };
+    let mut names: Vec<String> = f
+        .repo
+        .explore_packages(filter.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["acme/b", "open", "x%y/z"]);
+    assert_eq!(f.repo.count_explore_packages(filter).await.unwrap(), 3);
+
+    // A scope for another registry restricts nothing here.
+    let elsewhere = ExploreFilter {
+        readable: vec![ReadableScope::nothing("another-registry")],
+        ..f.filter(admin())
+    };
+    assert_eq!(f.repo.count_explore_packages(elsewhere).await.unwrap(), 5);
+
+    // The package listing applies the same predicate.
+    let listing = PackageFilter {
+        registry: Some(f.registry.clone()),
+        limit: 100,
+        readable: vec![scope],
+        ..PackageFilter::default()
+    };
+    let listed: Vec<String> = f
+        .repo
+        .list_packages(listing.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.package_id.name)
+        .collect();
+    assert!(
+        !listed.iter().any(|n| n == "acme/proxied" || n == "acme/a"),
+        "{listed:?}"
+    );
+    assert_eq!(
+        f.repo.count_packages(listing).await.unwrap() as usize,
+        listed.len()
+    );
 }

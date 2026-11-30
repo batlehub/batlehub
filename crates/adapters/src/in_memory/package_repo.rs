@@ -75,6 +75,9 @@ impl InMemoryPackageRepository {
             {
                 continue;
             }
+            if !batlehub_core::entities::readable_in(&filter.readable, &registry, &name) {
+                continue;
+            }
             let entry = by_package
                 .entry((registry.clone(), name.clone()))
                 .or_insert_with(|| ExploreEntry {
@@ -258,6 +261,11 @@ impl PackageRepository for InMemoryPackageRepository {
                         .as_ref()
                         .is_none_or(|n| s.package_id.name == *n)
                     && (!filter.blocked_only || s.status.is_blocked())
+                    && batlehub_core::entities::readable_in(
+                        &filter.readable,
+                        &s.package_id.registry,
+                        &s.package_id.name,
+                    )
             })
             .cloned()
             .collect();

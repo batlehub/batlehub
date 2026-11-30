@@ -25,6 +25,40 @@ pub mod crud;
 pub mod explore;
 pub mod health;
 
+/// The SQL spelling of `ReadableScope::contains` (TD-0007 M1), for the row
+/// whose registry and name are the columns `registry` and `name`: `param` binds
+/// [`prepare_readable_param`], a `jsonb` array of scopes, or `NULL` for none. A
+/// registry no scope names is unrestricted; in one that does, a row passes when
+/// its name is a granted package, else when the last rule matching it says so,
+/// else the scope's default. `starts_with`, not `LIKE`, so a `%` or `_` in a
+/// namespace prefix is literal, as in `namespace_matches`.
+pub(super) fn readable_predicate(param: &str, registry: &str, name: &str) -> String {
+    format!(
+        r#"AND ({param}::jsonb IS NULL OR NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements({param}::jsonb) AS rs(s)
+                WHERE rs.s->>'registry' = {registry}
+                  AND NOT (
+                    {name} IN (SELECT jsonb_array_elements_text(rs.s->'packages'))
+                    OR COALESCE((
+                        SELECT (rr.r->>'readable')::boolean
+                        FROM jsonb_array_elements(rs.s->'rules') WITH ORDINALITY AS rr(r, i)
+                        WHERE {name} = rr.r->>'prefix'
+                           OR starts_with({name}, (rr.r->>'prefix') || (rr.r->>'separator'))
+                        ORDER BY rr.i DESC
+                        LIMIT 1
+                    ), (rs.s->>'default')::boolean)
+                  )
+              ))"#
+    )
+}
+
+/// `readable` as the `jsonb` [`readable_predicate`] reads, `None` when empty.
+pub(super) fn prepare_readable_param(
+    readable: &[batlehub_core::entities::ReadableScope],
+) -> Option<serde_json::Value> {
+    (!readable.is_empty()).then(|| serde_json::to_value(readable).unwrap_or_default())
+}
+
 pub(super) fn prepare_registries_param(registries: &[String]) -> Option<Vec<String>> {
     if registries.is_empty() {
         None

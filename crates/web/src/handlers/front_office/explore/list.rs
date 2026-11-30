@@ -309,6 +309,11 @@ pub async fn explore_packages(
     // listed to anyone who can explore the registry, even though the same caller
     // gets a 403 trying to download it.
     let viewer = crate::handlers::explore_viewer_for(&identity);
+    let in_scope: Vec<&str> = match query.registry.as_deref() {
+        Some(registry) => vec![registry],
+        None => accessible.iter().map(String::as_str).collect(),
+    };
+    let readable = super::readable_scopes(&local_svc, &identity.0, in_scope).await;
 
     // The prose half, when there is one. Run first because it decides how the
     // rest of the request is shaped: with prose hits the two result sets are
@@ -325,6 +330,7 @@ pub async fn explore_packages(
     let prose: Vec<_> = prose.into_iter().take(PROSE_SEARCH_CAP as usize).collect();
 
     let filter = ExploreFilter {
+        readable: readable.clone(),
         registry: query.registry.clone(),
         registries: registries.clone(),
         name_contains: name_filter.clone(),
@@ -335,6 +341,7 @@ pub async fn explore_packages(
         viewer: viewer.clone(),
     };
     let count_filter = ExploreFilter {
+        readable: readable.clone(),
         registry: query.registry.clone(),
         registries: registries.clone(),
         name_contains: name_filter.clone(),
@@ -362,13 +369,6 @@ pub async fn explore_packages(
             .into_iter()
             .map(|e| to_dto(e, &resolution, &identity, now, "name", None))
             .collect();
-        // shortcut: filtered after SQL paginates, so a page may hold fewer than
-        // `per_page` rows and `total` still counts sealed ones; push the
-        // namespace filter into the query if that ever matters.
-        super::retain_readable(&local_svc, &identity.0, &mut items, |e| {
-            (e.registry.as_str(), e.name.as_str())
-        })
-        .await;
         let scan_status_unavailable = attach_scan_status(&hot, &identity, &mut items).await;
 
         return Ok(web::Json(ExplorePackageListResponse {
@@ -639,6 +639,7 @@ async fn append_prose_only_rows(input: AppendProseOnly<'_>) -> Result<(), AppErr
     let (rows, _) = input
         .admin_svc
         .explore_packages(ExploreFilter {
+            readable: vec![],
             registry: input.registry.map(str::to_owned),
             registries: input.registries,
             name_contains: None,

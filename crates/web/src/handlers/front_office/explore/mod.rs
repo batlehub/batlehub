@@ -63,6 +63,25 @@ pub(crate) async fn retain_readable<T>(
     });
 }
 
+/// The grant tier's per-package gate for `registries`, as the scopes a listing
+/// query applies itself (TD-0007 M1): the page is then cut from readable rows,
+/// and its total counts nothing a seal hides. A registry whose set cannot be
+/// built gets a scope that admits nothing, as `retain_readable` drops it.
+pub(crate) async fn readable_scopes<'a>(
+    local_svc: &LocalRegistryService,
+    identity: &batlehub_core::entities::Identity,
+    registries: impl IntoIterator<Item = &'a str>,
+) -> Vec<batlehub_core::entities::ReadableScope> {
+    let mut scopes = Vec::new();
+    for registry in registries {
+        match local_svc.readable_set(registry, identity).await {
+            Ok(set) => scopes.extend(set.scope(registry)),
+            Err(_) => scopes.push(batlehub_core::entities::ReadableScope::nothing(registry)),
+        }
+    }
+    scopes
+}
+
 pub fn format_dt(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339()
 }

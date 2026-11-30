@@ -261,6 +261,7 @@ pub async fn package_detail(
     let registry_type = registry_map.type_of(&query.registry);
 
     let filter = PackageFilter {
+        readable: vec![],
         registry: Some(query.registry.clone()),
         registries: vec![],
         name_exact: Some(query.name.clone()),

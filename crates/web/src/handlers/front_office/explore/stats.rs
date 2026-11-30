@@ -208,6 +208,7 @@ pub async fn explore_upstream_search(
     // as surely as listing it.
     let asked = asked_coordinates(&registry_map, &hits);
     let known_filter = ExploreFilter {
+        readable: vec![],
         registry: query.registry.clone(),
         registries: if query.registry.is_none() {
             accessible.into_iter().collect()

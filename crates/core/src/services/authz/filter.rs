@@ -613,6 +613,32 @@ impl Readable {
         self
     }
 
+    /// This set as data a listing query applies (`ExploreFilter::readable`,
+    /// `PackageFilter::readable`); `None` when every package is readable.
+    pub fn scope(&self, registry: &str) -> Option<crate::entities::ReadableScope> {
+        let Readable::Scoped(scope) = self else {
+            return None;
+        };
+        let separator = crate::entities::namespace_separator(scope.kind).to_string();
+        Some(crate::entities::ReadableScope {
+            registry: registry.to_owned(),
+            default: scope.registry_grants_read,
+            // Only a seal or a grant changes the fold in `Scope::contains`; an
+            // empty prefix matches nothing there (`namespace_matches`).
+            rules: scope
+                .namespaces
+                .iter()
+                .filter(|n| !n.prefix.is_empty() && (n.sealed || n.grants_read))
+                .map(|n| crate::entities::ReadableRule {
+                    prefix: n.prefix.clone(),
+                    separator: separator.clone(),
+                    readable: if n.sealed { scope.floor_survives } else { true },
+                })
+                .collect(),
+            packages: scope.packages.clone(),
+        })
+    }
+
     pub fn contains(&self, package: &str) -> bool {
         match self {
             Readable::Everything => true,
@@ -1125,6 +1151,12 @@ mod readable_tests {
                     readable.contains(package),
                     expected,
                     "Scope disagreed with resolve on {package} for {verb}: {arm}"
+                );
+                // The SQL spelling (TD-0007 M1) answers the same.
+                let as_data = readable.scope("reg").is_none_or(|s| s.contains(package));
+                assert_eq!(
+                    as_data, expected,
+                    "ReadableScope disagreed with resolve on {package} for {verb}: {arm}"
                 );
                 compared += 1;
             }

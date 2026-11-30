@@ -168,6 +168,7 @@ impl Fixture {
                 sort_by: ExploreSortBy::Name,
                 limit: 100,
                 offset: 0,
+                readable: vec![],
                 viewer: ExploreViewer {
                     is_admin: true,
                     is_authenticated: true,

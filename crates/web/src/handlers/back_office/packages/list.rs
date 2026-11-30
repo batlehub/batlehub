@@ -78,6 +78,7 @@ pub async fn list_packages(
 
     let (page, per_page) = crate::handlers::clamp_pagination(query.page, query.per_page);
     let filter = PackageFilter {
+        readable: vec![],
         registry: query.registry.clone(),
         registries: vec![],
         name_contains: query.name.clone(),
@@ -88,6 +89,7 @@ pub async fn list_packages(
         viewer: None,
     };
     let count_filter = PackageFilter {
+        readable: vec![],
         registry: query.registry.clone(),
         registries: vec![],
         name_contains: query.name.clone(),

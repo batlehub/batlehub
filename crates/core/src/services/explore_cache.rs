@@ -12,7 +12,8 @@ const TTL: Duration = Duration::from_secs(600);
 /// The key carries the free-text search term and the page, so a crawler (or a
 /// search-as-you-type box) mints keys with no end, and only a publish ever
 /// removes one.
-// shortcut: cleared wholesale past this size, losing the stale fallbacks too; an LRU if that ever shows.
+/// Past it, the oldest half goes (`bounded_map::make_room`); stale entries are
+/// kept as fallbacks, so age alone decides.
 const PACKAGES_CAP: usize = 10_000;
 
 /// The [`ClusterStatePort`] topics an invalidation advances: `explore:{registry}`,
@@ -100,8 +101,8 @@ impl ExploreCache {
         registries: Vec<String>,
     ) {
         let mut map = self.packages.write().await;
-        if map.len() >= PACKAGES_CAP && !map.contains_key(key) {
-            map.clear();
+        if !map.contains_key(key) {
+            super::bounded_map::make_room(&mut map, PACKAGES_CAP, |e| e.cached_at, None);
         }
         map.insert(
             key.to_owned(),
@@ -239,7 +240,7 @@ pub fn packages_cache_key(filter: &ExploreFilter) -> String {
         .collect();
     names.sort();
     format!(
-        "exp:pkg:{}:{}:{}:{}:{}:{}:{}:{}",
+        "exp:pkg:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         filter.registry.as_deref().unwrap_or(""),
         filter.name_contains.as_deref().unwrap_or(""),
         sort,
@@ -248,7 +249,22 @@ pub fn packages_cache_key(filter: &ExploreFilter) -> String {
         regs.join(","),
         viewer_key_part(&filter.viewer),
         names.join(","),
+        readable_key_part(&filter.readable),
     )
+}
+
+/// The grant tier's contribution to the key, load-bearing like the viewer's:
+/// two callers a seal treats differently get different pages, and one must
+/// never be served the other's. A digest, since a scope can list many names.
+fn readable_key_part(scopes: &[crate::entities::ReadableScope]) -> String {
+    use sha2::{Digest, Sha256};
+    if scopes.is_empty() {
+        return String::new();
+    }
+    let mut sorted: Vec<&crate::entities::ReadableScope> = scopes.iter().collect();
+    sorted.sort_by(|a, b| a.registry.cmp(&b.registry));
+    let json = serde_json::to_vec(&sorted).unwrap_or_default();
+    hex::encode(&Sha256::digest(json)[..12])
 }
 
 /// The viewer's contribution to the package-list cache key.
@@ -517,12 +533,24 @@ mod tests {
             limit: 20,
             offset: 0,
             viewer: ExploreViewer::default(),
+            readable: vec![],
         };
         let f2 = ExploreFilter {
             registries: vec!["npm".into(), "cargo".into()], // reversed
             ..f1.clone()
         };
         assert_eq!(packages_cache_key(&f1), packages_cache_key(&f2));
+    }
+
+    /// Two callers a seal treats differently never share a page.
+    #[test]
+    fn the_readable_scope_is_part_of_the_key() {
+        let open = ExploreFilter::default();
+        let sealed = ExploreFilter {
+            readable: vec![crate::entities::ReadableScope::nothing("npm")],
+            ..ExploreFilter::default()
+        };
+        assert_ne!(packages_cache_key(&open), packages_cache_key(&sealed));
     }
 
     #[test]
@@ -536,6 +564,7 @@ mod tests {
             limit: 20,
             offset: 0,
             viewer: ExploreViewer::default(),
+            readable: vec![],
         };
 
         let with_name = ExploreFilter {

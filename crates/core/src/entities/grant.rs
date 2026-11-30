@@ -767,6 +767,72 @@ pub fn namespace_matches(kind: RegistryKind, prefix: &str, package: &str) -> boo
         .is_some_and(|rest| rest.starts_with(sep))
 }
 
+/// One registry's readability for one caller, as data a listing query applies
+/// in SQL: so a page is cut from what the caller may read, and its total counts
+/// nothing a seal hides (TD-0007 M1).
+///
+/// Built only by `Readable::scope` from the `Scope` it mirrors, and kept equal
+/// to it by `readable_tests`: this is a second spelling of that rule, so the
+/// matrix that holds `Scope` to `resolve` holds this to `Scope` too.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReadableScope {
+    pub registry: String,
+    /// What a package no rule matches is.
+    pub default: bool,
+    /// The namespaces that decide something, in config order: the last one
+    /// that matches a package decides it.
+    pub rules: Vec<ReadableRule>,
+    /// Readable whatever the rules say: package- and version-tier grants.
+    pub packages: Vec<String>,
+}
+
+/// A namespace as [`ReadableScope`] applies it: [`namespace_matches`] spelled
+/// out (the name itself, or `prefix` + `separator` + anything).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReadableRule {
+    pub prefix: String,
+    pub separator: String,
+    pub readable: bool,
+}
+
+impl ReadableScope {
+    /// A registry whose readable set could not be built: nothing in it.
+    pub fn nothing(registry: &str) -> Self {
+        Self {
+            registry: registry.to_owned(),
+            default: false,
+            rules: Vec::new(),
+            packages: Vec::new(),
+        }
+    }
+
+    /// The rule the SQL predicate applies, for the in-memory repositories.
+    pub fn contains(&self, package: &str) -> bool {
+        if self.packages.iter().any(|p| p == package) {
+            return true;
+        }
+        self.rules
+            .iter()
+            .rev()
+            .find(|r| {
+                package == r.prefix
+                    || package
+                        .strip_prefix(r.prefix.as_str())
+                        .is_some_and(|rest| rest.starts_with(r.separator.as_str()))
+            })
+            .map_or(self.default, |r| r.readable)
+    }
+}
+
+/// Whether `scopes` lets `(registry, package)` through: a registry they do not
+/// name is unrestricted.
+pub fn readable_in(scopes: &[ReadableScope], registry: &str, package: &str) -> bool {
+    scopes
+        .iter()
+        .find(|s| s.registry == registry)
+        .is_none_or(|s| s.contains(package))
+}
+
 /// A PAT resolves to its user and a subset of their groups — never a superset.
 ///
 /// RFC 0015 §4.3 states the invariant and why it is worth stating: *"a token that

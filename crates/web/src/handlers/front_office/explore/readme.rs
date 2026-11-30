@@ -444,6 +444,7 @@ async fn blocked_versions(
     name: &str,
 ) -> Vec<(String, String)> {
     let filter = batlehub_core::entities::PackageFilter {
+        readable: vec![],
         registry: Some(registry.to_owned()),
         registries: vec![],
         name_exact: Some(name.to_owned()),

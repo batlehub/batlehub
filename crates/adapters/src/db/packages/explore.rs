@@ -217,6 +217,8 @@ pub(super) async fn count_events_impl(
 /// `no_placeholder_survives_into_live_sql` now guards.
 fn explore_sql(order: &str, visibility: &str) -> String {
     let proxied_visibility = super::proxied_visibility_predicate(visibility);
+    let proxied_readable = super::readable_predicate("$10", "ps.registry", "ps.package_name");
+    let local_readable = super::readable_predicate("$10", "lp.registry", "lp.name");
     format!(
         r#"
         WITH proxied AS (
@@ -248,6 +250,7 @@ fn explore_sql(order: &str, visibility: &str) -> String {
               AND ($2::text IS NULL OR ps.package_name ILIKE '%' || $2 || '%')
               AND ($3::text[] IS NULL OR ps.registry = ANY($3::text[]))
               {proxied_visibility}
+              {proxied_readable}
             GROUP BY ps.registry, ps.package_name
         ),
         local_pkgs AS (
@@ -269,6 +272,7 @@ fn explore_sql(order: &str, visibility: &str) -> String {
               AND ($2::text IS NULL OR lp.name ILIKE '%' || $2 || '%')
               AND ($3::text[] IS NULL OR lp.registry = ANY($3::text[]))
               {visibility}
+              {local_readable}
             GROUP BY lp.registry, lp.name
         ),
         combined AS (
@@ -461,6 +465,7 @@ pub(super) async fn explore_packages_impl(
         .bind(filter.limit as i64)
         .bind(filter.offset as i64)
         .bind(prepare_name_in_param(&filter.name_in))
+        .bind(super::prepare_readable_param(&filter.readable))
         .fetch_all(pool)
         .await
         .db_err()?;
@@ -476,6 +481,8 @@ pub(super) async fn explore_packages_impl(
 /// [`explore_sql`] applies here too.
 fn count_explore_sql(visibility: &str) -> String {
     let proxied_visibility = super::proxied_visibility_predicate(visibility);
+    let proxied_readable = super::readable_predicate("$8", "ps.registry", "ps.package_name");
+    let local_readable = super::readable_predicate("$8", "lp.registry", "lp.name");
     format!(
         r#"
         WITH proxied AS (
@@ -485,6 +492,7 @@ fn count_explore_sql(visibility: &str) -> String {
               AND ($2::text IS NULL OR ps.package_name ILIKE '%' || $2 || '%')
               AND ($3::text[] IS NULL OR ps.registry = ANY($3::text[]))
               {proxied_visibility}
+              {proxied_readable}
         ),
         local_pkgs AS (
             SELECT lp.registry, lp.name AS package_name
@@ -494,6 +502,7 @@ fn count_explore_sql(visibility: &str) -> String {
               AND ($2::text IS NULL OR lp.name ILIKE '%' || $2 || '%')
               AND ($3::text[] IS NULL OR lp.registry = ANY($3::text[]))
               {visibility}
+              {local_readable}
         )
         SELECT COUNT(*) AS total FROM (
             SELECT registry, package_name FROM proxied
@@ -526,6 +535,7 @@ pub(super) async fn count_explore_packages_impl(
         .bind(filter.viewer.is_authenticated)
         .bind(&groups)
         .bind(prepare_name_in_param(&filter.name_in))
+        .bind(super::prepare_readable_param(&filter.readable))
         .fetch_one(pool)
         .await
         .db_err()?;
