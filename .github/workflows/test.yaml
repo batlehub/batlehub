@@ -147,13 +147,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
       # CI fails on any warning — clippy is denied, formatting must be clean.
+      # No bare `unwrap` in shipped code (lib + bins): `expect("…")` names the
+      # invariant. Tests are not linted here, so they may unwrap.
       - name: clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace -- -D warnings -D clippy::unwrap_used
       # The `profiling` feature (server/src/profiling.rs) is off in every other
       # build, so without this its code is only compiled when someone adds the
       # `profile` label — and rots in between.
       - name: clippy (profiling feature)
-        run: cargo clippy -p batlehub-server --features profiling -- -D warnings
+        run: cargo clippy -p batlehub-server --features profiling -- -D warnings -D clippy::unwrap_used
       - name: rustfmt
         run: cargo fmt --all --check
       # Which registries hide blocked versions from their listings is generated

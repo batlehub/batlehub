@@ -752,32 +752,23 @@ pub fn rewrite_urls(ctx: &ListingContext<'_>, doc: &mut VersionDocument) {
 /// fallback for the versions these registries accept but semver does not parse;
 /// those only win when they are all there is.
 pub fn best_latest(versions: &[String]) -> Option<String> {
-    let parsed: Vec<(Option<semver::Version>, &String)> = versions
+    let parsed: Vec<(semver::Version, &String)> = versions
         .iter()
-        .map(|v| {
-            (
-                semver::Version::parse(v.strip_prefix('v').unwrap_or(v)).ok(),
+        .filter_map(|v| {
+            Some((
+                semver::Version::parse(v.strip_prefix('v').unwrap_or(v)).ok()?,
                 v,
-            )
+            ))
         })
         .collect();
 
     let stable_max = parsed
         .iter()
-        .filter(|(sv, _)| sv.as_ref().is_some_and(|s| s.pre.is_empty()))
-        .max_by(|a, b| a.0.as_ref().unwrap().cmp(b.0.as_ref().unwrap()))
-        .map(|(_, raw)| (*raw).clone());
-    if stable_max.is_some() {
-        return stable_max;
-    }
-
-    let semver_max = parsed
-        .iter()
-        .filter(|(sv, _)| sv.is_some())
-        .max_by(|a, b| a.0.as_ref().unwrap().cmp(b.0.as_ref().unwrap()))
-        .map(|(_, raw)| (*raw).clone());
-    if semver_max.is_some() {
-        return semver_max;
+        .filter(|(sv, _)| sv.pre.is_empty())
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .or_else(|| parsed.iter().max_by(|a, b| a.0.cmp(&b.0)));
+    if let Some((_, raw)) = stable_max {
+        return Some((*raw).clone());
     }
 
     versions.iter().max().cloned()

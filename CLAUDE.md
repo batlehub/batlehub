@@ -30,7 +30,7 @@ cargo test -p batlehub-cli --test integration      # CLI integration tests (subp
 task clean:stale     # cargo sweep --time 1: drop artefacts not touched since yesterday
 
 # Linting (CI fails on any warning)
-cargo clippy --workspace -- -D warnings
+cargo clippy --workspace -- -D warnings -D clippy::unwrap_used  # no bare unwrap in shipped code
 cargo fmt --all --check
 
 # Format
