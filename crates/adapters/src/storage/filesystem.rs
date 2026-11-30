@@ -137,10 +137,82 @@ async fn newest_mtime(dir: PathBuf) -> Option<std::time::SystemTime> {
     newest
 }
 
+/// The leading `<ns>:` of a key (`local:`, `artifact:`, `staging:`), when it
+/// has one: lowercase ASCII, digits and `-`, so it can never hold the `__` its
+/// colon becomes on disk.
+fn split_namespace(key: &str) -> Option<(&str, &str)> {
+    let (ns, rest) = key.split_once(':')?;
+    let ns_like = !ns.is_empty()
+        && ns
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    ns_like.then_some((ns, rest))
+}
+
+/// The on-disk path of `key`, relative to the root. One-to-one: the namespace
+/// colon is `__` (the layout every existing file already has), and any other
+/// `:` is `%3A` with `%` escaped as `%25`. Mapping every `:` to `__` made
+/// `local:r/my:pkg/1` and `local:r/my__pkg/1` the same file.
+fn encode_key(key: &str) -> Result<String, CoreError> {
+    let (mut out, rest) = match split_namespace(key) {
+        Some((ns, rest)) => (format!("{ns}__"), rest),
+        None => {
+            // Would decode as `<ns>:…`, the file of another key.
+            if split_namespace(&key.replacen("__", ":", 1)).is_some() {
+                return Err(CoreError::InvalidInput(format!(
+                    "storage key {key:?} cannot be mapped to a unique file"
+                )));
+            }
+            (String::new(), key)
+        }
+    };
+    for c in rest.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            ':' => out.push_str("%3A"),
+            c => out.push(c),
+        }
+    }
+    Ok(out)
+}
+
+/// The inverse of [`encode_key`], for a path relative to the root with `/`
+/// separators and no `.dat`.
+fn decode_key(rel: &str) -> String {
+    let (mut out, rest) = match rel.split_once("__") {
+        Some((ns, rest)) if split_namespace(&format!("{ns}:")).is_some() => {
+            (format!("{ns}:"), rest)
+        }
+        _ => (String::new(), rel),
+    };
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let esc: String = chars.clone().take(2).collect();
+            match esc.as_str() {
+                "3A" => {
+                    out.push(':');
+                    chars.nth(1);
+                    continue;
+                }
+                "25" => {
+                    out.push('%');
+                    chars.nth(1);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Stores cached artifacts on the local filesystem.
 ///
-/// Each artifact is stored as a single `.dat` file. The key is sanitised:
-/// `:` → `__`, `/` stays as the path separator, and `.dat` is appended.
+/// Each artifact is stored as a single `.dat` file. The key is sanitised by
+/// [`encode_key`] (the namespace `:` → `__`, every other `:` → `%3A`, `%` →
+/// `%25`), `/` stays as the path separator, and `.dat` is appended.
 /// The `.dat` suffix prevents a file at `…/v1.2.3.dat` from colliding with
 /// the directory `…/v1.2.3/` needed when a sub-artifact (e.g. `.mod`) is
 /// stored alongside the version info under the same version prefix.
@@ -157,7 +229,7 @@ impl FilesystemStorageBackend {
 
     fn key_to_path(&self, key: &str) -> Result<PathBuf, CoreError> {
         crate::storage::ensure_safe_key(key)?;
-        let rel = key.replace(':', "__");
+        let rel = encode_key(key)?;
         Ok(self.root.join(format!("{rel}.dat")))
     }
 
@@ -194,7 +266,7 @@ impl FilesystemStorageBackend {
     /// `delete_by_prefix`, which otherwise each repeat this same conversion.
     fn prefix_to_dir(&self, prefix: &str) -> Result<PathBuf, CoreError> {
         crate::storage::ensure_safe_key(prefix)?;
-        let fs_rel = prefix.replace(':', "__");
+        let fs_rel = encode_key(prefix)?;
         Ok(self.root.join(fs_rel.trim_end_matches('/')))
     }
 }
@@ -595,12 +667,11 @@ impl StorageBackend for FilesystemStorageBackend {
             let Ok(rel) = path.strip_prefix(&self.root) else {
                 continue;
             };
-            let key = rel
+            let rel = rel
                 .to_string_lossy()
                 .trim_end_matches(".dat")
-                .replace("__", ":")
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            keys.push(key);
+            keys.push(decode_key(&rel));
         }
         Ok(keys)
     }
@@ -673,6 +744,59 @@ mod tests {
             .unwrap()
             .expect("should exist");
         assert_eq!(collect(artifact).await, b"hello, fs");
+    }
+
+    /// `my:pkg` and `my__pkg` used to share one file, so a name with a colon
+    /// read (or overwrote) the bytes of the name with the double underscore.
+    #[tokio::test]
+    async fn colon_and_double_underscore_names_are_distinct_files() {
+        let b = make_backend().await;
+        let meta = StorageMeta::default;
+        b.store(
+            "local:npm/my__pkg/1.0.0",
+            Bytes::from_static(b"victim"),
+            meta(),
+        )
+        .await
+        .unwrap();
+        assert!(b
+            .retrieve("local:npm/my:pkg/1.0.0")
+            .await
+            .unwrap()
+            .is_none());
+        b.store(
+            "local:npm/my:pkg/1.0.0",
+            Bytes::from_static(b"attacker"),
+            meta(),
+        )
+        .await
+        .unwrap();
+        let victim = b
+            .retrieve("local:npm/my__pkg/1.0.0")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(collect(victim).await, b"victim");
+    }
+
+    #[test]
+    fn encoding_keeps_the_namespace_layout_and_round_trips() {
+        assert_eq!(encode_key("artifact:npm/a/1").unwrap(), "artifact__npm/a/1");
+        assert_eq!(encode_key("blob/abc").unwrap(), "blob/abc");
+        for key in [
+            "local:maven/com.acme__my:lib/1.0/lib.jar",
+            "local:maven/com.acme:my__lib/1.0/lib.jar",
+            "local:npm/my__pkg/1.0.0",
+            "local:npm/my:pkg/1.0.0",
+            "local:npm/my%3Apkg/1.0.0",
+            "local:npm/100%25/1",
+            "staging:abc/artifact:npm/x/1",
+            "blob/a__b",
+        ] {
+            assert_eq!(decode_key(&encode_key(key).unwrap()), key, "{key}");
+        }
+        // Would read back as `foo:bar/x`, another key's file.
+        assert!(encode_key("foo__bar/x").is_err());
     }
 
     #[tokio::test]

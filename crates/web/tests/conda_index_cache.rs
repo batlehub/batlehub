@@ -179,3 +179,43 @@ async fn blocking_sweeps_the_index_stored_under_the_previous_blocked_set() {
         "a different blocked set is a different key"
     );
 }
+
+/// The cache key names no caller, so a warm index used to answer anyone: an
+/// authorised client warmed it, and a caller with no grant got the whole
+/// channel back as a `hit`. A hit is authorised as a miss is.
+#[actix_web::test]
+async fn a_warm_index_is_not_served_to_a_caller_without_a_read_grant() {
+    let parts = local_registry_app_parts(REG, "conda", RegistryMode::Proxy, None);
+    {
+        // The fixture lets anonymous read; this registry is closed to it.
+        let closed = RbacFixture {
+            roles: std::collections::HashMap::from([(
+                batlehub_core::entities::Role::Admin,
+                vec!["*".to_owned()],
+            )]),
+            groups: std::collections::HashMap::new(),
+        };
+        let grants = fixture_grants(REG, "conda", &RegistryMode::Proxy, &closed);
+        let mut hot = parts.proxy_svc.hot.write().await;
+        hot.grants.insert(REG.to_owned(), Arc::new(grants));
+    }
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+
+    // The plain `repodata.json` hit takes the same check; this fixture's
+    // channel never stores it, so only the compressed route can be warmed here.
+    let uri = URI;
+    assert_eq!(call_service(&app, admin_get(uri)).await.status(), 200);
+    let warm = call_service(&app, admin_get(uri)).await;
+    assert_eq!(
+        warm.headers().get("X-BatleHub-Cache").map(|v| v.as_bytes()),
+        Some(&b"hit"[..]),
+        "{uri} is warm"
+    );
+
+    let anonymous = actix_web::test::TestRequest::get().uri(uri).to_request();
+    let status = call_service(&app, anonymous).await.status();
+    assert!(
+        status == 401 || status == 403,
+        "{uri}: a warm index must not reach an anonymous caller, got {status}"
+    );
+}
