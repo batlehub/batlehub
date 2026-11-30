@@ -27,7 +27,7 @@ impl<V: Clone> LockedMap<V> {
     pub fn get(&self, key: &str) -> Option<V> {
         self.0
             .read()
-            .expect("locked map lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
             .cloned()
     }
@@ -35,14 +35,14 @@ impl<V: Clone> LockedMap<V> {
     fn contains(&self, key: &str) -> bool {
         self.0
             .read()
-            .expect("locked map lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(key)
     }
 
     fn keys(&self) -> Vec<String> {
         self.0
             .read()
-            .expect("locked map lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
             .cloned()
             .collect()
@@ -52,13 +52,16 @@ impl<V: Clone> LockedMap<V> {
     /// path (see `RegistryHostMap::is_empty`), where cloning every key just to
     /// throw the `Vec` away costs one allocation per configured host per request.
     fn is_empty(&self) -> bool {
-        self.0.read().expect("locked map lock poisoned").is_empty()
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
 
     fn insert(&self, key: String, value: V) {
         self.0
             .write()
-            .expect("locked map lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, value);
     }
 
@@ -66,7 +69,7 @@ impl<V: Clone> LockedMap<V> {
     fn entries(&self) -> Vec<(String, V)> {
         self.0
             .read()
-            .expect("locked map lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
@@ -82,8 +85,15 @@ impl<V: Clone> LockedMap<V> {
     /// applier.rs`) for the resulting request-scoped skew window and what to do
     /// if a handler ever needs two of these maps to agree within one request.
     pub fn replace_from(&self, other: &Self) {
-        let snapshot = other.0.read().expect("locked map lock poisoned").clone();
-        *self.0.write().expect("locked map lock poisoned") = snapshot;
+        let snapshot = other
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = snapshot;
     }
 }
 
@@ -275,7 +285,11 @@ impl VulnDbMap {
 
     /// Replace the URL map in place (called by the hot-reload applier).
     pub fn update(&self, urls: HashMap<String, String>) {
-        *self.urls.0.write().expect("locked map lock poisoned") = urls;
+        *self
+            .urls
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = urls;
     }
 
     /// Replace this map's contents with `other`'s (called by the hot-reload applier).
@@ -498,6 +512,26 @@ impl RoutingMaps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread that panicked holding the lock must not turn every later
+    /// request into a panic on the routing table until the process restarts.
+    #[test]
+    fn a_poisoned_map_still_routes_and_reloads() {
+        let map = LockedMap::new(HashMap::from([("a".to_owned(), 1)]));
+        let held = map.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = held
+                .0
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            panic!("poison the routing lock");
+        })
+        .join();
+        assert!(map.0.is_poisoned());
+        assert_eq!(map.get("a"), Some(1));
+        map.replace_from(&LockedMap::new(HashMap::from([("b".to_owned(), 2)])));
+        assert_eq!(map.get("b"), Some(2));
+    }
 
     // ── RegistryHostMap ───────────────────────────────────────────────────────
 

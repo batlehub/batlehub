@@ -193,7 +193,11 @@ impl HelmRegistryClient {
             c.fetched_at.elapsed() < max_age
                 || c.failed_at.is_some_and(|t| t.elapsed() < MISS_REFRESH)
         };
-        let current = self.index.lock().expect("index lock").clone();
+        let current = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if let Some(c) = current.as_ref().filter(|c| usable(c)) {
             return Ok(Arc::clone(&c.value));
         }
@@ -206,14 +210,22 @@ impl HelmRegistryClient {
             (Err(_), None) => self.refresh.lock().await,
         };
         // The refresh this request waited on may have filled the copy.
-        if let Some(c) = self.index.lock().expect("index lock").as_ref() {
+        if let Some(c) = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if usable(c) {
                 return Ok(Arc::clone(&c.value));
             }
         }
         match self.download_index().await {
             Ok(value) => {
-                *self.index.lock().expect("index lock") = Some(CachedIndex {
+                *self
+                    .index
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedIndex {
                     fetched_at: Instant::now(),
                     value: Arc::clone(&value),
                     failed_at: None,
@@ -221,7 +233,10 @@ impl HelmRegistryClient {
                 Ok(value)
             }
             Err(e) => {
-                let mut slot = self.index.lock().expect("index lock");
+                let mut slot = self
+                    .index
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(cached) = slot.as_mut() else {
                     return Err(e);
                 };

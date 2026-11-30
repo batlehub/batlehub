@@ -875,7 +875,7 @@ impl ScanQueue for PgScanQueue {
         let leader = Arc::clone(
             self.leaders
                 .lock()
-                .expect("scan queue leaders lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(key)
                 .or_insert_with(|| Arc::new(super::PgAdvisoryLeader::new(self.pool.clone(), key))),
         );

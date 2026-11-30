@@ -110,7 +110,7 @@ impl InMemoryArtifactMetaRepository {
     fn snapshot(&self) -> Vec<Row> {
         self.rows
             .lock()
-            .expect("artifact meta")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .cloned()
             .collect()
@@ -121,21 +121,24 @@ impl InMemoryArtifactMetaRepository {
 impl ArtifactCacheMeta for InMemoryArtifactMetaRepository {
     async fn record_artifact(&self, rec: ArtifactMetaRecord<'_>) -> Result<(), CoreError> {
         let now = Utc::now();
-        self.rows.lock().expect("artifact meta").insert(
-            rec.key.to_owned(),
-            Row {
-                meta: ArtifactMeta {
-                    artifact_key: rec.key.to_owned(),
-                    registry: rec.registry.to_owned(),
-                    package_name: rec.package_name.to_owned(),
-                    version: rec.version.to_owned(),
-                    size_bytes: rec.size,
-                    cached_at: now,
-                    last_accessed_at: now,
+        self.rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                rec.key.to_owned(),
+                Row {
+                    meta: ArtifactMeta {
+                        artifact_key: rec.key.to_owned(),
+                        registry: rec.registry.to_owned(),
+                        package_name: rec.package_name.to_owned(),
+                        version: rec.version.to_owned(),
+                        size_bytes: rec.size,
+                        cached_at: now,
+                        last_accessed_at: now,
+                    },
+                    checksum: rec.checksum.map(str::to_owned),
                 },
-                checksum: rec.checksum.map(str::to_owned),
-            },
-        );
+            );
         Ok(())
     }
 
@@ -143,13 +146,18 @@ impl ArtifactCacheMeta for InMemoryArtifactMetaRepository {
         Ok(self
             .rows
             .lock()
-            .expect("artifact meta")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
             .and_then(|r| r.checksum.clone()))
     }
 
     async fn touch_artifact(&self, key: &str) -> Result<(), CoreError> {
-        if let Some(r) = self.rows.lock().expect("artifact meta").get_mut(key) {
+        if let Some(r) = self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(key)
+        {
             r.meta.last_accessed_at = Utc::now();
         }
         Ok(())
@@ -169,13 +177,16 @@ impl ArtifactCacheMeta for InMemoryArtifactMetaRepository {
         Ok(!self
             .rows
             .lock()
-            .expect("artifact meta")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
             .is_some_and(|r| r.meta.cached_at >= older_than))
     }
 
     async fn delete_artifact_meta(&self, key: &str) -> Result<(), CoreError> {
-        self.rows.lock().expect("artifact meta").remove(key);
+        self.rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(key);
         Ok(())
     }
 

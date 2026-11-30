@@ -91,7 +91,10 @@ impl RefreshRateLimiter {
     /// Count one attempt from `client`; `false` when it is over the ceiling.
     fn allow(&self, client: &str) -> bool {
         let now = Instant::now();
-        let mut windows = self.windows.lock().expect("refresh limiter mutex");
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // Drop windows that have rolled over, so a burst of distinct source
         // addresses cannot grow the map without bound.

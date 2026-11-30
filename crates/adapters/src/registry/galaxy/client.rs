@@ -135,7 +135,12 @@ impl GalaxyRegistryClient {
     /// the retry is the client's own behaviour and there is no reason for the
     /// proxy to be stricter than the thing it stands in for.
     async fn discovery(&self) -> Result<(String, Discovery), CoreError> {
-        if let Some(cached) = self.discovery.lock().expect("discovery lock").as_ref() {
+        if let Some(cached) = self
+            .discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if cached.fetched_at.elapsed() < DISCOVERY_TTL {
                 return Ok((cached.root.clone(), cached.parsed.clone()));
             }
@@ -144,11 +149,15 @@ impl GalaxyRegistryClient {
         for root in [self.configured.clone(), format!("{}/api", self.configured)] {
             match self.probe_discovery(&root).await {
                 Ok(parsed) => {
-                    *self.discovery.lock().expect("discovery lock") = Some(CachedDiscovery {
-                        fetched_at: Instant::now(),
-                        parsed: parsed.clone(),
-                        root: root.clone(),
-                    });
+                    *self
+                        .discovery
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(CachedDiscovery {
+                            fetched_at: Instant::now(),
+                            parsed: parsed.clone(),
+                            root: root.clone(),
+                        });
                     return Ok((root, parsed));
                 }
                 Err(e) => last = Some(e),

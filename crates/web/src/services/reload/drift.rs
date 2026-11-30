@@ -42,7 +42,7 @@ impl ConfigReloadService {
         let layers = self
             .applied_layers
             .lock()
-            .expect("applied_layers lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let document = batlehub_config::merge_layers(&layers).unwrap_or_else(|_| layers.join("\0"));
         let digest = hex::encode(Sha256::digest(document.as_bytes()));

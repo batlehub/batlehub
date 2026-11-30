@@ -210,7 +210,7 @@ impl ConfigWarnings {
     pub fn get(&self) -> Vec<ConfigWarning> {
         self.0
             .read()
-            .expect("config warnings lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -225,7 +225,10 @@ impl ConfigWarnings {
                 tracing::warn!(code = %w.code, path = %w.path, "config: {}", w.message);
             }
         }
-        *self.0.write().expect("config warnings lock poisoned") = warnings;
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = warnings;
     }
 }
 
@@ -540,7 +543,7 @@ impl ConfigReloadService {
     pub fn discard_pending(&self) -> bool {
         self.pending
             .lock()
-            .expect("pending reload lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
             .is_some()
     }
@@ -549,7 +552,7 @@ impl ConfigReloadService {
     pub fn pending_snapshot(&self) -> Option<PendingReloadSnapshot> {
         self.pending
             .lock()
-            .expect("pending reload lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|p| PendingReloadSnapshot {
                 id: p.id,
@@ -563,7 +566,10 @@ impl ConfigReloadService {
 
     /// Drops the pending reload if it has passed its expiry time.
     pub fn expire_pending_if_stale(&self) {
-        let mut guard = self.pending.lock().expect("pending reload lock poisoned");
+        let mut guard = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(ref p) = *guard {
             if Utc::now() > p.expires_at {
                 *guard = None;

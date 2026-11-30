@@ -94,7 +94,12 @@ impl DevfileRegistryClient {
 
     /// The v2 index of stacks, from the in-process copy when it is fresh.
     async fn v2_index(&self) -> Result<Arc<serde_json::Value>, CoreError> {
-        if let Some(cached) = self.index.lock().expect("index lock").as_ref() {
+        if let Some(cached) = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if cached.fetched_at.elapsed() < INDEX_TTL {
                 return Ok(Arc::clone(&cached.value));
             }
@@ -102,7 +107,10 @@ impl DevfileRegistryClient {
         let url = format!("{}/v2index", self.base_url);
         let doc = fetch_json_document(self.get(&url), "devfile v2 index").await?;
         let value = Arc::new(doc.body.as_json().cloned().unwrap_or_default());
-        *self.index.lock().expect("index lock") = Some(CachedIndex {
+        *self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedIndex {
             fetched_at: Instant::now(),
             value: Arc::clone(&value),
         });

@@ -221,7 +221,11 @@ impl ConfigReloadService {
         let (diff, warnings) = loaded?;
         // Store the raw content so apply() can persist it to disk.
         let mut pending_id = None;
-        if let Some(ref mut p) = *self.pending.lock().expect("pending reload lock poisoned") {
+        if let Some(ref mut p) = *self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
             p.content = Some(content.to_owned());
             pending_id = Some(p.id);
         }
@@ -249,7 +253,11 @@ impl ConfigReloadService {
             self.ensure_file_is(base).await?;
         }
         let outcome = self.load_pending_from_content(content, by).await?;
-        if let Some(ref mut p) = *self.pending.lock().expect("pending reload lock poisoned") {
+        if let Some(ref mut p) = *self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
             if Some(p.id) == outcome.pending_id {
                 p.base_hash = base_hash.map(str::to_owned);
             }
@@ -285,7 +293,7 @@ impl ConfigReloadService {
         let mut last = self
             .last_content
             .lock()
-            .expect("last_content lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let unchanged = last.as_deref() == Some(content);
         *last = Some(content.to_owned());
         unchanged
@@ -327,7 +335,10 @@ impl ConfigReloadService {
             warnings,
             new_registry_views: crate::handlers::back_office::registries::project(&new_config),
         };
-        *self.pending.lock().expect("pending reload lock poisoned") = Some(pending);
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pending);
         Ok(diff)
     }
 
@@ -376,7 +387,10 @@ impl ConfigReloadService {
             return Err(ReloadApplyError::Disabled.into());
         }
         let pending = {
-            let mut slot = self.pending.lock().expect("pending reload lock poisoned");
+            let mut slot = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match (slot.as_ref(), expected) {
                 (None, _) => return Err(ReloadApplyError::NoPendingReload.into()),
                 (Some(p), Some(id)) if p.id != id => {
@@ -402,7 +416,10 @@ impl ConfigReloadService {
         if let Err(e) = self.persist_pending(&pending).await {
             // A refused apply keeps the change staged, so the operator can retry
             // or rebase it — unless another change was staged meanwhile.
-            let mut slot = self.pending.lock().expect("pending reload lock poisoned");
+            let mut slot = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if slot.is_none() {
                 *slot = Some(pending);
             }
@@ -455,7 +472,7 @@ impl ConfigReloadService {
             *self
                 .applied_layers
                 .lock()
-                .expect("applied_layers lock poisoned") = pending.layers.clone();
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = pending.layers.clone();
         }
         {
             let mut access = self.access.write().await;

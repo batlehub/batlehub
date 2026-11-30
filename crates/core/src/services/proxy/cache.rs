@@ -495,7 +495,10 @@ impl ProxyService {
 
         // ── Inspect the advertised-checksum verdict (post-stream) ──────────────
         // On a refusal the fill ends failed and its segments are deleted.
-        let verify_outcome = outcome_slot.lock().expect("verifier mutex").take();
+        let verify_outcome = outcome_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.enforce_verify_outcome(req, had_verifier, verify_outcome, integrity, timing)
             .await?;
 
@@ -897,7 +900,9 @@ fn instrument_upstream(
                 // Clean end of stream: finalize the digest verdict. Returning
                 // `None` ends the stream, so `st` is dropped here.
                 if let Some(v) = st.verifier.take() {
-                    *st.outcome.lock().expect("verifier mutex") = Some(v.finish());
+                    *st.outcome
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(v.finish());
                 }
                 None
             }

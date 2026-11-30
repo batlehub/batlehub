@@ -34,7 +34,7 @@ impl ConfigReloadService {
         let in_force = self
             .applied_layers
             .lock()
-            .expect("applied_layers lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         drop(old_hot);
 

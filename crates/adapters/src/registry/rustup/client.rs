@@ -119,7 +119,12 @@ impl RustupRegistryClient {
 
     /// `manifests.txt`, from the in-process copy when it is fresh.
     async fn manifests(&self) -> Result<ManifestsTxt, CoreError> {
-        if let Some(cached) = self.manifests.lock().expect("manifests lock").as_ref() {
+        if let Some(cached) = self
+            .manifests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if cached.fetched_at.elapsed() < MANIFESTS_TTL {
                 return Ok(cached.parsed.clone());
             }
@@ -133,7 +138,10 @@ impl RustupRegistryClient {
             .await
             .map_err(to_registry_error)?;
         let parsed = ManifestsTxt::parse(&text);
-        *self.manifests.lock().expect("manifests lock") = Some(CachedManifests {
+        *self
+            .manifests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedManifests {
             fetched_at: Instant::now(),
             parsed: parsed.clone(),
         });
