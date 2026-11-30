@@ -1,5 +1,5 @@
 # ── Build stage ───────────────────────────────────────────────────────────────
-FROM registry.access.redhat.com/hi/rust:latest-builder@sha256:8055c3dede8892b3685e99f690c7ec3772ce815add533a9c9e05f000f8b9e3ba AS chef
+FROM registry.access.redhat.com/hi/rust:latest-builder@sha256:a7be68d4051a5ae6b339af3626505a150b982bbcfb6876ee94e7e1e453679af4 AS chef
 
 RUN dnf install -y awk gcc make openssl-devel pkgconfig && dnf clean all
 
@@ -52,7 +52,7 @@ FROM scratch AS cli
 COPY --from=cli-build /build/target/release/batlehub-cli /batlehub-cli
 
 # ── Frontend build stage ───────────────────────────────────────────────────────
-FROM registry.access.redhat.com/hi/nodejs:latest-builder@sha256:614e489f0e686023b082bb11acbf53072a86fbab41475dfea0138951ec90bb1f AS ui-builder
+FROM registry.access.redhat.com/hi/nodejs:latest-builder@sha256:0fc8d351562c9ece74e4b7dbf357e72fe13541d205edb5ff9b1afe3f34fa246c AS ui-builder
 
 USER root
 WORKDIR /ui
@@ -74,7 +74,7 @@ COPY ui/ ./
 RUN pnpm run generate && pnpm run build
 
 # ── Runtime image ─────────────────────────────────────────────────────────────
-FROM registry.access.redhat.com/hi/core-runtime:latest@sha256:fa72c318cd10f62b5616f396df0493ad8531adf0841aaf7b5d89c323712cfa11 AS runtime
+FROM registry.access.redhat.com/hi/core-runtime:latest@sha256:b89211eabec2378de257b754643579aabb9b87bc67ed8411dcef0b9ef8142d68 AS runtime
 
 COPY --from=server    /batlehub                          /usr/local/bin/batlehub
 COPY --from=cli       /batlehub-cli                      /usr/local/bin/batlehub-cli

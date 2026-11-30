@@ -28,7 +28,7 @@ ARG GUARDDOG_VERSION=3.2.0
 # The same bookworm-slim digest the worker image is built from, so the
 # interpreter the venv's `bin/python3` symlink points at is the one installed
 # below.
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS guarddog
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS guarddog
 ARG GUARDDOG_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv \

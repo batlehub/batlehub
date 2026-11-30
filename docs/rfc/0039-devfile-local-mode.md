@@ -763,11 +763,11 @@ point small and each deliberate:
     new one: a `local` registry, a stack published through the CLI, pulled with
     egress denied. The cross-instance digest equality §6.7 asks of it is
     asserted in-process instead (two apps, one bundle, one digest).
-12. **Not done: the Che canary.** No Che was available here; the
-    *Get Started* tile of a published stack is unobserved. Che's reads of the
-    composed index are those of RFC 0035 §6.9 case 9 — `index/all` and the
-    tile link — and the legacy composition is unit- and route-tested, but a
-    real dashboard has not drawn the tile.
+12. **The Che canary, done 2026-11-30.** No Che was available on
+    2026-10-31, so the merge went ahead without it. The maintainer has since
+    checked it on their own Che: the *Get Started* tile of a published stack is
+    drawn and opens its devfile. Che's reads of the composed index are those of
+    RFC 0035 §6.9 case 9 — `index/all` and the tile link.
 
 What the real clients observed (`tests/heavy/devfile.sh`, run 014928): the
 publish answered `201` with `sha256:2cfa7e2b…`, the republish `409`, and the
