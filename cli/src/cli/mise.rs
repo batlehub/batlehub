@@ -893,7 +893,7 @@ async fn mise_java_facts(
         ));
     };
     let base = crate::local::suggest::proxy_base_path(&registry.name, "mise-java");
-    // shortcut: one document fetch per JDK entry; a bundle carries a handful.
+    // One document fetch per JDK entry: a bundle carries a handful (ADR-0001 §1).
     for release_type in ["ga", "ea"] {
         let path = format!("{base}/jvm/{release_type}/{os}/{arch}.json");
         let Ok(rows) = client.get::<Vec<serde_json::Value>>(&path).await else {

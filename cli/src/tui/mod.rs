@@ -442,8 +442,8 @@ async fn show_why(app: &mut App, registry: &str, name: &str) {
         return;
     };
     let mut text = match app.client.pullability(registry, name, Some(&version)).await {
-        // shortcut: against a server older than RFC 0040, `render` warns on stderr and
-        // smears the screen until the next full redraw; acceptable for a pre-0040 server.
+        // Against a server older than RFC 0040, `render` warns on stderr and smears
+        // the screen until the next full redraw (ADR-0001 §3).
         Ok(answer) => {
             crate::render::terminal_safe(&crate::cli::why::render(registry, name, &answer))
         }

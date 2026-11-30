@@ -96,9 +96,9 @@ impl InMemoryPackageRepository {
                 });
             entry.version_count += 1;
             entry.has_blocked |= summary.status.is_blocked();
-            // shortcut: the most recently *accessed* version stands in for the
-            // most recently cached one Postgres reports; this store keeps no
-            // cache time.
+            // The most recently *accessed* version stands in for the most
+            // recently cached one Postgres reports; this store keeps no cache
+            // time (ADR-0001 §5).
             if summary.last_accessed > entry.last_accessed || entry.newest_version.is_none() {
                 entry.newest_version = Some(summary.package_id.version.clone());
                 entry.newest_blocked = summary.status.is_blocked();

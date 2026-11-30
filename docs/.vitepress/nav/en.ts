@@ -64,8 +64,9 @@ export const nav = [
       { text: "Contributing", link: "/contributing/" },
       { text: "Design history", link: "/rfc/" },
       { text: "Technical debt", link: "/techdebt/" },
+      { text: "Architecture decisions", link: "/adr/" },
     ],
-    activeMatch: "^/((contributing|rfc|techdebt)/|guide/roadmap)",
+    activeMatch: "^/((contributing|rfc|techdebt|adr)/|guide/roadmap)",
   },
 ];
 
@@ -333,6 +334,25 @@ export const sidebar = {
         {
           text: "TD-0006 — mise .NET install feed",
           link: "/techdebt/0006-mise-dotnet-install-feed",
+        },
+        {
+          text: "TD-0007 — The shortcut: ledger, ranked",
+          link: "/techdebt/0007-shortcut-ledger",
+        },
+      ],
+    },
+  ],
+
+  // Limits kept on purpose. Beside the debt they were sorted out of, because
+  // the same sweep decides which side a limit lands on.
+  "/adr/": [
+    {
+      text: "Architecture decisions",
+      items: [
+        { text: "What this is", link: "/adr/" },
+        {
+          text: "ADR-0001 — Limits accepted in the code",
+          link: "/adr/0001-accepted-limits",
         },
       ],
     },

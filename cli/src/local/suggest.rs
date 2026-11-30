@@ -1102,8 +1102,8 @@ fn collect_from_helm_chart(root: &Path, acc: &mut Accumulator) {
         }
     }
 
-    // ponytail: the note rides each emitted registry; a chart whose every
-    // dependency is skipped gets no registry, so its note is not printed.
+    // The note rides each emitted registry; a chart whose every dependency is
+    // skipped gets no registry, so its note is not printed (ADR-0001 §2).
     let note = (!skipped.is_empty()).then(|| {
         format!(
             "{source}: not proxied — {}. A helm registry fronts a classic https:// chart \

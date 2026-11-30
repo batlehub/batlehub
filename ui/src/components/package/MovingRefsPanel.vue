@@ -42,8 +42,8 @@ const loading = ref(false);
 async function load() {
   refs.value = [];
   // `isForge` is kept until the answer: a refetch on a forge shows its loading
-  // state inside the card. shortcut: the first load still renders nothing, since
-  // only the endpoint's 404 says whether this registry is a forge at all.
+  // state inside the card. The first load still renders nothing, since only
+  // the endpoint's 404 says whether this registry is a forge at all (ADR-0001 §9).
   loading.value = true;
   try {
     const { data } = await exploreForgeRefs({

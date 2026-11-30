@@ -59,7 +59,7 @@ export const nav = [
     link: "/fr/operations/",
     activeMatch: "/fr/operations/",
   },
-  // Trois espaces qui parlent du projet plutôt que de son exploitation, et qui
+  // Des espaces qui parlent du projet plutôt que de son exploitation, et qui
   // restent en anglais. Personne n'arrive sur la documentation d'un proxy de
   // paquets en cherchant l'index des RFC.
   {
@@ -69,8 +69,9 @@ export const nav = [
       { text: "Contribuer (en)", link: "/contributing/" },
       { text: "Historique de conception (en)", link: "/rfc/" },
       { text: "Dette technique (en)", link: "/techdebt/" },
+      { text: "Décisions d'architecture (en)", link: "/adr/" },
     ],
-    activeMatch: "/(contributing|rfc|techdebt)/",
+    activeMatch: "/(contributing|rfc|techdebt|adr)/",
   },
 ];
 
