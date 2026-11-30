@@ -52,7 +52,7 @@ use batlehub_core::{
 };
 
 use super::http_client::{
-    cache_control, fetch_document_bytes, new_http_client, no_redirect_client_pair,
+    cache_control, fetch_document_bytes_within, new_http_client, no_redirect_client_pair,
     to_registry_error, UpstreamHttpOptions,
 };
 
@@ -196,9 +196,10 @@ impl MiseJavaRegistryClient {
             )));
         }
         let url = format!("{}/{}", self.base_url, p.path());
-        let fetched = fetch_document_bytes(
+        let fetched = fetch_document_bytes_within(
             self.http.basic_auth_get(&self.basic_auth, &url),
             "mise-java metadata document",
+            Some(MAX_DOCUMENT_BYTES),
         )
         .await;
         let previous = self.document_rows(p);

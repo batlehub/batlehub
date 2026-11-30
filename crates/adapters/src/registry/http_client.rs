@@ -722,7 +722,17 @@ pub async fn fetch_document_bytes(
     req: impl SendRequest,
     what: &str,
 ) -> Result<(bytes::Bytes, Option<String>), CoreError> {
-    let resp = req
+    fetch_document_bytes_within(req, what, None).await
+}
+
+/// [`fetch_document_bytes`], refused once the body passes `cap` bytes: read
+/// chunk by chunk, so an unbounded answer is never held whole.
+pub async fn fetch_document_bytes_within(
+    req: impl SendRequest,
+    what: &str,
+    cap: Option<usize>,
+) -> Result<(bytes::Bytes, Option<String>), CoreError> {
+    let mut resp = req
         .send()
         .await
         .map_err(|e| CoreError::Registry(format!("{what} request failed: {e}")))?;
@@ -742,11 +752,22 @@ pub async fn fetch_document_bytes(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|e| CoreError::Registry(format!("reading {what}: {e}")))?;
-    Ok((body, content_type))
+    let read_err = |e: reqwest::Error| CoreError::Registry(format!("reading {what}: {e}"));
+    let Some(cap) = cap else {
+        return Ok((resp.bytes().await.map_err(read_err)?, content_type));
+    };
+    let too_big = || CoreError::Registry(format!("{what} is larger than {cap} bytes"));
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(read_err)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > cap {
+            return Err(too_big());
+        }
+    }
+    Ok((body.into(), content_type))
 }
 
 /// Read a linked README, same-origin checked and bounded.
@@ -2085,6 +2106,39 @@ mod tests {
             .await;
         assert!(keyed.get(format!("{up}/a.tgz")).send().await.is_err());
         target.assert_async().await;
+    }
+
+    /// A capped document read refuses a body past the cap, whether the
+    /// upstream announces its length or streams it.
+    #[tokio::test]
+    async fn a_capped_document_read_refuses_past_the_cap() {
+        let mut server = mockito::Server::new_async().await;
+        let _small = server
+            .mock("GET", "/small")
+            .with_body("12345")
+            .create_async()
+            .await;
+        let _big = server
+            .mock("GET", "/big")
+            .with_body("123456")
+            .create_async()
+            .await;
+        let _chunked = server
+            .mock("GET", "/chunked")
+            .with_chunked_body(|w| w.write_all(b"123456"))
+            .create_async()
+            .await;
+        let client = new_http_client(None, &UpstreamHttpOptions::default()).unwrap();
+        let read = |path: &str| {
+            fetch_document_bytes_within(
+                client.get(format!("{}{path}", server.url())),
+                "doc",
+                Some(5),
+            )
+        };
+        assert_eq!(&read("/small").await.unwrap().0[..], b"12345");
+        assert!(read("/big").await.is_err());
+        assert!(read("/chunked").await.is_err());
     }
 
     /// Keyless too: every client re-sends a cross-origin hop through the
