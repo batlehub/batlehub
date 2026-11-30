@@ -8,7 +8,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-11-30
+
+### Upgrade notes (read before upgrading from 1.10.x)
+
+The upgrade is rolling. Five changes can make a deployment that worked on
+1.10 refuse to start or answer differently, each detailed below:
+
+1. **`[cache] type` is checked at load.** A value other than `memory`,
+   `postgres` or `redis` used to fall back to `memory` with one `WARN`; the
+   server now refuses to start. Fix the spelling before upgrading — with
+   several replicas, the old fallback meant each one had its own cache.
+2. **`generic` registries: `*` in `path_allow` no longer crosses `/`.**
+   Write `**` where a hand-written rule relied on it, or those paths answer
+   `403`.
+3. **The Helm chart validates `config` and `credentials.config`** against the
+   server's schema and requires Helm 3.15 or later: a values file with a
+   misspelt key or a wrong type now fails `helm upgrade`.
+4. **The chart is installed from `oci://ghcr.io/batlehub/batlehub/charts`.**
+   `batlehub.dev/charts` never served an `index.yaml` (#423).
+5. **Rolling back to 1.10** needs `[stats] dashboard_url` and
+   `registry_dashboard_url` removed, which 1.10 refuses. Migration 074 (eight
+   redundant indexes dropped) needs no action either way.
+
 ### Security
+
+- **The Setup Guide's Go and Composer snippets fetched around a refusal**
+  (#444). `GOPROXY` ended in `,direct` and `GONOSUMDB` was `*`, and the
+  `composer.json` left packagist.org enabled: a package BatleHub refused was
+  fetched straight from the upstream. `GOPROXY` now has no fallback except on a
+  local registry, private modules get a scoped `GONOSUMDB`, and packagist.org
+  is turned off — as `batlehub-cli setup` already did; a test compares the two.
+- **Composer `dist.url` reached any host with the upstream credential**
+  (#424). The URL comes from the p2 document; it is now fetched through the
+  same SSRF guard as PyPI, so the credential goes only to the configured
+  origin and every other hop must be public.
+- **Open VSX: attaching a signature skipped the namespace and owner gates**
+  (#424), since the publish grant is registry-wide. They now run, and
+  replacing an existing signature needs `releases:overwrite`.
+- **PyPI's JSON route checked the grant before normalising the name** (#424),
+  so a namespace seal on `acme-internal` did not hold for `Acme_Internal`.
+- **Namespace handlers asked a narrower check than the permission engine**
+  (#437); they now go through it, with one anonymous refusal shape.
+- **Dependencies:** `cookie` 0.16 substituted by a re-export of 0.18.3
+  (RUSTSEC-2026-0594, `patches/cookie`; the vulnerable `PrivateJar` was never
+  compiled), `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620), `yara-x` 1.25.0 in
+  the worker images.
 
 - **A signed download URL minted for a user id holding a `:` came back as
   another identity** when no provider vouched for the id: the verifier read
@@ -50,6 +95,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   host alike.
 
 ### Added
+
+- **Package allowlist** (RFC 0051): a `package_allowlist` rule serves only the
+  packages listed, each optionally pinned to version ranges, and refuses the
+  rest before any upstream fetch, on every read funnel and in listings. Names
+  match the way the ecosystem spells them (PyPI normalisation, NuGet case,
+  Go module case), a trailing namespace separator lists a whole scope, and the
+  config refuses a malformed range and warns on a range over a mostly
+  non-semver ecosystem. Documented in
+  `docs/guide/security-gates.md § package_allowlist`.
+- **GitHub attestations through a `github` registry** (RFC 0052):
+  `GET /proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}` answers
+  mise's provenance lookup with every bundle inlined, so
+  `github-attestations` verification works through the proxy. The registry
+  list reports `attestations`; `setup apply` writes the anchored rule for it
+  and for a `generic` mirror of Sigstore's TUF repository, which
+  `registry suggest` now proposes beside any `github` registry. Measured with
+  mise 2026.11.3 and later.
+- **mise bootstrap rules** (RFC 0053): the conflict line names the fix when
+  `MISE_URL_REPLACEMENTS` points at this server, the config warns when the
+  mise table has no `mise-versions` rule, and `setup` counts a client as
+  installed when a mise config declares one of its tools (`(mise: …)`).
 
 - **`[console] accepted`**: a registry left unprotected on purpose
   (`coverage:<registry>`) or a config warning read and kept
@@ -124,6 +190,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Console, after the 2026-11-27 critique** (#428): the dashboard's security
+  line follows `/security`'s rule, so it no longer says Holds/Scanners OK when
+  no registry is protected; *Access check* is a form and a not-found says what
+  to try next; the Setup Guide opens on the last tool used; "Download via
+  proxy" and "Fetch this version" are named by outcome; on a phone a code
+  block's Copy button no longer covers the code.
+- **Infrastructure errors answer a fixed `503` body** (#437) instead of the
+  database or storage error text.
+- **Package lists stop counting a version's downloads at 10 000** (#434), so a
+  very popular version reads `10000` there, with `access_count_capped: true`
+  in `GET /api/v1/packages`. `blocked_versions` is served from the read cache.
+
 - **The admin shell has no tab strips** (RFC 0050): the sidebar was repeated as
   tabs on twenty pages. Its groups now collapse, and the browser remembers
   which you opened; on a phone the menu lists every page. *Scans* and
@@ -156,6 +234,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (2.14+).
 
 ### Fixed
+
+- **Registry lists left out registries read through a grant** (#437):
+  `/api/v1/registries` and the console now include a registry the caller
+  reaches only through a grant, and `/admin/registries` fills the type and
+  mode of the hybrids the legacy access table omits (#428).
+- **Both VSIX publish routes notify subscribers** (#437); one of them did not.
+  `batlehub-cli` reads subscriptions with the server's event names.
+- **Config hot reload is tested on a real inotify watch** after `notify` 9
+  (#424), so a backend change in what it emits cannot silently stop reloads.
 
 - **`mise_java`: a vendor URL whose host is `.` (`https://./t7[`) was
   addressable**, and its index key began with a dot segment. The nightly fuzz
@@ -2407,7 +2494,8 @@ First stable release.
 
 ---
 
-[Unreleased]: https://git.batleforc.fr/batleforc/batlehub/compare/v1.10.0...HEAD
+[Unreleased]: https://git.batleforc.fr/batleforc/batlehub/compare/v1.11.0...HEAD
+[1.11.0]: https://git.batleforc.fr/batleforc/batlehub/compare/v1.10.0...v1.11.0
 [1.10.0]: https://git.batleforc.fr/batleforc/batlehub/compare/v1.9.0...v1.10.0
 [1.9.0]: https://git.batleforc.fr/batleforc/batlehub/compare/v1.8.3...v1.9.0
 [1.8.3]: https://git.batleforc.fr/batleforc/batlehub/compare/v1.8.2...v1.8.3
