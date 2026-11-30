@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/helm.md
-sourceHash: 57ab3fb3d09a13dc
+sourceHash: de89824f6dc7be43
 ---
 
 # Chart Helm

@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/access-control.md
-sourceHash: dfa35e4b9d9da863
+sourceHash: eb204d3c6ff9d2b9
 ---
 
 # Contrôle d'accès
