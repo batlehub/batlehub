@@ -313,7 +313,14 @@ pub async fn explore_packages(
         Some(registry) => vec![registry],
         None => accessible.iter().map(String::as_str).collect(),
     };
-    let readable = super::readable_scopes(&local_svc, &identity.0, in_scope).await;
+    // `catalogue:browse` opens this surface, so it is also what filters it.
+    let readable = super::readable_scopes(
+        &local_svc,
+        &identity.0,
+        in_scope,
+        batlehub_core::entities::Action::CatalogueBrowse,
+    )
+    .await;
 
     // The prose half, when there is one. Run first because it decides how the
     // rest of the request is shaped: with prose hits the two result sets are
@@ -404,9 +411,13 @@ pub async fn explore_packages(
     .await?;
     let truncated = truncated || names_truncated;
 
-    super::retain_readable(&local_svc, &identity.0, &mut merged, |e| {
-        (e.registry.as_str(), e.name.as_str())
-    })
+    super::retain_readable(
+        &local_svc,
+        &identity.0,
+        &mut merged,
+        |e| (e.registry.as_str(), e.name.as_str()),
+        batlehub_core::entities::Action::CatalogueBrowse,
+    )
     .await;
     let total = merged.len();
     let start = (page * per_page).min(total as u64) as usize;

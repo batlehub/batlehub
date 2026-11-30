@@ -45,13 +45,17 @@ pub(crate) async fn retain_readable<T>(
     identity: &batlehub_core::entities::Identity,
     items: &mut Vec<T>,
     key: impl Fn(&T) -> (&str, &str),
+    verb: batlehub_core::entities::Action,
 ) {
     use batlehub_core::services::authz::filter::Readable;
     let mut sets: std::collections::HashMap<String, Option<Readable>> = Default::default();
     for item in items.iter() {
         let (registry, _) = key(item);
         if !sets.contains_key(registry) {
-            let set = local_svc.readable_set(registry, identity).await.ok();
+            let set = local_svc
+                .readable_set_for(registry, identity, verb)
+                .await
+                .ok();
             sets.insert(registry.to_owned(), set);
         }
     }
@@ -71,10 +75,11 @@ pub(crate) async fn readable_scopes<'a>(
     local_svc: &LocalRegistryService,
     identity: &batlehub_core::entities::Identity,
     registries: impl IntoIterator<Item = &'a str>,
+    verb: batlehub_core::entities::Action,
 ) -> Vec<batlehub_core::entities::ReadableScope> {
     let mut scopes = Vec::new();
     for registry in registries {
-        match local_svc.readable_set(registry, identity).await {
+        match local_svc.readable_set_for(registry, identity, verb).await {
             Ok(set) => scopes.extend(set.scope(registry)),
             Err(_) => scopes.push(batlehub_core::entities::ReadableScope::nothing(registry)),
         }

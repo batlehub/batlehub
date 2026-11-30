@@ -106,6 +106,13 @@ The explore cache key carries a digest of it. The matrix that holds `Scope` to
 page and total against a sealed namespace, a package grant inside it, a
 proxied-only row and a `%` in a prefix.
 
+Fixing the total exposed an older defect it had been hiding: since #404 the
+explore catalogue was filtered by `releases:read`, so a caller holding only
+`catalogue:browse` — the verb that opens it — saw an empty page, and the heavy
+authz positive control passed on the leaked total. The readable set is now
+built per verb (`readable_set_for`); explore filters by `catalogue:browse`, and
+the control fails on an empty page whatever the total says.
+
 **M1b, still open: the verdict summary's counts** (`handlers/security.rs`,
 `verdict_summary`). A seal withdraws `quarantine:read` (it is not in the
 administrative floor), but the per-registry counts include versions under

@@ -137,7 +137,13 @@ pub async fn list_packages(
                 Some(registry) => vec![registry],
                 None => registries.iter().map(String::as_str).collect(),
             };
-            super::explore::readable_scopes(local_svc, &identity.0, in_scope).await
+            super::explore::readable_scopes(
+                local_svc,
+                &identity.0,
+                in_scope,
+                batlehub_core::entities::Action::ReleasesRead,
+            )
+            .await
         }
         None => Vec::new(),
     };
