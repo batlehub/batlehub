@@ -600,14 +600,13 @@ What shipped, and where it differs from the text:
    (`forge_api::attestations_unavailable`). Cost: a `generic` registry can no
    longer serve a file at exactly
    `repos/{o}/{r}/attestations/sha256:<64 hex>`.
-2. **Rule 6 and rule 7, partly.** A non-empty `200` is cached for the
-   metadata TTL through `cached_passthrough` and may be served stale; a `404`
-   and an empty `200` are **not cached at all** rather than short-cached, so
-   neither can be served stale (the safe side), at the cost of two upstream
-   calls per lookup of a digest without attestations. Fills are **not
-   joined**. Both are marked `shortcut:` in
-   `crates/core/src/services/proxy/attestations.rs`. The deadline is 25 s and
-   bundles are fetched four at a time, as written.
+2. **Rule 6 and rule 7.** A non-empty `200` is cached for the metadata TTL
+   through `cached_passthrough` and may be served stale. A `404` and an empty
+   `200` were first not cached at all; since TD-0007 M5 they are cached for
+   `negative_ttl_secs` under a key of their own that is only ever read fresh,
+   so neither is served stale. A lookup in progress is joined through the
+   same single-flight as the discovery read. The deadline is 25 s and bundles
+   are fetched four at a time, as written.
 3. **The visibility check (rule 5) is in the adapter**, inside
    `GithubRegistryClient::attestations`, not in the handler: the port's
    `Ok(None)` already means "GitHub said `404` for a repository this client
