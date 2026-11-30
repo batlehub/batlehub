@@ -64,7 +64,7 @@ impl ConfigReloadService {
             let mut seen = self
                 .applied_seen
                 .lock()
-                .expect("applied_seen lock poisoned");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // The first read only records: what was announced before this
             // process started is what it booted from.
             let fresh = seen.as_ref().map_or_else(Vec::new, |previous| {
@@ -77,7 +77,10 @@ impl ConfigReloadService {
             fresh
         };
         let follow = {
-            let mut follow = self.follow.lock().expect("follow lock poisoned");
+            let mut follow = self
+                .follow
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !fresh.is_empty() {
                 let mut targets = follow.take().map(|f| f.targets).unwrap_or_default();
                 targets.extend(fresh);
@@ -101,7 +104,10 @@ impl ConfigReloadService {
         };
         if !follow.targets.contains(&on_disk) {
             if Instant::now() > follow.deadline {
-                *self.follow.lock().expect("follow lock poisoned") = None;
+                *self
+                    .follow
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 tracing::warn!(
                     path = %self.config_file,
                     "config sync: another replica applied a configuration this replica's file \
@@ -110,11 +116,14 @@ impl ConfigReloadService {
             }
             return;
         }
-        *self.follow.lock().expect("follow lock poisoned") = None;
+        *self
+            .follow
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let in_force = self
             .applied_layers
             .lock()
-            .expect("applied_layers lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .first()
             .map(|t| content_hash(t));
         if in_force.as_deref() == Some(on_disk.as_str()) {

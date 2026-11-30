@@ -56,7 +56,12 @@ pub struct FlightGuard {
 
 impl Drop for FlightGuard {
     fn drop(&mut self) {
-        let notify = self.coordinator.in_flight.lock().unwrap().remove(&self.key);
+        let notify = self
+            .coordinator
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
         if let Some(notify) = notify {
             notify.notify_waiters();
         }
@@ -90,7 +95,10 @@ impl UpstreamDetailCoordinator {
         let deadline = Instant::now() + wait;
         loop {
             let waiter = {
-                let mut in_flight = self.in_flight.lock().unwrap();
+                let mut in_flight = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match in_flight.get(key) {
                     Some(notify) => Arc::clone(notify),
                     None => {
@@ -133,7 +141,10 @@ impl UpstreamDetailCoordinator {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let still_ours = {
-                let in_flight = self.in_flight.lock().unwrap();
+                let in_flight = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 in_flight
                     .get(key)
                     .map(|current| Arc::ptr_eq(current, &waiter))
@@ -151,7 +162,12 @@ impl UpstreamDetailCoordinator {
                 tracing::debug!(key, "upstream detail: waited out the in-flight read");
                 return None;
             }
-            if !self.in_flight.lock().unwrap().contains_key(key) {
+            if !self
+                .in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(key)
+            {
                 return None;
             }
         }
@@ -163,7 +179,10 @@ impl UpstreamDetailCoordinator {
             return;
         }
         let now = Instant::now();
-        let mut absent = self.absent.lock().unwrap();
+        let mut absent = self
+            .absent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Sweep before growing past the cap, and only then.
         //
         // Dropping expired entries "as they are found" is not enough on its own:
@@ -206,7 +225,10 @@ impl UpstreamDetailCoordinator {
     /// Expired entries are dropped as they are found; `record_absent` sweeps
     /// the ones nobody comes back for.
     pub fn is_absent(&self, key: &str) -> bool {
-        let mut absent = self.absent.lock().unwrap();
+        let mut absent = self
+            .absent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match absent.get(key) {
             Some(until) if *until > Instant::now() => true,
             Some(_) => {
@@ -224,7 +246,10 @@ impl UpstreamDetailCoordinator {
     /// means, and the coordinates that failed under the old config must be
     /// asked again.
     pub fn clear_absent(&self) {
-        self.absent.lock().unwrap().clear();
+        self.absent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 

@@ -93,7 +93,10 @@ impl InMemoryReadmeRepository {
     /// Every stored row, for tests that assert on what a page view did *not*
     /// write (RFC 0007 §4.4).
     pub fn all(&self) -> Vec<PackageReadme> {
-        self.items.lock().unwrap().clone()
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -130,7 +133,10 @@ fn snippet_around(content: &str, lowered: &str, needle: &str) -> String {
 #[async_trait]
 impl ReadmeRepository for InMemoryReadmeRepository {
     async fn upsert(&self, readme: PackageReadme) -> Result<(), CoreError> {
-        let mut items = self.items.lock().unwrap();
+        let mut items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.retain(|r| {
             !(r.registry == readme.registry && r.name == readme.name && r.version == readme.version)
         });
@@ -147,7 +153,7 @@ impl ReadmeRepository for InMemoryReadmeRepository {
         Ok(self
             .items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|r| r.registry == registry && r.name == name && r.version == version)
             .cloned())
@@ -159,7 +165,10 @@ impl ReadmeRepository for InMemoryReadmeRepository {
         name: &str,
         exclude_versions: &[String],
     ) -> Result<Option<PackageReadme>, CoreError> {
-        let items = self.items.lock().unwrap();
+        let items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut candidates: Vec<&PackageReadme> = items
             .iter()
             .filter(|r| {
@@ -178,7 +187,7 @@ impl ReadmeRepository for InMemoryReadmeRepository {
         Ok(self
             .items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|r| r.registry == registry && r.name == name)
             .map(|r| r.version.clone())
@@ -193,7 +202,7 @@ impl ReadmeRepository for InMemoryReadmeRepository {
     ) -> Result<(), CoreError> {
         self.items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|r| !(r.registry == registry && r.name == name && r.version == version));
         Ok(())
     }
@@ -201,7 +210,7 @@ impl ReadmeRepository for InMemoryReadmeRepository {
     async fn delete_for_package(&self, registry: &str, name: &str) -> Result<(), CoreError> {
         self.items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|r| !(r.registry == registry && r.name == name));
         Ok(())
     }
@@ -225,7 +234,10 @@ impl ReadmeRepository for InMemoryReadmeRepository {
         if needle.is_empty() || registries.is_empty() {
             return Ok(Vec::new());
         }
-        let items = self.items.lock().unwrap();
+        let items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let mut hits: Vec<ReadmeSearchHit> = Vec::new();
         for row in items.iter() {

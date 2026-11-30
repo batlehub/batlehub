@@ -31,7 +31,9 @@ async fn recorder() -> (String, Arc<Mutex<Vec<String>>>) {
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]);
                 if let Some(target) = head.lines().next().and_then(|l| l.split(' ').nth(1)) {
-                    log.lock().unwrap().push(target.to_owned());
+                    log.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(target.to_owned());
                 }
                 let _ = sock
                     .write_all(
@@ -202,7 +204,10 @@ async fn probe(guarded: bool) -> Vec<(String, String)> {
                 exercise(&*client, pkg).await;
             }
         }
-        let seen = seen.lock().unwrap().clone();
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let mut bad: Vec<String> = seen.iter().filter(|t| misrouted(t)).cloned().collect();
         bad.sort();
         bad.dedup();

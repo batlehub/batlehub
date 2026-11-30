@@ -324,7 +324,10 @@ impl KubernetesAuthProvider {
     /// its own kind's TTL — see [`TOKENREVIEW_REJECT_TTL`].
     fn cached_review(&self, token_hash: &str) -> Option<Verdict> {
         let now = Instant::now();
-        let mut cache = self.review_cache.lock().expect("tokenreview cache mutex");
+        let mut cache = self
+            .review_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.retain(|_, entry| now.duration_since(entry.at) < entry.ttl());
         cache.get(token_hash).map(|e| match &e.verdict {
             Verdict::Granted(identity) => Verdict::Granted(identity.clone()),
@@ -335,7 +338,7 @@ impl KubernetesAuthProvider {
     fn cache_review(&self, token_hash: String, verdict: Verdict) {
         self.review_cache
             .lock()
-            .expect("tokenreview cache mutex")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(
                 token_hash,
                 CachedReview {

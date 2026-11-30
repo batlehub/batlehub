@@ -102,7 +102,12 @@ impl NodeDistRegistryClient {
 
     /// The index rows, from the in-process copy when it is fresh.
     async fn index_rows(&self) -> Result<HashMap<String, (String, Option<String>)>, CoreError> {
-        if let Some(cached) = self.index.lock().expect("index lock").as_ref() {
+        if let Some(cached) = self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if cached.fetched_at.elapsed() < INDEX_TTL {
                 return Ok(cached.rows.clone());
             }
@@ -120,7 +125,10 @@ impl NodeDistRegistryClient {
                     .collect()
             })
             .unwrap_or_default();
-        *self.index.lock().expect("index lock") = Some(CachedIndex {
+        *self
+            .index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedIndex {
             fetched_at: Instant::now(),
             rows: rows.clone(),
         });

@@ -96,7 +96,12 @@ impl GoDistRegistryClient {
     }
 
     async fn rows(&self) -> Result<Rows, CoreError> {
-        if let Some(cached) = self.rows.lock().expect("rows lock").as_ref() {
+        if let Some(cached) = self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
             if cached.fetched_at.elapsed() < DOCUMENT_TTL {
                 return Ok(cached.rows.clone());
             }
@@ -108,7 +113,10 @@ impl GoDistRegistryClient {
             .flat_map(|r| r.files)
             .map(|f| (f.filename, (f.sha256.to_ascii_lowercase(), f.size)))
             .collect();
-        *self.rows.lock().expect("rows lock") = Some(CachedRows {
+        *self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedRows {
             fetched_at: Instant::now(),
             rows: rows.clone(),
         });

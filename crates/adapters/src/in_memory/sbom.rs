@@ -80,7 +80,10 @@ impl InMemorySbomRepository {
 #[async_trait]
 impl SbomRepository for InMemorySbomRepository {
     async fn upsert_sbom(&self, sbom: ArtifactSbom) -> Result<(), CoreError> {
-        let mut items = self.items.lock().unwrap();
+        let mut items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.retain(|s| !(s.artifact_key == sbom.artifact_key && s.format == sbom.format));
         items.push(sbom);
         Ok(())
@@ -94,7 +97,7 @@ impl SbomRepository for InMemorySbomRepository {
         Ok(self
             .items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|s| s.artifact_key == artifact_key && &s.format == format)
             .cloned())
@@ -110,7 +113,7 @@ impl SbomRepository for InMemorySbomRepository {
         Ok(self
             .items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|s| {
                 s.registry == registry
@@ -133,7 +136,7 @@ impl SbomRepository for InMemorySbomRepository {
         Ok(self
             .items
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|s| {
                 s.registry == registry && s.package_name == package_name && s.version == version
@@ -149,7 +152,10 @@ impl SbomRepository for InMemorySbomRepository {
         limit: u64,
         offset: u64,
     ) -> Result<Vec<ArtifactSbom>, CoreError> {
-        let items = self.items.lock().unwrap();
+        let items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let filtered: Vec<ArtifactSbom> = items
             .iter()
             .filter(|s| registry.is_none_or(|r| s.registry == r))

@@ -117,7 +117,10 @@ impl UserTokenAuthProvider {
     /// Claims the slot as it answers, so concurrent requests produce one write.
     fn should_record_use(&self, id: Uuid) -> bool {
         let now = Instant::now();
-        let mut seen = self.last_recorded.lock().expect("last-used mutex");
+        let mut seen = self
+            .last_recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match seen.get(&id) {
             Some(at) if now.duration_since(*at) < LAST_USED_THROTTLE => false,
             _ => {

@@ -69,7 +69,7 @@ impl ProxyTrust {
     fn policy(&self) -> Option<Arc<Vec<IpNet>>> {
         self.trusted
             .read()
-            .expect("proxy trust lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -79,7 +79,10 @@ impl ProxyTrust {
     /// resolved.
     pub fn replace_from(&self, other: &Self) {
         let snapshot = other.policy();
-        *self.trusted.write().expect("proxy trust lock poisoned") = snapshot;
+        *self
+            .trusted
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = snapshot;
     }
 
     /// Build from raw config entries, widening bare addresses to `/32` / `/128`.

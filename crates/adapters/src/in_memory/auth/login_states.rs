@@ -36,7 +36,7 @@ impl LoginStateStore for InMemoryLoginStateStore {
         let expires_at = Utc::now() + Duration::seconds(i64::from(ttl_secs));
         self.entries
             .lock()
-            .expect("login state mutex")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(state.to_owned(), (value, expires_at));
         Ok(())
     }
@@ -45,7 +45,7 @@ impl LoginStateStore for InMemoryLoginStateStore {
         let taken = self
             .entries
             .lock()
-            .expect("login state mutex")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(state);
         // Expiry is checked on read, not only by the prune, so a store that has
         // not been swept cannot hand back a stale login.
@@ -53,7 +53,10 @@ impl LoginStateStore for InMemoryLoginStateStore {
     }
 
     async fn prune_expired(&self) -> Result<u64, CoreError> {
-        let mut entries = self.entries.lock().expect("login state mutex");
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = entries.len();
         let now = Utc::now();
         entries.retain(|_, (_, expires_at)| now < *expires_at);
