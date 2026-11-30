@@ -11,7 +11,8 @@ use batlehub_core::{
 
 use super::http_client::{
     cache_control, encode_path, fetch_json_document, fetch_text_document, new_http_client,
-    percent_encode, same_origin as urls_same_origin, to_registry_error, UpstreamHttpOptions,
+    percent_encode, same_origin as urls_same_origin, to_registry_error, UpstreamClient,
+    UpstreamHttpOptions,
 };
 
 use batlehub_core::ports::UpstreamPackage;
@@ -41,7 +42,7 @@ pub struct GoProxyRegistryClient {
     /// (pkg.go.dev) is a *different* host than the GOPROXY upstream, so the
     /// upstream's auth headers/basic-auth must never be sent to it. `None` when
     /// search is disabled (`search_url = ""`), so no client is allocated.
-    search_http: Option<reqwest::Client>,
+    search_http: Option<UpstreamClient>,
     base_url: String,
     /// Base URL for free-text search. The GOPROXY protocol has no search endpoint,
     /// so this points at a pkg.go.dev-compatible site (default `https://pkg.go.dev`).
@@ -77,13 +78,8 @@ impl GoProxyRegistryClient {
         // Only allocate the credential-free search client when search is enabled
         // and points at a different origin than the credentialed upstream.
         let search_http = if search_base.is_some() && !search_authed {
-            Some(
-                reqwest::Client::builder()
-                    .user_agent("batlehub/0.1")
-                    .redirect(reqwest::redirect::Policy::limited(10))
-                    .build()
-                    .map_err(|e| CoreError::Other(e.into()))?,
-            )
+            // Default options: no credential to leak; the redirect guards still apply.
+            Some(new_http_client(Some(10), &UpstreamHttpOptions::default())?)
         } else {
             None
         };
