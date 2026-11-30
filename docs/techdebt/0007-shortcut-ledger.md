@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Open: H1, H2, H3 Paid |
+| **Status** | Open: H1–H3, M1 (listings), M2, M3, M5, M6 Paid |
 | **Found** | 2026-11-30, a sweep of every `shortcut:` / `ponytail:` comment on `main` at `248e5a6d` |
 | **Area** | registry clients, OpenPGP, auth middleware, caches, quotas, RPM publish, front office, CLI, UI |
 
@@ -95,6 +95,25 @@ counts sealed packages, and the security counters include sealed versions.
 `retain_readable` afterwards; same for the security counters; tests in
 `namespaces_and_visibility.rs` and the Postgres suite. **Effort** M.
 
+**Paid for the listings.** `Readable::scope` turns the readable set into a
+`ReadableScope` (the registry default, the namespaces that decide in config
+order, the granted packages), carried by `ExploreFilter::readable` and
+`PackageFilter::readable`. Postgres applies it in the `WHERE` of the explore,
+package-list and both count queries (a `jsonb` parameter and one predicate,
+`readable_predicate`); the in-memory repository applies `ReadableScope::contains`.
+The explore cache key carries a digest of it. The matrix that holds `Scope` to
+`resolve` now holds `ReadableScope` to it too, and a Postgres test checks
+page and total against a sealed namespace, a package grant inside it, a
+proxied-only row and a `%` in a prefix.
+
+**M1b, still open: the verdict summary's counts** (`handlers/security.rs`,
+`verdict_summary`). A seal withdraws `quarantine:read` (it is not in the
+administrative floor), but the per-registry counts include versions under
+sealed namespaces. Retiring it needs a `Readable` built for `quarantine:read`
+(today `readable_set` builds it for `releases:read` only) and a count of the
+verdict store filtered by the same predicate. Only quarantine officers see
+these numbers. **Effort** M.
+
 ### M2. Three caches clear wholesale when full
 
 `crates/adapters/src/db/read_cache.rs`, `crates/adapters/src/db/artifact_meta.rs`,
@@ -107,6 +126,11 @@ stale-on-error fallbacks with it.
 **Plan.** LRU eviction (the `lru` crate is already in the lock file at the
 `deny.toml` floor), an eviction counter per cache; check with `soak` and
 `breaking-point`. **Effort** S.
+
+**Paid.** `batlehub_core::services::bounded_map::make_room`: past the cap
+the entries that can no longer answer go first (expired reads, lapsed touch
+throttles), then the oldest half, picked in O(n) with `select_nth_unstable`.
+No new dependency. The three caches use it.
 
 ### M3. Deleting a Maven version refunds one file's bytes
 
@@ -122,6 +146,11 @@ with nothing stored.
 counter back to zero; decide whether to offer a recount command for existing
 counters. **Effort** S (M with the recount).
 
+**Paid.** The refund adds `stat_by_prefix("{key}/")` — every file under the
+version — for a Maven registry, read before the bytes are dropped. Test:
+publish, store a jar and a sources jar, refund = their bytes; a sibling
+version's files are not counted.
+
 ### M4. Two RPM NEVRAs share one storage id
 
 `crates/web/src/handlers/proxy/repo/publish.rs`.
@@ -133,6 +162,10 @@ wrongly, but the first name blocks the second.
 **Plan.** An epoch separator no RPM name can contain (`:`), a storage-key
 migration of the epoch-bearing objects and their sidecars, a one-release read
 fallback on the old key. Needs a short RFC. **Effort** L.
+
+**Designed in [RFC 0054](/rfc/0054-rpm-epoch-storage-path)** (Draft), which
+recommends the epoch as a path segment rather than a `:`, since no field may
+already contain a `/`.
 
 ### M5. Duplicate fills
 
@@ -150,6 +183,14 @@ single-flight per digest for attestations (the `FlightGuard` pattern in
 `upstream_detail/coordinator.rs`) with a short negative cache, and tell
 expired from absent in the TTL fill check. **Effort** S + M.
 
+**Paid.** Attestations: the single-flight of the discovery read
+(`UpstreamDetailCoordinator::claim`) joins a running lookup, and a `404` or an
+empty `200` is cached for `negative_ttl_secs` under a key read only fresh —
+RFC 0052 rules 6 and 7 as written, which the first implementation had marked
+"partly". TTL registries: the miss path tells an expired copy from an absent
+one, so only an expired copy skips R5's "already stored by another replica?"
+check. Tests for both fail without their fix.
+
 ### M6. The Go release document is read whole, then capped
 
 `crates/adapters/src/registry/godist.rs`.
@@ -158,6 +199,10 @@ expired from absent in the TTL fill check. **Effort** S + M.
 
 **Plan.** Cap while streaming; test with a body of limit + 1 bytes.
 **Effort** S.
+
+**Paid.** `fetch_document_bytes_within` reads chunk by chunk and stops past
+the cap (and refuses a `Content-Length` over it up front); godist and mise-java,
+which had the same read-whole-then-cap, use it.
 
 ## Low
 
@@ -185,5 +230,5 @@ expired from absent in the TTL fill check. **Effort** S + M.
 
 ## Order
 
-M2 next (stability, small, measurable in `soak`), then M1, M3, M6 and M5 once the soak's fill metrics are read, then M4 with its RFC.
-Low as the code is next touched.
+M4 (RPM storage ids) waits on its RFC, M1b (verdict-summary counts) on the
+`quarantine:read` readable set. Low as the code is next touched.
