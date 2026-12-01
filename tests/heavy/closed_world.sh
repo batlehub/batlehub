@@ -1554,7 +1554,7 @@ EOF
     && { cat "$out" >&2; heavy_fail "mise-auto-wire: acme-deploy installed though upstream took its name"; }
   heavy_log "mise-auto-wire: with the name dropped, mise said:"
   heavy_client_said "$out" 'not found|acme-deploy' 3
-  curl -sS "$HEAVY_BASE/metrics" | grep -qE '^batlehub_mise_overlay_collisions[{]resolution="drop"[}] 1$' \
+  grep -qE '^batlehub_mise_overlay_collisions[{]resolution="drop"[}] 1$' <<<"$(curl -sS "$HEAVY_BASE/metrics")" \
     || heavy_fail "mise-auto-wire: batlehub_mise_overlay_collisions{resolution=\"drop\"} is not 1"
   heavy_wire_seen_after aw-collide "evil-corp" \
     && heavy_fail "mise-auto-wire: a request named the upstream entry's repository"

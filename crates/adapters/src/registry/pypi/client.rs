@@ -342,23 +342,24 @@ pub fn files_in_simple_page(
     };
     let absolute = |href: &str| page.join(href).ok().map(|u| u.to_string());
     if content_type.is_some_and(|ct| ct.contains("application/vnd.pypi.simple")) {
-        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(body) else {
+        #[derive(serde::Deserialize)]
+        struct Page {
+            #[serde(default)]
+            files: Vec<File>,
+        }
+        #[derive(serde::Deserialize)]
+        struct File {
+            filename: Option<String>,
+            url: Option<String>,
+        }
+        let Ok(doc) = serde_json::from_slice::<Page>(body) else {
             return Vec::new();
         };
         return doc
-            .get("files")
-            .and_then(|f| f.as_array())
-            .map(|files| {
-                files
-                    .iter()
-                    .filter_map(|f| {
-                        let name = f.get("filename")?.as_str()?;
-                        let url = absolute(f.get("url")?.as_str()?)?;
-                        Some((name.to_owned(), url))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            .files
+            .into_iter()
+            .filter_map(|f| Some((f.filename?, absolute(&f.url?)?)))
+            .collect();
     }
     let Ok(text) = std::str::from_utf8(body) else {
         return Vec::new();

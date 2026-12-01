@@ -173,7 +173,8 @@ node = [e for e in json.load(sys.stdin) if e["name"] == "nodejs"][0]
 vs = [v["version"] for v in node["versions"]]
 assert "2.1.1" not in vs, vs
 ' || heavy_fail "4: the v2 index still lists nodejs@2.1.1"
-curl -fsS "$HOST_ROOT"v2/devfile-catalog/nodejs/tags/list | grep -q '"2.1.1"' \
+tags="$(curl -fsS "$HOST_ROOT"v2/devfile-catalog/nodejs/tags/list)"
+grep -q '"2.1.1"' <<<"$tags" \
   && heavy_fail "4: the tag list still names 2.1.1"
 DEFAULT="$(curl -fsS "$HOST_ROOT"v2index | python3 -c '
 import json, sys
@@ -333,7 +334,7 @@ heavy_wire_re_after l3 '^HEAD /v2/devfile-catalog/acme-go/manifests/1[.]0[.]0 ->
 [[ "$(heavy_wire_count_after l3 '^GET /v2/devfile-catalog/acme-go/blobs/sha256:[0-9a-f]{64} -> 200')" -ge 2 ]] \
   || heavy_fail "L3: fewer than two layers were fetched"
 L3_LAYER="sha256:$(sha256sum "$HEAVY_WORK/l3/devfile.yaml" | cut -d' ' -f1)"
-curl -fsS "${LHOST}v2/devfile-catalog/acme-go/manifests/1.0.0" | grep -qF "$L3_LAYER" \
+grep -qF "$L3_LAYER" <<<"$(curl -fsS "${LHOST}v2/devfile-catalog/acme-go/manifests/1.0.0")" \
   || heavy_fail "L3: the devfile on disk is not the layer the manifest names"
 heavy_log "L3: pulled; the devfile on disk is $L3_LAYER"
 

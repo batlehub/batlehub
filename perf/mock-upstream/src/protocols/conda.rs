@@ -51,7 +51,12 @@ impl RepodataCache {
     /// answering needs.
     fn get_or_build(&self, platform: &str, encoding: Encoding, args: &Args) -> web::Bytes {
         let key = format!("{platform}{}", encoding.suffix());
-        if let Some(doc) = self.0.read().expect("repodata cache poisoned").get(&key) {
+        if let Some(doc) = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
             return doc.clone();
         }
         let plain = build_repodata(platform, args);
@@ -66,7 +71,7 @@ impl RepodataCache {
         };
         self.0
             .write()
-            .expect("repodata cache poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, built.clone());
         built
     }

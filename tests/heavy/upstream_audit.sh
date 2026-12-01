@@ -180,7 +180,7 @@ heavy_log "SEED-OK ($PKG@$VERSION cached from the served directory)"
 
 heavy_log "Removing $PKG from the served directory"
 rm -f "$UPSTREAM_DIR/$PKG" "$UPSTREAM_DIR/tarballs/$PKG-$VERSION.tgz"
-curl -s -o /dev/null -w "$CURL_CODE\n" "$HEAVY_UPSTREAM_URL/$PKG" | grep -q '^404$' \
+grep -q '^404$' <<<"$(curl -s -o /dev/null -w "$CURL_CODE\n" "$HEAVY_UPSTREAM_URL/$PKG")" \
   || heavy_fail "the served upstream still answers for $PKG after the rm"
 
 heavy_log "recheck #1 — a miss, recorded, nobody told"
