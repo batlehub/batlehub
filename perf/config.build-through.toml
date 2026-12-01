@@ -1,0 +1,53 @@
+# perf/scripts/build_through.sh: BatleHub's own build, every crate and every
+# ui/ package fetched through this proxy from the real crates.io and npmjs.
+# Gate levels are layered over it by perf/scripts/gate_levels.py; the script
+# sets the port, the storage path and a fresh DATABASE_URL per run.
+
+[server]
+host = "127.0.0.1"
+port = 8190
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 10
+
+[storage]
+type = "filesystem"
+path = "./tmp/build-through-storage"
+
+[cache]
+type = "postgres"
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "perf-admin-token"
+role = "admin"
+user_id = "perf-admin"
+
+# The embedded worker scans what the `high`, `max` and `block` levels queue,
+# against the live api.osv.dev.
+[worker]
+max_concurrent = 8
+job_timeout_secs = 120
+
+[[registries]]
+type = "cargo"
+name = "crates"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "npm"
+name = "npm"
+mode = "proxy"
+upstreams = ["https://registry.npmjs.org"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

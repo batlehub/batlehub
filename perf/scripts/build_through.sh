@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# BatleHub's own build, fetched through a BatleHub proxy, once per gate level.
+#
+# For each level (perf/scripts/gate_levels.py says what each one turns on) a
+# fresh server, database and storage proxy the real crates.io and npmjs, then:
+#   cold  a client with empty caches fetches every crate of Cargo.lock
+#         (`cargo fetch --locked`) and every package of ui/pnpm-lock.yaml
+#         (`pnpm install --frozen-lockfile`): the proxy fetches from upstream;
+#   warm  a second empty client fetches the same: the proxy serves its cache.
+# The build itself (`cargo build --release` of the server, ui's `pnpm build`)
+# runs offline from a fetched client: it does not touch the proxy, so it runs
+# once (BUILD_COMPILE=once) unless asked per level (each) or not at all (never).
+# Then the load phase: BUILD_PARALLEL cold clients at once against one fresh
+# server at BUILD_LOAD_LEVEL.
+#
+# A refused fetch is retried every BUILD_RETRY_SECS until BUILD_HOLD_TIMEOUT:
+# the `block` level holds every version until osv has answered, and the time
+# that takes is what it measures.
+#
+#   DATABASE_URL=postgresql://… bash perf/scripts/build_through.sh
+#
+# Knobs: BUILD_LEVELS (none min medium high max block), BUILD_PARALLEL (4),
+# BUILD_LOAD_LEVEL (max), BUILD_COMPILE (once), BUILD_HOLD_TIMEOUT (3600),
+# BUILD_RETRY_SECS (15), BUILD_OUT (perf/results/build-through).
+# Needs psql, cargo and pnpm on PATH; reaches crates.io, npmjs and api.osv.dev.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+[[ -n "${DATABASE_URL:-}" ]] || { echo "ERROR: DATABASE_URL is required" >&2; exit 1; }
+for tool in psql cargo pnpm; do
+  command -v "$tool" >/dev/null || { echo "ERROR: $tool is not on PATH" >&2; exit 1; }
+done
+
+OUT="${BUILD_OUT:-perf/results/build-through}"
+LEVELS="${BUILD_LEVELS:-none min medium high max block}"
+PARALLEL="${BUILD_PARALLEL:-4}"
+LOAD_LEVEL="${BUILD_LOAD_LEVEL:-max}"
+COMPILE="${BUILD_COMPILE:-once}"
+HOLD_TIMEOUT="${BUILD_HOLD_TIMEOUT:-3600}"
+RETRY_SECS="${BUILD_RETRY_SECS:-15}"
+PORT=8190
+BASE="http://127.0.0.1:$PORT"
+CONFIG=perf/config.build-through.toml
+CLK_TCK="$(getconf CLK_TCK)"
+WORK="$(mktemp -d)"
+RUNS="$OUT/runs.jsonl"
+SERVER_PID=""
+DATABASES=()
+
+log() { printf '\n==> %s\n' "$*"; }
+now() { echo "$EPOCHREALTIME"; }
+since() { python3 -I -c 'import sys; print(f"{float(sys.argv[2]) - float(sys.argv[1]):.1f}")' "$1" "$(now)"; }
+
+cleanup() {
+  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
+  for db in "${DATABASES[@]}"; do
+    psql -q "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null 2>&1 || true
+  done
+  rm -rf "$WORK"
+  return 0
+}
+trap cleanup EXIT
+
+# fresh_db <name> — prints a DATABASE_URL for a new, empty database.
+fresh_db() {
+  local db="bt_${1}_$$"
+  psql -q "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db" >/dev/null
+  DATABASES+=("$db")
+  python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' \
+    "$DATABASE_URL" "$db"
+}
+
+# server_cpu — the server's user+system CPU so far, in seconds.
+server_cpu() {
+  awk -v t="$CLK_TCK" '{ printf "%.1f", ($14 + $15) / t }' "/proc/$SERVER_PID/stat"
+}
+
+# server_rss_peak — the server's peak resident set so far, in MiB.
+server_rss_peak() {
+  awk '/^VmHWM/ { printf "%.0f", $2 / 1024 }' "/proc/$SERVER_PID/status"
+}
+
+# start_server <run> <level>
+start_server() {
+  local run="$1" level="$2"
+  python3 -I perf/scripts/gate_levels.py layer "$level" "$CONFIG" >"$OUT/$run/layer.toml"
+  rm -rf "$WORK/storage-$run"
+  mkdir -p "$WORK/storage-$run"
+  DATABASE_URL="$(fresh_db "$run")" PROXY_CACHE__SERVER__PORT="$PORT" \
+    PROXY_CACHE__STORAGE__PATH="$WORK/storage-$run" \
+    ./target/release/batlehub --config "$CONFIG" --config "$OUT/$run/layer.toml" \
+    >"$OUT/$run/server.log" 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 1 120); do
+    curl -sf -o /dev/null "$BASE/healthz" && return 0
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 0.5
+  done
+  tail -40 "$OUT/$run/server.log" >&2
+  echo "ERROR: the server did not come up for $run" >&2
+  exit 1
+}
+
+stop_server() {
+  local run="$1"
+  curl -sf "$BASE/metrics" >"$OUT/$run/metrics.txt" || true
+  kill "$SERVER_PID"
+  wait "$SERVER_PID" 2>/dev/null || true
+  SERVER_PID=""
+}
+
+# new_client <dir> — empty cargo and pnpm caches pointed at the proxy, and a
+# copy of ui/ as committed.
+new_client() {
+  local dir="$1"
+  mkdir -p "$dir/cargo" "$dir/pnpm"
+  cat >"$dir/cargo/config.toml" <<EOF
+[source.crates-io]
+replace-with = "batlehub"
+
+[source.batlehub]
+registry = "sparse+$BASE/proxy/crates/registry/"
+EOF
+  printf 'registry=%s/proxy/npm/\n' "$BASE" >"$dir/npmrc"
+  git archive HEAD ui | tar -x -C "$dir"
+}
+
+# retrying <log> <cmd...> — run until it succeeds or HOLD_TIMEOUT passes;
+# prints the attempt count, returns the last status.
+retrying() {
+  local logf="$1" start attempts=0
+  shift
+  start="$(now)"
+  while :; do
+    attempts=$((attempts + 1))
+    if "$@" >>"$logf" 2>&1; then
+      echo "$attempts"
+      return 0
+    fi
+    if python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) - float(sys.argv[2]) < float(sys.argv[3]))' \
+      "$(now)" "$start" "$HOLD_TIMEOUT"; then
+      echo "$attempts"
+      return 1
+    fi
+    sleep "$RETRY_SECS"
+  done
+}
+
+cargo_fetch() {
+  CARGO_HOME="$1/cargo" CARGO_TERM_COLOR=never CARGO_NET_RETRY=2 \
+    cargo fetch --locked --manifest-path "$SRC/Cargo.toml"
+}
+
+pnpm_install() {
+  (cd "$1/ui" && npm_config_userconfig="$1/npmrc" pnpm install --frozen-lockfile \
+    --ignore-scripts --store-dir "$1/pnpm/store" --config.cache-dir="$1/pnpm/cache")
+}
+
+# fetch <run> <level> <phase> <client-dir> — one client's cargo then pnpm
+# fetch, appended to runs.jsonl.
+fetch() {
+  local run="$1" level="$2" phase="$3" dir="$4" t ca pa cs ps status=ok logf
+  logf="$OUT/$run/$phase-${dir##*/}.log"
+  t="$(now)"
+  ca="$(retrying "$logf" cargo_fetch "$dir")" || status=cargo-failed
+  cs="$(since "$t")"
+  t="$(now)"
+  pa="$(retrying "$logf" pnpm_install "$dir")" || status=pnpm-failed
+  ps="$(since "$t")"
+  printf '{"run":"%s","level":"%s","phase":"%s","client":"%s","status":"%s","cargo_s":%s,"cargo_attempts":%s,"pnpm_s":%s,"pnpm_attempts":%s,"cargo_mib":%s,"pnpm_mib":%s}\n' \
+    "$run" "$level" "$phase" "$(basename "$dir")" "$status" "$cs" "$ca" "$ps" "$pa" \
+    "$(du -sm "$dir/cargo" | cut -f1)" "$(du -sm "$dir/pnpm" | cut -f1)" >>"$RUNS"
+  [[ "$status" == ok ]]
+}
+
+# server_row <run> <level> <phase> <cpu-before> <wall-start>
+server_row() {
+  printf '{"run":"%s","level":"%s","phase":"%s","server_cpu_s":%s,"server_rss_peak_mib":%s,"wall_s":%s}\n' \
+    "$1" "$2" "$3" "$(python3 -I -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))' "$4" "$(server_cpu)")" \
+    "$(server_rss_peak)" "$(since "$5")" >>"$RUNS"
+}
+
+# compile <run> <client-dir> — the offline build, from a fetched client.
+compile() {
+  local run="$1" dir="$2" t
+  t="$(now)"
+  (cd "$SRC" && CARGO_HOME="$dir/cargo" CARGO_TARGET_DIR="$WORK/target" \
+    cargo build --release --locked --offline -p batlehub-server) >"$OUT/$run/compile.log" 2>&1 || return 1
+  local cargo_s ui_s
+  cargo_s="$(since "$t")"
+  t="$(now)"
+  (cd "$dir/ui" && pnpm run generate && pnpm run build) >>"$OUT/$run/compile.log" 2>&1 || return 1
+  ui_s="$(since "$t")"
+  printf '{"run":"%s","phase":"compile","cargo_build_s":%s,"ui_build_s":%s}\n' "$run" "$cargo_s" "$ui_s" >>"$RUNS"
+}
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+log "Building the server under test (release)"
+cargo build --release -p batlehub-server >"$OUT/server-build.log" 2>&1 \
+  || { tail -40 "$OUT/server-build.log" >&2; echo "ERROR: the server did not build" >&2; exit 1; }
+SRC="$WORK/src"
+mkdir -p "$SRC"
+git archive HEAD | tar -x -C "$SRC"
+
+failed=0
+compiled=no
+for level in $LEVELS; do
+  run="$level"
+  mkdir -p "$OUT/$run"
+  log "gate level $level"
+  start_server "$run" "$level"
+  for phase in cold warm; do
+    new_client "$WORK/$run-$phase"
+    cpu="$(server_cpu)"
+    t="$(now)"
+    fetch "$run" "$level" "$phase" "$WORK/$run-$phase" || failed=1
+    server_row "$run" "$level" "$phase" "$cpu" "$t"
+  done
+  stop_server "$run"
+  if [[ "$COMPILE" == each || ("$COMPILE" == once && "$compiled" == no) ]]; then
+    log "offline build from the $level warm client"
+    compile "$run" "$WORK/$run-warm" || failed=1
+    compiled=yes
+  fi
+  rm -rf "$WORK/$run-cold" "$WORK/$run-warm" "$WORK/storage-$run"
+done
+
+if (( PARALLEL > 1 )); then
+  run="load"
+  mkdir -p "$OUT/$run"
+  log "load: $PARALLEL cold clients at once, gate level $LOAD_LEVEL"
+  start_server "$run" "$LOAD_LEVEL"
+  cpu="$(server_cpu)"
+  t="$(now)"
+  pids=()
+  for i in $(seq 1 "$PARALLEL"); do
+    new_client "$WORK/load-$i"
+    fetch "$run" "$LOAD_LEVEL" load "$WORK/load-$i" &
+    pids+=($!)
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  server_row "$run" "$LOAD_LEVEL" load "$cpu" "$t"
+  stop_server "$run"
+fi
+
+python3 -I perf/scripts/build_through_report.py "$RUNS" | tee "$OUT/build-through.md"
+exit "$failed"

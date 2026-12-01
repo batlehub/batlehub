@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What each level of security gating costs a request (perf/scripts/gate_levels.sh).
 
-    gate_levels.py layer <level>                a config layer over perf/config.soak.toml
+    gate_levels.py layer <level> [base.toml]    a config layer over base (perf/config.soak.toml)
     gate_levels.py report <out-dir>             the comparison, from each level's profile.json
 
 A level is a `--config` layer adding rules to every registry of the base
@@ -15,6 +15,9 @@ request that passes, not of a refusal:
   medium  min + cve_gate (block from high)
   high    the verdict gate, [registries.security] in warn mode (osv), + cve_gate
   max     high + license_gate, version_gate, require_signed_release, an SBOM per artifact
+  block   the verdict gate in block mode, nothing served before osv answers: this
+          one measures the hold (perf/scripts/build_through.sh only; the soak's
+          mock versions would stay held)
 
 What it does not measure: the *hold*. A release_age_gate holds a version
 younger than its age, and a `block` security profile holds an unscanned one
@@ -28,6 +31,8 @@ import tomllib
 from pathlib import Path
 
 LEVELS = ["none", "min", "medium", "high", "max"]
+# Not in LEVELS: gate_levels.sh and its report run the request-path levels only.
+HOLD_LEVELS = ["block"]
 
 # devfile's mock versions are undated and stayed held in the measurement,
 # so a security profile there would measure the hold, not the
@@ -54,6 +59,19 @@ hold_missing_timestamp = false
 scanners = ["osv"]
 required_scanners = ["osv"]
 max_severity = "high"
+"""
+# Policy kept out of the way (critical only, an unrated finding as low) so
+# the hold is measured and not a refusal: an unmaintained advisory with no
+# severity would otherwise deny a version for good.
+BLOCK = """[registries.security]
+mode = "block"
+min_age_secs = 3600
+mature_age_secs = 0
+hold_missing_timestamp = false
+scanners = ["osv"]
+required_scanners = ["osv"]
+max_severity = "critical"
+unknown_severity = "low"
 """
 SIGNED = """[[registries.rules]]
 kind = "require_signed_release"
@@ -85,20 +103,21 @@ fetch_upstream = false
 BASE = Path(__file__).resolve().parent.parent / "config.soak.toml"
 
 
-def layer(level: str) -> str:
-    if level not in LEVELS:
-        sys.exit(f"unknown level {level!r}; one of {', '.join(LEVELS)}")
+def layer(level: str, base: Path = BASE) -> str:
+    if level not in LEVELS + HOLD_LEVELS:
+        sys.exit(f"unknown level {level!r}; one of {', '.join(LEVELS + HOLD_LEVELS)}")
     body = {
         "none": "",
         "min": AGE,
         "medium": AGE + "\n" + CVE,
         "high": CVE + "\n" + SECURITY,
         "max": CVE + "\n" + SIGNED + MAX_EXTRA + "\n" + SECURITY,
+        "block": BLOCK,
     }[level]
     out = [f"# gate level: {level} (perf/scripts/gate_levels.py)\n"]
     if not body:
         return "".join(out)
-    for reg in tomllib.loads(BASE.read_text()).get("registries", []):
+    for reg in tomllib.loads(base.read_text()).get("registries", []):
         b = body
         if reg["type"] in NO_SECURITY:
             b = b.replace(SECURITY, "")
@@ -160,8 +179,8 @@ def report(out: Path) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] == "layer":
-        sys.stdout.write(layer(sys.argv[2]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "layer":
+        sys.stdout.write(layer(sys.argv[2], *map(Path, sys.argv[3:])))
     elif len(sys.argv) == 3 and sys.argv[1] == "report":
         sys.stdout.write(report(Path(sys.argv[2])))
     else:

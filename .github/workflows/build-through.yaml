@@ -1,0 +1,96 @@
+# BatleHub's own build fetched through a BatleHub proxy — perf/scripts/build_through.sh.
+#
+# Per gate level a fresh proxy in front of the real crates.io and npmjs, a cold
+# and a warm client fetching Cargo.lock and ui/pnpm-lock.yaml through it, the
+# offline build once, then parallel cold clients. Report-only: the numbers go
+# to the job summary and an artifact; the job fails only when a fetch or the
+# build could not complete.
+name: Build through the proxy
+
+on:
+  # Same two ways in as profile.yaml: a dispatch-only workflow does not exist
+  # until it is on the default branch, so a pull request can ask with a label.
+  workflow_dispatch:
+    inputs:
+      levels:
+        description: "Gate levels, in order (perf/scripts/gate_levels.py)"
+        default: "none min medium high max block"
+      parallel:
+        description: "Cold clients at once in the load phase (1: no load phase)"
+        default: "4"
+      load_level:
+        description: "Gate level of the load phase"
+        default: "max"
+      compile:
+        description: "Offline build: once, each or never"
+        default: "once"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-through-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+
+jobs:
+  build-through:
+    name: Build through the proxy
+    if: >-
+      github.event_name != 'pull_request' || github.event.label.name == 'build-through'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "stable"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Caches the server under test only: the clients' CARGO_HOME and
+          # target are temporary, or the cold fetch would not be cold.
+          key: build-through
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev postgresql-client
+      - name: Report self-check
+        run: python3 -I perf/scripts/build_through_report.py selftest
+      - name: Build through the proxy
+        env:
+          BUILD_LEVELS: ${{ inputs.levels || 'none min medium high max block' }}
+          BUILD_PARALLEL: ${{ inputs.parallel || '4' }}
+          BUILD_LOAD_LEVEL: ${{ inputs.load_level || 'max' }}
+          BUILD_COMPILE: ${{ inputs.compile || 'once' }}
+        run: bash perf/scripts/build_through.sh
+      - name: Summary
+        if: always()
+        run: cat perf/results/build-through/build-through.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: build-through
+          path: perf/results/build-through/
+          if-no-files-found: warn
