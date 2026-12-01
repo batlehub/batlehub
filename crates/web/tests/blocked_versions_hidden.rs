@@ -149,8 +149,7 @@ async fn proxy_packument_of_another_package_is_untouched() {
     assert!(version_keys(&doc).contains(&"1.1.0".to_owned()));
 }
 
-/// Hiding governs resolution, not diagnosis: an explicit request for the blocked
-/// version still gets 403 and the reason the operator recorded.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let app = app(RegistryMode::Proxy).await;

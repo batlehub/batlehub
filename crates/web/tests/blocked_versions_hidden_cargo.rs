@@ -127,8 +127,7 @@ async fn the_sparse_index_refuses_an_identity_without_read_access() {
     );
 }
 
-/// Hiding governs resolution, not diagnosis: a lockfile that already pins the
-/// blocked version resolves — and then gets the operator's `403` and reason.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_download_of_a_blocked_version_is_still_denied() {
     let app = app().await;

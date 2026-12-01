@@ -245,8 +245,7 @@ async fn a_component_archive_is_cached_under_its_release() {
     );
 }
 
-/// Hiding governs resolution; it does not replace diagnosis. A client holding a
-/// manifest from before the block still gets a refusal at the file.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn a_blocked_releases_archive_is_refused_at_the_download_gate() {
     let app = app().await;

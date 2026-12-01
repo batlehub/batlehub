@@ -150,7 +150,7 @@ async fn a_block_does_not_reach_an_already_warm_snapshot() {
     );
 }
 
-/// Hiding governs resolution, not diagnosis.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_download_of_a_blocked_package_is_still_denied() {
     let app = app().await;

@@ -101,9 +101,7 @@ async fn blocking_a_module_version_leaves_the_provider_listing_alone() {
     assert!(listed(&providers["versions"]).contains(&"1.1.0".to_owned()));
 }
 
-/// Hiding governs resolution, not diagnosis: the artifact route still refuses
-/// the blocked version with the operator's reason, rather than 404ing as though
-/// the version had never existed.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 ///
 /// Asserted in **local** mode because that is where Terraform transfers bytes
 /// through this proxy at all: `…/{version}/download` in proxy mode resolves the

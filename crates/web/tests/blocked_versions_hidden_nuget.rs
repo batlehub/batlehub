@@ -144,9 +144,7 @@ async fn the_flat_index_and_registration_do_not_collide_in_the_cache() {
     );
 }
 
-/// Hiding governs resolution, not diagnosis: a client that pins the blocked
-/// version still gets the operator's `403` and reason rather than a `404` that
-/// looks like the version never existed.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let app = app().await;

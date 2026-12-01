@@ -354,6 +354,10 @@ export const sidebar = {
           text: "ADR-0001 — Limits accepted in the code",
           link: "/adr/0001-accepted-limits",
         },
+        {
+          text: "ADR-0002 — A blocked version is hidden from listings and still refused by name",
+          link: "/adr/0002-a-blocked-version-is-hidden-from-listings-and-still-refused-by-name",
+        },
       ],
     },
   ],

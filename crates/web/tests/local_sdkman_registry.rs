@@ -310,8 +310,7 @@ async fn a_download_is_cached_under_a_stable_key() {
     get_bytes(&app, &url("broker/download/java/1.1.0/linuxx64")).await;
 }
 
-/// Hiding governs resolution, not diagnosis: a direct request for a blocked
-/// version — from an `.sdkmanrc`, or memory — gets the operator's `403`.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn a_direct_download_of_a_blocked_version_is_denied_on_every_platform() {
     let app = app().await;

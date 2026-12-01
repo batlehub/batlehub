@@ -146,9 +146,8 @@ async fn the_listings_answer_in_their_own_content_types() {
     .await;
 }
 
-/// Hiding governs resolution, not diagnosis: a request for a blocked release by
-/// exact name — from an `.nvmrc`, a cached LTS alias, or memory — gets the
-/// operator's `403`, and upstream is never asked.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
+/// Upstream is never asked.
 #[actix_web::test]
 async fn a_direct_request_for_a_blocked_release_is_denied() {
     let app = app().await;
