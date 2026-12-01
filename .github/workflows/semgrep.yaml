@@ -53,6 +53,8 @@ jobs:
       security-events: write # upload SARIF to the Security tab
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # --baseline-commit below checks out the base
       # pipx is preinstalled on GitHub-hosted runners.
       - name: Install Semgrep
         run: pipx install semgrep
@@ -79,6 +81,15 @@ jobs:
             --config p/rust --config p/typescript --config p/secrets --config .semgrep/ \
             --severity ERROR \
             --error
+      # block-new for the house WARNINGs (.semgrep/): a pull request may not
+      # add one; those already on main stay `report`, in the Security tab.
+      - name: Semgrep house rules (block-new)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          semgrep scan --config .semgrep/ --severity WARNING --error \
+            --baseline-commit "$BASE_SHA"
 
   # The one check the `main` ruleset requires: every job succeeded, or the
   # gate skipped them all (RFC 0041 decision 28).

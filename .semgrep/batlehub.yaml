@@ -5,7 +5,7 @@ rules:
   languages: [rust]
   severity: WARNING
   message: 'A poisoned std lock panics here. Recover with `.unwrap_or_else(PoisonError::into_inner)`, as the rest of the code does.'
-  paths: {exclude: ["**/tests/**", "**/tests.rs", "**/*_test.rs", "fuzz/**", "crates/examples/**"]}
+  paths: {exclude: ["**/tests/**", "**/tests.rs", "**/*_test.rs", "/fuzz/**", "/crates/examples/**"]}
   patterns:
   - pattern-either:
     - pattern: $L.lock().expect(...)

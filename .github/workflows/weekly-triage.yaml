@@ -1,0 +1,43 @@
+name: Weekly triage
+# The week's new Sonar issues and code-scanning alerts, sorted by Claude
+# (.github/scripts/weekly_triage.py). Tuesday morning, after Monday night's
+# scheduled Semgrep and CodeQL runs have uploaded. Report only: never fails on
+# a finding, fails when a source or the batch cannot be read.
+on:
+  schedule:
+    - cron: "30 6 * * 2"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "ISO date; default: seven days ago"
+        required: false
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      security-events: read # code-scanning alerts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Anthropic SDK
+        run: python3 -m pip install --quiet --user --only-binary ":all:" anthropic==2.13.0
+      - name: Triage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY_TRIAGE }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          since=${SINCE:-$(date -u -d '7 days ago' +%F)}
+          python3 .github/scripts/weekly_triage.py --since "$since" > triage.md
+          cat triage.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: weekly-triage
+          path: triage.md
+          if-no-files-found: ignore
