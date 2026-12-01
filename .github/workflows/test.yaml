@@ -158,6 +158,8 @@ jobs:
         run: cargo clippy -p batlehub-server --features profiling -- -D warnings -D clippy::unwrap_used
       - name: rustfmt
         run: cargo fmt --all --check
+      - name: comment ratchet
+        run: bash .tasks/scripts/comment_ratchet.sh
       # Which registries hide blocked versions from their listings is generated
       # from `RegistryKind::listing_filter()` — an exhaustive match a new
       # registry kind cannot be added without answering. Before RFC 0006 the

@@ -66,6 +66,8 @@ semgrep = "latest"                  # static analysis (Rust / TS / secrets rules
 # skips itself without one, and those mutants would survive.
 "github:VirusTotal/yara-x" = "1.25.0"
 uv = "latest"
+tokei = "latest"                    # comment counts (weebo-comment-hater estimate)
+jq = "latest"
 python = "latest"
 pnpm = "12" # package manager for ui/ and docs/ (settings in pnpm-workspace.yaml + packageManager field)
 "github:batleforc/weebo-skillsagent" = "0.19.0"
