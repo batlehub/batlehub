@@ -105,6 +105,16 @@ every RUSTSEC finding; it is then promoted to `block` on `ships` roots.
 scanning merge protection", tool **CodeQL**, alerts ≥ high), set by the maintainer. Scoped to CodeQL
 and not to all tools, or the Semgrep `WARNING`s in the Security tab would block too.
 
+**The week's new findings are triaged before anyone reads them.** `weekly-triage.yaml` (Tuesday
+morning) collects the SonarCloud issues and code-scanning alerts created in the last seven days,
+drops those already judged in `.github/triage/decisions.jsonl`, and has Claude sort the rest
+through the Message Batches API: Haiku first, Sonnet for what Haiku escalates
+(`.github/scripts/weekly_triage.py`). The report is the job summary; it blocks nothing. A verdict
+a maintainer confirms is appended to `decisions.jsonl` as one JSON line (`fp` as printed in the
+report, `verdict`, `reason`, `date`); a false positive that returns every week is closed in the
+scanner's own configuration instead. Without the `ANTHROPIC_API_KEY_TRIAGE` secret the findings
+are listed untriaged.
+
 ### Required checks {#required-checks}
 
 A `block` gate blocks a merge only once its check is required on `main` (RFC 0041 decisions 28 and

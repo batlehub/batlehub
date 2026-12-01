@@ -1,0 +1,35 @@
+{
+  "total": 74,
+  "issues": [
+    {
+      "key": "issue-key-1",
+      "rule": "rust:S3776",
+      "component": "batleforc_batlehub:cli/src/local/client_setup/mod.rs",
+      "line": 2995,
+      "message": "Refactor this function to reduce its Cognitive Complexity from 36 to the 30 allowed.",
+      "creationDate": "2026-11-29T22:03:51+0000",
+      "type": "CODE_SMELL",
+      "severity": "CRITICAL"
+    },
+    {
+      "key": "issue-key-2",
+      "rule": "rust:S3776",
+      "component": "batleforc_batlehub:cli/src/local/client_setup/shell_mise.rs",
+      "line": 27,
+      "message": "Refactor this function to reduce its Cognitive Complexity from 48 to the 30 allowed.",
+      "creationDate": "2026-11-29T22:03:51+0000",
+      "type": "CODE_SMELL",
+      "severity": "CRITICAL"
+    },
+    {
+      "key": "issue-key-3",
+      "rule": "Web:S6819",
+      "component": "batleforc_batlehub:ui/src/layouts/ConsoleLayout.vue",
+      "line": 216,
+      "message": "Use <address> or <details> or <fieldset> or <optgroup> instead of the group role to ensure accessibility across all devices.",
+      "creationDate": "2026-11-18T16:59:49+0000",
+      "type": "CODE_SMELL",
+      "severity": "MAJOR"
+    }
+  ]
+}

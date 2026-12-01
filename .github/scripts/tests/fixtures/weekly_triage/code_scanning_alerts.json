@@ -1,0 +1,68 @@
+[
+  {
+    "number": 2121,
+    "created_at": "2026-11-30T21:38:20Z",
+    "rule": {
+      "id": "rust.lang.security.insecure-hashes.insecure-hashes"
+    },
+    "tool": {
+      "name": "Semgrep OSS"
+    },
+    "most_recent_instance": {
+      "location": {
+        "path": "crates/core/src/services/openpgp/mod.rs",
+        "start_line": 752,
+        "end_line": 752,
+        "start_column": 21,
+        "end_column": 32
+      },
+      "message": {
+        "text": "Detected cryptographically insecure hashing function"
+      }
+    }
+  },
+  {
+    "number": 2090,
+    "created_at": "2026-11-14T02:04:55Z",
+    "rule": {
+      "id": "CVE-2026-128085"
+    },
+    "tool": {
+      "name": "Trivy"
+    },
+    "most_recent_instance": {
+      "location": {
+        "path": "usr/local/bin/trivy",
+        "start_line": 1,
+        "end_line": 1,
+        "start_column": 1,
+        "end_column": 1
+      },
+      "message": {
+        "text": "Package: go.opentelemetry.io/otel/trace\nInstalled Version: v1.46.0\nVulnerability CVE-2026-128085\nSeverity: MEDIUM\nFixed Version: 1.47.0\nLink: [CVE-2026-128085](https://avd.aquasec.com/nvd/cve-2026-128085)"
+      }
+    }
+  },
+  {
+    "number": 2040,
+    "created_at": "2026-10-30T09:12:23Z",
+    "rule": {
+      "id": "DLA-4867-1"
+    },
+    "tool": {
+      "name": "Trivy"
+    },
+    "most_recent_instance": {
+      "location": {
+        "path": "library/batlehub",
+        "start_line": 1,
+        "end_line": 1,
+        "start_column": 1,
+        "end_column": 1
+      },
+      "message": {
+        "text": "Package: tzdata\nInstalled Version: 2026b-0+deb12u1\nVulnerability DLA-4867-1\nSeverity: UNKNOWN\nFixed Version: 2026f-0+deb12u1\nLink: [DLA-4867-1]()"
+      }
+    }
+  }
+]
