@@ -26,8 +26,6 @@ use batlehub_web::services::{
 };
 use batlehub_web::AuthMiddlewareFactory;
 
-// ── Banner endpoints ──────────────────────────────────────────────────────────
-
 /// Build a minimal app with banner and reload services wired in.
 async fn make_banner_app() -> impl actix_web::dev::Service<
     actix_http::Request,
@@ -293,8 +291,6 @@ async fn clear_banner_removes_it() {
     assert!(body.is_null());
 }
 
-// ── Config reload endpoints ───────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn reload_config_returns_503_when_disabled() {
     let app = build_reload_app(ReloadAppOpts {
@@ -393,8 +389,6 @@ async fn list_config_changes_returns_empty_without_db() {
         resp.status()
     );
 }
-
-// ── Config warnings ───────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn config_warnings_endpoint_returns_the_active_warnings() {

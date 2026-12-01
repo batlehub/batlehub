@@ -184,8 +184,6 @@ where
     (state, url)
 }
 
-// ── The login leg ─────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn login_sends_pkce_and_a_server_generated_state() {
     let server = mockito::Server::new_async().await;
@@ -234,8 +232,6 @@ async fn two_logins_get_different_states() {
     let (second, _) = start_login(&app, "b").await;
     assert_ne!(first, second);
 }
-
-// ── The callback leg ──────────────────────────────────────────────────────────
 
 /// A JWT-shaped ID token carrying `nonce`, which the callback checks against the
 /// value it sent with the authorization request (OIDC Core §3.1.3.7 step 11).
@@ -470,8 +466,6 @@ async fn a_provider_side_error_is_forwarded_without_touching_the_token_endpoint(
     token.assert_async().await;
 }
 
-// ── Nonce and opaque tokens ───────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn an_id_token_bound_to_another_nonce_is_refused() {
     // The replay the nonce exists to stop: an ID token captured from one
@@ -593,8 +587,6 @@ async fn a_jwt_access_token_with_no_id_token_still_signs_in() {
     assert!(!loc.contains("oidc_error="), "{loc}");
 }
 
-// ── Refresh throttling ────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn the_refresh_endpoint_is_throttled_per_client() {
     // Unauthenticated by necessity — a client whose access token expired has
@@ -666,7 +658,6 @@ async fn an_oversized_state_is_refused_and_stores_nothing() {
     );
 }
 
-// ── The provider list ─────────────────────────────────────────────────────────
 //
 // The endpoint the login page asks before it draws anything: it decides whether
 // there is an SSO button at all, and how many. It is deliberately unauthenticated
@@ -1188,7 +1179,6 @@ async fn a_cancelled_cli_sign_in_issues_nothing() {
     );
 }
 
-/// What the page shows about the starter came from that request: escaped.
 #[actix_web::test]
 async fn the_confirmation_page_escapes_what_the_starter_sent() {
     let mut server = mockito::Server::new_async().await;

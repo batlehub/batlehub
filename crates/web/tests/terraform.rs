@@ -15,8 +15,6 @@ use batlehub_core::services::RegistryPolicy;
 use batlehub_web::RegistryModeMap;
 use std::sync::Arc;
 
-// ══ Terraform local registry tests ════════════════════════════════════════════
-
 async fn make_local_terraform_app(mode: RegistryMode) -> impl TestService {
     build_local_registry_app(
         local_only_app_parts("local-tf", "terraform", mode, false),
@@ -128,8 +126,6 @@ async fn terraform_module_artifact_proxy_mode_rejects_previously_published_tarba
     let body = actix_web::test::read_body(resp).await;
     assert_ne!(body.as_ref(), payload.as_slice());
 }
-
-// ── Terraform module tests ────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn terraform_module_upload_returns_201() {
@@ -271,8 +267,6 @@ async fn terraform_module_upload_duplicate_returns_409() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 409);
 }
-
-// ── Terraform provider tests ──────────────────────────────────────────────────
 
 const PROVIDER_MANIFEST: &str = r#"{
   "version": "5.0.0",
@@ -452,8 +446,6 @@ async fn terraform_provider_download_contains_local_artifact_url() {
     );
 }
 
-// ── Terraform module yank / unyank ────────────────────────────────────────────
-
 #[actix_web::test]
 async fn terraform_module_yank_returns_200() {
     let app = make_local_terraform_app(RegistryMode::Local).await;
@@ -546,8 +538,6 @@ async fn terraform_module_yank_requires_auth() {
     assert!(resp.status() == 401 || resp.status() == 403);
 }
 
-// ── Terraform provider yank / unyank ─────────────────────────────────────────
-
 #[actix_web::test]
 async fn terraform_provider_yank_returns_200() {
     let app = make_local_terraform_app(RegistryMode::Local).await;
@@ -616,8 +606,6 @@ async fn terraform_provider_yank_requires_auth() {
     let resp = call_service(&app, req).await;
     assert!(resp.status() == 401 || resp.status() == 403);
 }
-
-// ── Terraform signing headers ─────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn terraform_module_upload_with_signature_preserved_on_artifact_download() {
@@ -759,8 +747,6 @@ async fn terraform_provider_upload_with_signature_preserved_on_download_info() {
     );
 }
 
-// ── Terraform quota headers ───────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn terraform_module_upload_returns_quota_headers() {
     let app = make_local_terraform_app(RegistryMode::Local).await;
@@ -790,8 +776,6 @@ async fn terraform_provider_upload_returns_quota_headers() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 201);
 }
-
-// ── Terraform provider read paths (versions/download/artifact) ──────────────
 
 #[actix_web::test]
 async fn terraform_provider_versions_local_unknown_returns_404() {
@@ -914,7 +898,6 @@ async fn terraform_provider_hybrid_local_name_never_falls_through() {
     }
 }
 
-/// The module equivalent: a version the local module lacks is a 404.
 #[actix_web::test]
 async fn terraform_module_hybrid_local_name_never_falls_through() {
     let app = make_local_terraform_app(RegistryMode::Hybrid).await;
@@ -932,7 +915,6 @@ async fn terraform_module_hybrid_local_name_never_falls_through() {
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
 
-/// And local mode keeps its 404 for the same module.
 #[actix_web::test]
 async fn terraform_module_artifact_local_unknown_returns_404() {
     let app = make_local_terraform_app(RegistryMode::Local).await;
@@ -1711,7 +1693,6 @@ async fn a_checksum_signature_does_not_open_the_zip_or_its_sibling() {
     }
 }
 
-/// And the reverse: the zip's signature does not open the checksums.
 #[actix_web::test]
 async fn the_zip_signature_does_not_open_the_checksums() {
     let app = mirror_app(true, true).await;
@@ -1988,7 +1969,6 @@ async fn publishing_an_off_host_checksum_url_warns_the_publisher() {
     );
 }
 
-/// …and an ordinary manifest is not nagged at.
 #[actix_web::test]
 async fn publishing_without_checksum_urls_says_nothing_extra() {
     let app = make_local_terraform_app(RegistryMode::Local).await;

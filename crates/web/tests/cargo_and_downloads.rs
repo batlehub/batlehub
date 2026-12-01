@@ -24,8 +24,6 @@ use batlehub_core::{
 };
 use batlehub_web::RegistryModeMap;
 
-// ── Cargo sparse registry config ─────────────────────────────────────────────
-
 /// Build a test app with a wired-up CargoIndexProxy so we can test the
 /// `cargo_registry_config` handler's happy path.
 async fn make_app_with_cargo_index(
@@ -325,7 +323,6 @@ async fn proxy_npm_tarball_accessible_by_user() {
     assert!(std::str::from_utf8(&body).unwrap().contains("lodash"));
 }
 
-// ── The name the saved file gets ──────────────────────────────────────────────
 //
 // `…/{version}/tarball`, `…/{version}/download` and `…/{version}/vsix` end in a
 // verb, because that is the address the package manager is specified to fetch.
@@ -372,8 +369,6 @@ async fn proxy_npm_tarball_names_the_tgz() {
         "attachment; filename=\"lodash-4.17.21.tgz\""
     );
 }
-
-// ── GitHub download routes ────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn proxy_github_zipball_accessible_by_user() {
@@ -450,8 +445,6 @@ async fn proxy_github_asset_by_id_accessible_by_user() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
 }
-
-// ── /api/v1/admin/packages/detail ────────────────────────────────────────────
 
 #[actix_web::test]
 async fn package_detail_returns_403_for_anonymous() {

@@ -146,11 +146,8 @@ async fn the_listings_answer_in_their_own_content_types() {
     .await;
 }
 
-// ── the files ────────────────────────────────────────────────────────────────
-
-/// Hiding governs resolution, not diagnosis: a request for a blocked release by
-/// exact name — from an `.nvmrc`, a cached LTS alias, or memory — gets the
-/// operator's `403`, and upstream is never asked.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
+/// Upstream is never asked.
 #[actix_web::test]
 async fn a_direct_request_for_a_blocked_release_is_denied() {
     let app = app().await;
@@ -226,8 +223,6 @@ async fn a_release_file_is_cached_under_a_stable_per_release_key() {
     );
     get_bytes(&app, &file_url("v1.1.0", "node-v1.1.0-linux-x64.tar.xz")).await;
 }
-
-// ── edge validation ──────────────────────────────────────────────────────────
 
 /// Both segments reach a storage key, so both are refused at the edge with a
 /// clean `400` — the regression every registry kind carries.
@@ -321,7 +316,6 @@ const MOCK_INDEX_TAB: &str =
     "version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity\n\
     v22.11.0\t2024-10-29\theaders,linux-x64,src\t10.9.0\t12.4\t1.49.1\t1.3\t3.0.15\t127\tJod\t-\n";
 
-/// A listed release carries the date `index.tab` gives it, and passes.
 #[actix_web::test]
 async fn a_listed_release_carries_the_date_from_index_tab_and_passes_the_gate() {
     let mut server = mockito::Server::new_async().await;

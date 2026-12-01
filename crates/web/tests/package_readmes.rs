@@ -261,8 +261,6 @@ async fn a_republished_version_replaces_its_readme() {
     );
 }
 
-// ── cargo ─────────────────────────────────────────────────────────────────────
-
 /// `cargo publish`'s wire format: a little-endian u32 length, the JSON
 /// metadata, then the same for the `.crate` bytes.
 fn cargo_publish_body(meta: serde_json::Value, crate_bytes: &[u8]) -> Vec<u8> {
@@ -790,8 +788,6 @@ async fn no_version_named_is_not_a_fallback() {
     assert!(body["requested_version"].is_null());
     assert_eq!(body["is_fallback"], false);
 }
-
-// ── The tri-state on the version table ────────────────────────────────────────
 
 /// `available` for a version that has one; `unknown` — never `false` — for one
 /// this instance has not read. A boolean cannot carry the difference, and

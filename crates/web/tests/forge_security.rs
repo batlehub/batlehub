@@ -285,8 +285,6 @@ fn tarball(git_ref: &str) -> String {
     format!("/proxy/{REG}/{REPO}/tarball/{git_ref}")
 }
 
-// ── MUTABLE_REF ──────────────────────────────────────────────────────────────
-
 /// The default: a branch is served, and the response says which commit
 /// answered — no verdict on a registry that opted into none.
 #[actix_web::test]
@@ -349,8 +347,6 @@ async fn a_branch_is_warned_on_the_wire_under_a_security_profile() {
     );
 }
 
-// ── TAG_MOVED ────────────────────────────────────────────────────────────────
-
 /// A tag is trusted the first time it is seen and refused once it points
 /// somewhere else — the detection the resolution table exists for.
 #[actix_web::test]
@@ -402,8 +398,6 @@ async fn a_moved_tag_denies_through_the_verdict_when_one_exists() {
         Some("denied")
     );
 }
-
-// ── ASSET_REPLACED ───────────────────────────────────────────────────────────
 
 /// The bytes under a release asset changed: the digest the forge advertises
 /// no longer matches what is cached under the coordinate.

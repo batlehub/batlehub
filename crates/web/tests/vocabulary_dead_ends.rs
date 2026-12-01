@@ -340,7 +340,6 @@ fn a_route_cannot_request_a_verb_outside_the_vocabulary() {
     }
 }
 
-// ── The published vocabulary ─────────────────────────────────────────────────
 //
 // The dead-end test above asks whether every verb is *requested*. This one asks
 // whether every verb is *documented*, and it exists because the answer was no in

@@ -46,8 +46,6 @@ fn version_keys(doc: &Value) -> Vec<String> {
         .collect()
 }
 
-// ── Proxy mode ───────────────────────────────────────────────────────────────
-
 /// The case from the brief, on a proxied registry: block the version `latest`
 /// points at, and `latest` must fall back to the newest allowed stable version
 /// rather than continuing to name the blocked one.
@@ -139,7 +137,6 @@ async fn proxy_packument_drops_other_tags_pointing_at_a_blocked_version() {
     );
 }
 
-/// Blocking one package must not disturb another's listing.
 #[actix_web::test]
 async fn proxy_packument_of_another_package_is_untouched() {
     let app = app(RegistryMode::Proxy).await;
@@ -152,8 +149,7 @@ async fn proxy_packument_of_another_package_is_untouched() {
     assert!(version_keys(&doc).contains(&"1.1.0".to_owned()));
 }
 
-/// Hiding governs resolution, not diagnosis: an explicit request for the blocked
-/// version still gets 403 and the reason the operator recorded.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let app = app(RegistryMode::Proxy).await;
@@ -164,8 +160,6 @@ async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 403);
 }
-
-// ── Local mode ───────────────────────────────────────────────────────────────
 
 /// The same guarantee for a privately hosted package: the block store is shared,
 /// so a locally published version disappears from its own packument too.

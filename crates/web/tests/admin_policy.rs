@@ -43,7 +43,6 @@ async fn get<S: TestService>(app: &S, uri: &str, token: &str) -> (u16, Value) {
     (status, read_body_json(resp).await)
 }
 
-/// A package policy round-trips through the API.
 #[actix_web::test]
 async fn a_package_policy_round_trips() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -207,7 +206,6 @@ async fn an_empty_body_clears_the_node() {
     assert_eq!(get(&app, PKG, ADMIN_TOKEN).await.0, 404);
 }
 
-/// DELETE clears the node, and an absent one is not an error.
 #[actix_web::test]
 async fn delete_clears_the_node_and_absent_is_not_an_error() {
     let app = make_app(InMemoryRepo::new()).await;

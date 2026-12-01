@@ -72,6 +72,12 @@ tasks:
     cmds:
       - cargo clippy --workspace -- -D warnings -D clippy::unwrap_used
       - cargo fmt --all --check
+      - task: comments
+
+  comments:
+    desc: "Comment ratchet: fail when a scope listed in .comment-ratchet has more comment lines than its recorded maximum"
+    cmds:
+      - bash .tasks/scripts/comment_ratchet.sh
 
   fmt:
     desc: Format all Rust source files

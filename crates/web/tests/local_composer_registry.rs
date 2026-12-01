@@ -11,8 +11,6 @@ use serde_json::Value;
 use batlehub_adapters::in_memory::InMemoryPackageRepository as InMemoryRepo;
 use batlehub_config::schema::RegistryMode;
 
-// ── packages.json ─────────────────────────────────────────────────────────────
-
 /// Upload a package as an ordinary user, and answer with the status.
 async fn upload<S: TestService>(app: &S, name: &str, version: &str) -> actix_web::http::StatusCode {
     let req = TestRequest::post()
@@ -128,8 +126,6 @@ async fn composer_packages_json_unknown_registry_returns_404() {
     assert_eq!(resp.status(), 404);
 }
 
-// ── p2 metadata ───────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn composer_p2_proxy_mode_returns_artifact_body() {
     let app = make_local_composer_app(RegistryMode::Proxy).await;
@@ -185,8 +181,6 @@ async fn composer_p2_hybrid_mode_falls_back_to_proxy() {
     assert_eq!(resp.status(), 200);
 }
 
-// ── dist artifact ─────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn composer_dist_proxy_mode_streams_artifact() {
     let app = make_local_composer_app(RegistryMode::Proxy).await;
@@ -241,8 +235,6 @@ async fn composer_dist_hybrid_falls_back_to_proxy() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
 }
-
-// ── upload ────────────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn composer_upload_user_can_publish() {
@@ -352,8 +344,6 @@ async fn composer_upload_then_p2_shows_package() {
         .contains("/proxy/local-composer/dist/acme/seq-pkg/1.2.3"));
 }
 
-// ── yank ──────────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn composer_yank_excludes_version_from_p2() {
     // Yanked versions are removed from the Packagist v2 response because Composer
@@ -404,8 +394,6 @@ async fn composer_yank_proxy_mode_returns_404() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 404);
 }
-
-// ── misc ──────────────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn composer_wrong_registry_type_returns_404() {

@@ -40,8 +40,6 @@ fn url(path: &str) -> String {
     format!("/proxy/{REG}/sdkman/{path}")
 }
 
-// ── the listings ─────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn versions_all_lists_every_version_as_text() {
     let app = app().await;
@@ -113,8 +111,6 @@ async fn an_allowed_default_is_served_as_upstream_sent_it() {
     );
 }
 
-// ── the chokepoint ───────────────────────────────────────────────────────────
-
 /// A blocked version answers `invalid`, which is where `sdk install` stops on
 /// its own *"Stop! … is not a valid java version."* (RFC 0010 §7).
 #[actix_web::test]
@@ -143,8 +139,6 @@ async fn validate_answers_invalid_for_a_blocked_version_and_valid_otherwise() {
         "the other versions are untouched"
     );
 }
-
-// ── the rendered table ───────────────────────────────────────────────────────
 
 /// `sdk list java` — the vendor layout: a blocked version is a whole row.
 #[actix_web::test]
@@ -233,8 +227,6 @@ async fn a_malformed_list_query_is_refused_at_the_edge() {
     assert_eq!(resp.status(), 400);
 }
 
-// ── the relayed documents ────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn relayed_documents_cross_byte_exact_as_text() {
     let app = app().await;
@@ -286,8 +278,6 @@ async fn an_unknown_phase_component_or_channel_is_not_found() {
     }
 }
 
-// ── the broker ───────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_download_is_served_as_bytes_under_its_candidate_version_platform_key() {
     let app = app().await;
@@ -320,8 +310,7 @@ async fn a_download_is_cached_under_a_stable_key() {
     get_bytes(&app, &url("broker/download/java/1.1.0/linuxx64")).await;
 }
 
-/// Hiding governs resolution, not diagnosis: a direct request for a blocked
-/// version — from an `.sdkmanrc`, or memory — gets the operator's `403`.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn a_direct_download_of_a_blocked_version_is_denied_on_every_platform() {
     let app = app().await;
@@ -337,8 +326,6 @@ async fn a_direct_download_of_a_blocked_version_is_denied_on_every_platform() {
     let resp = call_service(&app, admin_get(&url("broker/download/java/1.0.0/linuxx64"))).await;
     assert_eq!(resp.status(), 200);
 }
-
-// ── edge validation ──────────────────────────────────────────────────────────
 
 /// Candidate, version and platform all reach a storage key; each is refused
 /// at the edge with a clean `400` — the regression every registry kind carries.

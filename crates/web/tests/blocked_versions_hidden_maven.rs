@@ -105,7 +105,7 @@ async fn proxy_metadata_with_nothing_blocked_is_byte_identical_to_upstream() {
     );
 }
 
-/// Hiding governs resolution, not diagnosis.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let app = app().await;

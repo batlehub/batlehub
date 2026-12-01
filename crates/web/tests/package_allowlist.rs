@@ -305,8 +305,6 @@ async fn an_unlisted_local_package_is_published_but_never_served() {
     assert!(body.contains("package allowlist"), "{body}");
 }
 
-// ── Whole-registry documents keep working ─────────────────────────────────────
-
 #[actix_web::test]
 async fn cargo_config_json_is_served_under_an_allowlist() {
     let (app, _calls) = app_with_allowlist(
@@ -600,8 +598,6 @@ async fn the_console_detail_of_an_unlisted_name_fetches_nothing() {
         "the console asked the upstream about a name the allowlist refuses"
     );
 }
-
-// ── The access simulator names the refusal ────────────────────────────────────
 
 #[actix_web::test]
 async fn the_access_simulator_names_the_allowlist() {

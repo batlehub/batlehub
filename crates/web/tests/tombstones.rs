@@ -503,8 +503,6 @@ async fn the_tombstone_list_requires_admin() {
     assert_eq!(call_service(&app, req).await.status(), 403);
 }
 
-// ── Every ecosystem's listing ─────────────────────────────────────────────────
-
 /// One registry type, its listing endpoint, and the metadata its reader needs.
 struct EcoCase {
     /// Registry name and `type`, which the table keeps identical for clarity.
@@ -745,8 +743,6 @@ async fn a_fully_deleted_package_leaves_the_registry_catalogue() {
     );
 }
 
-// ── Compaction ────────────────────────────────────────────────────────────────
-
 /// Build an app whose registry has a retention policy. `window` of zero makes
 /// every existing tombstone immediately due, which is what lets these tests run
 /// without waiting out a real window.
@@ -842,8 +838,6 @@ async fn compaction_strips_detail_and_keeps_the_claim() {
     assert!(err.to_string().contains("never reused"), "{err}");
 }
 
-/// A dry run reports and writes nothing, and reports the same coordinates the
-/// live run then strips.
 #[actix_web::test]
 async fn compaction_dry_run_writes_nothing_and_agrees_with_the_live_run() {
     let (local_svc, app) = compaction_app(false, Some(Duration::from_secs(0))).await;
@@ -1173,7 +1167,6 @@ async fn a_configured_retention_dry_run_cannot_be_overridden_by_the_request() {
     );
 }
 
-/// The version-tier pin, end to end through its own endpoint.
 #[actix_web::test]
 async fn a_pinned_version_survives_a_live_run() {
     let (local_svc, _admin_svc, app) = retention_app(RetentionPolicy {
@@ -1206,7 +1199,6 @@ async fn a_pinned_version_survives_a_live_run() {
     assert_eq!(pinned["kept_because"], "pinned", "{body}");
 }
 
-/// Unpinning gives the policy back its say.
 #[actix_web::test]
 async fn unpinning_lets_the_policy_reclaim_again() {
     let (local_svc, _admin_svc, app) = retention_app(RetentionPolicy {
@@ -1278,7 +1270,6 @@ async fn retention_requires_admin() {
     }
 }
 
-// ── Are the control verbs actually delegable? ────────────────────────────────
 //
 // RFC 0015 §13.12 claims the `require_admin` decomposition made "each verb
 // delegable" — that is the whole return on splitting one helper into thirteen
@@ -1319,7 +1310,6 @@ async fn grant_to_user(
     hot.grants.insert("local-npm".to_owned(), Arc::new(grants));
 }
 
-/// An operator delegating `tombstones:read` must actually delegate it.
 #[actix_web::test]
 async fn tombstones_read_granted_to_a_user_is_honoured() {
     let (local_svc, app) = compaction_app(false, Some(Duration::from_secs(0))).await;

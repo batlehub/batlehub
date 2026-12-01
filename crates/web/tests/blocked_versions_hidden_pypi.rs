@@ -147,7 +147,7 @@ async fn proxy_another_package_is_untouched() {
     assert!(simple_html(&app, "flask").await.contains("flask-1.1.0"));
 }
 
-/// Hiding governs resolution, not diagnosis.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let app = app().await;

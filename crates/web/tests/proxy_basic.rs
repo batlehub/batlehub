@@ -10,8 +10,6 @@ use serde_json::Value;
 
 use batlehub_adapters::in_memory::InMemoryPackageRepository as InMemoryRepo;
 
-// ── Proxy routes ──────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn proxy_github_releases_is_accessible_anonymously() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -233,8 +231,6 @@ async fn proxy_gitlab_route_on_github_registry_is_404() {
     assert_eq!(resp.status(), 404);
 }
 
-// ── Unknown registry → 400 ────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn proxy_unknown_registry_returns_400() {
     // The test app only has github/npm/cargo; any other registry name goes
@@ -252,8 +248,6 @@ async fn proxy_unknown_registry_returns_400() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 404);
 }
-
-// ── Error response JSON format ─────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn error_response_has_error_and_message_fields() {
@@ -277,8 +271,6 @@ async fn error_response_has_error_and_message_fields() {
     assert_eq!(body["error"], body["message"]);
     assert_ne!(body["error"], "Forbidden");
 }
-
-// ── Audit log records access events ──────────────────────────────────────────
 
 #[actix_web::test]
 async fn proxy_access_is_recorded_in_audit_log() {

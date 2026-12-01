@@ -191,8 +191,6 @@ async fn the_name_scope_matches_names_and_nothing_else() {
     assert!(names(&body).is_empty(), "{body}");
 }
 
-// ── Prose ────────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn the_readme_scope_matches_prose_and_says_so() {
     let app = app(true).await;
@@ -259,8 +257,6 @@ async fn a_snippet_is_text_and_carries_no_markup_of_ours() {
         "a snippet is one line: {snippet:?}"
     );
 }
-
-// ── With the feature off ─────────────────────────────────────────────────────
 
 /// `in=readme` with prose search off is accepted and answers exactly as
 /// `in=name` does — **and says so**. A parameter that silently means something

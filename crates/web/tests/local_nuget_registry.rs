@@ -10,8 +10,6 @@ use serde_json::Value;
 
 use batlehub_config::schema::RegistryMode;
 
-// ══ NuGet local registry tests ════════════════════════════════════════════════
-
 /// Build a minimal in-memory .nupkg (ZIP) containing a .nuspec with the given id/version.
 fn make_sample_nupkg(id: &str, version: &str, description: &str) -> Vec<u8> {
     use std::io::Write;

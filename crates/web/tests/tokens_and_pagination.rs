@@ -31,8 +31,6 @@ use batlehub_core::{
 use batlehub_web::RegistryModeMap;
 use uuid::Uuid;
 
-// ── InMemoryTokenRepository ───────────────────────────────────────────────────
-
 struct InMemoryTokenRepository {
     /// `(token_hash, token)`. The hash is kept beside the row rather than on
     /// `UserToken` — as in Postgres, where it is a column no `SELECT` in the
@@ -160,7 +158,6 @@ impl CloneToken for UserToken {
     }
 }
 
-// ── OIDC-style test auth provider ─────────────────────────────────────────────
 // The token endpoint only accepts identities coming from a *configured* OIDC
 // provider. StaticTokenAuthProvider sets "static-token", so we use a thin
 // wrapper — parameterised by name, because the provider name is operator-chosen
@@ -330,8 +327,6 @@ async fn make_app_with_oidc_provider(
     .await
 }
 
-// ── Token API tests ───────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn create_token_returns_403_for_anonymous() {
     let app = make_app_with_tokens(InMemoryRepo::new(), InMemoryTokenRepository::new()).await;
@@ -371,7 +366,6 @@ async fn create_token_succeeds_for_oidc_user() {
     assert!(body["token"].is_string(), "raw token should be returned");
 }
 
-// ── Provider-name matching (regression) ───────────────────────────────────────
 // `create_token` used to compare `auth_provider` against the literal `"oidc"`.
 // The name is operator-chosen and defaults to `"oidc"` only when unset, so every
 // deployment that wrote `name = "authentik"` — or configured two providers — got
@@ -914,8 +908,6 @@ async fn a_pat_cannot_mint_a_second_pat_from_its_own_snapshot() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 403);
 }
-
-// ── Pagination / Filtering tests ──────────────────────────────────────────────
 
 #[actix_web::test]
 async fn admin_packages_list_blocked_only_filter() {

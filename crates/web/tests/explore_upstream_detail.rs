@@ -163,8 +163,6 @@ impl RegistryClient for CountingRegistry {
     }
 }
 
-// ── The app under test ────────────────────────────────────────────────────────
-
 /// Everything a discovery-read test needs to assert on: the app, the upstream
 /// request counter, and the stores a page view must not have written to.
 struct Fixture {
@@ -363,8 +361,6 @@ async fn a_discovery_read_writes_nothing() {
     let _ = package_repo;
 }
 
-// ── Local rows win ────────────────────────────────────────────────────────────
-
 /// A version present both locally and upstream appears once, described by what
 /// we know about it. The merge only *adds* rows the local sources did not have.
 #[actix_web::test]
@@ -465,8 +461,6 @@ async fn a_package_with_held_but_unpublished_versions_is_still_asked() {
     );
 }
 
-// ── Rungs ─────────────────────────────────────────────────────────────────────
-
 /// Rung 3 with nothing to fall back to: the page answers from local rows, says
 /// the upstream could not be reached, and is still a `200`. It never degrades
 /// to an empty page presented as an answer.
@@ -484,7 +478,6 @@ async fn an_unreachable_upstream_still_answers_with_the_reason() {
     assert!(body["versions"].as_array().unwrap().is_empty());
 }
 
-/// Rung 1: a second read within the TTL makes no upstream call.
 #[actix_web::test]
 async fn a_second_page_view_within_the_ttl_makes_no_upstream_call() {
     let f = fixture("npm", RegistryMode::Proxy, None).await;
@@ -599,8 +592,6 @@ async fn a_connection_failure_is_retried_rather_than_remembered() {
     assert_eq!(*fetches.lock().unwrap(), 3);
 }
 
-// ── Bounding and gating ───────────────────────────────────────────────────────
-
 /// `max_versions` truncates newest-first and says so. A silently shortened list
 /// is a lie about the registry.
 #[actix_web::test]
@@ -683,8 +674,6 @@ async fn a_disabled_discovery_read_makes_no_call() {
     assert_eq!(body["upstream"]["attempted"], false);
     assert_eq!(*fetches.lock().unwrap(), 0);
 }
-
-// ── The README half ───────────────────────────────────────────────────────────
 
 /// An upstream-only npm version returns its README, derived from the cached
 /// document rather than stored — and the response says which, because a derived

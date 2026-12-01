@@ -24,8 +24,6 @@ use batlehub_core::{
 use batlehub_web::{healthz, prometheus_metrics, AuthMiddlewareFactory};
 use metrics_exporter_prometheus::PrometheusBuilder;
 
-// ── /healthz ──────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn healthz_returns_ok_without_db() {
     let storage: Arc<dyn StorageBackend> = InMemoryStorage::new();
@@ -129,8 +127,6 @@ async fn healthz_is_unauthenticated() {
     assert_eq!(resp.status(), 200);
 }
 
-// ── /metrics ──────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn metrics_returns_503_without_handle() {
     let app = init_service(actix_web::App::new().service(prometheus_metrics)).await;
@@ -178,8 +174,6 @@ async fn metrics_returns_200_with_handle() {
         "unexpected content-type: {ct}"
     );
 }
-
-// ══ CLI download endpoint ══════════════════════════════════════════════════════
 
 #[actix_web::test]
 async fn cli_download_returns_404_when_not_configured() {

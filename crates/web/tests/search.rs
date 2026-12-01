@@ -151,7 +151,6 @@ async fn a_blocked_version_is_dropped_from_results_and_from_the_total() {
     );
 }
 
-/// Rung 1: a repeated query is answered from the cache rather than asked again.
 #[actix_web::test]
 async fn a_repeated_query_is_served_from_cache() {
     let app = make_app(InMemoryRepo::new()).await;

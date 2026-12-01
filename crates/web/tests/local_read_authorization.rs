@@ -113,8 +113,6 @@ async fn get_as<S: TestService>(app: &S, uri: &str, token: &str) -> u16 {
     call_service(app, req).await.status().as_u16()
 }
 
-// ── Maven (survey finding 6) ─────────────────────────────────────────────────
-
 const SAMPLE_POM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <project>
   <groupId>com.example</groupId>
@@ -165,8 +163,6 @@ async fn maven_jar_is_refused_to_a_non_member_of_a_team_visible_coordinate() {
         "the jar must not outlive the metadata's refusal"
     );
 }
-
-// ── NuGet (survey finding 6) ─────────────────────────────────────────────────
 
 fn make_sample_nupkg(id: &str, version: &str) -> Vec<u8> {
     use std::io::Write;
@@ -230,8 +226,6 @@ async fn nupkg_is_refused_to_a_non_member_of_a_team_visible_package() {
     );
 }
 
-// ── Terraform provider binary (survey finding 7) ─────────────────────────────
-
 const PROVIDER_MANIFEST: &str = r#"{
   "version": "5.0.0",
   "protocols": ["5.0"],
@@ -280,8 +274,6 @@ async fn provider_binary_is_refused_to_a_non_member_of_a_team_visible_provider()
         "refused the listing and the download document, but handed over the zip"
     );
 }
-
-// ── Search (survey finding 11) ───────────────────────────────────────────────
 
 /// Publish `name` straight through the service, as `authz_matrix` seeds.
 async fn seed(
@@ -835,8 +827,6 @@ async fn a_namespace_grant_below_a_seal_reaches_available_packages() {
     }
 }
 
-// ── SBOM ─────────────────────────────────────────────────────────────────────
-
 /// The per-artifact SBOM checked only that the caller was not anonymous, so a
 /// team-visible package's inventory went to any authenticated user — and its
 /// `200` confirmed a name the download path answers `403` for.
@@ -887,8 +877,6 @@ async fn sbom_is_hidden_from_a_non_member_of_a_team_visible_package() {
     );
     assert_eq!(get_as(&app, sbom, ADMIN_TOKEN).await, 200);
 }
-
-// ── Cargo owners ─────────────────────────────────────────────────────────────
 
 /// `cargo owner --list` took no identity, so it named a team-visible crate's
 /// owners — and confirmed the crate exists — to a caller its index refuses.

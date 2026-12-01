@@ -520,7 +520,6 @@ async fn apk_architectures_get_separate_indexes() {
     }
 }
 
-// ── What a real apk refuses ──────────────────────────────────────────────────
 //
 // Five defects reached this file only when `tests/heavy/apk.sh` was first run
 // against `apk.static` (RFC 0026 §13). Every test above passed through all of
@@ -627,8 +626,6 @@ fn gzip_member_plaintexts(file: &[u8]) -> Vec<Vec<u8>> {
     }
     out
 }
-
-// ── Ownership (path-addressed publishers bypass `publish()`) ─────────────────
 
 async fn publish_as(
     app: &impl actix_web::dev::Service<

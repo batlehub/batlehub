@@ -85,8 +85,6 @@ fn tarball(version: &str) -> String {
     format!("/proxy/{REG}/lodash/{version}/tarball")
 }
 
-// ── the refusal ──────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_miss_is_a_503_that_names_the_coordinate_and_what_to_do() {
     let (app, _) = lab(true).await;
@@ -117,8 +115,6 @@ async fn a_listing_is_refused_the_same_way() {
         "a listing the bundle lacks is recorded as a document: {recorded:?}"
     );
 }
-
-// ── the record ───────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn retries_bump_one_row_rather_than_writing_many() {
@@ -184,8 +180,6 @@ async fn a_blocked_coordinate_is_refused_and_not_recorded_as_missing() {
         "a blocked coordinate must not reach the next bundle's list: {rows:?}"
     );
 }
-
-// ── the admin surface ────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn the_record_is_readable_and_purgeable_by_an_administrator() {
@@ -284,8 +278,6 @@ async fn a_registry_with_nothing_in_it_is_named_rather_than_left_to_be_deduced()
     assert_eq!(v["total"], 0, "nothing has been asked for yet: {v}");
 }
 
-// ── the sink ─────────────────────────────────────────────────────────────────
-
 /// The catch-all rewrite rule's target: it records the host and fetches
 /// nothing, which is what makes "a host nobody predicted" diagnosable
 /// instead of a connect timeout on a disconnected workstation.
@@ -376,8 +368,6 @@ async fn the_response_names_the_coordinate_it_filed_the_bytes_under() {
     assert_eq!(header("X-BatleHub-Package").as_deref(), Some("lodash"));
     assert_eq!(header("X-BatleHub-Version").as_deref(), Some("1.1.0"));
 }
-
-// ── the bundle ───────────────────────────────────────────────────────────────
 
 /// RFC 0008 §4.3: `import` verifies `manifest.sig` against
 /// `air_gap.bundle_trusted_keys` **before reading a single blob**, then

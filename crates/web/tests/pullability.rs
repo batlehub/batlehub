@@ -102,7 +102,6 @@ async fn a_served_version_is_pullable_and_says_so() {
     assert_eq!(download(&app, "fine", USER_TOKEN).await, 200);
 }
 
-/// A block refuses both, and the answer's code is the block's.
 #[actix_web::test]
 async fn a_blocked_version_is_refused_by_both() {
     let (app, _) = app().await;
@@ -156,7 +155,6 @@ async fn a_blocked_version_is_refused_by_both() {
     assert_eq!(row["reason_code"], "BLOCK_LIST", "{rows}");
 }
 
-/// A yank is a warning, not a refusal — and the exact version still downloads.
 #[actix_web::test]
 async fn a_yanked_version_warns_and_still_downloads_by_exact_version() {
     let (app, _) = app().await;

@@ -49,7 +49,6 @@ async fn get(
     .as_u16()
 }
 
-/// The ordinary case: a `.apk` and the index beside it both stream through.
 #[actix_web::test]
 async fn a_package_and_its_index_are_both_served() {
     let app = proxy_app().await;

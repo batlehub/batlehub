@@ -288,8 +288,6 @@ async fn body_of<B: actix_web::body::MessageBody>(
     String::from_utf8(read_body(resp).await.to_vec()).unwrap_or_default()
 }
 
-// ── Rewrites ─────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_wired_github_request_is_the_typed_request() {
     let app = make_app(lab("", "http://127.0.0.1:9")).await;
@@ -538,8 +536,6 @@ async fn a_wired_unmirrored_host_lands_in_the_sink_in_an_air_gap() {
     assert_eq!(resp.status(), 501);
     assert!(body_of(resp).await.contains("nowhere.example.com"));
 }
-
-// ── /api/v1/mise/auto-wire ───────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn auto_wire_hosts_are_filtered_by_visibility() {

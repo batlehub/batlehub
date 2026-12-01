@@ -21,8 +21,6 @@ use batlehub_core::{
 };
 use batlehub_web::RegistryModeMap;
 
-// ── RubyGems proxy-mode coverage ─────────────────────────────────────────────
-
 async fn make_rubygems_proxy_app() -> impl actix_web::dev::Service<
     actix_http::Request,
     Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,

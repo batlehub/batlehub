@@ -32,8 +32,6 @@ use batlehub_web::{
     RateLimitService, RegistryHostMap, RegistryModeMap, RepoSignerMap,
 };
 
-// ── Factory ───────────────────────────────────────────────────────────────────
-
 /// What the app under test should contain: which registries exist, which hosts
 /// point at them, and which peers may set `X-Forwarded-Host`.
 struct HostRoutedSpec<'a> {
@@ -245,8 +243,6 @@ fn npm_publish_payload(name: &str, version: &str) -> serde_json::Value {
         }
     })
 }
-
-// ── Host request ≡ subpath request ────────────────────────────────────────────
 
 #[actix_web::test]
 async fn a_host_request_and_a_subpath_request_return_the_same_body() {

@@ -18,8 +18,6 @@ use batlehub_web::{
     AuthMiddlewareFactory, RegistryModeMap, RepoSignerMap, UserBlockMiddlewareFactory,
 };
 
-// ── /api/v1/admin/users — user block management ───────────────────────────────
-
 /// Build a minimal app with the user block handlers, auth middleware, AND
 /// `UserBlockMiddlewareFactory` so that tests can verify blocked users receive 401.
 async fn make_app_with_user_block_repo(

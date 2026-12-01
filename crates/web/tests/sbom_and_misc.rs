@@ -22,8 +22,6 @@ use batlehub_core::{
 };
 use uuid::Uuid;
 
-// ── SBOM endpoints ───────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn get_artifact_sbom_anonymous_returns_403() {
     let repo = InMemorySbomRepository::new();
@@ -271,7 +269,6 @@ async fn explore_detail_says_none_for_a_held_version_with_no_sbom() {
     );
 }
 
-/// An SBOM recorded for *another* version is not this version's.
 #[actix_web::test]
 async fn explore_detail_does_not_borrow_another_versions_sbom() {
     let repo = InMemorySbomRepository::new();
@@ -293,7 +290,6 @@ async fn explore_detail_does_not_borrow_another_versions_sbom() {
     assert_eq!(row["sbom"]["state"], "none");
 }
 
-// ── Concurrent load smoke test ───────────────────────────────────────────────
 //
 // Stands in for the k6/Podman perf harness (`perf/k6`, `task perf:run:*`) in
 // environments where Podman isn't available. Fires many concurrent requests

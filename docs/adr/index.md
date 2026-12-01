@@ -13,3 +13,4 @@ reasoning, and then it is superseded, not edited away.
 | # | Decision | Date | Status |
 | --- | --- | --- | --- |
 | [ADR-0001](/adr/0001-accepted-limits) | Nine limits found by the `shortcut:` sweep that are the intended behaviour, not debt | 2026-11-30 | Accepted |
+| [ADR-0002](/adr/0002-a-blocked-version-is-hidden-from-listings-and-still-refused-by-name) | A blocked version is hidden from listings and still refused by name | 2026-08-16 | Accepted |

@@ -166,8 +166,6 @@ fn total_count(doc: &Value) -> u64 {
         .expect("TotalCount")
 }
 
-// ── the gallery ──────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn an_exact_lookup_returns_the_extension_with_a_total_count() {
     let app = gallery_app().await;
@@ -433,8 +431,6 @@ async fn free_text_search_finds_the_extension() {
     assert_eq!(total_count(&doc), 1);
     assert_eq!(first_extension(&doc)["extensionName"], "tool");
 }
-
-// ── assets ───────────────────────────────────────────────────────────────────
 
 async fn asset<S>(app: &S, asset_type: &str) -> (u16, String, Vec<u8>)
 where
@@ -811,8 +807,6 @@ async fn the_gallery_routes_are_not_swallowed_by_the_npm_wildcards() {
         "a 200 here means the npm version route answered instead"
     );
 }
-
-// ── the OpenVSX API ──────────────────────────────────────────────────────────
 
 async fn api_get<S>(app: &S, path: &str) -> (u16, Value)
 where

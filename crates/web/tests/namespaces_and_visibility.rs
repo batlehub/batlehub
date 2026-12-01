@@ -254,8 +254,6 @@ async fn make_ns_cargo_app_with_backend(
     .await
 }
 
-// ── Namespace back-office endpoint tests ─────────────────────────────────────
-
 #[actix_web::test]
 async fn ns_list_empty_returns_200_with_empty_array() {
     let store: Arc<dyn TeamNamespacePort> = InMemoryTeamNamespaceStore::new();
@@ -522,8 +520,6 @@ async fn ns_claim_empty_group_id_returns_400() {
     assert_eq!(call_service(&app, req).await.status(), 400);
 }
 
-// ── Visibility back-office endpoint tests ─────────────────────────────────────
-
 #[actix_web::test]
 async fn visibility_get_default_is_public() {
     let store: Arc<dyn TeamNamespacePort> = InMemoryTeamNamespaceStore::new();
@@ -701,8 +697,6 @@ async fn visibility_slash_package_name_works() {
     assert_eq!(body["visibility"], "internal");
 }
 
-// ── Namespace publish-enforcement tests (Cargo local registry) ────────────────
-
 #[actix_web::test]
 async fn cargo_publish_to_claimed_namespace_blocks_non_member() {
     let ns_store = InMemoryTeamNamespaceStore::new();
@@ -803,8 +797,6 @@ async fn cargo_publish_anonymous_still_blocked_in_ns_mode() {
     // credential could answer it, so an anonymous caller is challenged.
     assert_eq!(call_service(&app, req).await.status(), 401);
 }
-
-// ── Visibility download tests (Cargo local registry) ─────────────────────────
 
 /// Publish a crate and return its name/version.
 async fn publish_and_get_name(
@@ -1062,8 +1054,6 @@ async fn cargo_index_public_package_visible_to_user() {
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
 
-// ── Visibility via back-office API (round-trip) ───────────────────────────────
-
 // Use 'team' visibility so that an authenticated-but-non-member user
 // (NS_PLAIN_USER_TOKEN) is blocked by the visibility check itself, not by
 // the registry-level RBAC layer (anonymous has no registry access in
@@ -1143,8 +1133,6 @@ async fn visibility_set_to_public_after_internal_reopens_access() {
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
 
-// ── /api/v1/me/namespaces endpoint ────────────────────────────────────────────
-
 #[actix_web::test]
 async fn me_namespaces_returns_only_caller_groups_namespaces() {
     let ns_store = InMemoryTeamNamespaceStore::new();
@@ -1218,8 +1206,6 @@ async fn me_namespaces_requires_authentication() {
     let req = TestRequest::get().uri("/api/v1/me/namespaces").to_request();
     assert_eq!(call_service(&app, req).await.status(), 403);
 }
-
-// ── /api/v1/me/namespaces/{registry}/{prefix}/packages endpoint ───────────────
 
 #[actix_web::test]
 async fn me_namespace_packages_lists_published_packages() {

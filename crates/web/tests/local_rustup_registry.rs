@@ -165,7 +165,6 @@ async fn a_blocked_alias_is_repaired_to_the_newest_allowed_release() {
     );
 }
 
-/// The dated channel walks back a day, on the same rule.
 #[actix_web::test]
 async fn a_blocked_nightly_moves_the_undated_alias_back_one_day() {
     let app = app().await;
@@ -209,8 +208,6 @@ async fn an_alias_with_nothing_left_is_a_404() {
     assert_eq!(status_of(&app, &manifest_url("stable")).await, 404);
 }
 
-// ── the listing ──────────────────────────────────────────────────────────────
-
 /// `manifests.txt` is read by people and scripts rather than by rustup, and is
 /// filtered anyway: a second document answering the same question unfiltered is
 /// the gap RFC 0010 §4.4 names.
@@ -233,8 +230,6 @@ async fn manifests_txt_loses_the_blocked_release_and_keeps_the_rest() {
     );
 }
 
-// ── the files ────────────────────────────────────────────────────────────────
-
 /// A component archive is cached under the release, whatever dated directory
 /// served it, and the coordinate is read off the path with no manifest fetch.
 #[actix_web::test]
@@ -250,8 +245,7 @@ async fn a_component_archive_is_cached_under_its_release() {
     );
 }
 
-/// Hiding governs resolution; it does not replace diagnosis. A client holding a
-/// manifest from before the block still gets a refusal at the file.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn a_blocked_releases_archive_is_refused_at_the_download_gate() {
     let app = app().await;
@@ -276,8 +270,6 @@ async fn a_nightly_archive_is_refused_by_its_dated_coordinate() {
     assert_eq!(status_of(&app, &url).await, 403);
 }
 
-// ── the installer's own tree ─────────────────────────────────────────────────
-
 /// `rustup-init.sh` fetches a path that names no version; the handler resolves
 /// one so the cache holds a release rather than a moving name.
 #[actix_web::test]
@@ -300,8 +292,6 @@ async fn the_archive_path_serves_the_version_it_names() {
     assert!(body.contains("rustup/1.29.0/x86_64-unknown-linux-gnu/rustup-init"));
 }
 
-/// The installer blocks independently of the toolchains: two packages, two
-/// block lists.
 #[actix_web::test]
 async fn blocking_a_toolchain_does_not_block_the_installer() {
     let app = app().await;
@@ -314,8 +304,6 @@ async fn blocking_a_toolchain_does_not_block_the_installer() {
     block_version(&app, REG, "rustup", "1.29.1").await;
     assert_eq!(status_of(&app, &url).await, 403);
 }
-
-// ── the edge ─────────────────────────────────────────────────────────────────
 
 /// Every segment reaches a cache or storage key, so a name no release could
 /// have is a `400` rather than a lookup.

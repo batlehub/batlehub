@@ -19,8 +19,6 @@ use batlehub_core::ports::NotificationPort;
 use batlehub_web::services::NotificationService;
 use uuid::Uuid;
 
-// ── Inbound webhooks ─────────────────────────────────────────────────────────
-
 fn compute_hmac_sha256_hex(secret: &str, body: &[u8]) -> String {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
@@ -222,8 +220,6 @@ async fn list_inbound_events_requires_admin() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
 }
-
-// ── Notification subscriptions admin CRUD ────────────────────────────────────
 
 fn make_notification_service_with_webhook(url: &str) -> Arc<NotificationService> {
     let config = NotificationsConfig {

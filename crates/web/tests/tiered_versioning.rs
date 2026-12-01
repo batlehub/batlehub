@@ -107,8 +107,6 @@ async fn publish<S: TestService>(app: &S, name: &str, version: &str) -> u16 {
     call_service(app, req).await.status().as_u16()
 }
 
-// ── immutable, against Maven's jar path ──────────────────────────────────────
-
 const MAVEN: &str = "local-maven";
 
 fn pom(version: &str) -> String {
@@ -177,7 +175,6 @@ async fn immutable_never_allows_a_jar_to_be_replaced() {
     );
 }
 
-/// `always`: no version may ever be replaced.
 #[actix_web::test]
 async fn immutable_always_refuses_a_replacement() {
     let app = maven_app_with(rules(Immutable::Always, false)).await;
@@ -252,9 +249,6 @@ async fn immutable_released_freezes_releases_and_lets_snapshots_churn() {
     );
 }
 
-// ── monotonic ────────────────────────────────────────────────────────────────
-
-/// A new version must sort strictly above the newest existing one.
 #[actix_web::test]
 async fn monotonic_refuses_a_version_that_does_not_sort_above_the_newest() {
     let app = app_with(rules(Immutable::Never, true)).await;
@@ -267,7 +261,6 @@ async fn monotonic_refuses_a_version_that_does_not_sort_above_the_newest() {
     assert!(publish(&app, "pkg", "2.0.1").await < 300);
 }
 
-/// The first version of a package has nothing to sort above.
 #[actix_web::test]
 async fn monotonic_allows_the_first_version() {
     let app = app_with(rules(Immutable::Never, true)).await;
@@ -446,8 +439,6 @@ async fn a_prerelease_takes_the_prerelease_default() {
     );
 }
 
-/// A registry with no visibility declared publishes public, exactly as before
-/// phase 4.
 #[actix_web::test]
 async fn no_declared_visibility_still_publishes_public() {
     use batlehub_core::entities::Visibility;

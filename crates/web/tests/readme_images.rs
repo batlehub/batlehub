@@ -38,8 +38,6 @@ use batlehub_core::{
     },
 };
 
-// ── The fake fetcher ─────────────────────────────────────────────────────────
-
 /// Answers from a script, and records every URL it was asked for.
 struct ScriptedFetcher {
     /// `url → (content_type, bytes)`. Anything not listed answers `Ok(None)`,
@@ -100,8 +98,6 @@ impl ReadmeImageFetcher for ScriptedFetcher {
             }))
     }
 }
-
-// ── The app ──────────────────────────────────────────────────────────────────
 
 const REG: &str = "local-npm";
 const PKG: &str = "widget";
@@ -246,8 +242,6 @@ fn scripted() -> Arc<ScriptedFetcher> {
     ])
 }
 
-// ── What it serves ───────────────────────────────────────────────────────────
-
 /// The whole contract in one test: index `n` resolves to the `n`th image of the
 /// stored README, and the caller never named a URL.
 #[actix_web::test]
@@ -350,8 +344,6 @@ async fn an_svg_is_served_sanitised() {
     assert!(body.contains("passing"), "{body}");
 }
 
-// ── What it refuses ──────────────────────────────────────────────────────────
-
 /// Flipping to `strip` stops the egress immediately, which is what an operator
 /// setting it expects. Asserted on the fetcher, not on the status: a `404` that
 /// still made the request would have failed the operator while passing the test.
@@ -424,7 +416,6 @@ async fn an_index_past_the_end_is_a_404_and_fetches_nothing() {
     assert_eq!(fetcher.calls(), 0, "there was no URL to fetch");
 }
 
-/// A README with no images has no image endpoint, whatever index is asked for.
 #[actix_web::test]
 async fn a_readme_with_no_images_serves_none() {
     let fetcher = scripted();
@@ -470,8 +461,6 @@ async fn an_svg_that_is_not_svg_is_refused_rather_than_served() {
     .await;
     assert_eq!(resp.status(), 404);
 }
-
-// ── The caching, positive and negative ───────────────────────────────────────
 
 /// A second read of the same image makes no second request. Two packages that
 /// share a badge URL — which is most of them — are one entry, because the key is
@@ -519,8 +508,6 @@ async fn a_failed_image_is_remembered_and_not_re_fetched() {
     }
     assert_eq!(fetcher.calls(), 1, "the miss was remembered");
 }
-
-// ── What it inherits ─────────────────────────────────────────────────────────
 
 /// An image is *part of* a README, so it must be reachable exactly when the
 /// README is. A caller who cannot see the package gets the same `404` from both,

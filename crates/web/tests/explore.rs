@@ -22,8 +22,6 @@ use batlehub_core::{
 };
 use batlehub_web::{new_access_lock, RegistryModeMap};
 
-// ── Package explorer (explore.rs) ─────────────────────────────────────────────
-
 /// Like `make_app` but with explore permissions open for all roles across all registries.
 async fn make_explore_app(
     repo: Arc<InMemoryRepo>,
@@ -387,8 +385,6 @@ async fn explore_upstream_search_filtered_by_registry() {
     assert_eq!(resp.status(), 200);
 }
 
-// ── Explore cache — response shape ───────────────────────────────────────────
-
 #[actix_web::test]
 async fn explore_packages_response_includes_upstream_unavailable_false() {
     let app = make_explore_app(InMemoryRepo::new()).await;
@@ -423,8 +419,6 @@ async fn explore_package_detail_response_includes_upstream_unavailable_false() {
     let body: Value = read_body_json(call_service(&app, req).await).await;
     assert_eq!(body["upstream_unavailable"], false);
 }
-
-// ── Explore cache — invalidation endpoint ────────────────────────────────────
 
 #[actix_web::test]
 async fn explore_invalidate_requires_admin_role() {

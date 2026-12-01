@@ -28,8 +28,6 @@ use batlehub_web::AuthMiddlewareFactory;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 
-// ── Bulk operations ───────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn bulk_yank_returns_200_with_empty_packages() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -82,8 +80,6 @@ async fn bulk_unyank_returns_200() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
-
-// ── Quota ─────────────────────────────────────────────────────────────────────
 
 use batlehub_adapters::in_memory::InMemoryQuotaRepository;
 use batlehub_core::ports::QuotaRepository;
@@ -293,7 +289,6 @@ async fn quota_read_delegated_to_a_user_does_not_confer_the_reset() {
     );
 }
 
-/// …and `quota:write` is what does confer it.
 #[actix_web::test]
 async fn quota_write_delegated_to_a_user_is_honoured() {
     use batlehub_core::entities::{Action, GrantMap, Role, SubjectMatcher};
@@ -320,8 +315,6 @@ async fn quota_write_delegated_to_a_user_is_honoured() {
         0
     );
 }
-
-// ── Package ownership ─────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn list_package_owners_requires_admin() {
@@ -446,8 +439,6 @@ async fn package_owner_add_list_remove_round_trip() {
     );
 }
 
-// ── Cache invalidation ────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn invalidate_package_requires_admin() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -476,8 +467,6 @@ async fn invalidate_package_clears_cached_metadata() {
     let body: Value = read_body_json(resp).await;
     assert!(body["success"].as_bool().unwrap_or(false));
 }
-
-// ── Cache warming ─────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn warm_registry_returns_404_when_not_configured() {
@@ -627,8 +616,6 @@ async fn warm_registry_accepts_paths_body() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
-
-// ── Cache eviction ────────────────────────────────────────────────────────────
 
 /// Every event of one action in a repository, newest first.
 async fn recorded(
@@ -911,8 +898,6 @@ async fn evict_registry_records_the_run() {
     assert_eq!(events[0].package_id.as_ref().unwrap().registry, "npm");
 }
 
-// ── Cache coherence sweep ─────────────────────────────────────────────────────
-
 /// An eviction service with **no strategy configured** — the state most
 /// registries are in, and the one that used to make the coherence sweep
 /// unreachable because the map skipped them.
@@ -1079,8 +1064,6 @@ async fn coherence_sweep_dry_run_is_recorded_and_arms_nothing() {
         1
     );
 }
-
-// ── Targeted proxy-cache artifact deletion ────────────────────────────────────
 
 #[actix_web::test]
 async fn delete_cached_artifact_requires_admin() {
@@ -1303,8 +1286,6 @@ async fn delete_cached_artifact_by_path_deletes_stored_artifact() {
     );
 }
 
-// ── Audit log ─────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn audit_log_requires_admin() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -1481,8 +1462,6 @@ async fn audit_log_filters_by_package_name() {
     assert_eq!(body["items"][0]["package_id"]["name"], "lodash");
 }
 
-// ── Audit log export ──────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn export_audit_log_requires_admin() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -1592,8 +1571,6 @@ async fn export_audit_log_honours_the_action_filter_and_writes_parseable_names()
     );
 }
 
-// ── Audit log purge ────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn purge_audit_log_requires_admin() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -1693,7 +1670,6 @@ async fn audit_read_delegated_to_a_user_does_not_confer_the_purge() {
     );
 }
 
-/// …and `audit:purge` is what does confer it.
 #[actix_web::test]
 async fn audit_purge_delegated_to_a_user_is_honoured() {
     use batlehub_core::entities::{Action, GrantMap, Role, SubjectMatcher};

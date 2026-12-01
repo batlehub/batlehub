@@ -280,7 +280,6 @@ async fn the_devfile_is_served_byte_exact_at_its_default_and_its_version() {
     assert_eq!(body, DEVFILE_220);
 }
 
-/// Upstream's REST route resolves `latest` and `default` from its version map.
 #[actix_web::test]
 async fn the_latest_and_default_keywords_resolve_like_upstream() {
     let (_s, app) = app().await;

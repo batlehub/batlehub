@@ -277,8 +277,6 @@ fn finding(registry: &str, name: &str, version: &str, severity: Severity) -> Art
     }
 }
 
-// ── /api/v1/me/downloads ──────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn my_downloads_excludes_another_users_rows() {
     let parts = me_app_parts();
@@ -413,8 +411,6 @@ async fn my_downloads_clamps_limit() {
     let body: Value = read_body_json(resp).await;
     assert_eq!(body.as_array().unwrap().len(), 1);
 }
-
-// ── /api/v1/me/quota ──────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn my_quota_reports_only_the_callers_usage() {
@@ -603,8 +599,6 @@ async fn my_quota_requires_authentication() {
     .await;
     assert_eq!(resp.status(), 401);
 }
-
-// ── /api/v1/me/advisories ─────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn my_advisories_excludes_findings_for_another_users_pulls() {
@@ -917,8 +911,6 @@ async fn my_advisories_requires_authentication() {
     .await;
     assert_eq!(resp.status(), 401);
 }
-
-// ── /api/v1/me/limits ─────────────────────────────────────────────────────────
 
 /// npm limited to 10 requests an hour; cargo has no rate limit.
 fn me_app_with_rate_limit() -> MeApp {

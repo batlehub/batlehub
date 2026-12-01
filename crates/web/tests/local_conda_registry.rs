@@ -84,8 +84,6 @@ fn package_names(doc: &Value) -> Vec<String> {
     names
 }
 
-// ── Local mode ───────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn local_repodata_lists_only_the_published_package() {
     let (app, _) = app_with_local_pkg(RegistryMode::Local).await;
@@ -180,8 +178,6 @@ async fn local_registry_serves_no_shards() {
         404
     );
 }
-
-// ── Hybrid mode ──────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn hybrid_repodata_merges_the_local_package_into_upstream() {
@@ -305,8 +301,6 @@ async fn proxy_shard_index_absent_upstream_is_404() {
     );
 }
 
-// ── Publish guards ───────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn publish_to_a_proxy_registry_is_404() {
     let app = app(RegistryMode::Proxy).await;
@@ -427,7 +421,6 @@ async fn proxy_plain_index_is_cached_and_the_second_read_is_a_hit() {
     upstream.assert_async().await;
 }
 
-/// A `HEAD` is answered with the upstream's own `HEAD`, validators relayed.
 #[actix_web::test]
 async fn proxy_index_head_relays_the_upstream_validators() {
     let mut server = mockito::Server::new_async().await;

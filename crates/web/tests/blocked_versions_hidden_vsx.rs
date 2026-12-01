@@ -123,8 +123,7 @@ async fn the_reported_newest_version_moves_to_an_allowed_one() {
     assert_eq!(doc["version"], "1.0.0");
 }
 
-/// Hiding governs resolution, not diagnosis: a client that names the blocked
-/// version still gets the operator's `403` and reason.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn a_direct_download_of_a_blocked_version_is_still_denied() {
     let app = app().await;

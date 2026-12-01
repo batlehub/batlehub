@@ -141,7 +141,6 @@ impl Conformance {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // npm
 //
 // `npm audit` is the reason this file exists. npm-registry-fetch sends
@@ -152,7 +151,6 @@ impl Conformance {
 //
 // `whoami` and `ping` are the sharper case: they do not 404, they are eaten by
 // the three-segment catch-all and answered **200** with a package document.
-// ─────────────────────────────────────────────────────────────────────────────
 const NPM: &[Conformance] = &[
     Conformance::get(
         "/proxy/npm/express",
@@ -200,7 +198,6 @@ const NPM: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // RubyGems
 //
 // Bundler resolves from the compact index first, the dependency API second and
@@ -208,7 +205,6 @@ const NPM: &[Conformance] = &[
 // `Unsupported` — so every `bundle install` reads the one index we do not
 // filter (RFC 0009 §2.2). Three of the four missing paths are swallowed by the
 // npm catch-alls rather than 404ing.
-// ─────────────────────────────────────────────────────────────────────────────
 const RUBYGEMS: &[Conformance] = &[
     Conformance::get(
         "/proxy/rubygems/gems/rails-7.0.0.gem",
@@ -247,13 +243,11 @@ const RUBYGEMS: &[Conformance] = &[
     .swallowed_by("/proxy/{registry}/api/{namespace}/{extension}"),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // conda
 //
 // Modern conda and mamba request `.zst` first and fall back on 404. The
 // `{filename}` route regex admits only `.tar.bz2`/`.conda` (`conda.rs:220`), so
 // a `.zst` request is eaten by the npm three-segment catch-all instead.
-// ─────────────────────────────────────────────────────────────────────────────
 const CONDA: &[Conformance] = &[
     Conformance::get(
         "/proxy/conda/linux-64/repodata.json",
@@ -282,10 +276,8 @@ const CONDA: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Go — the module half is served; the checksum-database half is not, so
 // `go mod download` still dials sum.golang.org and fails closed air-gapped.
-// ─────────────────────────────────────────────────────────────────────────────
 const GOPROXY: &[Conformance] = &[
     Conformance::get(
         "/proxy/go/github.com/pkg/errors/@v/list",
@@ -309,11 +301,9 @@ const GOPROXY: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Terraform — discovery is host-rooted by the protocol and absent entirely, and
 // the network mirror our own docs configure is a different protocol from the
 // `/v1/` registry routes we implement (RFC 0009 §7.2).
-// ─────────────────────────────────────────────────────────────────────────────
 const TERRAFORM: &[Conformance] = &[
     Conformance::get(
         "/proxy/terraform/v1/modules/hashicorp/consul/aws/versions",
@@ -423,13 +413,11 @@ const TERRAFORM: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // NuGet — every route below already exists. `/v3/query` is the one that matches
 // its own pattern, returns 200, and means nothing: proxy and hybrid mode answer
 // `{"totalHits": 0, "data": []}` unconditionally (`search_publish.rs:103`)
 // while the service index advertises `SearchQueryService`. It is why
 // `must_find` exists, and why its `must_find` carries a `not_yet`.
-// ─────────────────────────────────────────────────────────────────────────────
 const NUGET: &[Conformance] = &[
     Conformance::get(
         "/proxy/nuget/nuget/v3/index.json",
@@ -470,12 +458,10 @@ const NUGET: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // PyPI, Composer, cargo, Maven. The passing entries here are regression guards
 // on route *ordering*, which is a live hazard: `lib.rs:775-781` documents
 // `api/{namespace}/{extension}` swallowing `api/plugins/{id}`, and the same
 // route eats `cargo search` and the RubyGems dependency API today.
-// ─────────────────────────────────────────────────────────────────────────────
 const OTHERS: &[Conformance] = &[
     Conformance::get(
         "/proxy/py/simple/requests/",
@@ -535,9 +521,7 @@ const OTHERS: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // The long tail (RFC 0009 §7.6) — endpoints a client calls that had no route.
-// ─────────────────────────────────────────────────────────────────────────────
 const LONG_TAIL: &[Conformance] = &[
     Conformance::post(
         "/proxy/openvsx/api/-/publish?token=t",
@@ -578,7 +562,6 @@ const LONG_TAIL: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // nodedist — nvm (RFC 0010)
 //
 // nvm resolves *every* install through `index.tab`, then fetches the checksum
@@ -586,7 +569,6 @@ const LONG_TAIL: &[Conformance] = &[
 // from nvm.sh v0.40.3; the heavy suite (`tests/heavy/nvm.sh`) is what turns
 // "read" into "observed". `index.tab` and `{version}/{file}` are the pair that
 // proves route ordering: a listing must be a document, never a file.
-// ─────────────────────────────────────────────────────────────────────────────
 const NODEDIST: &[Conformance] = &[
     Conformance::get(
         "/proxy/nodedist/nodedist/index.tab",
@@ -612,14 +594,12 @@ const NODEDIST: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // mise-java — mise's `core:java` (RFC 0048 §6.3)
 //
 // Read from mise 2026.11.3's `src/plugins/core/java.rs`; `tests/heavy/
 // closed_world.sh mise-java` turns "read" into "observed". The download line
 // is a row URL behind the rewrite rule, resolved to its coordinate before the
 // funnel.
-// ─────────────────────────────────────────────────────────────────────────────
 const MISE_JAVA: &[Conformance] = &[
     Conformance::get(
         "/proxy/mise-java/mise-java/jvm/ga/linux/x86_64.json",
@@ -634,14 +614,12 @@ const MISE_JAVA: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // godist — mise's `core:go` (RFC 0048 §6.7)
 //
 // Both lines read from mise 2026.9.5's `src/plugins/core/go.rs`;
 // `tests/heavy/closed_world.sh godist` turns "read" into "observed". mise reads
 // no listing from this kind; `index.json` is Go's own document, and asking for
 // it proves it is a document and not a file name.
-// ─────────────────────────────────────────────────────────────────────────────
 const GODIST: &[Conformance] = &[
     Conformance::get(
         "/proxy/godist/godist/go1.1.0.linux-amd64.tar.gz",
@@ -667,7 +645,6 @@ const GODIST: &[Conformance] = &[
     .must_find("\trefs/tags/go1.1.0\n"),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // sdkman — the `sdk` shell function (RFC 0010)
 //
 // Every line is read from sdkman-cli 5.23.0's bash sources (the zip the
@@ -676,7 +653,6 @@ const GODIST: &[Conformance] = &[
 // `candidates/{c}/{plat}/versions/all`, and `candidates/validate/…` against
 // the same, are the pairs that prove route ordering: a candidate called
 // `default` or `validate` must not shadow the literal routes.
-// ─────────────────────────────────────────────────────────────────────────────
 const SDKMAN: &[Conformance] = &[
     Conformance::get(
         "/proxy/sdkman/sdkman/healthcheck",
@@ -741,7 +717,6 @@ const SDKMAN: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // rustup — the Rust toolchain tree (RFC 0024)
 //
 // Every line is read from rustup 1.29's `src/dist` and from `rustup-init.sh`;
@@ -751,7 +726,6 @@ const SDKMAN: &[Conformance] = &[
 // path segment, so both must reach the same route and come back as different
 // documents. `dist/{date}/{file}` carries both a dated manifest and a component
 // archive, which is the other ordering hazard.
-// ─────────────────────────────────────────────────────────────────────────────
 const RUSTUP: &[Conformance] = &[
     Conformance::get(
         "/proxy/rustup/rustup/dist/channel-rust-stable.toml",
@@ -808,7 +782,6 @@ const RUSTUP: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // apk (Alpine)
 //
 // Every line here was **observed on the wire**, not read: `tests/heavy/apk.sh`
@@ -823,7 +796,6 @@ const RUSTUP: &[Conformance] = &[
 // worth a lot: the `.apk` file name is parsed into a real coordinate before a
 // storage key is built from it, so a path that reaches the handler and splits
 // wrong is a block that silently does not apply.
-// ─────────────────────────────────────────────────────────────────────────────
 const APK: &[Conformance] = &[
     Conformance::get(
         "/proxy/apk/apk/v3.22/main/x86_64/APKINDEX.tar.gz",
@@ -857,7 +829,6 @@ const APK: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Ansible Galaxy (RFC 0031)
 //
 // Read from `ansible-core` devel: `lib/ansible/galaxy/api.py` (`g_connect`,
@@ -877,7 +848,6 @@ const APK: &[Conformance] = &[
 // `Content-Transfer-Encoding` (`prepare_multipart`'s default encoder); and the
 // import task is polled at `imports/collections/{bare id}/`, a path the client
 // builds rather than one the server hands it.
-// ─────────────────────────────────────────────────────────────────────────────
 const GALAXY: &[Conformance] = &[
     Conformance::get(
         "/proxy/galaxy/galaxy/api/",
@@ -978,7 +948,6 @@ const NIX: &[Conformance] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Helm (RFC 0029)
 //
 // Every client line was **observed on the wire**: `tests/heavy/helm.sh` drives
@@ -994,7 +963,6 @@ const NIX: &[Conformance] = &[
 //
 // The ChartMuseum lines are the API `helm cm-push` and `curl` speak; in this
 // proxy-mode fixture they answer a refusal, which is still their own handler.
-// ─────────────────────────────────────────────────────────────────────────────
 const HELM: &[Conformance] = &[
     Conformance::get(
         "/proxy/helm/helm/index.yaml",

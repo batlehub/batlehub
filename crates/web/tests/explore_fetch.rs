@@ -71,8 +71,6 @@ async fn app_open_to_anonymous(
     build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
 }
 
-// ── The happy path ───────────────────────────────────────────────────────────
-
 /// It runs the download, and reports what arrived. The size and duration are
 /// there so the row can say what the wait bought — the sampled range is 0.57 MB
 /// to 41.7 MB (§13.4), wide enough that "done" alone tells a reader nothing.

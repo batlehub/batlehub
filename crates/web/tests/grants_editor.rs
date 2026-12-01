@@ -111,8 +111,6 @@ async fn removing_a_grant_requires_grants_write() {
     assert_eq!(resp.status(), 403);
 }
 
-// ── The round trip ────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_grant_is_written_listed_and_removed() {
     let (app, _) = app_with_grants().await;
@@ -277,8 +275,6 @@ async fn the_editor_cannot_write_a_seal() {
         "a refused write must leave no row"
     );
 }
-
-// ── The unconfigured deployment ───────────────────────────────────────────────
 
 #[actix_web::test]
 async fn without_grant_storage_the_editor_answers_503() {

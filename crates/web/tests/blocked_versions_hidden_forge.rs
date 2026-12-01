@@ -96,7 +96,7 @@ async fn another_repository_is_untouched() {
         .contains(&"v1.1.0".to_owned()));
 }
 
-/// Hiding governs resolution, not diagnosis.
+/// ADR-0002: a blocked version is hidden from listings and still refused by name.
 #[actix_web::test]
 async fn a_direct_request_for_a_blocked_release_is_still_denied() {
     let app = app("local-gh", "github").await;

@@ -180,8 +180,6 @@ async fn get<S: TestService>(app: &S, uri: &str) -> actix_web::dev::ServiceRespo
     call_service(app, admin_get(uri)).await
 }
 
-// ── the two headers, per ref kind ────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_branch_archive_says_branch_and_names_the_commit() {
     let (app, _forge, _storage) = fixture(Default::default(), None).await;
@@ -224,7 +222,6 @@ async fn a_tag_archive_and_a_raw_file_say_tag() {
     );
 }
 
-/// A full SHA is a commit: resolved without asking the forge at all.
 #[actix_web::test]
 async fn a_commit_sha_resolves_without_a_forge_call() {
     let (app, forge, _storage) = fixture(Default::default(), None).await;
@@ -372,7 +369,6 @@ async fn a_fresh_commit_on_a_branch_is_held_by_min_age_and_an_old_one_is_served(
     );
 }
 
-/// The tag route and the age gate agree on the tagger date.
 #[actix_web::test]
 async fn a_tag_archive_is_dated_by_its_tag() {
     let (app, _forge, _storage) =
