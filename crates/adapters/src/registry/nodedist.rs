@@ -25,6 +25,7 @@
 //! No redirect chain: the tree serves its own bytes. `SHASUMS256.txt` is never
 //! read here and never rewritten anywhere (§7).
 
+use crate::registry::http_client::CappedBody;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -140,9 +141,8 @@ impl NodeDistRegistryClient {
         let resp = self.get(&url).send().await.map_err(to_registry_error)?;
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .text()
+            .capped_text()
             .await
-            .map_err(to_registry_error)
     }
 
     /// Whether `{version}/{file}` exists upstream, for a release the index no

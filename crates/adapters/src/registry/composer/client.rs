@@ -1,8 +1,7 @@
-use super::http_client::{
-    no_redirect_client_pair, to_registry_error, upstream_client, UpstreamHttpOptions,
-};
+use super::http_client::{no_redirect_client_pair, upstream_client, UpstreamHttpOptions};
 use super::models::PackagistV2Response;
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use batlehub_core::error::CoreError;
 
 /// Composer / Packagist registry proxy client.
@@ -107,7 +106,7 @@ impl ComposerRegistryClient {
     ) -> Result<PackagistV2Response, CoreError> {
         let url = format!("{}/p2/{}.json", self.base_url, encode_path(package));
         let resp = self.send_p2_request(&url, package).await?;
-        resp.json::<PackagistV2Response>()
+        resp.capped_json::<PackagistV2Response>()
             .await
             .map_err(|e| CoreError::Registry(format!("composer p2 parse error: {e}")))
     }
@@ -132,7 +131,7 @@ impl ComposerRegistryClient {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
 
-        let body = resp.bytes().await.map_err(to_registry_error)?;
+        let body = resp.capped_bytes().await?;
 
         Ok((body, cache_control))
     }

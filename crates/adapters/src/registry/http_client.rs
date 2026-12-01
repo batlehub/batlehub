@@ -714,6 +714,71 @@ async fn fetch_document_body(req: impl SendRequest, what: &str) -> Result<bytes:
     fetch_document_bytes(req, what).await.map(|(body, _)| body)
 }
 
+/// The most an upstream metadata document is read into memory, unless its
+/// reader asks for more. Twice the largest measured on 2026-12-01: npm's `next`
+/// packument, 31.6 MB.
+pub const MAX_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Read an upstream body whole, refusing it once it passes a cap, so a hostile
+/// or broken upstream cannot exhaust the proxy's memory with one answer.
+/// Artifacts are streamed, not read through this.
+pub trait CappedBody {
+    /// The body, refused past `cap` bytes.
+    fn capped_bytes_within(
+        self,
+        cap: usize,
+    ) -> impl std::future::Future<Output = Result<bytes::Bytes, CoreError>> + Send;
+    /// The body, refused past [`MAX_DOCUMENT_BYTES`].
+    fn capped_bytes(
+        self,
+    ) -> impl std::future::Future<Output = Result<bytes::Bytes, CoreError>> + Send;
+    /// [`CappedBody::capped_bytes`] as text, invalid UTF-8 replaced like `Response::text`.
+    fn capped_text(self) -> impl std::future::Future<Output = Result<String, CoreError>> + Send;
+    /// [`CappedBody::capped_bytes`] deserialized from JSON.
+    fn capped_json<T: serde::de::DeserializeOwned>(
+        self,
+    ) -> impl std::future::Future<Output = Result<T, CoreError>> + Send;
+}
+
+impl CappedBody for reqwest::Response {
+    async fn capped_bytes_within(mut self, cap: usize) -> Result<bytes::Bytes, CoreError> {
+        let too_big = |url: &reqwest::Url| {
+            CoreError::Registry(format!(
+                "the upstream document at {} is larger than {cap} bytes",
+                redacted(url)
+            ))
+        };
+        if self.content_length().is_some_and(|n| n > cap as u64) {
+            return Err(too_big(self.url()));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = self.chunk().await.map_err(to_registry_error)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > cap {
+                return Err(too_big(self.url()));
+            }
+        }
+        Ok(body.into())
+    }
+
+    async fn capped_bytes(self) -> Result<bytes::Bytes, CoreError> {
+        self.capped_bytes_within(MAX_DOCUMENT_BYTES).await
+    }
+
+    async fn capped_text(self) -> Result<String, CoreError> {
+        let body = self.capped_bytes().await?;
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn capped_json<T: serde::de::DeserializeOwned>(self) -> Result<T, CoreError> {
+        let url = redacted(self.url());
+        let body = self.capped_bytes().await?;
+        serde_json::from_slice(&body).map_err(|e| {
+            CoreError::Registry(format!("error decoding response body from {url}: {e}"))
+        })
+    }
+}
+
 /// [`fetch_document_body`] with the upstream's `Content-Type`, for the one
 /// caller that has to look at it before deciding how to read the body: a PyPI
 /// simple page asked for as PEP 691 JSON may come back as PEP 503 HTML from an
@@ -725,8 +790,9 @@ pub async fn fetch_document_bytes(
     fetch_document_bytes_within(req, what, None).await
 }
 
-/// [`fetch_document_bytes`], refused once the body passes `cap` bytes: read
-/// chunk by chunk, so an unbounded answer is never held whole.
+/// [`fetch_document_bytes`], refused once the body passes `cap` bytes
+/// ([`MAX_DOCUMENT_BYTES`] when `None`): read chunk by chunk, so an unbounded
+/// answer is never held whole.
 pub async fn fetch_document_bytes_within(
     req: impl SendRequest,
     what: &str,
@@ -753,9 +819,7 @@ pub async fn fetch_document_bytes_within(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let read_err = |e: reqwest::Error| CoreError::Registry(format!("reading {what}: {e}"));
-    let Some(cap) = cap else {
-        return Ok((resp.bytes().await.map_err(read_err)?, content_type));
-    };
+    let cap = cap.unwrap_or(MAX_DOCUMENT_BYTES);
     let too_big = || CoreError::Registry(format!("{what} is larger than {cap} bytes"));
     if resp.content_length().is_some_and(|n| n > cap as u64) {
         return Err(too_big());
@@ -2367,5 +2431,52 @@ mod tests {
         assert!(sent.is_err());
         target_get.assert_async().await;
         target_post.assert_async().await;
+    }
+
+    async fn served(body: &str, chunked: bool) -> (mockito::ServerGuard, reqwest::Response) {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server.mock("GET", "/doc");
+        let owned = body.to_owned();
+        let mock = if chunked {
+            mock.with_chunked_body(move |w| w.write_all(owned.as_bytes()))
+        } else {
+            mock.with_body(body)
+        };
+        mock.create_async().await;
+        let resp = reqwest::get(format!("{}/doc", server.url()))
+            .await
+            .expect("mock answers");
+        (server, resp)
+    }
+
+    #[tokio::test]
+    async fn capped_body_within_the_cap_is_read_whole() {
+        let (_s, resp) = served(r#"{"a":1}"#, false).await;
+        let v: serde_json::Value = resp.capped_json().await.expect("under the cap");
+        assert_eq!(v["a"], 1);
+    }
+
+    #[tokio::test]
+    async fn capped_body_refuses_a_declared_length_over_the_cap() {
+        let (_s, resp) = served("0123456789", false).await;
+        let err = resp.capped_bytes_within(4).await.expect_err("over the cap");
+        assert!(err.to_string().contains("larger than 4 bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn capped_body_refuses_an_undeclared_length_over_the_cap() {
+        let (_s, resp) = served("0123456789", true).await;
+        assert_eq!(resp.content_length(), None);
+        let err = resp.capped_bytes_within(4).await.expect_err("over the cap");
+        assert!(err.to_string().contains("larger than 4 bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn capped_body_at_exactly_the_cap_is_accepted() {
+        let (_s, resp) = served("0123", true).await;
+        assert_eq!(
+            &resp.capped_bytes_within(4).await.expect("at the cap")[..],
+            b"0123"
+        );
     }
 }

@@ -1,4 +1,5 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -150,7 +151,7 @@ impl MavenRegistryClient {
         let cache_control = cache_control(&resp);
 
         let body = resp
-            .text()
+            .capped_text()
             .await
             .map_err(|e| CoreError::Registry(format!("reading Maven metadata: {e}")))?;
 

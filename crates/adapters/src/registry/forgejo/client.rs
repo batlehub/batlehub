@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -217,9 +218,8 @@ impl ForgejoRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<FjRelease>()
+            .capped_json::<FjRelease>()
             .await
-            .map_err(to_registry_error)
     }
 }
 

@@ -1,6 +1,7 @@
 //! The upstream half of a Nix binary cache (RFC 0028 §6.4).
 
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -86,7 +87,7 @@ impl NixBinaryCacheClient {
             )));
         }
         let resp = resp.error_for_status().map_err(to_registry_error)?;
-        let text = resp.text().await.map_err(to_registry_error)?;
+        let text = resp.capped_text().await?;
         let info = NarInfo::parse(&text)?;
         info.require_fields()?;
         Ok(info)
@@ -284,9 +285,8 @@ impl RegistryClient for NixBinaryCacheClient {
         let text = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .text()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_text()
+            .await?;
         Ok(VersionDocument::text(content_type, text))
     }
 

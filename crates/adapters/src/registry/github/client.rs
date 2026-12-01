@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::{StreamExt, TryStreamExt};
@@ -406,9 +407,8 @@ impl GithubRegistryClient {
         }
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<GhAsset>()
+            .capped_json::<GhAsset>()
             .await
-            .map_err(to_registry_error)
     }
 
     /// The release-by-tag JSON as the forge sent it, streamed.
@@ -451,9 +451,8 @@ impl GithubRegistryClient {
             .await?
             .error_for_status()
             .map_err(to_registry_error)?
-            .json::<GhTagObject>()
+            .capped_json::<GhTagObject>()
             .await
-            .map_err(to_registry_error)
     }
 
     pub(super) async fn fetch_release_by_tag(
@@ -475,9 +474,8 @@ impl GithubRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<GhRelease>()
+            .capped_json::<GhRelease>()
             .await
-            .map_err(to_registry_error)
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -307,9 +308,8 @@ impl CargoRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<CratesIoResponse>()
+            .capped_json::<CratesIoResponse>()
             .await
-            .map_err(to_registry_error)
     }
 }
 

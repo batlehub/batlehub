@@ -30,11 +30,23 @@ rules:
 - id: bh-raw-reqwest-client
   languages: [rust]
   severity: WARNING
-  message: 'Builds its own reqwest client. Registry adapters go through `new_http_client` (user agent, proxy, TLS, redirect limit, SSRF guard).'
+  message: 'Builds a reqwest client without `apply_upstream_tls` (timeouts, proxy, CA). Registry adapters go through `new_http_client`/`upstream_client`, or wrap their own builder in `apply_upstream_tls`.'
   paths: {include: ["crates/adapters/src/registry/**"], exclude: ["crates/adapters/src/registry/http_client.rs", "**/tests.rs"]}
   pattern-either:
-  - pattern: reqwest::Client::builder()
   - pattern: reqwest::Client::new()
+  - patterns:
+    - pattern: $X.build()
+    - pattern-not: apply_upstream_tls(...)?.build()
+    # mise_java's test-transport client, reachable only from tests.
+    - pattern-not-inside: |
+        self.test_hosts.insert(...);
+        ...
+    - metavariable-pattern:
+        metavariable: $X
+        patterns:
+        - pattern: <... reqwest::Client::builder() ...>
+        - pattern-not: <... apply_upstream_tls(...) ...>
+        - pattern-not: <... apply_upstream_options(...) ...>
 - id: bh-checksum-prefixed
   languages: [rust]
   severity: ERROR

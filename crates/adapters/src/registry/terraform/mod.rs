@@ -1,10 +1,13 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use serde::Deserialize;
 use tracing as log;
 
 use batlehub_core::{entities::PackageId, error::CoreError, ports::UpstreamPackage};
 
-use super::http_client::{new_http_client, percent_encode, UpstreamHttpOptions};
+use super::http_client::{
+    apply_upstream_tls, new_http_client, percent_encode, UpstreamHttpOptions,
+};
 
 mod client;
 mod models;
@@ -28,6 +31,12 @@ pub struct TerraformRegistryClient {
     pub(super) basic_auth: Option<(String, String)>,
     /// Resolved search base URL. `None` = disabled; `Some(url)` = use this.
     pub(super) search_base: Option<String>,
+    /// Download clients for module and provider archives, redirects disabled
+    /// because `ssrf::fetch_following_redirects` walks them hop by hop:
+    /// `dl_origin` while on the configured registry, `dl_plain` (public
+    /// addresses only) once a redirect leaves it.
+    pub(super) dl_origin: reqwest::Client,
+    pub(super) dl_plain: reqwest::Client,
 }
 
 impl TerraformRegistryClient {
@@ -48,11 +57,23 @@ impl TerraformRegistryClient {
             None => Some(search_root.to_owned()),
         };
 
+        let no_redirect = || {
+            reqwest::Client::builder()
+                .user_agent("batlehub/0.1")
+                .redirect(reqwest::redirect::Policy::none())
+        };
+        let build = |b: reqwest::ClientBuilder| {
+            apply_upstream_tls(b, opts)
+                .and_then(|b| Ok(b.build()?))
+                .map_err(CoreError::Other)
+        };
         Ok(Self {
             http,
             base_url,
             basic_auth: opts.basic_auth.clone(),
             search_base,
+            dl_origin: build(no_redirect())?,
+            dl_plain: build(super::ssrf::public_only_dns(no_redirect(), opts))?,
         })
     }
 
@@ -75,7 +96,7 @@ impl TerraformRegistryClient {
             log::warn!(%url, %status, "{label}: bad status");
             return None;
         }
-        match res.json::<T>().await {
+        match res.capped_json::<T>().await {
             Ok(body) => Some(body),
             Err(e) => {
                 log::warn!(error = %e, "{label}: json parse failed");

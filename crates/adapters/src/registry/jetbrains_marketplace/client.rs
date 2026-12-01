@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -64,9 +65,8 @@ impl JetbrainsMarketplaceRegistryClient {
         let body = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .text()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_text()
+            .await?;
         let entries = parse_plugin_list(body.as_bytes())?;
         if entries.is_empty() {
             return Err(CoreError::NotFound(format!(
@@ -103,9 +103,8 @@ impl JetbrainsMarketplaceRegistryClient {
         }
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<Vec<PluginUpdate>>()
+            .capped_json::<Vec<PluginUpdate>>()
             .await
-            .map_err(to_registry_error)
     }
 
     /// `GET /api/plugins/{pluginId}` — the plugin's `xmlId`, which is the only
@@ -126,9 +125,8 @@ impl JetbrainsMarketplaceRegistryClient {
         let plugin = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .json::<PluginIdentity>()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_json::<PluginIdentity>()
+            .await?;
         plugin.xml_id.ok_or_else(|| {
             CoreError::Registry(format!("JetBrains plugin '{plugin_id}' carries no xmlId"))
         })
