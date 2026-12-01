@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -476,7 +477,7 @@ impl OpenVsxRegistryClient {
                     .ok()?
                     .error_for_status()
                     .ok()?
-                    .json::<OpenVsxVersionReferences>()
+                    .capped_json::<OpenVsxVersionReferences>()
                     .await
                     .ok()
             }
@@ -526,9 +527,8 @@ impl OpenVsxRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<OpenVsxExtension>()
+            .capped_json::<OpenVsxExtension>()
             .await
-            .map_err(to_registry_error)
     }
 }
 

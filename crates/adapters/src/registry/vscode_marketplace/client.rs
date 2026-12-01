@@ -1,4 +1,5 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -139,9 +140,8 @@ impl VsCodeMarketplaceRegistryClient {
         let query_resp = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .json::<ExtensionQueryResponse>()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_json::<ExtensionQueryResponse>()
+            .await?;
 
         // The API returns 200 with empty results for missing extensions
         let ext = query_resp

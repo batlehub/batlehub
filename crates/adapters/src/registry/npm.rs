@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -467,9 +468,8 @@ impl NpmRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<serde_json::Value>()
+            .capped_json::<serde_json::Value>()
             .await
-            .map_err(to_registry_error)
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -248,9 +249,8 @@ impl RegistryClient for GoProxyRegistryClient {
         let text = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .text()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_text()
+            .await?;
 
         Ok(text
             .lines()
@@ -345,7 +345,7 @@ impl RegistryClient for GoProxyRegistryClient {
             // rather than failing the whole multi-registry explore search.
             _ => return Ok(vec![]),
         };
-        let html = resp.text().await.map_err(to_registry_error)?;
+        let html = resp.capped_text().await?;
         Ok(parse_pkg_go_dev_search(&html, limit))
     }
 }
@@ -390,9 +390,8 @@ impl GoProxyRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<GoVersionInfo>()
+            .capped_json::<GoVersionInfo>()
             .await
-            .map_err(to_registry_error)
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -72,23 +73,17 @@ impl TerraformRegistryClient {
     /// module's `X-Terraform-Get` — and from there the fetch is identical.
     /// `what` names the pointer in the status error.
     ///
-    /// The client is built with `Policy::none()` because
-    /// `ssrf::fetch_following_redirects` walks the redirect chain itself, so
-    /// that every hop is checked rather than only the first.
+    /// Every hop of the redirect chain is checked by
+    /// `ssrf::fetch_following_redirects`, not only the first.
     async fn stream_resolved(
         &self,
         resolved: reqwest::Url,
         pkg: &PackageId,
         what: &str,
     ) -> Result<FetchedArtifact, CoreError> {
-        let plain = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| CoreError::Registry(format!("terraform: building client: {e}")))?;
-
         let response = super::super::ssrf::fetch_following_redirects(
-            &plain,
-            &plain,
+            &self.dl_origin,
+            &self.dl_plain,
             &self.basic_auth,
             &self.base_url,
             resolved,
@@ -374,9 +369,8 @@ impl RegistryClient for TerraformRegistryClient {
         let body = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .bytes()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_bytes()
+            .await?;
 
         modules::parse_versions(package, &body)
     }

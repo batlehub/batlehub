@@ -1,4 +1,5 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -18,6 +19,10 @@ use models::{
 use std::sync::Arc;
 use std::time::Instant;
 
+/// A whole channel's `repodata.json`, for the one reader that takes it unsharded:
+/// conda-forge's linux-64 was 424 MiB in 2026-10.
+const MAX_REPODATA_BYTES: usize = 1024 * 1024 * 1024;
+
 impl CondaRegistryClient {
     /// Fetch one platform's `repodata.json` and return all versions of `package` found in it.
     /// Returns an empty `Vec` on any network/parse error (fail-open for version listing).
@@ -32,7 +37,7 @@ impl CondaRegistryClient {
             Ok(r) if r.status().is_success() => r,
             _ => return vec![],
         };
-        let body = match resp.bytes().await {
+        let body = match resp.capped_bytes_within(MAX_REPODATA_BYTES).await {
             Ok(b) => b,
             Err(_) => return vec![],
         };
@@ -146,7 +151,7 @@ impl CondaRegistryClient {
         }
         let resp = resp.error_for_status().map_err(to_registry_error)?;
         let cache_control = cache_control(&resp);
-        let body = resp.bytes().await.map_err(to_registry_error)?;
+        let body = resp.capped_bytes().await?;
         let doc: CondaShardIndexDoc = decode_msgpack_zst(body).await?;
         let bad = |e: <reqwest::Url as std::str::FromStr>::Err| {
             CoreError::Registry(format!("conda: shard index URL: {e}"))
@@ -194,7 +199,7 @@ impl CondaRegistryClient {
             .map_err(to_registry_error)?
             .error_for_status()
             .map_err(to_registry_error)?;
-        let body = resp.bytes().await.map_err(to_registry_error)?;
+        let body = resp.capped_bytes().await?;
         let mut shard: CondaRepodata = decode_msgpack_zst(body).await?;
         Ok(shard
             .packages
@@ -237,7 +242,7 @@ impl CondaRegistryClient {
             )));
         }
         let cache_control = cache_control(&resp);
-        let body = resp.bytes().await.map_err(to_registry_error)?;
+        let body = resp.capped_bytes_within(MAX_REPODATA_BYTES).await?;
         let filename = filename.to_owned();
         let entry = tokio::task::spawn_blocking(move || {
             let body = std::io::Cursor::new(body);

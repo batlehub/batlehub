@@ -1,4 +1,5 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 use serde::Deserialize;
@@ -464,7 +465,7 @@ impl RegistryClient for RubyGemsRegistryClient {
 
         // Parse published_at and checksum from the gem info JSON when available.
         if pkg.artifact.is_none() && pkg.name != "_index" {
-            let body = resp.bytes().await.map_err(to_registry_error)?;
+            let body = resp.capped_bytes().await?;
             if let Ok(info) = serde_json::from_slice::<GemInfo>(&body) {
                 let published_at = info.created_at.as_deref().and_then(|s| {
                     chrono::DateTime::parse_from_rfc3339(s)
@@ -538,9 +539,8 @@ impl RegistryClient for RubyGemsRegistryClient {
         let body = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .bytes()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_bytes()
+            .await?;
 
         let versions: Vec<GemVersion> = serde_json::from_slice(&body)
             .map_err(|e| CoreError::Registry(format!("rubygems: parse versions: {e}")))?;

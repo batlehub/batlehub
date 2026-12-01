@@ -27,6 +27,7 @@
 //! No redirect chain: the tree serves its own bytes.
 
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -134,9 +135,8 @@ impl RustupRegistryClient {
         let text = resp
             .error_for_status()
             .map_err(to_registry_error)?
-            .text()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_text()
+            .await?;
         let parsed = ManifestsTxt::parse(&text);
         *self
             .manifests
@@ -220,9 +220,8 @@ impl RustupRegistryClient {
             .map_err(to_registry_error)?
             .error_for_status()
             .map_err(to_registry_error)?
-            .text()
-            .await
-            .map_err(to_registry_error)?;
+            .capped_text()
+            .await?;
         let release: ReleaseStable = toml::from_str(&text).map_err(|e| {
             CoreError::Registry(format!("rustup/release-stable.toml did not parse: {e}"))
         })?;

@@ -1,4 +1,5 @@
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -81,7 +82,7 @@ pub async fn fetch_simple_page(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    let body = resp.bytes().await.map_err(to_registry_error)?;
+    let body = resp.capped_bytes().await?;
 
     Ok((body, content_type))
 }
@@ -237,7 +238,7 @@ impl PypiRegistryClient {
                 api_resp.status()
             )));
         }
-        let body = api_resp.bytes().await.map_err(to_registry_error)?;
+        let body = api_resp.capped_bytes().await?;
         let version_json: PypiVersionJson = serde_json::from_slice(&body)
             .map_err(|e| CoreError::Registry(format!("pypi: parse version JSON: {e}")))?;
         Ok(version_json
@@ -485,7 +486,7 @@ impl RegistryClient for PypiRegistryClient {
 
         let cache_control = cache_control(&resp);
 
-        let body = resp.bytes().await.map_err(to_registry_error)?;
+        let body = resp.capped_bytes().await?;
 
         let version_json: PypiVersionJson = serde_json::from_slice(&body)
             .map_err(|e| CoreError::Registry(format!("pypi: parse version JSON: {e}")))?;
@@ -638,7 +639,7 @@ impl RegistryClient for PypiRegistryClient {
             )));
         }
 
-        let body = resp.bytes().await.map_err(to_registry_error)?;
+        let body = resp.capped_bytes().await?;
 
         let pkg_json: PypiPackageJson = serde_json::from_slice(&body)
             .map_err(|e| CoreError::Registry(format!("pypi: parse package JSON: {e}")))?;

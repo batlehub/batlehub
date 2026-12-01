@@ -1,3 +1,4 @@
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -235,9 +236,8 @@ impl GitlabRegistryClient {
 
         resp.error_for_status()
             .map_err(to_registry_error)?
-            .json::<GlRelease>()
+            .capped_json::<GlRelease>()
             .await
-            .map_err(to_registry_error)
     }
 
     /// Source-archive download URL via the repository archive endpoint.

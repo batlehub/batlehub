@@ -25,6 +25,7 @@
 //! lower-cased names the API sends today.
 
 use crate::registry::encode_path;
+use crate::registry::http_client::CappedBody;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 
@@ -136,7 +137,7 @@ impl RegistryClient for SdkmanRegistryClient {
                 pkg.name, pkg.version
             )));
         }
-        let body = resp.text().await.map_err(to_registry_error)?;
+        let body = resp.capped_text().await?;
         match parse_validate_answer(&body) {
             Some(true) => {}
             Some(false) => {
