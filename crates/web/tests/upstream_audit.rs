@@ -42,8 +42,6 @@ use uuid::Uuid;
 
 const REG: &str = "npm-audited";
 
-// ── fakes ────────────────────────────────────────────────────────────────────
-
 /// An upstream that lists what it is told and denies everything else.
 struct ScriptedUpstream {
     listing: Mutex<HashMap<String, Vec<String>>>,
@@ -207,8 +205,6 @@ impl ArtifactInventory for SeededInventory {
         Ok(vec![])
     }
 }
-
-// ── the lab ──────────────────────────────────────────────────────────────────
 
 fn webhook(name: &str, url: String) -> NotificationChannelConfig {
     NotificationChannelConfig::Webhook(WebhookChannelConfig {
@@ -674,8 +670,6 @@ async fn without_the_audit_the_admin_routes_answer_503() {
         .to_request();
     assert_eq!(actix_web::test::call_service(&app, req).await.status(), 503);
 }
-
-// ── the tests ────────────────────────────────────────────────────────────────
 
 /// The new type routes through the existing filter: the subscription that
 /// names it is delivered to, the one that names another type is not.

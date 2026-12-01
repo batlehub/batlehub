@@ -15,8 +15,6 @@ use batlehub_core::{
     ports::PackageRepository,
 };
 
-// ── /api/v1/me ────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn me_without_auth_returns_anonymous() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -93,8 +91,6 @@ async fn me_with_invalid_token_falls_back_to_anonymous() {
     assert_eq!(body["role"], "anonymous");
 }
 
-// ── /api/v1/packages ──────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn packages_list_is_empty_on_fresh_repo() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -126,8 +122,6 @@ async fn packages_list_shows_packages_after_access() {
     assert_eq!(body["total"], 1);
     assert_eq!(body["items"][0]["name"], "lodash");
 }
-
-// ── /api/v1/packages/access ───────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn access_check_returns_true_for_available_package() {
@@ -213,8 +207,6 @@ async fn access_check_answers_an_inaccessible_registry_as_not_found() {
     assert_eq!(hidden, read_body(unknown).await);
 }
 
-// ── /api/v1/admin/packages ────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn admin_packages_returns_403_for_anonymous() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -251,8 +243,6 @@ async fn admin_packages_returns_200_for_admin() {
     assert_eq!(body["page"], 0);
     assert_eq!(body["per_page"], 50);
 }
-
-// ── /api/v1/admin/packages/block & /unblock ───────────────────────────────────
 
 #[actix_web::test]
 async fn admin_block_returns_403_for_anonymous() {
@@ -346,8 +336,6 @@ async fn admin_unblock_restores_proxy_access() {
     let proxy_resp = call_service(&app, proxy_req).await;
     assert_eq!(proxy_resp.status(), 200);
 }
-
-// ── /api/v1/admin/audit-log ───────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn audit_log_returns_403_for_anonymous() {

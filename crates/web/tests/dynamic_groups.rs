@@ -29,7 +29,6 @@ use batlehub_core::{
 };
 use batlehub_web::{new_access_lock, RegistryModeMap};
 
-// ── Dynamic group tests ───────────────────────────────────────────────────────
 //
 // Scenario:
 //   "github"  — normal registry; anonymous=["releases:read"], user=[...,"source:read"]
@@ -254,8 +253,6 @@ async fn make_group_app(
     .await
 }
 
-// ── /api/v1/registries with groups ───────────────────────────────────────────
-
 #[actix_web::test]
 async fn group_member_sees_group_restricted_registry_in_listing() {
     let app = make_group_app(InMemoryRepo::new()).await;
@@ -348,8 +345,6 @@ async fn multi_group_user_sees_union_of_registries() {
     );
 }
 
-// ── Proxy access with group permissions ──────────────────────────────────────
-
 #[actix_web::test]
 async fn group_member_can_list_releases_from_group_registry() {
     let app = make_group_app(InMemoryRepo::new()).await;
@@ -411,8 +406,6 @@ async fn anonymous_denied_group_registry_proxy() {
     assert_eq!(resp.status(), 401);
 }
 
-// ── /api/v1/me with groups ────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn me_endpoint_returns_groups_for_group_token() {
     let app = make_group_app(InMemoryRepo::new()).await;
@@ -456,8 +449,6 @@ async fn me_endpoint_returns_empty_groups_for_regular_token() {
         "regular user token should have no groups"
     );
 }
-
-// ── Group access recorded in audit log ───────────────────────────────────────
 
 #[actix_web::test]
 async fn group_proxy_access_is_recorded_in_audit_log() {

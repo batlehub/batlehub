@@ -28,8 +28,6 @@ use batlehub_core::{
 };
 use batlehub_web::RegistryModeMap;
 
-// ── rubygems publish traversal ─────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn rubygems_publish_traversal_version_returns_400() {
     let ns_store = InMemoryTeamNamespaceStore::new();
@@ -44,7 +42,6 @@ async fn rubygems_publish_traversal_version_returns_400() {
     assert_eq!(call_service(&app, req).await.status(), 400);
 }
 
-// ── composer publish traversal ─────────────────────────────────────────────────
 // (uses the `make_composer_zip` helper defined further down, near the other
 // composer tests)
 
@@ -63,8 +60,6 @@ async fn composer_publish_traversal_version_returns_400() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 400);
 }
-
-// ── openvsx publish traversal ───────────────────────────────────────────────────
 
 /// Minimal VSIX: a ZIP with a `[Content_Types].xml` entry so the handler
 /// recognises it as a valid archive. Name and version come from the URL path.
@@ -95,8 +90,6 @@ async fn openvsx_publish_traversal_version_returns_400() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 400);
 }
-
-// ── Generic ns-upload app factory ────────────────────────────────────────────
 
 /// Build a Local-mode test app for `registry_name` (type `registry_type`) with
 /// a `TeamNamespacePort` wired into the `LocalRegistryService`.
@@ -202,8 +195,6 @@ async fn make_ns_upload_app(
     .await
 }
 
-// ── Payload builders for upload-capable registry types ────────────────────────
-
 /// Minimal `.gem` file: a TAR archive containing one `metadata.gz` entry with
 /// name/version encoded as YAML inside a gzip stream.
 fn ns_minimal_gem(name: &str, version: &str) -> Vec<u8> {
@@ -277,8 +268,6 @@ fn ns_minimal_vsix() -> Vec<u8> {
     buf.into_inner()
 }
 
-// ── RubyGems upload enforcement ───────────────────────────────────────────────
-
 #[actix_web::test]
 async fn rubygems_upload_to_claimed_namespace_blocks_non_member() {
     let ns_store = InMemoryTeamNamespaceStore::new();
@@ -340,8 +329,6 @@ async fn rubygems_upload_to_unclaimed_namespace_allows_any_user() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
-
-// ── GoProxy upload enforcement ────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn goproxy_upload_to_claimed_namespace_blocks_non_member() {
@@ -405,8 +392,6 @@ async fn goproxy_upload_to_unclaimed_namespace_allows_any_user() {
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
 
-// ── OpenVSX upload enforcement ────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn openvsx_upload_to_claimed_namespace_blocks_non_member() {
     let ns_store = InMemoryTeamNamespaceStore::new();
@@ -469,8 +454,6 @@ async fn openvsx_upload_to_unclaimed_namespace_allows_any_user() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
-
-// ── Composer upload enforcement ───────────────────────────────────────────────
 
 #[actix_web::test]
 async fn composer_upload_to_claimed_namespace_blocks_non_member() {

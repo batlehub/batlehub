@@ -107,8 +107,6 @@ async fn publish<S: TestService>(app: &S, name: &str, version: &str) -> u16 {
     call_service(app, req).await.status().as_u16()
 }
 
-// ── immutable, against Maven's jar path ──────────────────────────────────────
-
 const MAVEN: &str = "local-maven";
 
 fn pom(version: &str) -> String {
@@ -251,8 +249,6 @@ async fn immutable_released_freezes_releases_and_lets_snapshots_churn() {
         "a SNAPSHOT is a pre-release and must stay replaceable"
     );
 }
-
-// ── monotonic ────────────────────────────────────────────────────────────────
 
 /// A new version must sort strictly above the newest existing one.
 #[actix_web::test]

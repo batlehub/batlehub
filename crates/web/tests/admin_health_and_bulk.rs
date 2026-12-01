@@ -25,8 +25,6 @@ async fn recorded(repo: &Arc<InMemoryRepo>, action: AccessAction) -> Vec<AccessE
     .unwrap()
 }
 
-// ── /api/v1/admin/health ──────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn health_non_admin_returns_403() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -87,8 +85,6 @@ async fn health_states_the_mode_and_beta_channel_of_each_registry() {
         assert_eq!(entry["beta_channel_enabled"], serde_json::json!(false));
     }
 }
-
-// ── /api/v1/admin/registries/{registry}/clear-cache ──────────────────────────
 
 #[actix_web::test]
 async fn clear_cache_non_admin_returns_403() {
@@ -179,8 +175,6 @@ async fn invalidate_records_the_same_event_the_cache_delete_does() {
     );
 }
 
-// ── /api/v1/admin/packages/bulk-block ────────────────────────────────────────
-
 #[actix_web::test]
 async fn bulk_block_non_admin_returns_403() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -227,8 +221,6 @@ async fn bulk_block_admin_one_item_succeeds() {
     assert_eq!(body["failed_count"], 0);
 }
 
-// ── /api/v1/admin/packages/bulk-unblock ──────────────────────────────────────
-
 #[actix_web::test]
 async fn bulk_unblock_non_admin_returns_403() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -271,8 +263,6 @@ async fn bulk_unblock_admin_returns_200() {
     assert_eq!(body["succeeded_count"], 1);
 }
 
-// ── /api/v1/admin/packages/invalidate ────────────────────────────────────────
-
 #[actix_web::test]
 async fn invalidate_non_admin_returns_403() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -303,7 +293,6 @@ async fn invalidate_admin_returns_200() {
     assert_eq!(body["success"], true);
 }
 
-// ── /api/v1/admin/packages/bulk-delete ───────────────────────────────────────
 //
 // The instance-tier sibling of bulk-block: it removes the package records and
 // purges whatever the proxy had cached for them.

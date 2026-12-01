@@ -15,8 +15,6 @@ use batlehub_config::schema::RegistryMode;
 use batlehub_core::{entities::Role, rules::RbacRule, services::RegistryPolicy};
 use batlehub_web::RepoSignerMap;
 
-// ── Deb / RPM repository hosting ────────────────────────────────────────────
-
 /// Build a minimal `.deb` (ar archive: debian-binary + control.tar.gz) for tests.
 fn make_test_deb(control: &str) -> Vec<u8> {
     use std::io::Write;
@@ -493,8 +491,6 @@ async fn rpm_signing_key_is_404_when_unsigned() {
     .await;
     assert_eq!(resp.status(), 404);
 }
-
-// ── Pacman repository hosting ────────────────────────────────────────────────
 
 const PKGINFO: &str = "pkgname = hello\npkgbase = hello\npkgver = 1.0-1\npkgdesc = A greeting\nurl = https://example.com\nbuilddate = 1700000000\npackager = me\nsize = 4096\narch = x86_64\nlicense = MIT\ndepend = glibc\n";
 

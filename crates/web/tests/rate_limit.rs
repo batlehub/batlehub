@@ -33,8 +33,6 @@ use batlehub_web::{
     AuthMiddlewareFactory, RateLimitMiddlewareFactory, RateLimitService, RegistryModeMap,
 };
 
-// ── Rate-limited app factory ──────────────────────────────────────────────────
-
 const GROUP_TOKEN_1: &str = "group-token-1";
 const GROUP_TOKEN_2: &str = "group-token-2";
 const GROUP_NAME: &str = "ci-bots";
@@ -214,8 +212,6 @@ fn group_rl_svc(
     m.insert(registry.to_owned(), cfg);
     Arc::new(RateLimitService::new(&m, store))
 }
-
-// ── Rate limiting integration tests ──────────────────────────────────────────
 
 #[actix_web::test]
 async fn non_proxy_route_is_never_rate_limited() {

@@ -16,8 +16,6 @@ use batlehub_core::error::CoreError;
 use batlehub_core::ports::{BetaChannelEntry, BetaChannelPort};
 use batlehub_web::RegistryModeMap;
 
-// ── In-memory BetaChannelPort ─────────────────────────────────────────────────
-
 /// (registry, type, id, granted_by)
 type BetaChannelRow = (String, String, String, Option<String>);
 
@@ -126,8 +124,6 @@ async fn make_app_with_providers(
     )
     .await
 }
-
-// ── /api/v1/admin/registries/{r}/beta-channel ────────────────────────────────
 
 #[actix_web::test]
 async fn beta_channel_list_empty_returns_200() {

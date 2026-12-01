@@ -37,8 +37,6 @@ use batlehub_core::{
 };
 use batlehub_web::RegistryModeMap;
 
-// ── Fixtures ──────────────────────────────────────────────────────────────────
-
 /// The `Content-Disposition` IntelliJ's `PluginDownloader` needs on download
 /// URLs that carry no filename in their path (`plugin/download?…`,
 /// `pluginManager?…`) — without it the IDE aborts with "Invalid filename
@@ -164,8 +162,6 @@ async fn publish_plugin(
     call_service(app, req).await
 }
 
-// ── Publish ───────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn jbm_publish_jar_returns_201() {
     let app = make_local_jbm_app(RegistryMode::Local).await;
@@ -246,8 +242,6 @@ async fn jbm_routes_on_wrong_registry_type_return_404() {
         Some("/proxy/{registry}/updatePlugins.xml")
     );
 }
-
-// ── updatePlugins.xml / plugins/list ─────────────────────────────────────────
 
 #[actix_web::test]
 async fn jbm_update_plugins_xml_lists_published_plugin_with_self_url() {
@@ -331,8 +325,6 @@ async fn jbm_plugins_list_returns_repository_xml() {
     assert!(body.contains("<plugin-repository/>"), "{body}");
 }
 
-// ── Artifact round-trips ─────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn jbm_plugin_download_roundtrip() {
     let app = make_local_jbm_app(RegistryMode::Local).await;
@@ -401,8 +393,6 @@ async fn jbm_update_meta_on_a_local_registry_still_404s_an_unknown_version() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
-
-// ── Search / listings / compatible updates ───────────────────────────────────
 
 #[actix_web::test]
 async fn jbm_search_and_xml_ids_listing() {
@@ -558,8 +548,6 @@ async fn jbm_plugin_manager_resolves_latest_compatible() {
     assert_eq!(read_body(resp).await.to_vec(), v1);
 }
 
-// ── Plugin JSON + meta.json shapes ───────────────────────────────────────────
-
 #[actix_web::test]
 async fn jbm_plugin_info_and_updates_json() {
     let app = make_local_jbm_app(RegistryMode::Local).await;
@@ -623,8 +611,6 @@ async fn jbm_both_meta_json_shapes() {
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
 
-// ── isHidden semantics ───────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn jbm_hidden_version_excluded_from_listings_but_downloadable() {
     let app = make_local_jbm_app(RegistryMode::Local).await;
@@ -656,8 +642,6 @@ async fn jbm_hidden_version_excluded_from_listings_but_downloadable() {
     assert_eq!(resp.status(), 200);
     assert_eq!(read_body(resp).await.to_vec(), jar);
 }
-
-// ── Offline resilience ("JetBrains disappears") ──────────────────────────────
 
 /// A registry client that can be flipped to unavailable mid-test — the
 /// `UnavailableRegistry` pattern with a switch (`FixedRegistry` cannot fail).
@@ -867,8 +851,6 @@ async fn jbm_offline_artifact_still_streams_from_storage() {
     assert_eq!(read_body(resp).await, first);
 }
 
-// ── Cache warming ─────────────────────────────────────────────────────────────
-
 /// Warming must land the plugin archive in the very slot `plugin/download`
 /// reads from — otherwise a warm run reports success while every download still
 /// goes to upstream.
@@ -1071,8 +1053,6 @@ async fn jbm_channel_assign_is_refused_for_a_user_and_moves_nothing() {
     );
     assert!(!channel_ids(&app, "eap").await.contains("org.demo.chan"));
 }
-
-// ── Visibility of the plugin ID index ────────────────────────────────────────
 
 /// `files/pluginsXMLIds.json` read the local names with no identity, so a
 /// team-visible plugin's xmlId went to every caller while `searchPlugins`,

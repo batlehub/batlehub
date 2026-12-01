@@ -518,8 +518,6 @@ async fn an_upstream_chart_with_no_local_namesake_still_falls_through() {
     );
 }
 
-// ── the review fixes ─────────────────────────────────────────────────────────
-
 /// A helm registry whose policy carries `deny_latest` beside the block list.
 async fn deny_latest_app(mode: RegistryMode) -> impl TestService {
     let parts = local_registry_app_parts(REG, "helm", mode, None);

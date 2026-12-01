@@ -444,12 +444,9 @@ fn matrix() -> Vec<Row> {
         Row::new("helm", "/proxy/reg/helm/api/charts"),
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg"),
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg/9.8.7"),
-        // ── cargo ────────────────────────────────────────────────────────────
         Row::new("cargo", "/proxy/reg/pkg/9.8.7/download").meta(cargo_index_meta),
-        // ── npm ──────────────────────────────────────────────────────────────
         Row::new("npm", "/proxy/reg/pkg/9.8.7/tarball"),
         Row::new("npm", "/proxy/reg/pkg"),
-        // ── nuget ────────────────────────────────────────────────────────────
         Row::new("nuget", "/proxy/reg/nuget/v3/flat/pkg/index.json"),
         // Axis B here was survey finding 6, and the row that calibrated the axis:
         // the download read `local_svc.storage` directly while the sibling flat
@@ -459,11 +456,8 @@ fn matrix() -> Vec<Row> {
             "nuget",
             "/proxy/reg/nuget/v3/flat/pkg/9.8.7/pkg.9.8.7.nupkg",
         ),
-        // ── pypi ─────────────────────────────────────────────────────────────
         Row::new("pypi", "/proxy/reg/simple/pkg/").meta(pypi_meta), // was survey finding 9
-        // ── conda ────────────────────────────────────────────────────────────
         Row::new("conda", "/proxy/reg/linux-64/pkg-9.8.7-py311_0.conda").meta(conda_meta), // was survey finding 4
-        // ── goproxy ──────────────────────────────────────────────────────────
         // Was survey finding 10. `source:read` here, not `releases:read`: a
         // module zip is the source, and the proxy fall-through says so too.
         Row::new("goproxy", "/proxy/reg/example.com/m@v/v9.8.7.zip")
@@ -497,22 +491,18 @@ fn matrix() -> Vec<Row> {
         ))
         .no_control(), // needs a stored gemspec, not the flat fixture
         Row::new("rubygems", "/proxy/reg/api/v1/gems/pkg.json"),
-        // ── composer ─────────────────────────────────────────────────────────
         Row::new("composer", "/proxy/reg/p2/vendor/pkg.json").pkg("vendor/pkg"),
         Row::new("composer", "/proxy/reg/dist/vendor/pkg/9.8.7").pkg("vendor/pkg"),
-        // ── maven ────────────────────────────────────────────────────────────
         Row::new(
             "maven",
             "/proxy/reg/maven2/com/acme/pkg/9.8.7/pkg-9.8.7.jar",
         )
         .pkg("com.acme:pkg")
         .no_control(), // needs a maven multi-file artifact key, not the flat one
-        // ── terraform ────────────────────────────────────────────────────────
         // Was survey finding 8.
         Row::new("terraform", "/proxy/reg/v1/providers/acme/vault/versions")
             .pkg("providers/acme/vault")
             .meta(terraform_provider_meta),
-        // ── jetbrains marketplace ────────────────────────────────────────────
         // Was survey finding 5.
         Row::new(
             "jetbrains-marketplace",
@@ -761,7 +751,6 @@ fn matrix() -> Vec<Row> {
             .pkg("modules/acme/vpc/aws")
             .meta(terraform_module_meta)
             .no_control(),
-        // ── search / whole-registry indexes ──────────────────────────────────
         // Was survey finding 11. `resolve_and_search` took the identity and
         // dropped it (`let _ = identity`); it now authorises the listing *and*
         // filters the local hits, so both halves of that finding are covered by
@@ -851,7 +840,6 @@ fn matrix() -> Vec<Row> {
             // a permitted caller gets the same `404`. The negative assertion is
             // what this row is for — the chain must run before the fall-through.
             .no_control(),
-        // ── reads that arrive as POST ────────────────────────────────────────
         //
         // Neither of these was in any inventory: the read gate filters on
         // `item.get`, and the write gate below would have classified them as
@@ -1061,7 +1049,6 @@ async fn app_for(row: &Row) -> impl TestService {
     build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
 }
 
-// ── Completeness ─────────────────────────────────────────────────────────────
 //
 // The rows above are only as good as their coverage, and until this section
 // existed nothing failed when a route shipped without one. The file's own
@@ -1825,7 +1812,6 @@ async fn every_read_route_enforces_the_package_allowlist() {
     assert!(report.is_empty(), "{report}");
 }
 
-// ═══ The write surface ═══════════════════════════════════════════════════════
 //
 // Everything above this line is about reads, and until now so was the whole
 // file: [`ROUTE_INVENTORY`] filters the router on `item.get`, so a `PUT` that
@@ -1996,7 +1982,6 @@ impl WriteRow {
     }
 }
 
-// ── Request bodies ───────────────────────────────────────────────────────────
 //
 // Each is the wire format the ecosystem's own client sends, harvested from the
 // suite that already publishes through that route — `local_npm_registry.rs`,
@@ -2287,9 +2272,7 @@ fn vsix_publish_body() -> (Vec<u8>, &'static str) {
 /// The write matrix.
 fn write_matrix() -> Vec<WriteRow> {
     vec![
-        // ── npm ──────────────────────────────────────────────────────────────
         WriteRow::new("npm", Verb::Put, "/proxy/reg/pkg", npm_publish_body),
-        // ── galaxy ───────────────────────────────────────────────────────────
         WriteRow::new(
             "galaxy",
             Verb::Post,
@@ -2300,7 +2283,6 @@ fn write_matrix() -> Vec<WriteRow> {
         // probe has to look under the name the tarball actually declares, or
         // the positive control sees no change and reports the route broken.
         .coord("acme.util", "9.8.7"),
-        // ── helm ─────────────────────────────────────────────────────────────
         // The coordinate is inside `Chart.yaml`, read before the gate.
         WriteRow::new(
             "helm",
@@ -2332,7 +2314,6 @@ fn write_matrix() -> Vec<WriteRow> {
             empty_body,
         )
         .seeded(),
-        // ── cargo ────────────────────────────────────────────────────────────
         WriteRow::new(
             "cargo",
             Verb::Put,
@@ -2373,7 +2354,6 @@ fn write_matrix() -> Vec<WriteRow> {
         .seeded()
         .with_second_owner("user-2")
         .meta(cargo_index_meta),
-        // ── nuget ────────────────────────────────────────────────────────────
         WriteRow::new(
             "nuget",
             Verb::Put,
@@ -2387,7 +2367,6 @@ fn write_matrix() -> Vec<WriteRow> {
             empty_body,
         )
         .seeded(),
-        // ── rubygems ─────────────────────────────────────────────────────────
         WriteRow::new(
             "rubygems",
             Verb::Post,
@@ -2408,9 +2387,7 @@ fn write_matrix() -> Vec<WriteRow> {
             empty_body,
         )
         .seeded_yanked(),
-        // ── pypi ─────────────────────────────────────────────────────────────
         WriteRow::new("pypi", Verb::Post, "/proxy/reg/legacy/", pypi_publish_body),
-        // ── composer ─────────────────────────────────────────────────────────
         WriteRow::new(
             "composer",
             Verb::Post,
@@ -2426,7 +2403,6 @@ fn write_matrix() -> Vec<WriteRow> {
         )
         .seeded()
         .pkg("vendor/pkg"),
-        // ── goproxy ──────────────────────────────────────────────────────────
         WriteRow::new(
             "goproxy",
             Verb::Put,
@@ -2434,7 +2410,6 @@ fn write_matrix() -> Vec<WriteRow> {
             go_publish_body,
         )
         .coord("example.com/m", "v9.8.7"),
-        // ── conda ────────────────────────────────────────────────────────────
         WriteRow::new(
             "conda",
             Verb::Post,
@@ -2442,7 +2417,6 @@ fn write_matrix() -> Vec<WriteRow> {
             conda_publish_body,
         )
         .meta(conda_meta),
-        // ── openvsx ──────────────────────────────────────────────────────────
         WriteRow::new(
             "openvsx",
             Verb::Put,
@@ -2671,7 +2645,6 @@ async fn no_write_route_accepts_an_unauthenticated_caller() {
     assert!(report.is_empty(), "{report}");
 }
 
-// ── Write completeness ───────────────────────────────────────────────────────
 //
 // The read inventory's argument, applied to the half it could not see. It
 // filters the router on `item.get`, so every `PUT`, `POST` and `DELETE` this
@@ -2727,7 +2700,6 @@ const WRITE_ROUTE_INVENTORY: &[(&str, &str, WriteCoverage)] = &[
     ("POST", "/proxy/{registry}/mise-versions/api/track", WriteCoverage::NoRow("write-shaped, writes nothing: the 2026.1–2026.4 shape of the same beacon (RFC 0043 decision 4)")),
     ("PUT", "/proxy/{registry}/nix/nar/{file}", WriteCoverage::NoRow("half of a two-request publish: the NAR is parked with no coordinate yet, so `require_local_mode` and `releases:write` are the whole gate and there is no package to disclose. Covered by `local_nix_registry.rs`, which drives both halves — a single-request row would assert 'nothing written' about the step that exists to write")),
     ("PUT", "/proxy/{registry}/nix/{hash}.narinfo", WriteCoverage::NoRow("the claiming half: it applies the coordinate gate, but only to a NAR this same publisher already parked, so it cannot be exercised alone. Covered by `local_nix_registry.rs`")),
-    // ── npm ──────────────────────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/{package}", WriteCoverage::Row),
     ("PUT", "/proxy/{registry}/-/package/{package}/dist-tags/{tag}", WriteCoverage::NoWrite("declined unconditionally with 501: dist-tags are derived from the published version set here, so nothing is mutated for any caller. RFC 0015 §4.2 files the action itself under a future `npm:dist-tags:write`")),
     ("DELETE", "/proxy/{registry}/-/package/{package}/dist-tags/{tag}", WriteCoverage::NoWrite("declined unconditionally with 501, as the `add` half above")),
@@ -2735,47 +2707,35 @@ const WRITE_ROUTE_INVENTORY: &[(&str, &str, WriteCoverage)] = &[
     ("POST", "/proxy/{registry}/-/npm/v1/audit/bulk", WriteCoverage::NoWrite("npm audit, bulk form; same shape")),
     ("POST", "/proxy/{registry}/-/npm/v1/security/audits/quick", WriteCoverage::NoWrite("npm audit under its current path; same shape")),
     ("POST", "/proxy/{registry}/-/npm/v1/security/advisories/bulk", WriteCoverage::NoWrite("npm advisories, bulk form; same shape")),
-    // ── galaxy ───────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/galaxy/api/v3/artifacts/collections/", WriteCoverage::Row),
-    // ── helm ─────────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/helm/api/charts", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/helm/api/charts/{name}/{version}", WriteCoverage::Row),
     // ── devfile (RFC 0039) ───────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/api/stacks", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/api/stacks/{stack}/{version}", WriteCoverage::Row),
-    // ── cargo ────────────────────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/api/v1/crates/new", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/api/v1/crates/{name}/{version}/yank", WriteCoverage::Row),
     ("PUT", "/proxy/{registry}/api/v1/crates/{name}/{version}/unyank", WriteCoverage::Row),
     ("PUT", "/proxy/{registry}/api/v1/crates/{name}/owners", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/api/v1/crates/{name}/owners", WriteCoverage::Row),
-    // ── nuget ────────────────────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/nuget/api/v2/package", WriteCoverage::Row),
     ("PUT", "/proxy/{registry}/nuget/api/v2/symbolpackage", WriteCoverage::NoRow("write, not yet exercised: needs a symbol package whose .nuspec the symbol path accepts")),
     ("DELETE", "/proxy/{registry}/nuget/v2/package/{id}/{version}", WriteCoverage::Row),
-    // ── rubygems ─────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/api/v1/gems", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/api/v1/gems/yank", WriteCoverage::Row),
     ("PUT", "/proxy/{registry}/api/v1/gems/unyank", WriteCoverage::Row),
-    // ── pypi ─────────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/legacy/", WriteCoverage::Row),
-    // ── composer ─────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/api/upload", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/api/packages/{vendor}/{package}/versions/{version}", WriteCoverage::Row),
-    // ── goproxy ──────────────────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/{module}/@v/{filename}", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/v1/query", WriteCoverage::NoWrite("Go vulnerability database query: takes a module list, answers with OSV records. Nothing is written")),
-    // ── conda ────────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/{platform}/", WriteCoverage::Row),
-    // ── openvsx / vscode ─────────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/{extension_id}/{version}/vsix", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/api/-/publish", WriteCoverage::NoRow("write, not yet exercised: the OpenVSX REST publish, which takes its coordinate from the VSIX manifest rather than the URL")),
     ("PUT", "/proxy/{registry}/{extension_id}/{version}/vsix/signature", WriteCoverage::NoRow("write, covered outside this matrix: `vsx_signing.rs` asserts the anonymous 403, the 404 for a version not published, the 400 for a manifest over other bytes, and the positive control. It authorises through `authorize_write` with `ReleasesPublish`, the same gate as the publish it follows, and publishes nothing itself, so a row here would fingerprint identically to its control")),
     ("POST", "/proxy/{registry}/api/-/namespace/create", WriteCoverage::NoRow("write, covered outside this matrix: `local_vsx_registry.rs`'s `openvsx_namespace_claim_*` rows assert the refusal, the empty store afterwards, and a working positive control. It cannot be a `Row` here because a write row's fingerprint is `get_versions` for a coordinate and a namespace claim publishes nothing — both the denial and its control would fingerprint identically, so the control could not pass")),
     ("POST", "/proxy/{registry}/vscode/gallery/extensionquery", WriteCoverage::ReadRow),
-    // ── maven ────────────────────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/maven2/{path}", WriteCoverage::NoRow("write, not yet exercised: a Maven deploy is several files under one coordinate, so the row needs the multi-file storage key rather than the flat fixture")),
-    // ── terraform ────────────────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/v1/modules/{namespace}/{name}/{provider}/{version}", WriteCoverage::NoRow("write, not yet exercised")),
     ("DELETE", "/proxy/{registry}/v1/modules/{namespace}/{name}/{provider}/versions/{version}", WriteCoverage::NoRow("write, not yet exercised")),
     ("POST", "/proxy/{registry}/v1/modules/{namespace}/{name}/{provider}/versions/{version}/unyank", WriteCoverage::NoRow("write, not yet exercised")),
@@ -2785,10 +2745,8 @@ const WRITE_ROUTE_INVENTORY: &[(&str, &str, WriteCoverage)] = &[
     ("PUT", "/proxy/{registry}/v1/providers/{namespace}/{ptype}/{version}/shasums.sig", WriteCoverage::NoRow("write, not yet exercised: through `enforce_publish_policy`, the archive upload's gate, against a version created by the manifest route")),
     ("DELETE", "/proxy/{registry}/v1/providers/{namespace}/{ptype}/versions/{version}", WriteCoverage::NoRow("write, not yet exercised")),
     ("POST", "/proxy/{registry}/v1/providers/{namespace}/{ptype}/versions/{version}/unyank", WriteCoverage::NoRow("write, not yet exercised")),
-    // ── jetbrains marketplace ────────────────────────────────────────────────
     ("POST", "/proxy/{registry}/api/updates/upload", WriteCoverage::NoRow("write, not yet exercised: a plugin upload is a multipart form carrying a JAR whose plugin.xml supplies the coordinate")),
     ("POST", "/proxy/{registry}/api/search/updates/compatible", WriteCoverage::ReadRow),
-    // ── deb / rpm / pacman ───────────────────────────────────────────────────
     ("PUT", "/proxy/{registry}/deb/pool/{distribution}/{component}/upload", WriteCoverage::NoRow("write, not yet exercised: needs a real .deb, whose control archive supplies the coordinate")),
     ("PUT", "/proxy/{registry}/rpm/upload", WriteCoverage::NoRow("write, not yet exercised: needs a real .rpm header")),
     ("PUT", "/proxy/{registry}/pacman/upload", WriteCoverage::NoRow("write, not yet exercised: needs a real .pkg.tar.zst with a .PKGINFO")),

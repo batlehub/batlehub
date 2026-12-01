@@ -146,8 +146,6 @@ async fn the_listings_answer_in_their_own_content_types() {
     .await;
 }
 
-// ── the files ────────────────────────────────────────────────────────────────
-
 /// Hiding governs resolution, not diagnosis: a request for a blocked release by
 /// exact name — from an `.nvmrc`, a cached LTS alias, or memory — gets the
 /// operator's `403`, and upstream is never asked.
@@ -226,8 +224,6 @@ async fn a_release_file_is_cached_under_a_stable_per_release_key() {
     );
     get_bytes(&app, &file_url("v1.1.0", "node-v1.1.0-linux-x64.tar.xz")).await;
 }
-
-// ── edge validation ──────────────────────────────────────────────────────────
 
 /// Both segments reach a storage key, so both are refused at the edge with a
 /// clean `400` — the regression every registry kind carries.

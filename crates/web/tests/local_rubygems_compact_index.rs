@@ -198,7 +198,6 @@ async fn a_local_registry_does_not_serve_the_upstream_index() {
     assert_eq!(names, "---\n");
 }
 
-// ── Hybrid mode ──────────────────────────────────────────────────────────────
 //
 // Hybrid appends this registry's gems to the upstream document. Nothing
 // exercised that merge: §12.15 was measured in local mode, and the claim about
@@ -281,7 +280,6 @@ async fn hybrid_info_prefers_local_and_falls_through_for_the_rest() {
     );
 }
 
-// ── Incremental fetch ────────────────────────────────────────────────────────
 //
 // `handlers/proxy/rubygems/range.rs` decides what a conditional or partial
 // request is answered with, and its unit tests cover that decision. What they

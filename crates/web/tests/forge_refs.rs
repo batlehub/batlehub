@@ -180,8 +180,6 @@ async fn get<S: TestService>(app: &S, uri: &str) -> actix_web::dev::ServiceRespo
     call_service(app, admin_get(uri)).await
 }
 
-// ── the two headers, per ref kind ────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_branch_archive_says_branch_and_names_the_commit() {
     let (app, _forge, _storage) = fixture(Default::default(), None).await;

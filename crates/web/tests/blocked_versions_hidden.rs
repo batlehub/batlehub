@@ -46,8 +46,6 @@ fn version_keys(doc: &Value) -> Vec<String> {
         .collect()
 }
 
-// ── Proxy mode ───────────────────────────────────────────────────────────────
-
 /// The case from the brief, on a proxied registry: block the version `latest`
 /// points at, and `latest` must fall back to the newest allowed stable version
 /// rather than continuing to name the blocked one.
@@ -164,8 +162,6 @@ async fn proxy_direct_request_for_a_blocked_version_is_still_denied() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 403);
 }
-
-// ── Local mode ───────────────────────────────────────────────────────────────
 
 /// The same guarantee for a privately hosted package: the block store is shared,
 /// so a locally published version disappears from its own packument too.

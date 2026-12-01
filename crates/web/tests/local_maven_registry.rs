@@ -9,8 +9,6 @@ use actix_web::test::{call_service, read_body, TestRequest};
 
 use batlehub_config::schema::RegistryMode;
 
-// ══ Maven local registry tests ════════════════════════════════════════════════
-
 async fn make_local_maven_app(mode: RegistryMode) -> impl TestService {
     // Hybrid needs the upstream client, or the fall-through resolves nothing.
     let upstream = matches!(mode, RegistryMode::Hybrid);

@@ -139,8 +139,6 @@ async fn publish<S: TestService>(app: &S) -> (u16, String) {
     .await
 }
 
-// ── the seam ─────────────────────────────────────────────────────────────────
-
 /// **The whole of phase 4 in one test.** Two requests, and afterwards the store
 /// path is substitutable: the narinfo is served, it carries this registry's
 /// signature, that signature verifies against the key the `public-key`
@@ -422,8 +420,6 @@ async fn a_narinfo_with_no_uploaded_nar_is_refused_by_name() {
         "the message must name the NAR: {body}"
     );
 }
-
-// ── the closed registry ──────────────────────────────────────────────────────
 
 /// A `local` nix registry that denies anonymous callers, otherwise identical to
 /// the one above.

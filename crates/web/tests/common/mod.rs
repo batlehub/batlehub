@@ -3245,8 +3245,6 @@ pub fn apk_index_text(file: &[u8]) -> String {
     panic!("no APKINDEX entry in the served file");
 }
 
-// ── Route patterns, in one spelling ──────────────────────────────────────────
-
 /// Consume one `{param:regex}` body, having already read the opening brace, and
 /// return just the parameter name.
 ///

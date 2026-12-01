@@ -32,8 +32,6 @@ use batlehub_core::{
 };
 use batlehub_web::RegistryModeMap;
 
-// ── OpenVSX proxy handler ─────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn proxy_openvsx_vsix_blocked_for_anonymous() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -79,8 +77,6 @@ async fn proxy_openvsx_unknown_registry_returns_404() {
     assert_eq!(resp.status(), 404);
 }
 
-// ── VS Code Marketplace proxy handler ─────────────────────────────────────────
-
 #[actix_web::test]
 async fn proxy_vscode_marketplace_vsix_blocked_for_anonymous() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -114,8 +110,6 @@ async fn proxy_vscode_marketplace_wrong_registry_type_returns_404() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 404);
 }
-
-// ── GoProxy handler ───────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn proxy_goproxy_latest_accessible_anonymously() {
@@ -202,7 +196,6 @@ async fn proxy_goproxy_wrong_registry_type_returns_404() {
     assert_eq!(resp.status(), 404);
 }
 
-// ── Upstream-KO / stale-serving integration tests ────────────────────────────
 //
 // These tests verify the end-to-end HTTP behaviour when the upstream registry
 // is unavailable and the proxy falls back to stale metadata from its cache.

@@ -13,8 +13,6 @@ use serde_json::Value;
 use batlehub_adapters::rate_limit::InMemoryIpBlockStore;
 use batlehub_core::ports::IpBlockStore;
 
-// ── /api/v1/admin/ip-blocks ───────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn ip_blocks_list_empty_returns_200_with_empty_array() {
     let store: Arc<dyn IpBlockStore> = Arc::new(InMemoryIpBlockStore::new());
@@ -132,8 +130,6 @@ async fn ip_blocks_requires_admin() {
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 403);
 }
-
-// ── IP blocks — list ──────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn ip_blocks_list_requires_admin() {

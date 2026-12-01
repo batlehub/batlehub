@@ -9,8 +9,6 @@ use actix_web::test::{call_service, TestRequest};
 
 use batlehub_config::schema::RegistryMode;
 
-// ── pypi publish traversal ─────────────────────────────────────────────────────
-
 async fn make_local_pypi_app(
     mode: RegistryMode,
 ) -> impl actix_web::dev::Service<
@@ -272,8 +270,6 @@ async fn pypi_same_filename_twice_is_409() {
     assert_eq!(call_service(&app, up(sdist)).await.status(), 409);
     assert_eq!(call_service(&app, up(wheel)).await.status(), 409);
 }
-
-// ── conda publish traversal ─────────────────────────────────────────────────────
 
 /// Minimal conda `.tar.bz2` package: a bzip2-compressed tar containing
 /// `info/index.json`.

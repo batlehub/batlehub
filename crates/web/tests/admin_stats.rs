@@ -13,8 +13,6 @@ use serde_json::Value;
 use batlehub_adapters::in_memory::InMemoryPackageRepository as InMemoryRepo;
 use batlehub_core::services::ProxyMetrics;
 
-// ── /api/v1/admin/stats ───────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn admin_stats_requires_admin_role() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -114,8 +112,6 @@ async fn admin_stats_flags_upstream_degraded_after_repeated_errors() {
     assert_eq!(per_npm["upstream_degraded"], true);
     assert!(per_npm["upstream_error_rate"].as_f64().unwrap() > 0.5);
 }
-
-// ── /api/v1/admin/stats/history ───────────────────────────────────────────────
 
 use batlehub_adapters::in_memory::InMemoryStatsHistory;
 use batlehub_core::ports::{StatsHistoryRepository, StatsRollupRow};

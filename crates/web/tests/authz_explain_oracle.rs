@@ -249,8 +249,6 @@ async fn an_allow_states_what_it_did_not_evaluate() {
     assert!(joined.contains("block"), "{joined}");
 }
 
-// ── Input handling ───────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn an_unknown_verb_is_a_400_not_a_deny() {
     let app = deny_anonymous_app().await;

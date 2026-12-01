@@ -71,8 +71,6 @@ fn versions_in(doc: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// ── the discovery document ───────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn discovery_advertises_both_api_versions() {
     let app = app().await;
@@ -144,8 +142,6 @@ async fn a_blocked_version_is_refused_at_the_tarball() {
          still refused the bytes"
     );
 }
-
-// ── the collection document ──────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn the_collection_document_points_at_this_instance() {
@@ -233,8 +229,6 @@ async fn the_version_document_rewrites_exactly_three_urls() {
     assert_eq!(doc["created_at"], "2020-01-02T00:00:00Z");
 }
 
-// ── the artifact ─────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn the_tarball_is_served_as_gzip_under_the_collection_coordinate() {
     let app = app().await;
@@ -246,8 +240,6 @@ async fn the_tarball_is_served_as_gzip_under_the_collection_coordinate() {
         "the cache key is the dotted package name and the `tarball` sub-coordinate, got {body}"
     );
 }
-
-// ── validation at the edge ───────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn galaxy_traversal_namespace_returns_400() {
@@ -301,8 +293,6 @@ async fn an_artifact_filename_that_disagrees_with_itself_returns_400() {
         );
     }
 }
-
-// ── publish, and the import task ─────────────────────────────────────────────
 
 /// A two-file collection tarball: `MANIFEST.json` and `FILES.json`, gzipped
 /// tar, exactly what `ansible-galaxy collection build` produces.
@@ -640,8 +630,6 @@ async fn publishing_to_a_proxy_registry_is_404() {
     assert_eq!(resp.status(), 404, "mode = proxy has no publish endpoint");
 }
 
-// ── roles (the v1 surface) ───────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn a_role_lookup_answers_the_id_the_client_then_uses() {
     let app = app().await;
@@ -804,7 +792,6 @@ async fn the_token_scheme_the_client_sends_is_accepted() {
     );
 }
 
-// ── the install a client actually performs ───────────────────────────────────
 //
 // The tests above prove each document in isolation, against the routes *they*
 // construct. That is the shape of gap this section closes: a suite that builds
@@ -1107,8 +1094,6 @@ async fn a_hybrid_registry_serves_what_was_published_and_proxies_the_rest() {
         "an unpublished collection has to fall through, or a hybrid registry is a local one"
     );
 }
-
-// ── the upload path ─────────────────────────────────────────────────────────
 
 /// An anonymous publish is refused before anything is stored.
 #[actix_web::test]

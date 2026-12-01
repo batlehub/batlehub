@@ -203,7 +203,6 @@ async fn an_asset_is_still_served_by_the_file_service() {
     assert_eq!(js, "console.log(1)\n");
 }
 
-// ── Deep links ────────────────────────────────────────────────────────────────
 //
 // `is_console_route` is unit-tested exhaustively next to the code. These are
 // about the wiring: that the fallback is actually reached, that it carries the

@@ -97,8 +97,6 @@ fn versions_in(toml_text: &str) -> Vec<String> {
     t["versions"].as_table().unwrap().keys().cloned().collect()
 }
 
-// ── the version list ─────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn the_version_list_is_relayed_as_toml() {
     let lab = lab(None, false).await;
@@ -169,8 +167,6 @@ async fn an_unsafe_tool_name_is_refused_and_an_unknown_file_is_not_found() {
     );
 }
 
-// ── the beacon ───────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn every_beacon_shape_is_absorbed_and_nothing_reaches_upstream() {
     let mut lab = lab(None, false).await;
@@ -203,8 +199,6 @@ async fn every_beacon_shape_is_absorbed_and_nothing_reaches_upstream() {
     forwarded.assert_async().await;
 }
 
-// ── the GitHub mirror ────────────────────────────────────────────────────────
-
 /// RFC 0043 decision 5: `503`, because mise trusts a `404` as "no such release".
 #[actix_web::test]
 async fn the_github_mirror_is_a_503_never_a_404() {
@@ -222,8 +216,6 @@ async fn the_github_mirror_is_a_503_never_a_404() {
         assert_eq!(resp.status(), 503, "{path}");
     }
 }
-
-// ── the python index ─────────────────────────────────────────────────────────
 
 /// Three builds in the shape of the real index (jdx.dev, probed 2026-11-13):
 /// a 2020 line mise's regex skips, an old 3.12.1 build, and a 3.12.1 and a
@@ -357,8 +349,6 @@ async fn an_unreadable_python_index_is_relayed_untouched() {
     assert_eq!(body, [0x1f, 0x8b, 0x08, 0x00]);
     index.assert_async().await;
 }
-
-// ── the air gap ──────────────────────────────────────────────────────────────
 
 /// RFC 0043 §5.3: mise reads `404` as "use the backend's own list".
 #[actix_web::test]

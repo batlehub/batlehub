@@ -13,8 +13,6 @@ use batlehub_config::schema::RegistryMode;
 // `list_owners` is a trait method; the ownership tests below read the store back.
 use batlehub_core::ports::OwnershipPort;
 
-// ── config.json ───────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn local_cargo_config_returns_dl_and_api_url() {
     let app = make_local_registry_app(RegistryMode::Local).await;
@@ -148,8 +146,6 @@ async fn a_release_age_gate_does_not_make_an_open_registry_advertise_auth_requir
         "a release-age gate is not a credential requirement: {gated}"
     );
 }
-
-// ── cargo publish ─────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn cargo_publish_user_can_publish() {
@@ -387,8 +383,6 @@ async fn cargo_publish_proxy_mode_registry_returns_404() {
     assert_eq!(resp.status(), 404);
 }
 
-// ── sparse index ──────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn local_cargo_index_unknown_crate_returns_404() {
     let app = make_local_registry_app(RegistryMode::Local).await;
@@ -430,8 +424,6 @@ async fn local_cargo_index_returns_entry_after_publish() {
     );
 }
 
-// ── download ─────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn local_cargo_download_unknown_returns_404() {
     let app = make_local_registry_app(RegistryMode::Local).await;
@@ -463,8 +455,6 @@ async fn local_cargo_download_returns_artifact_after_publish() {
     let body = read_body(resp).await;
     assert_eq!(body.as_ref(), b"fake-crate-content");
 }
-
-// ── yank / unyank ─────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn cargo_yank_user_can_yank() {
@@ -513,8 +503,6 @@ async fn cargo_unyank_user_can_unyank() {
     let body: Value = read_body_json(resp).await;
     assert_eq!(body["ok"], true);
 }
-
-// ── deprecate / unlist ────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn unlist_hides_from_index_but_keeps_download() {
@@ -641,8 +629,6 @@ async fn cargo_unyank_proxy_mode_returns_404() {
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
 
-// ── owners ────────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn cargo_owners_returns_404_for_unknown_crate() {
     let app = make_local_registry_app(RegistryMode::Local).await;
@@ -677,8 +663,6 @@ async fn cargo_owners_returns_publisher_after_publish() {
     assert!(!users.is_empty());
     assert_eq!(users[0]["login"], "user-1");
 }
-
-// ── hybrid mode ───────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn hybrid_cargo_index_serves_locally_published_crate() {

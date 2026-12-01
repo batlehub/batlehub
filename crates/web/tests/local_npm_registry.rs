@@ -14,8 +14,6 @@ use base64::Engine as _;
 use batlehub_adapters::in_memory::InMemoryPackageRepository as InMemoryRepo;
 use batlehub_config::schema::RegistryMode;
 
-// ── Local / Hybrid private npm registry ───────────────────────────────────────
-
 /// Build a test app with a single npm registry in the given mode.
 /// Registry name is `"local-npm"`, type `"npm"`.
 async fn make_local_npm_app(

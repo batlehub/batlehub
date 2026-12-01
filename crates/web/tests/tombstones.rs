@@ -503,8 +503,6 @@ async fn the_tombstone_list_requires_admin() {
     assert_eq!(call_service(&app, req).await.status(), 403);
 }
 
-// ── Every ecosystem's listing ─────────────────────────────────────────────────
-
 /// One registry type, its listing endpoint, and the metadata its reader needs.
 struct EcoCase {
     /// Registry name and `type`, which the table keeps identical for clarity.
@@ -744,8 +742,6 @@ async fn a_fully_deleted_package_leaves_the_registry_catalogue() {
         "a package with no surviving version must leave the catalogue: {body}"
     );
 }
-
-// ── Compaction ────────────────────────────────────────────────────────────────
 
 /// Build an app whose registry has a retention policy. `window` of zero makes
 /// every existing tombstone immediately due, which is what lets these tests run
@@ -1278,7 +1274,6 @@ async fn retention_requires_admin() {
     }
 }
 
-// ── Are the control verbs actually delegable? ────────────────────────────────
 //
 // RFC 0015 §13.12 claims the `require_admin` decomposition made "each verb
 // delegable" — that is the whole return on splitting one helper into thirteen

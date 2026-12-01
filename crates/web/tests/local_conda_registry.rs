@@ -84,8 +84,6 @@ fn package_names(doc: &Value) -> Vec<String> {
     names
 }
 
-// ── Local mode ───────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn local_repodata_lists_only_the_published_package() {
     let (app, _) = app_with_local_pkg(RegistryMode::Local).await;
@@ -180,8 +178,6 @@ async fn local_registry_serves_no_shards() {
         404
     );
 }
-
-// ── Hybrid mode ──────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn hybrid_repodata_merges_the_local_package_into_upstream() {
@@ -304,8 +300,6 @@ async fn proxy_shard_index_absent_upstream_is_404() {
         404
     );
 }
-
-// ── Publish guards ───────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn publish_to_a_proxy_registry_is_404() {

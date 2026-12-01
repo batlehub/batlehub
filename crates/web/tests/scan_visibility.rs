@@ -169,8 +169,6 @@ impl VerdictRepository for Verdicts {
     }
 }
 
-// ── the app ──────────────────────────────────────────────────────────────────
-
 struct Lab {
     repo: Arc<InMemoryRepo>,
     queue: Arc<InMemoryScanQueue>,
@@ -556,8 +554,6 @@ async fn an_open_job_reads_queued_and_no_verdict_reads_not_scanned() {
     assert_eq!(row(&list, SEC2)["scan_status"]["state"], "not_scanned");
 }
 
-// ── who sees what ────────────────────────────────────────────────────────────
-
 /// T1: anonymous holds no `quarantine:read`, so a held version is not named.
 #[actix_web::test]
 async fn anonymous_list_has_no_scan_status_on_quarantined_registry() {
@@ -717,8 +713,6 @@ async fn the_verdict_get_still_answers_404_with_no_verdict_row() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
-
-// ── the Scans page (phase 2) ─────────────────────────────────────────────────
 
 const SCANS: &str = "/api/v1/admin/scans";
 

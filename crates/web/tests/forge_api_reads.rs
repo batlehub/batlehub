@@ -150,8 +150,6 @@ fn raw_uri(git_ref: &str, path: &str) -> String {
     format!("/proxy/{REG}/{REPO}/raw/{git_ref}/{path}")
 }
 
-// ── raw ──────────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn raw_is_off_until_the_section_turns_it_on_and_the_body_says_so() {
     let app = lab(RawPolicy::default(), vec![]).await;
@@ -235,8 +233,6 @@ async fn a_script_is_served_under_warn_and_refused_under_deny() {
         200
     );
 }
-
-// ── api_reads ────────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn a_family_the_registry_did_not_ask_for_is_not_there() {

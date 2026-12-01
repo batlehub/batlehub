@@ -25,12 +25,6 @@ use batlehub_core::{
 };
 use batlehub_web::{AuthMiddlewareFactory, RegistryModeMap, RepoSignerMap};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Vulnerability proxy endpoints ────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
-
-// ── npm audit bulk ────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn audit_bulk_wrong_registry_type_returns_404() {
     let app = make_app(InMemoryRepo::new()).await;
@@ -99,8 +93,6 @@ async fn audit_bulk_forwards_to_upstream_and_returns_response() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
-
-// ── NuGet vulnerability endpoints ─────────────────────────────────────────────
 
 #[actix_web::test]
 async fn nuget_vuln_index_wrong_registry_type_returns_404() {
@@ -212,8 +204,6 @@ async fn nuget_vuln_page_forwards_to_upstream_and_returns_response() {
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
-
-// ── Composer security advisories ─────────────────────────────────────────────
 
 #[actix_web::test]
 async fn composer_security_advisories_wrong_registry_type_returns_404() {
@@ -341,8 +331,6 @@ async fn composer_security_advisories_forwards_to_upstream_and_returns_response(
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 200);
 }
-
-// ── goproxy vulnerability database ────────────────────────────────────────────
 
 #[actix_web::test]
 async fn goproxy_vuln_index_wrong_registry_type_returns_404() {

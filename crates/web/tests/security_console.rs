@@ -271,8 +271,6 @@ where
 
 const OVERVIEW: &str = "/api/v1/admin/security/overview";
 
-// ── the overview ─────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn the_overview_says_what_is_wrong_per_domain() {
     let (app, lab) = app(&[]).await;
@@ -451,8 +449,6 @@ async fn a_sealed_registry_is_an_unknown_one() {
     assert_eq!(body["holds"]["held"], 1);
 }
 
-// ── coverage and scanners ────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn coverage_detail_and_scanner_names_need_config_read() {
     let (app, _) = app(&[Action::QuarantineRead]).await;
@@ -506,8 +502,6 @@ async fn the_error_class_needs_findings_read() {
     assert_eq!(body["scanners"][0]["last_error_class"], "timeout");
 }
 
-// ── trends ───────────────────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn trends_fall_back_to_30_days_and_keep_gaps() {
     let (app, lab) = app(&[Action::QuarantineRead]).await;
@@ -547,8 +541,6 @@ async fn without_a_cache_every_request_reads_the_source() {
     assert_eq!(lab.daily.range_calls.load(Ordering::Relaxed), 2);
 }
 
-// ── instance security ────────────────────────────────────────────────────────
-
 /// T3, T4, T6: without `audit:read` no address or user id; without
 /// `quarantine:read` no exemptions; the token value nowhere.
 #[actix_web::test]
@@ -583,8 +575,6 @@ async fn instance_security_withholds_per_verb() {
     assert!(body["exemptions"].is_object());
     assert!(!body.to_string().contains(PLAIN_TOKEN_VALUE));
 }
-
-// ── what the review of 2026-11-17 found ──────────────────────────────────────
 
 /// Decision 27: a worker's registry list names only what the caller sees, and
 /// a worker serving only sealed registries is not there at all.
