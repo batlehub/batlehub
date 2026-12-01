@@ -25,7 +25,7 @@ you have already deployed.
 | Lockfile CVEs, second opinion | [vuln-scan-action](https://github.com/mlab-sh/vuln-scan-action) (vuln.mlab.sh) | `vuln-scan.yaml` (PR) — all four roots: `Cargo.lock`, `mise.lock`, and `ui/` + `docs/` via a syft CycloneDX SBOM | **report-only**, comments on the PR — see below |
 | Container / OS layers | Trivy | `image-scan.yaml` (PR + daily, GitHub) runs Trivy directly on the proxy image (`Containerfile`), the worker image (`Containerfile.worker`, RFC 0018 — the one that carries bubblewrap, postmortem and the Trivy client) and the GuardDog variant of the worker image (`Containerfile.worker-guarddog`, which adds the optional Python scanner and is gated separately, so its toolchain answers for its own CVEs); `.forgejo/workflows/build.yaml` (the fallback build: proxy, hardened and worker images, amd64, to Harbor) polls Harbor's own scan-on-push report instead | block on fixable HIGH/CRITICAL |
 | Development toolchain | Trivy (`rootfs` over the installed tools) | `mise-scan.yaml` (PR touching `mise.toml`/`mise.lock`, weekly) | budget on fixable HIGH/CRITICAL — see below |
-| Static analysis | CodeQL + Semgrep | `codeql.yaml`, `semgrep.yaml` | CodeQL `block-new` (a repository ruleset) / Semgrep block on ERROR, WARNING reported |
+| Static analysis | CodeQL + Semgrep | `codeql.yaml`, `semgrep.yaml` | CodeQL `block-new` (a repository ruleset) / Semgrep block on ERROR, `block-new` on a house WARNING, other WARNINGs reported |
 | API surface (OAS + OWASP API Top 10 auth rules) | Spectral (`.spectral.yaml`) | `openapi-lint.yaml` (PR touching `ui/openapi.json` or the ruleset) | block on error |
 | Injection flows, secrets, weak crypto, settings, workflows, dependencies | [inkdex](https://inkdex.mlab.sh) ([inkdex-action](https://github.com/mlab-sh/inkdex-action)) | `inkdex.yaml` (PR + push + daily) | `block-new` ≥ high on a pull request, report on push and schedule |
 | Secrets | gitleaks | `secret-scan.yaml` (PR + push) | block |
@@ -79,7 +79,7 @@ the source never rates (RUSTSEC). **Fixable** means a version without the findin
 | vuln-scan | vulnerability | all | report | — |
 | Trivy (three images) | OS / library CVE | ships | block | fixable ≥ high |
 | Trivy (`mise-scan`) | CVE in a tool | dev | budget | fixable ≥ high, count ≤ budget |
-| Semgrep | rule match | code | block / report | `ERROR` block, `WARNING` report |
+| Semgrep | rule match | code | block / `block-new` / report | `ERROR` block; a house `WARNING` (`.semgrep/`) `block-new` on pull requests; other `WARNING`s report |
 | CodeQL | security alert | code | `block-new` | `security-severity` ≥ high, via a repository ruleset |
 | inkdex | injection flow, secret, crypto, setting, workflow, dependency | code + ships | `block-new` on pull requests, report on push and schedule | ≥ high; code scanning gets high and up |
 | Spectral | OAS / OWASP API rule | API | block | ≥ warn |
