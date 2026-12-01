@@ -1,0 +1,134 @@
+# House rules (opengrep/semgrep syntax), run by .github/workflows/semgrep.yaml.
+# ERROR fails the PR; WARNING goes to the Security tab only.
+rules:
+- id: bh-poisoned-lock-panics
+  languages: [rust]
+  severity: WARNING
+  message: 'A poisoned std lock panics here. Recover with `.unwrap_or_else(PoisonError::into_inner)`, as the rest of the code does.'
+  paths: {exclude: ["**/tests/**", "**/tests.rs", "**/*_test.rs", "fuzz/**", "crates/examples/**"]}
+  patterns:
+  - pattern-either:
+    - pattern: $L.lock().expect(...)
+    - pattern: $L.read().expect(...)
+    - pattern: $L.write().expect(...)
+  - pattern-not-inside: |
+      #[cfg(test)]
+      mod $M { ... }
+- id: bh-upstream-body-uncapped
+  languages: [rust]
+  severity: WARNING
+  message: 'Reads a whole upstream body with no size cap. Use a capped reader so a hostile upstream cannot exhaust memory.'
+  paths: {include: ["crates/adapters/src/registry/**"], exclude: ["**/tests.rs", "**/tests/**"]}
+  patterns:
+  - pattern-either:
+    - pattern: $R.bytes().await
+    - pattern: $R.text().await
+    - pattern: $R.json::<$T>().await
+  - pattern-not-inside: |
+      #[cfg(test)]
+      mod $M { ... }
+- id: bh-raw-reqwest-client
+  languages: [rust]
+  severity: WARNING
+  message: 'Builds its own reqwest client. Registry adapters go through `new_http_client` (user agent, proxy, TLS, redirect limit, SSRF guard).'
+  paths: {include: ["crates/adapters/src/registry/**"], exclude: ["crates/adapters/src/registry/http_client.rs", "**/tests.rs"]}
+  pattern-either:
+  - pattern: reqwest::Client::builder()
+  - pattern: reqwest::Client::new()
+- id: bh-checksum-prefixed
+  languages: [rust]
+  severity: ERROR
+  message: '`PackageMetadata::checksum` must be bare hex or SRI; a "sha256:" prefix silently disables cache-write verification (RFC 0031 §13).'
+  paths: {exclude: ["**/tests/**", "**/tests.rs"]}
+  pattern-regex: 'checksum:\s*Some\(\s*format!\(\s*"sha(1|256|512):'
+- id: bh-hand-built-storage-key
+  languages: [rust]
+  severity: ERROR
+  message: 'Builds a "{registry}/{name}/{version}" key by hand. Use `artifact_storage_key` so the key stays one-to-one with the coordinate.'
+  paths: {include: ["crates/web/src/handlers/**"], exclude: ["**/tests.rs"]}
+  pattern-either:
+  - pattern: format!("{}/{}/{}", $REG, $NAME, $VER)
+  - pattern: format!("{registry}/{name}/{version}")
+- id: bh-serde-value-whole-document
+  languages: [rust]
+  severity: WARNING
+  message: 'Parses a whole upstream document into `serde_json::Value`. Prefer a typed struct or a streaming filter; conda''s index took 11.5 GB this way.'
+  paths: {include: ["crates/adapters/src/registry/**", "crates/core/src/services/blocking/**"], exclude: ["**/tests.rs"]}
+  pattern-either:
+  - pattern: serde_json::from_slice::<serde_json::Value>(...)
+  - pattern: serde_json::from_slice::<Value>(...)
+  - pattern: 'let $X: Value = serde_json::from_slice(...)?;'
+  - pattern: 'let $X: serde_json::Value = serde_json::from_slice(...)?;'
+- id: bh-utoipa-success-without-body
+  languages: [rust]
+  severity: ERROR
+  message: 'A 200/201 in `utoipa::path` must declare `body = T`, or the generated client types it `unknown` (crates/web/tests/openapi_contract.rs).'
+  paths: {include: ["crates/web/src/**"]}
+  pattern-regex: '\(\s*status\s*=\s*20[01]\s*,\s*description\s*=\s*"[^"]*"\s*\)'
+- id: bh-lock-guard-across-await
+  languages: [rust]
+  severity: WARNING
+  message: 'A tokio lock guard is held across an `.await`. Clone the `Arc`s you need and drop the guard first (CLAUDE.md, Hot reload).'
+  paths: {exclude: ["**/tests/**", "**/tests.rs"]}
+  patterns:
+  - pattern-either:
+    - pattern: |
+        let $G = $L.read().await;
+        ...
+        $E.await;
+    - pattern: |
+        let $G = $L.write().await;
+        ...
+        $E.await;
+  - pattern-not: |
+        let $G = $L.read().await;
+        ...
+        drop($G);
+        ...
+  - pattern-not: |
+        let $G = $L.write().await;
+        ...
+        drop($G);
+        ...
+- id: bh-excuse-without-issue
+  languages: [generic]
+  severity: ERROR
+  message: 'A TODO/FIXME/HACK/XXX names no issue. File one and write `shortcut: #123`, or delete the comment.'
+  paths: {include: ["*.rs", "*.ts", "*.vue", "*.sh", "*.py", "*.mjs"], exclude: ["ui/src/client/**", "graphify-out/**"]}
+  pattern-regex: '(//|#|/\*|\*)\s*(TODO|FIXME|HACK|XXX)\b(?![^\n]*#\d+)'
+- id: bh-v-html
+  languages: [generic]
+  severity: ERROR
+  message: '`v-html` renders markup. Package-authored content never reaches it (RFC 0007-bis §7.4); use text interpolation or the sanitised README component.'
+  paths: {include: ["ui/src/**/*.vue"], exclude: ["ui/src/components/package/ReadmePanel.vue", "ui/src/components/ui/code-block/CodeBlock.vue"]}
+  pattern-regex: '\bv-html='
+- id: bh-curl-x-head
+  languages: [generic]
+  severity: ERROR
+  message: '`curl -X HEAD` waits for a body that never comes. Use `curl --head` (or `-I`).'
+  paths: {include: ["*.sh", "*.yaml", "*.yml", "*.md"], exclude: [".semgrep/**"]}
+  pattern-regex: 'curl\b[^\n]*-X\s*HEAD'
+- id: bh-pipe-masks-exit
+  languages: [generic]
+  severity: ERROR
+  message: 'Piping a test run into tail/head reports the pager''s exit status, so a red suite reads green. Capture to a file, then tail it.'
+  paths: {include: [".tasks/**", "Taskfile.yml", "tests/heavy/**", "*.sh"]}
+  pattern-regex: '(cargo (test|nextest|run)|bash tests/heavy/[^\n|]*)[^\n|]*\|\s*(tail|head)\b'
+- id: bh-curl-pipe-grep-q
+  languages: [generic]
+  severity: WARNING
+  message: 'Under pipefail, `curl | grep -q` fails on a match (grep closes the pipe, curl gets SIGPIPE). Capture the body first.'
+  paths: {include: ["tests/heavy/**", "*.sh"]}
+  pattern-regex: 'curl\b[^\n]*\|\s*grep\s+-q'
+- id: bh-pnpm-field-in-package-json
+  languages: [json]
+  severity: ERROR
+  message: 'pnpm 10 ignores the `pnpm` field of package.json, silently. Put overrides and allowBuilds in pnpm-workspace.yaml.'
+  paths: {include: ["**/package.json"], exclude: ["**/node_modules/**"]}
+  pattern: '{..., "pnpm": $X, ...}'
+- id: bh-banned-direct-dependency
+  languages: [generic]
+  severity: ERROR
+  message: 'Banned as a direct dependency (CLAUDE.md, Security constraints): paste is patched to pastey; sqlx macros pull rsa.'
+  paths: {include: ["**/Cargo.toml"], exclude: ["patches/**"]}
+  pattern-regex: '(?m)^\s*(paste\s*=\s*("|\{\s*version)|sqlx\s*=.*"macros")'

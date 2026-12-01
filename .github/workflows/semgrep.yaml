@@ -31,6 +31,14 @@ jobs:
             **/*.rs
             **/*.ts
             **/*.vue
+            **/*.sh
+            **/*.py
+            **/*.mjs
+            **/package.json
+            **/Cargo.toml
+            .tasks/**
+            Taskfile.yml
+            .semgrep/**
             .github/workflows/semgrep.yaml
             .github/scripts/required_gate.py
             .github/actions/required-gate/action.yml
@@ -55,7 +63,7 @@ jobs:
       - name: Semgrep scan (SARIF)
         run: |
           semgrep scan \
-            --config p/rust --config p/typescript --config p/secrets \
+            --config p/rust --config p/typescript --config p/secrets --config .semgrep/ \
             --severity ERROR --severity WARNING \
             --sarif --output semgrep.sarif
       - name: Upload SARIF
@@ -68,7 +76,7 @@ jobs:
       - name: Semgrep scan (gate)
         run: |
           semgrep scan \
-            --config p/rust --config p/typescript --config p/secrets \
+            --config p/rust --config p/typescript --config p/secrets --config .semgrep/ \
             --severity ERROR \
             --error
 

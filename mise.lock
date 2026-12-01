@@ -177,6 +177,9 @@ backend = "core:rust"
 version = "1.187.0"
 backend = "pipx:semgrep"
 
+[tools.semgrep.options]
+uvx_args = "--python 3.13"
+
 [[tools.sonar-scanner-cli]]
 version = "8.5.0.16571"
 backend = "aqua:SonarSource/sonar-scanner-cli"

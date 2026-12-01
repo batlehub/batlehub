@@ -44,7 +44,7 @@ syft = "latest"                     # SBOM generation for built images
 # 8.30.1's does not, so the gate failed on a commit already in history and no
 # local run could see it.
 gitleaks = "8.30.1"                 # secret scanning
-semgrep = "latest"                  # static analysis (Rust / TS / secrets rulesets)
+semgrep = { version = "latest", uvx_args = "--python 3.13" } # static analysis; pysemgrep breaks on Python 3.15 (misreported as OOM)
 "cargo:cargo-cyclonedx" = "latest"  # CycloneDX SBOM of the Rust workspace
 "cargo:cargo-audit" = "latest"      # RUSTSEC advisories
 # Housekeeping, not a scanner: `task clean:stale`. Cargo never removes anything

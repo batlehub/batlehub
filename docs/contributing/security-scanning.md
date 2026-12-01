@@ -331,7 +331,7 @@ podman build -f Containerfile -t batlehub:scan .
 trivy image --severity HIGH,CRITICAL --ignore-unfixed batlehub:scan
 
 gitleaks detect --config gitleaks.toml          # secret scan
-semgrep scan --config p/rust --config p/typescript
+semgrep scan --config p/rust --config p/typescript --config .semgrep/   # .semgrep/ = house rules
 task openapi:lint                               # Spectral over ui/openapi.json
 ```
 
