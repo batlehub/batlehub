@@ -209,7 +209,6 @@ async fn an_unremembered_uuid_is_refused_and_says_why() {
     assert!(body.contains("release document"), "{body}");
 }
 
-/// The path is Forgejo's, and only a Forgejo registry answers it.
 #[actix_web::test]
 async fn a_github_registry_does_not_serve_the_forgejo_attachment_path() {
     let app = proxy_registry_app("local-gh", "github").await;

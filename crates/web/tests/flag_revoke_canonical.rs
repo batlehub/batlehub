@@ -76,7 +76,6 @@ fn heavy_lib(snippet: &str) -> String {
     String::from_utf8(out.stdout).expect("the harness emits UTF-8")
 }
 
-/// The heavy suite signs what the handler verifies.
 #[test]
 fn heavy_suite_signs_the_canonical_the_handler_verifies() {
     let expected = revoke_canonical(SOURCE, EXTERNAL_ID);

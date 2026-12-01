@@ -117,7 +117,6 @@ async fn the_compressed_index_is_cached_in_storage_not_base64_in_the_cache_entry
     );
 }
 
-/// A second request is served *from storage*, byte for byte.
 #[actix_web::test]
 async fn a_warm_compressed_index_is_streamed_back_out_of_storage() {
     let parts = local_registry_app_parts(REG, "conda", RegistryMode::Proxy, None);

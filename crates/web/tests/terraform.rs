@@ -898,7 +898,6 @@ async fn terraform_provider_hybrid_local_name_never_falls_through() {
     }
 }
 
-/// The module equivalent: a version the local module lacks is a 404.
 #[actix_web::test]
 async fn terraform_module_hybrid_local_name_never_falls_through() {
     let app = make_local_terraform_app(RegistryMode::Hybrid).await;
@@ -916,7 +915,6 @@ async fn terraform_module_hybrid_local_name_never_falls_through() {
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
 
-/// And local mode keeps its 404 for the same module.
 #[actix_web::test]
 async fn terraform_module_artifact_local_unknown_returns_404() {
     let app = make_local_terraform_app(RegistryMode::Local).await;
@@ -1695,7 +1693,6 @@ async fn a_checksum_signature_does_not_open_the_zip_or_its_sibling() {
     }
 }
 
-/// And the reverse: the zip's signature does not open the checksums.
 #[actix_web::test]
 async fn the_zip_signature_does_not_open_the_checksums() {
     let app = mirror_app(true, true).await;
@@ -1972,7 +1969,6 @@ async fn publishing_an_off_host_checksum_url_warns_the_publisher() {
     );
 }
 
-/// …and an ordinary manifest is not nagged at.
 #[actix_web::test]
 async fn publishing_without_checksum_urls_says_nothing_extra() {
     let app = make_local_terraform_app(RegistryMode::Local).await;

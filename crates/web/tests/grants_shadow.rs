@@ -80,7 +80,6 @@ async fn without_a_shadow_a_closed_registry_refuses() {
     assert_eq!(read(&app).await, 403);
 }
 
-/// A shadowed node serves what its grants would refuse.
 #[actix_web::test]
 async fn an_active_shadow_serves_what_the_grants_would_refuse() {
     let app = app_with_shadow(Some(DryRun {

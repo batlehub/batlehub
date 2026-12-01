@@ -1179,7 +1179,6 @@ async fn a_cancelled_cli_sign_in_issues_nothing() {
     );
 }
 
-/// What the page shows about the starter came from that request: escaped.
 #[actix_web::test]
 async fn the_confirmation_page_escapes_what_the_starter_sent() {
     let mut server = mockito::Server::new_async().await;

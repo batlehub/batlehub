@@ -838,8 +838,6 @@ async fn compaction_strips_detail_and_keeps_the_claim() {
     assert!(err.to_string().contains("never reused"), "{err}");
 }
 
-/// A dry run reports and writes nothing, and reports the same coordinates the
-/// live run then strips.
 #[actix_web::test]
 async fn compaction_dry_run_writes_nothing_and_agrees_with_the_live_run() {
     let (local_svc, app) = compaction_app(false, Some(Duration::from_secs(0))).await;
@@ -1169,7 +1167,6 @@ async fn a_configured_retention_dry_run_cannot_be_overridden_by_the_request() {
     );
 }
 
-/// The version-tier pin, end to end through its own endpoint.
 #[actix_web::test]
 async fn a_pinned_version_survives_a_live_run() {
     let (local_svc, _admin_svc, app) = retention_app(RetentionPolicy {
@@ -1202,7 +1199,6 @@ async fn a_pinned_version_survives_a_live_run() {
     assert_eq!(pinned["kept_because"], "pinned", "{body}");
 }
 
-/// Unpinning gives the policy back its say.
 #[actix_web::test]
 async fn unpinning_lets_the_policy_reclaim_again() {
     let (local_svc, _admin_svc, app) = retention_app(RetentionPolicy {
@@ -1314,7 +1310,6 @@ async fn grant_to_user(
     hot.grants.insert("local-npm".to_owned(), Arc::new(grants));
 }
 
-/// An operator delegating `tombstones:read` must actually delegate it.
 #[actix_web::test]
 async fn tombstones_read_granted_to_a_user_is_honoured() {
     let (local_svc, app) = compaction_app(false, Some(Duration::from_secs(0))).await;

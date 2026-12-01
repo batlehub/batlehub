@@ -165,7 +165,6 @@ async fn a_blocked_alias_is_repaired_to_the_newest_allowed_release() {
     );
 }
 
-/// The dated channel walks back a day, on the same rule.
 #[actix_web::test]
 async fn a_blocked_nightly_moves_the_undated_alias_back_one_day() {
     let app = app().await;
@@ -294,8 +293,6 @@ async fn the_archive_path_serves_the_version_it_names() {
     assert!(body.contains("rustup/1.29.0/x86_64-unknown-linux-gnu/rustup-init"));
 }
 
-/// The installer blocks independently of the toolchains: two packages, two
-/// block lists.
 #[actix_web::test]
 async fn blocking_a_toolchain_does_not_block_the_installer() {
     let app = app().await;

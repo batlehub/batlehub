@@ -610,8 +610,6 @@ async fn a_worker_names_no_sealed_registry() {
     );
 }
 
-/// `history_starts` is the oldest day of the caller's registries, not of a
-/// sealed one.
 #[actix_web::test]
 async fn history_starts_ignores_a_sealed_registry() {
     let (app, lab) = app(&[Action::QuarantineRead]).await;
@@ -1343,7 +1341,6 @@ mod rollup {
         assert!(rows(&daily, old).await.is_empty());
     }
 
-    /// A recompute of a partly purged day never lowers the stored count.
     #[actix_web::test]
     async fn a_stored_count_never_shrinks() {
         let daily = InMemorySecurityDaily::new();

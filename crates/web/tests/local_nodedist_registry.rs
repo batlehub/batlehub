@@ -317,7 +317,6 @@ const MOCK_INDEX_TAB: &str =
     "version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity\n\
     v22.11.0\t2024-10-29\theaders,linux-x64,src\t10.9.0\t12.4\t1.49.1\t1.3\t3.0.15\t127\tJod\t-\n";
 
-/// A listed release carries the date `index.tab` gives it, and passes.
 #[actix_web::test]
 async fn a_listed_release_carries_the_date_from_index_tab_and_passes_the_gate() {
     let mut server = mockito::Server::new_async().await;

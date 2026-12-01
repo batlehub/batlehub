@@ -289,7 +289,6 @@ async fn quota_read_delegated_to_a_user_does_not_confer_the_reset() {
     );
 }
 
-/// …and `quota:write` is what does confer it.
 #[actix_web::test]
 async fn quota_write_delegated_to_a_user_is_honoured() {
     use batlehub_core::entities::{Action, GrantMap, Role, SubjectMatcher};
@@ -1671,7 +1670,6 @@ async fn audit_read_delegated_to_a_user_does_not_confer_the_purge() {
     );
 }
 
-/// …and `audit:purge` is what does confer it.
 #[actix_web::test]
 async fn audit_purge_delegated_to_a_user_is_honoured() {
     use batlehub_core::entities::{Action, GrantMap, Role, SubjectMatcher};

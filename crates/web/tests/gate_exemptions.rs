@@ -100,7 +100,6 @@ fn valid_body() -> Value {
     })
 }
 
-/// The happy path: an exemption is written and read back.
 #[actix_web::test]
 async fn an_exemption_round_trips() {
     let app = app_with_the_verb().await;

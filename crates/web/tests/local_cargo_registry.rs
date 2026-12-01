@@ -920,7 +920,6 @@ async fn publish_owned<S: TestService>(app: &S, name: &str) {
     );
 }
 
-/// `cargo owner --add` writes the delegate's package-tier grant.
 #[actix_web::test]
 async fn cargo_add_owners_writes_the_package_tier_grant() {
     let (app, ownership, grants) = make_local_cargo_ownership_app(RegistryMode::Local).await;

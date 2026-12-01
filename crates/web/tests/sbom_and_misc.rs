@@ -269,7 +269,6 @@ async fn explore_detail_says_none_for_a_held_version_with_no_sbom() {
     );
 }
 
-/// An SBOM recorded for *another* version is not this version's.
 #[actix_web::test]
 async fn explore_detail_does_not_borrow_another_versions_sbom() {
     let repo = InMemorySbomRepository::new();

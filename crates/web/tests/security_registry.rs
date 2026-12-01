@@ -925,7 +925,6 @@ async fn a_required_scanner_that_does_not_cover_the_kind_does_not_hold_for_good(
     assert_eq!(stored.scanners_done, vec!["block_list", "osv"]);
 }
 
-/// A registry without `[security]` is exactly as it was.
 #[actix_web::test]
 async fn a_registry_without_the_section_is_untouched() {
     let app = proxy_registry_app("npm-plain", "npm").await;

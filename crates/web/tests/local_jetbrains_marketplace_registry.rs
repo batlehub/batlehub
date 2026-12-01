@@ -1447,7 +1447,6 @@ async fn jbm_local_plugin_info_of_an_unknown_plugin_is_404() {
     assert_eq!(call_service(&app, req).await.status(), 404);
 }
 
-/// A proxy registry renders the plugin object from the upstream listing.
 #[actix_web::test]
 async fn jbm_proxy_plugin_updates_render_the_upstream_versions() {
     let (app, _client, _storage) = make_flaky_jbm_app(batlehub_web::UpstreamMap::default()).await;

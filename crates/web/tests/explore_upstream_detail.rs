@@ -478,7 +478,6 @@ async fn an_unreachable_upstream_still_answers_with_the_reason() {
     assert!(body["versions"].as_array().unwrap().is_empty());
 }
 
-/// Rung 1: a second read within the TTL makes no upstream call.
 #[actix_web::test]
 async fn a_second_page_view_within_the_ttl_makes_no_upstream_call() {
     let f = fixture("npm", RegistryMode::Proxy, None).await;

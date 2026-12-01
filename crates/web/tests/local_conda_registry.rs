@@ -421,7 +421,6 @@ async fn proxy_plain_index_is_cached_and_the_second_read_is_a_hit() {
     upstream.assert_async().await;
 }
 
-/// A `HEAD` is answered with the upstream's own `HEAD`, validators relayed.
 #[actix_web::test]
 async fn proxy_index_head_relays_the_upstream_validators() {
     let mut server = mockito::Server::new_async().await;

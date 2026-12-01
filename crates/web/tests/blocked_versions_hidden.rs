@@ -137,7 +137,6 @@ async fn proxy_packument_drops_other_tags_pointing_at_a_blocked_version() {
     );
 }
 
-/// Blocking one package must not disturb another's listing.
 #[actix_web::test]
 async fn proxy_packument_of_another_package_is_untouched() {
     let app = app(RegistryMode::Proxy).await;

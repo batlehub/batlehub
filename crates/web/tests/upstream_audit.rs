@@ -777,7 +777,6 @@ async fn the_package_filter_applies_to_the_new_types() {
     other.assert_async().await;
 }
 
-/// A reappearance is the second kind, delivered through the same path.
 #[actix_web::test]
 async fn a_reappearance_is_delivered_as_its_own_type() {
     let mut receiver = mockito::Server::new_async().await;

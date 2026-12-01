@@ -168,7 +168,6 @@ async fn compact_info_carries_runtime_dependencies() {
     );
 }
 
-/// `/names` is the third compact document, and it lists what exists.
 #[actix_web::test]
 async fn compact_names_lists_locally_published_gems() {
     let app = local_gems_app().await;
@@ -237,7 +236,6 @@ async fn hybrid_versions_carries_upstream_and_local_gems() {
     );
 }
 
-/// `/names` merges the same way.
 #[actix_web::test]
 async fn hybrid_names_carries_upstream_and_local_gems() {
     let app = hybrid_gems_app().await;
@@ -420,7 +418,6 @@ async fn a_client_holding_a_different_document_gets_the_whole_one() {
     );
 }
 
-/// A gem this registry does not have is absent, not proxied.
 #[actix_web::test]
 async fn compact_info_for_an_unknown_gem_is_404_in_local_mode() {
     let app = local_gems_app().await;

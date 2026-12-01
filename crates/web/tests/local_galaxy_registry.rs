@@ -959,8 +959,6 @@ async fn the_local_version_document_carries_every_field_the_client_indexes() {
     assert_eq!(doc["signatures"], serde_json::json!([]));
 }
 
-/// A dependency declared in `MANIFEST.json` reaches the document the resolver
-/// reads.
 #[actix_web::test]
 async fn a_declared_dependency_survives_the_publish_into_the_version_document() {
     let app = local_app().await;
@@ -1152,7 +1150,6 @@ async fn a_publish_without_the_sha256_field_still_publishes_the_real_digest() {
     assert_eq!(detail["artifact"]["sha256"], digest);
 }
 
-/// A digest in upper-case hex is the same digest.
 #[actix_web::test]
 async fn an_uppercase_sha256_field_is_accepted() {
     let app = local_app().await;

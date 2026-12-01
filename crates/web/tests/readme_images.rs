@@ -416,7 +416,6 @@ async fn an_index_past_the_end_is_a_404_and_fetches_nothing() {
     assert_eq!(fetcher.calls(), 0, "there was no URL to fetch");
 }
 
-/// A README with no images has no image endpoint, whatever index is asked for.
 #[actix_web::test]
 async fn a_readme_with_no_images_serves_none() {
     let fetcher = scripted();
