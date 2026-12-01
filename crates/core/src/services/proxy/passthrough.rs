@@ -54,7 +54,7 @@ impl UpstreamBytes {
         }
     }
 
-    fn encode(&self) -> serde_json::Value {
+    pub(super) fn encode(&self) -> serde_json::Value {
         serde_json::json!({
             "passthrough": {
                 "content_type": self.content_type,
@@ -63,7 +63,7 @@ impl UpstreamBytes {
         })
     }
 
-    fn decode(value: &serde_json::Value) -> Option<Self> {
+    pub(super) fn decode(value: &serde_json::Value) -> Option<Self> {
         let v = value.get("passthrough")?;
         Some(Self {
             content_type: v.get("content_type")?.as_str()?.to_owned(),

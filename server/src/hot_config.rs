@@ -1794,9 +1794,9 @@ scanners = ["osv"]
             "stats.dashboard_url",
             "stats.registry_dashboard_url",
         ];
-        // ponytail: read by the builder into opaque values — the clients'
-        // proxy settings and the internal scanners — so no field shows them;
-        // the heavy suite (RFC 0037 §6.6) is their observation.
+        // Read by the builder into opaque values — the clients' proxy settings
+        // and the internal scanners — so no field shows them; the heavy suite
+        // (RFC 0037 §6.6) is their observation (ADR-0001 §8).
         let opaque = ["proxy"];
 
         let builder = make_hot_builder(

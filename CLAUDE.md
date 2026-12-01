@@ -263,6 +263,8 @@ home is chosen by **who reads it**:
 | `docs/operations/` | something is broken, or an auditor is asking |
 | `docs/contributing/` | I am changing the code |
 | `docs/rfc/` | I want to know why it works this way |
+| `docs/techdebt/` | I want to know what is owed (TD-NNNN) |
+| `docs/adr/` | I found a limit and want to know if it is meant (ADR-NNNN) |
 | `docs/internal/` | not published — generated artifacts, dated security findings, the RFC template (`srcExclude`d) |
 
 A page belongs to exactly one space and appears in exactly one sidebar

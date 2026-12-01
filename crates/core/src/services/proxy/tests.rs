@@ -1109,6 +1109,91 @@ async fn artifact_ttl_expired_refetches_from_upstream() {
     assert!(storage.exists(&artifact_key).await.unwrap());
 }
 
+/// Storage that misses a key on its first read, as if another replica's fill
+/// landed between this request's miss and its lease.
+struct FilledElsewhere {
+    inner: Arc<MemStorage>,
+    missed: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl StorageBackend for FilledElsewhere {
+    async fn store(&self, key: &str, data: Bytes, meta: StorageMeta) -> Result<(), CoreError> {
+        self.inner.store(key, data, meta).await
+    }
+    async fn retrieve(&self, key: &str) -> Result<Option<StoredArtifact>, CoreError> {
+        if !self.missed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(None);
+        }
+        self.inner.retrieve(key).await
+    }
+    async fn exists(&self, key: &str) -> Result<bool, CoreError> {
+        self.inner.exists(key).await
+    }
+    async fn delete(&self, key: &str) -> Result<bool, CoreError> {
+        self.inner.delete(key).await
+    }
+    async fn delete_by_prefix(&self, prefix: &str) -> Result<usize, CoreError> {
+        self.inner.delete_by_prefix(prefix).await
+    }
+    async fn stat_by_prefix(&self, prefix: &str) -> Result<(u64, u64), CoreError> {
+        self.inner.stat_by_prefix(prefix).await
+    }
+    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, CoreError> {
+        self.inner.list_keys(prefix).await
+    }
+}
+
+/// A plain miss on a TTL registry keeps R5: a copy another replica stored
+/// meanwhile is served, not fetched again. Only an *expired* copy skips it
+/// (`artifact_ttl_expired_refetches_from_upstream`).
+#[tokio::test]
+async fn a_ttl_miss_still_takes_another_replicas_fill() {
+    let inner = MemStorage::new();
+    let pkg = PackageId::new("npm", "test-pkg", "1.0.0");
+    let artifact_key = format!("artifact:{}", pkg.cache_key());
+    inner
+        .store(&artifact_key, Bytes::from("theirs"), StorageMeta::default())
+        .await
+        .unwrap();
+    let svc = ProxyService {
+        hot: make_hot(
+            "npm",
+            Arc::new(DenyRegistry),
+            RegistryPolicy {
+                metadata_ttl: None,
+                firewall_only: false,
+                serve_stale_metadata: false,
+                artifact_ttl: Some(Duration::from_secs(3600)),
+                rules: vec![],
+            },
+            None,
+        ),
+        storage: Arc::new(FilledElsewhere {
+            inner,
+            missed: Default::default(),
+        }),
+        cache: TestCacheStore::new(),
+        repo: SpyRepo::new(),
+        artifact_meta: SpyArtifactMeta::new(),
+        metrics: Arc::new(ProxyMetrics::new(&[])),
+        sbom: None,
+        readme: None,
+        fills: Arc::new(fill::FillCoordinator::new(
+            Arc::new(crate::ports::InMemoryFillLeases::default().as_shared()),
+            "a".into(),
+        )),
+        discovery: Default::default(),
+        explore_cache: None,
+    };
+    // `DenyRegistry::fetch_artifact` fails: reaching upstream is the bug.
+    let resp = svc.handle(req("npm")).await;
+    assert!(
+        matches!(resp, Ok(ProxyResponse::Stream(_))),
+        "served from the other replica's fill, not fetched again"
+    );
+}
+
 #[tokio::test]
 async fn artifact_cache_hit_records_touch() {
     let storage = MemStorage::new();

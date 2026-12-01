@@ -186,8 +186,8 @@ impl HelmRegistryClient {
     /// refreshing it, and when the refresh fails (stale on error, retried after
     /// [`MISS_REFRESH`]).
     ///
-    /// ponytail: one copy per process; a shared copy (Redis) would make
-    /// replicas agree exactly, and `MISS_REFRESH` is what stands in for it.
+    /// One copy per process; `MISS_REFRESH` bounds how long replicas may
+    /// disagree, in place of a shared copy (ADR-0001 §6).
     async fn index_within(&self, max_age: Duration) -> Result<Arc<Value>, CoreError> {
         let usable = |c: &CachedIndex| {
             c.fetched_at.elapsed() < max_age

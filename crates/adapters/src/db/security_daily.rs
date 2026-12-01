@@ -111,8 +111,8 @@ impl SecurityDailyRepository for PgSecurityDailyRepository {
         // The audit log's purge removes the access class only (where the
         // refusals live): a day before that class's oldest row is a day it no
         // longer holds — the surviving security-class rows say nothing of it.
-        // shortcut: the oldest day itself may be partly purged and is counted;
-        // `upsert_events` keeps the larger count, so it never lowers one.
+        // The oldest day itself may be partly purged and is counted;
+        // `upsert_events` keeps the larger count, so it never lowers one (ADR-0001 §4).
         let oldest_event: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT MIN(created_at) FROM access_events
              WHERE action IN ('download', 'view_metadata')",

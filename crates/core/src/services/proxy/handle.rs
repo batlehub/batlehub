@@ -1073,8 +1073,9 @@ impl ProxyService {
         let cached = self
             .fresh_cached_artifact(&artifact_key, artifact_ttl, registry_name)
             .await?;
+        let expired_copy_held = matches!(cached, super::resolve::CachedArtifact::Expired);
 
-        if let Some(artifact) = cached {
+        if let super::resolve::CachedArtifact::Fresh(artifact) = cached {
             let timing = RequestTiming {
                 registry_label,
                 start,
@@ -1136,12 +1137,10 @@ impl ProxyService {
             registry_label,
             start,
         };
-        // A miss under a TTL may be an expired copy still in storage, which
-        // the fill's "already stored elsewhere?" check must not serve back.
-        // shortcut: every TTL registry loses that check, so two replicas may
-        // both fetch a cold artifact in a race; tell expired from absent if
-        // that shows up in `batlehub_proxy_fill_*`.
-        let refresh = artifact_ttl.is_some();
+        // An expired copy still in storage would answer the fill's "already
+        // stored elsewhere?" check (R5), so only then is it skipped: a plain
+        // miss on a TTL registry keeps it, and two replicas do not both fetch.
+        let refresh = expired_copy_held;
         self.fetch_and_cache(req, client, metadata, &integrity, limit, &timing, refresh)
             .await
     }

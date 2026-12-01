@@ -582,9 +582,9 @@ pub async fn rpm_publish(
             //    `storage_id` prefixes a non-zero epoch, so `(389, ds-base)` and
             //    `(0, 389-ds-base)` are one id; the sidecar says whose it is.
             //    After the policy gate, so only a publisher learns it exists.
-            //    ponytail: first come wins the id — `ds-base` at epoch 389 can
-            //    hold `389-ds-base`'s file. Closing that needs an epoch
-            //    separator no name can contain, i.e. a storage-key migration.
+            //    shortcut: first come wins the id — `ds-base` at epoch 389 can
+            //    hold `389-ds-base`'s file; RFC 0054 moves the epoch into its
+            //    own path segment, with a migration of the stored objects.
             if let Some(held) = read_opt(storage, &sidecar).await? {
                 if let Ok(held) = serde_json::from_slice::<rpm::RpmPackage>(&held) {
                     fn nevra(p: &rpm::RpmPackage) -> (&str, u32, &str, &str, &str) {

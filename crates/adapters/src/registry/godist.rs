@@ -37,7 +37,7 @@ use batlehub_core::{
 };
 
 use super::http_client::{
-    cache_control, encode_path, fetch_document_bytes, new_http_client, to_registry_error,
+    cache_control, encode_path, fetch_document_bytes_within, new_http_client, to_registry_error,
     UpstreamHttpOptions,
 };
 
@@ -82,10 +82,12 @@ impl GoDistRegistryClient {
     }
 
     async fn releases(&self) -> Result<Vec<Release>, CoreError> {
-        let (body, _) =
-            fetch_document_bytes(self.get(&self.metadata_url), "Go release document").await?;
-        // shortcut: the body is read whole and then capped; a streaming cap
-        // would matter only for an upstream that is already hostile.
+        let (body, _) = fetch_document_bytes_within(
+            self.get(&self.metadata_url),
+            "Go release document",
+            Some(batlehub_core::services::protocols::godist::MAX_DOCUMENT_BYTES),
+        )
+        .await?;
         parse_releases(&body).ok_or_else(|| {
             CoreError::Registry(format!(
                 "the Go release document at {} is not a release array of at most {} bytes",

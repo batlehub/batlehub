@@ -126,17 +126,33 @@ impl CredentialRejectionAudit {
 ///
 /// Per process, like the `last_used_at` throttle: *n* replicas write up to *n*
 /// rows a minute per IP, which the burst rule's threshold allows for.
+///
+/// Bounded: past [`Self::MAX_TRACKED`] IPs a new one is written and not
+/// tracked, so a spray from more addresses than that costs one row per attempt
+/// — what its first attempt costs anyway — and no memory.
 #[derive(Default)]
 pub(crate) struct RejectionThrottle {
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
     /// Per source IP: when its last row was written, and how many attempts
     /// have been suppressed since.
-    seen: Mutex<HashMap<String, (Instant, u32)>>,
+    by_ip: HashMap<String, (Instant, u32)>,
+    /// When `admit` last swept, so a table of recent entries — which a sweep
+    /// cannot shrink — is not rescanned on every new IP.
+    swept_at: Option<Instant>,
 }
 
 impl RejectionThrottle {
     const WINDOW: Duration = Duration::from_secs(60);
-    /// Past this many tracked IPs, expired entries are swept on the next write.
+    /// Past this many tracked IPs, expired entries are swept on the next write…
     const SWEEP_AT: usize = 10_000;
+    /// …at most this often; the flusher also sweeps every `FLUSH_EVERY`.
+    const SWEEP_EVERY: Duration = Duration::from_secs(1);
+    /// The table never holds more IPs than this.
+    const MAX_TRACKED: usize = 100_000;
 
     /// `Some(suppressed)` when a row is due for `ip` — `suppressed` being how
     /// many attempts were held back since its last one — or `None` when this
@@ -146,7 +162,7 @@ impl RejectionThrottle {
             .seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((at, suppressed)) = seen.get_mut(ip) {
+        if let Some((at, suppressed)) = seen.by_ip.get_mut(ip) {
             if now.duration_since(*at) < Self::WINDOW {
                 *suppressed += 1;
                 return None;
@@ -156,13 +172,18 @@ impl RejectionThrottle {
             *suppressed = 0;
             return Some(held);
         }
-        // ponytail: an O(n) sweep when the map is large; a busy estate under a
-        // distributed spray would want an LRU, which is not needed until then.
         // An entry still holding attempts is kept for the flusher to write.
-        if seen.len() >= Self::SWEEP_AT {
-            seen.retain(|_, (at, held)| *held > 0 || now.duration_since(*at) < Self::WINDOW);
+        let due = seen
+            .swept_at
+            .is_none_or(|t| now.duration_since(t) >= Self::SWEEP_EVERY);
+        if seen.by_ip.len() >= Self::SWEEP_AT && due {
+            seen.by_ip
+                .retain(|_, (at, held)| *held > 0 || now.duration_since(*at) < Self::WINDOW);
+            seen.swept_at = Some(now);
         }
-        seen.insert(ip.to_owned(), (now, 0));
+        if seen.by_ip.len() < Self::MAX_TRACKED {
+            seen.by_ip.insert(ip.to_owned(), (now, 0));
+        }
         Some(0)
     }
 
@@ -174,7 +195,7 @@ impl RejectionThrottle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut held = Vec::new();
-        seen.retain(|ip, (at, suppressed)| {
+        seen.by_ip.retain(|ip, (at, suppressed)| {
             if !all && now.duration_since(*at) < Self::WINDOW {
                 return true;
             }
@@ -322,9 +343,9 @@ pub(crate) fn challenge_anonymous<B>(res: &mut actix_web::HttpResponse<B>) {
         .and_then(|e| e.as_error::<AppError>())
         .is_some_and(AppError::wants_credential)
     {
-        // shortcut: the JSON body was rendered for the 403 and still carries
-        // its reason in `error`; rewriting it means an EitherBody middleware.
-        // Clients read the status and the challenge, never that field.
+        // The JSON body was rendered for the 403 and still carries its reason
+        // in `error`; clients read the status and the challenge, never that
+        // field (ADR-0001 §7).
         *res.status_mut() = StatusCode::UNAUTHORIZED;
         res.headers_mut().insert(
             header::WWW_AUTHENTICATE,
@@ -415,7 +436,7 @@ mod tests {
         }
         throttle.admit("late", t0 + RejectionThrottle::WINDOW);
         assert_eq!(
-            throttle.seen.lock().unwrap().len(),
+            throttle.seen.lock().unwrap().by_ip.len(),
             2,
             "the elapsed, empty entries are swept: only `held` and `late` remain"
         );
@@ -423,6 +444,21 @@ mod tests {
             throttle.take_held(t0 + RejectionThrottle::WINDOW, false),
             vec![("held".to_owned(), 1)]
         );
+    }
+
+    /// A spray from more IPs than the table holds: every new IP is still
+    /// written, the table stops at `MAX_TRACKED`, and a table of recent entries
+    /// is swept at most once per `SWEEP_EVERY` rather than on every new IP.
+    #[test]
+    fn a_spray_is_bounded_and_not_rescanned_per_ip() {
+        let throttle = RejectionThrottle::default();
+        let t0 = Instant::now();
+        for i in 0..RejectionThrottle::MAX_TRACKED + 50 {
+            assert_eq!(throttle.admit(&format!("ip{i}"), t0), Some(0));
+        }
+        let seen = throttle.seen.lock().unwrap();
+        assert_eq!(seen.by_ip.len(), RejectionThrottle::MAX_TRACKED);
+        assert_eq!(seen.swept_at, Some(t0), "one sweep for the whole instant");
     }
     use actix_web::{
         test::{self, TestRequest},
@@ -581,6 +617,7 @@ mod tests {
             .seen
             .lock()
             .unwrap()
+            .by_ip
             .insert("203.0.113.9".to_owned(), (elapsed, 5));
         let providers: Vec<Arc<dyn AuthProvider>> = vec![Arc::new(NeverAuth)];
         let app = test::init_service(

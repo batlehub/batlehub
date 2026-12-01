@@ -154,31 +154,23 @@ pub fn upstream_client_stripping(
         .map(|(name, _)| name.clone())
         .chain(secret_headers.iter().map(|h| (*h).to_owned()))
         .collect();
-    let keyed = !secret_headers.is_empty();
+    // Every cross-origin hop is handed back to `send`, credential or not: it is
+    // where the hop's resolver is chosen, which a sync redirect policy cannot do.
     let credentialed = |carries_body| {
         apply_upstream_options(
-            builder().redirect(redirect_policy(redirect_limit, keyed, carries_body)),
+            builder().redirect(redirect_policy(redirect_limit, true, carries_body)),
             opts,
         )
     };
-    let http = credentialed(false)?;
-    let (http_body, plain) = if keyed {
-        let plain = apply_upstream_tls(
-            super::ssrf::public_only_dns(
-                builder().redirect(guarded_redirect_policy(redirect_limit, false)),
-                opts,
-            ),
-            opts,
-        )?
-        .build()?;
-        (Some(credentialed(true)?), Some(plain))
-    } else {
-        (None, None)
-    };
+    let plain_builder = || builder().redirect(guarded_redirect_policy(redirect_limit, false));
+    let plain =
+        apply_upstream_tls(super::ssrf::public_only_dns(plain_builder(), opts), opts)?.build()?;
+    let plain_onprem = apply_upstream_tls(plain_builder(), opts)?.build()?;
     Ok(UpstreamClient {
-        http,
-        http_body,
-        plain,
+        http: credentialed(false)?,
+        http_body: Some(credentialed(true)?),
+        plain: Some(plain),
+        plain_onprem: Some(plain_onprem),
         secret_headers,
     })
 }
@@ -198,11 +190,10 @@ pub fn upstream_client_stripping(
 ///
 /// A same-host `http` → `https` upgrade on default ports counts as same-origin.
 ///
-/// shortcut: a cross-origin hop to a *hostname* that resolves privately is not
-/// checked here (a sync policy cannot resolve), and a hostname upstream
-/// redirecting to a private literal is refused; the full guard is
-/// [`super::ssrf::fetch_following_redirects`], move a client to it when its
-/// artifact URLs come from upstream data.
+/// A cross-origin hop to a *hostname* cannot be checked here (a sync policy
+/// cannot resolve): on an [`UpstreamClient`] it is handed back and re-sent with
+/// a resolver that refuses private addresses; on a bare client built with this
+/// policy, only private IP literals are refused.
 pub fn guarded_redirect_policy(
     limit: usize,
     forwards_credential: bool,
@@ -266,12 +257,16 @@ fn is_blocked_literal(url: &reqwest::Url) -> bool {
         .is_some_and(super::ssrf::is_blocked_ip)
 }
 
-/// An upstream client whose cross-origin redirects never carry the configured
-/// `custom_header`: reqwest strips only `Authorization`/`Cookie` on such a hop
-/// and its redirect policy cannot touch headers, so a hop that leaves the
-/// origin is handed back by [`guarded_redirect_policy`] and re-sent here with
-/// `plain`, which has the same TLS and proxy settings, no credential, and a
-/// resolver that refuses private addresses.
+/// An upstream client whose cross-origin redirects never carry a credential
+/// and never reach a private address the upstream was not itself on.
+///
+/// reqwest strips only `Authorization`/`Cookie` on such a hop, and its
+/// synchronous redirect policy can neither touch headers nor resolve a host.
+/// So a hop that leaves the origin is handed back and re-sent from `send` with
+/// `plain` — same TLS and proxy settings, no credential, a resolver that
+/// refuses private addresses (a `302` to a name resolving to `10.x` is the
+/// SSRF it closes) — or with `plain_onprem` when the upstream's own host is
+/// private, which is the operator's choice, as for an IP literal.
 ///
 /// It mirrors the slice of `reqwest`'s API the adapters use, so `send` cannot
 /// be bypassed by a call site that forgets it.
@@ -280,8 +275,13 @@ pub struct UpstreamClient {
     http: reqwest::Client,
     /// `http` for a non-GET/HEAD request; `Some` only with `plain`.
     http_body: Option<reqwest::Client>,
-    /// `Some` only when a credential header has to be stripped.
+    /// What a cross-origin hop is re-sent with: no credential, and a resolver
+    /// that refuses private addresses. `None` only on a client built without
+    /// the pair, which then lets reqwest follow every hop itself.
     plain: Option<reqwest::Client>,
+    /// `plain` without that resolver, for a hop away from an upstream that is
+    /// itself private: an on-prem mirror redirecting to an on-prem store.
+    plain_onprem: Option<reqwest::Client>,
     secret_headers: Vec<String>,
 }
 
@@ -382,7 +382,8 @@ impl UpstreamRequest {
     /// back is followed once with the credential-free client, which then
     /// follows any further hop under [`guarded_redirect_policy`].
     pub async fn send(self) -> reqwest::Result<reqwest::Response> {
-        let Some(plain) = self.client.plain else {
+        let (Some(plain), Some(plain_onprem)) = (self.client.plain, self.client.plain_onprem)
+        else {
             return self.rb.send().await;
         };
         let (http, req) = self.rb.build_split();
@@ -431,10 +432,31 @@ impl UpstreamRequest {
             *next.body_mut() = None;
         }
         *next.url_mut() = location;
+        let client = if is_private_host(resp.url()).await {
+            plain_onprem
+        } else {
+            plain
+        };
         // shortcut: `plain` counts its own hops from zero, so a chain may take up
         // to twice the limit (still bounded); thread the count through if a real
         // upstream ever needs the exact limit.
-        plain.execute(next).await
+        client.execute(next).await
+    }
+}
+
+/// Whether `url`'s host is a private address, or a name that resolves to one:
+/// an upstream the operator placed inside the network. A name that does not
+/// resolve counts as public, the side that refuses more.
+async fn is_private_host(url: &reqwest::Url) -> bool {
+    if is_blocked_literal(url) {
+        return true;
+    }
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    match tokio::net::lookup_host((host, port)).await {
+        Ok(mut addrs) => addrs.any(|a| super::ssrf::is_blocked_ip(a.ip())),
+        Err(_) => false,
     }
 }
 
@@ -700,7 +722,17 @@ pub async fn fetch_document_bytes(
     req: impl SendRequest,
     what: &str,
 ) -> Result<(bytes::Bytes, Option<String>), CoreError> {
-    let resp = req
+    fetch_document_bytes_within(req, what, None).await
+}
+
+/// [`fetch_document_bytes`], refused once the body passes `cap` bytes: read
+/// chunk by chunk, so an unbounded answer is never held whole.
+pub async fn fetch_document_bytes_within(
+    req: impl SendRequest,
+    what: &str,
+    cap: Option<usize>,
+) -> Result<(bytes::Bytes, Option<String>), CoreError> {
+    let mut resp = req
         .send()
         .await
         .map_err(|e| CoreError::Registry(format!("{what} request failed: {e}")))?;
@@ -720,11 +752,22 @@ pub async fn fetch_document_bytes(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|e| CoreError::Registry(format!("reading {what}: {e}")))?;
-    Ok((body, content_type))
+    let read_err = |e: reqwest::Error| CoreError::Registry(format!("reading {what}: {e}"));
+    let Some(cap) = cap else {
+        return Ok((resp.bytes().await.map_err(read_err)?, content_type));
+    };
+    let too_big = || CoreError::Registry(format!("{what} is larger than {cap} bytes"));
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(read_err)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > cap {
+            return Err(too_big());
+        }
+    }
+    Ok((body.into(), content_type))
 }
 
 /// Read a linked README, same-origin checked and bounded.
@@ -2063,6 +2106,110 @@ mod tests {
             .await;
         assert!(keyed.get(format!("{up}/a.tgz")).send().await.is_err());
         target.assert_async().await;
+    }
+
+    /// A capped document read refuses a body past the cap, whether the
+    /// upstream announces its length or streams it.
+    #[tokio::test]
+    async fn a_capped_document_read_refuses_past_the_cap() {
+        let mut server = mockito::Server::new_async().await;
+        let _small = server
+            .mock("GET", "/small")
+            .with_body("12345")
+            .create_async()
+            .await;
+        let _big = server
+            .mock("GET", "/big")
+            .with_body("123456")
+            .create_async()
+            .await;
+        let _chunked = server
+            .mock("GET", "/chunked")
+            .with_chunked_body(|w| w.write_all(b"123456"))
+            .create_async()
+            .await;
+        let client = new_http_client(None, &UpstreamHttpOptions::default()).unwrap();
+        let read = |path: &str| {
+            fetch_document_bytes_within(
+                client.get(format!("{}{path}", server.url())),
+                "doc",
+                Some(5),
+            )
+        };
+        assert_eq!(&read("/small").await.unwrap().0[..], b"12345");
+        assert!(read("/big").await.is_err());
+        assert!(read("/chunked").await.is_err());
+    }
+
+    /// Keyless too: every client re-sends a cross-origin hop through the
+    /// public-only resolver, not only one carrying a credential header.
+    #[tokio::test]
+    async fn a_keyless_hop_to_a_privately_resolving_host_is_refused() {
+        let mut other = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let addr = upstream.socket_address();
+        let client = upstream_client(
+            || reqwest::Client::builder().resolve("up.test", addr),
+            10,
+            &UpstreamHttpOptions::default(),
+        )
+        .unwrap();
+        let target = other.mock("GET", "/x").expect(0).create_async().await;
+        let _hop = upstream
+            .mock("GET", "/a.tgz")
+            .with_status(302)
+            .with_header(
+                "location",
+                &format!("http://localhost:{}/x", other.socket_address().port()),
+            )
+            .create_async()
+            .await;
+        let up = format!("http://up.test:{}", addr.port());
+        assert!(client.get(format!("{up}/a.tgz")).send().await.is_err());
+        target.assert_async().await;
+    }
+
+    /// An upstream that is itself private may send a hop to a *name* that
+    /// resolves privately, as it may to a private literal.
+    #[tokio::test]
+    async fn a_private_upstream_may_redirect_to_a_privately_resolving_name() {
+        let mut other = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let blob = other
+            .mock("GET", "/blob")
+            .with_status(200)
+            .with_body("bytes")
+            .create_async()
+            .await;
+        let _hop = upstream
+            .mock("GET", "/a.tgz")
+            .with_status(302)
+            .with_header(
+                "location",
+                &format!("http://localhost:{}/blob", other.socket_address().port()),
+            )
+            .create_async()
+            .await;
+        let client = new_http_client(None, &UpstreamHttpOptions::default()).unwrap();
+        let resp = client
+            .get(format!("{}/a.tgz", upstream.url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "bytes");
+        blob.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_host_is_private_by_literal_or_by_what_it_resolves_to() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert!(is_private_host(&u("http://10.0.0.5/")).await);
+        assert!(is_private_host(&u("http://localhost:1/")).await);
+        assert!(!is_private_host(&u("http://93.184.216.34/")).await);
+        assert!(
+            !is_private_host(&u("http://nothing.invalid/")).await,
+            "an unresolvable name counts as public, the side that refuses"
+        );
     }
 
     /// An on-prem upstream configured as a private literal may redirect to a

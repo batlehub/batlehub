@@ -298,6 +298,11 @@ pub struct ExploreFilter {
     pub offset: u64,
     /// Package-level visibility gate. See [`ExploreViewer`].
     pub viewer: ExploreViewer,
+    /// The grant tier's per-package gate (namespace seals and grants), for the
+    /// registries in it; a registry it does not name is unrestricted. Applied
+    /// by the query, so the page is cut from readable rows and the total counts
+    /// only them (TD-0007 M1). Empty: no restriction.
+    pub readable: Vec<crate::entities::ReadableScope>,
 }
 
 /// Per-registry statistics for the explorer sidebar.

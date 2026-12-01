@@ -3,6 +3,7 @@ pub mod audit_stream;
 pub mod audit_trail;
 pub mod authz;
 pub mod blocking;
+pub mod bounded_map;
 pub mod bundle;
 pub mod cache_control;
 pub mod csv;

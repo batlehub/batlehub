@@ -130,9 +130,27 @@ pub async fn list_packages(
     // package's name and version are listed to callers its download refuses —
     // the same leak `explore/list.rs` closes with the same viewer.
     let viewer = Some(crate::handlers::explore_viewer_for(&identity));
+    // The grant tier's per-package gate, applied by the query (TD-0007 M1).
+    let readable = match &local_svc {
+        Some(local_svc) => {
+            let in_scope: Vec<&str> = match query.registry.as_deref() {
+                Some(registry) => vec![registry],
+                None => registries.iter().map(String::as_str).collect(),
+            };
+            super::explore::readable_scopes(
+                local_svc,
+                &identity.0,
+                in_scope,
+                batlehub_core::entities::Action::ReleasesRead,
+            )
+            .await
+        }
+        None => Vec::new(),
+    };
 
     let (page, per_page) = crate::handlers::clamp_pagination(query.page, query.per_page);
     let filter = PackageFilter {
+        readable: readable.clone(),
         registry: query.registry.clone(),
         registries: registries.clone(),
         name_contains: query.name.clone(),
@@ -144,6 +162,7 @@ pub async fn list_packages(
     };
 
     let count_filter = PackageFilter {
+        readable: readable.clone(),
         registry: query.registry.clone(),
         registries,
         name_contains: query.name.clone(),
@@ -154,19 +173,11 @@ pub async fn list_packages(
         viewer,
     };
 
-    let (mut packages, total) = tokio::try_join!(
+    let (packages, total) = tokio::try_join!(
         admin_svc.list_packages(filter),
         admin_svc.count_packages(count_filter),
     )
     .map_err(AppError::from)?;
-    // shortcut: filtered after SQL paginates (see `retain_readable`); a page
-    // may be short and `total` still counts sealed rows.
-    if let Some(local_svc) = &local_svc {
-        super::explore::retain_readable(local_svc, &identity.0, &mut packages, |p| {
-            (p.package_id.registry.as_str(), p.package_id.name.as_str())
-        })
-        .await;
-    }
 
     let items: Vec<PackageSummaryDto> = packages
         .into_iter()

@@ -737,6 +737,21 @@ impl LocalRegistryService {
         Ok(self.readable_packages(registry, identity).await?.0)
     }
 
+    /// [`Self::readable_set`] for another verb: the console catalogue is
+    /// opened by `catalogue:browse`, not by `releases:read`, and filtering it by
+    /// the read verb showed a browse-only caller an empty catalogue.
+    pub async fn readable_set_for(
+        &self,
+        registry: &str,
+        identity: &Identity,
+        verb: crate::entities::Action,
+    ) -> Result<crate::services::authz::filter::Readable, CoreError> {
+        Ok(self
+            .readable_packages_for(registry, identity, verb)
+            .await?
+            .0)
+    }
+
     /// Which packages in `registry` this caller may read (RFC 0015 §4.4).
     ///
     /// The **whole configured hierarchy** — the registry node and every
@@ -765,7 +780,18 @@ impl LocalRegistryService {
         registry: &str,
         identity: &Identity,
     ) -> Result<(Readable, std::sync::Arc<RegistryGrantRows>), CoreError> {
-        use crate::entities::{Action, Subject};
+        self.readable_packages_for(registry, identity, crate::entities::Action::ReleasesRead)
+            .await
+    }
+
+    /// [`Self::readable_packages`] for `verb`.
+    async fn readable_packages_for(
+        &self,
+        registry: &str,
+        identity: &Identity,
+        verb: crate::entities::Action,
+    ) -> Result<(Readable, std::sync::Arc<RegistryGrantRows>), CoreError> {
+        use crate::entities::Subject;
         use crate::services::authz::filter::Readable;
 
         let (grants, instance, repo) = {
@@ -781,8 +807,7 @@ impl LocalRegistryService {
         };
 
         let subject = Subject::Identity(identity.clone());
-        let readable =
-            Readable::from_registry(instance.as_deref(), &grants, Action::ReleasesRead, &subject);
+        let readable = Readable::from_registry(instance.as_deref(), &grants, verb, &subject);
 
         // The fast path fetches nothing: a caller the config tiers already grant
         // the read to has no package- or version-tier row that could widen it
@@ -796,7 +821,7 @@ impl LocalRegistryService {
             .cloned()
             .map(|g| (g.node_key, g.subject, g.actions));
 
-        let readable = readable.with_package_grants(rows, Action::ReleasesRead, &subject);
+        let readable = readable.with_package_grants(rows, verb, &subject);
 
         // The version tier, for the same reason it is applied on the keyed path
         // above: this set gates the name, and a name dropped here never reaches
@@ -806,7 +831,7 @@ impl LocalRegistryService {
         let version_rows = repo.version_grants_in_registry(registry).await?;
         let version_keys: Vec<&str> = version_rows
             .iter()
-            .filter(|g| g.actions.contains(&Action::ReleasesRead) && g.subject.matches(&subject))
+            .filter(|g| g.actions.contains(&verb) && g.subject.matches(&subject))
             .map(|g| g.node_key.as_str())
             .collect();
         let readable = readable.with_version_grants(version_keys);

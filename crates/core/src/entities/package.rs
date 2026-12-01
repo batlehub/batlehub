@@ -285,6 +285,11 @@ pub struct PackageFilter {
     /// `None` is no gate — the back-office listings, which are already behind
     /// `packages:read`. See [`ExploreViewer`](crate::entities::ExploreViewer).
     pub viewer: Option<crate::entities::ExploreViewer>,
+    /// The grant tier's per-package gate (namespace seals and grants), for the
+    /// registries in it; a registry it does not name is unrestricted. Applied
+    /// by the query, so the page is cut from readable rows and the total counts
+    /// only them (TD-0007 M1). Empty: no restriction.
+    pub readable: Vec<crate::entities::ReadableScope>,
 }
 
 impl PackageFilter {

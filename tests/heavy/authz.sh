@@ -707,7 +707,10 @@ except Exception:
   authz_note_verb catalogue:browse
   local seen
   seen="$(explore_as "$T_BROWSER")"
-  [[ "$seen" == "200 0 0" ]] && heavy_fail \
+  # `200 0 <n>` is an empty page too: an empty page over a total that still
+  # counted the hidden rows passed this control from #404 to TD-0007 M1, while
+  # the browser was shown nothing (the page was filtered by `releases:read`).
+  [[ "$seen" == "200 0 "* ]] && heavy_fail \
     "the caller holding catalogue:browse sees an empty catalogue — the positive control: \
 without it, every assertion below passes against a server that discloses nothing to anyone \
 because the surface is broken"

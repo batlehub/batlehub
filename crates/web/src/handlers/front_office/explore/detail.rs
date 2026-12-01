@@ -652,6 +652,7 @@ async fn held_rows(
 ) -> HeldRows {
     // Proxied versions from package_statuses
     let proxied_filter = PackageFilter {
+        readable: vec![],
         registry: Some(registry.clone()),
         registries: vec![],
         name_exact: Some(name.clone()),
@@ -856,6 +857,7 @@ async fn blocked_version_map(
 ) -> std::collections::HashMap<String, (String, String, String)> {
     admin_svc
         .list_packages(PackageFilter {
+            readable: vec![],
             registry: Some(registry.to_owned()),
             registries: vec![],
             name_exact: Some(name.to_owned()),

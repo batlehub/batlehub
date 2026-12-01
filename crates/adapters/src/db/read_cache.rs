@@ -38,8 +38,8 @@ pub const CHANNEL: &str = "batlehub_invalidate";
 /// often even if a notification was somehow lost while connected.
 const TTL: Duration = Duration::from_secs(300);
 
-/// Entries per cache before it is cleared wholesale.
-// shortcut: clear-all on overflow instead of LRU eviction; revisit if a cache's hit rate drops at this size.
+/// Entries per cache; past it the expired go, then the oldest half
+/// (`bounded_map::make_room`), never the whole cache at once.
 const CAP: usize = 100_000;
 
 pub struct ReadCache<K, V> {
@@ -88,9 +88,7 @@ impl<K: Eq + Hash, V: Clone> ReadCache<K, V> {
         if !self.live() || self.generation.load(Ordering::Acquire) != generation {
             return;
         }
-        if map.len() >= CAP {
-            map.clear();
-        }
+        batlehub_core::services::bounded_map::make_room(&mut map, CAP, |(at, _)| *at, Some(TTL));
         map.insert(key, (Instant::now(), value));
     }
 

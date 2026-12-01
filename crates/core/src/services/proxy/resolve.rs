@@ -325,12 +325,12 @@ impl ProxyService {
         artifact_key: &str,
         artifact_ttl: Option<std::time::Duration>,
         registry_name: &str,
-    ) -> Result<Option<crate::ports::StoredArtifact>, CoreError> {
+    ) -> Result<CachedArtifact, CoreError> {
         let Some(artifact) = self.storage.retrieve(artifact_key).await? else {
-            return Ok(None);
+            return Ok(CachedArtifact::Absent);
         };
         let Some(ttl) = artifact_ttl else {
-            return Ok(Some(artifact));
+            return Ok(CachedArtifact::Fresh(artifact));
         };
         match chrono::Duration::from_std(ttl) {
             Ok(d) => {
@@ -338,11 +338,15 @@ impl ProxyService {
                     .artifact_meta
                     .is_artifact_expired(artifact_key, Utc::now() - d)
                     .await?;
-                Ok((!expired).then_some(artifact))
+                Ok(if expired {
+                    CachedArtifact::Expired
+                } else {
+                    CachedArtifact::Fresh(artifact)
+                })
             }
             Err(e) => {
                 tracing::warn!(registry = %registry_name, error = %e, "artifact_ttl overflows chrono::Duration; treating artifact as fresh");
-                Ok(Some(artifact))
+                Ok(CachedArtifact::Fresh(artifact))
             }
         }
     }
@@ -565,4 +569,15 @@ async fn generate_sbom(
     {
         tracing::warn!(key = %key, error = %e, "sbom generation failed (non-fatal)");
     }
+}
+
+/// What storage holds for an artifact key, as the miss path needs to know it.
+pub(super) enum CachedArtifact {
+    /// Servable as it is.
+    Fresh(crate::ports::StoredArtifact),
+    /// Held, but past the registry's `artifact_ttl`: the fill replaces it, and
+    /// must not take the held copy for another replica's fresh one.
+    Expired,
+    /// Not in storage at all.
+    Absent,
 }

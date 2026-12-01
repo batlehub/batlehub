@@ -193,3 +193,71 @@ async fn a_repository_named_raw_reaches_the_attestation_route() {
     );
     m.assert_async().await;
 }
+
+/// Rule 6: a `404` and an empty `200` are remembered for the negative TTL, so
+/// mise asking again does not ask GitHub again.
+#[actix_web::test]
+async fn a_negative_answer_is_remembered() {
+    let mut server = Server::new_async().await;
+    let none = server
+        .mock(
+            "GET",
+            format!("/repos/junegunn/fzf/attestations/{DIGEST}").as_str(),
+        )
+        .with_status(404)
+        .expect(1)
+        .create_async()
+        .await;
+    server
+        .mock("GET", "/repos/junegunn/fzf")
+        .with_body("{}")
+        .create_async()
+        .await;
+    let empty = server
+        .mock(
+            "GET",
+            format!("/repos/cli/cli/attestations/{DIGEST}").as_str(),
+        )
+        .with_body(r#"{"attestations":[]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let app = app(&server).await;
+    for _ in 0..3 {
+        assert_eq!(status_of(&app, &path(REG, "junegunn/fzf")).await, 404);
+        let resp = call_service(
+            &app,
+            TestRequest::get().uri(&path(REG, "cli/cli")).to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let doc: serde_json::Value = serde_json::from_slice(&read_body(resp).await).unwrap();
+        assert_eq!(doc["attestations"], serde_json::json!([]));
+    }
+    none.assert_async().await;
+    empty.assert_async().await;
+}
+
+/// Rule 7: concurrent lookups of one digest join a single upstream call.
+#[actix_web::test]
+async fn concurrent_lookups_join_one_upstream_call() {
+    let mut server = Server::new_async().await;
+    let one = server
+        .mock(
+            "GET",
+            format!("/repos/cli/cli/attestations/{DIGEST}").as_str(),
+        )
+        .with_body(r#"{"attestations":[]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let app = app(&server).await;
+    let uri = path(REG, "cli/cli");
+    let (a, b, c) = futures::join!(
+        status_of(&app, &uri),
+        status_of(&app, &uri),
+        status_of(&app, &uri)
+    );
+    assert_eq!((a, b, c), (200, 200, 200));
+    one.assert_async().await;
+}

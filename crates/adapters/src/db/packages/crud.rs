@@ -397,6 +397,7 @@ pub(super) async fn list_packages_impl(
     // matching the WHERE clause. Safe because ORDER BY only references `page`
     // (i.e. `ps`) columns, never the joined access_events aggregates.
     let visibility = viewer_predicate("$8", "$9", "$10");
+    let readable = super::readable_predicate("$11", "ps.registry", "ps.package_name");
     let count_limit = batlehub_core::entities::ACCESS_COUNT_CAP + 1;
     let sql = format!(
         r#"
@@ -418,6 +419,7 @@ pub(super) async fn list_packages_impl(
               AND ($6::text IS NULL OR ps.package_name = $6)
               AND ($7::text[] IS NULL OR ps.registry = ANY($7::text[]))
               {visibility}
+              {readable}
             ORDER BY ps.registry, ps.package_name, ps.package_version
             LIMIT $4 OFFSET $5
         )
@@ -482,6 +484,7 @@ pub(super) async fn list_packages_impl(
         .bind(admin)
         .bind(authed)
         .bind(&groups)
+        .bind(super::prepare_readable_param(&filter.readable))
         .fetch_all(pool)
         .await
         .db_err()?;
@@ -494,6 +497,7 @@ pub(super) async fn count_packages_impl(
     filter: PackageFilter,
 ) -> Result<u64, CoreError> {
     let visibility = viewer_predicate("$6", "$7", "$8");
+    let readable = super::readable_predicate("$9", "ps.registry", "ps.package_name");
     let sql = format!(
         r#"
         SELECT COUNT(*) AS total
@@ -504,6 +508,7 @@ pub(super) async fn count_packages_impl(
           AND ($4::text IS NULL OR ps.package_name = $4)
           AND ($5::text[] IS NULL OR ps.registry = ANY($5::text[]))
           {visibility}
+          {readable}
         "#
     );
     let (admin, authed, groups) = viewer_params(filter.viewer.as_ref());
@@ -520,6 +525,7 @@ pub(super) async fn count_packages_impl(
         .bind(admin)
         .bind(authed)
         .bind(&groups)
+        .bind(super::prepare_readable_param(&filter.readable))
         .fetch_one(pool)
         .await
         .db_err()?;

@@ -19,7 +19,7 @@ pub struct PgArtifactMetaRepository {
 
 /// Matches the statement's `INTERVAL '1 minute'`.
 const TOUCH_THROTTLE: std::time::Duration = std::time::Duration::from_secs(60);
-// shortcut: cleared wholesale past this size; eviction LRU-reads `last_accessed_at` at minute grain anyway.
+/// Past it, the keys whose throttle has lapsed go first: they guard nothing.
 const TOUCH_CAP: usize = 100_000;
 
 impl PgArtifactMetaRepository {
@@ -42,9 +42,12 @@ impl PgArtifactMetaRepository {
         {
             return false;
         }
-        if seen.len() >= TOUCH_CAP {
-            seen.clear();
-        }
+        batlehub_core::services::bounded_map::make_room(
+            &mut seen,
+            TOUCH_CAP,
+            |at| *at,
+            Some(TOUCH_THROTTLE),
+        );
         seen.insert(key.to_owned(), now);
         true
     }
