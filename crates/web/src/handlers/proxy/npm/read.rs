@@ -160,15 +160,123 @@ pub async fn download_tarball(
     mode_map: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, package, version) = path.into_inner();
-    require_npm(&registry, &map)?;
+    serve_tarball(
+        &registry, &package, &version, identity, svc, local_svc, &map, &mode_map,
+    )
+    .await
+}
+
+/// Download a tarball on the path npm itself publishes, `{package}/-/{file}`.
+///
+/// A lockfile-driven install (`pnpm install --frozen-lockfile`, `npm ci`)
+/// builds this URL from the registry base and never reads the packument that
+/// would have pointed it at `…/{version}/tarball`.
+#[utoipa::path(
+    get,
+    path = "/proxy/{registry}/{package}/-/{file}",
+    tag = "proxy/npm",
+    params(
+        ("registry" = String, Path, description = "Registry name"),
+        ("package"  = String, Path, description = "Unscoped package name"),
+        ("file"     = String, Path, description = "`{package}-{version}.tgz`"),
+    ),
+    responses(
+        (status = 200, description = "npm .tgz tarball", body = ArtifactBytes, content_type = "application/octet-stream"),
+        (status = 403, description = "Access denied"),
+        (status = 404, description = "Unknown registry, or a file name that is not this package's"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/proxy/{registry}/{package}/-/{file}")]
+pub async fn download_tarball_file(
+    path: web::Path<(String, String, String)>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+) -> Result<impl Responder, AppError> {
+    let (registry, package, file) = path.into_inner();
+    let version = version_from_file(&package, &file)?;
+    serve_tarball(
+        &registry, &package, version, identity, svc, local_svc, &map, &mode_map,
+    )
+    .await
+}
+
+/// [`download_tarball_file`] for a scoped package: `@scope/{package}/-/{file}`.
+#[utoipa::path(
+    get,
+    path = "/proxy/{registry}/{scope}/{package}/-/{file}",
+    tag = "proxy/npm",
+    params(
+        ("registry" = String, Path, description = "Registry name"),
+        ("scope"    = String, Path, description = "`@scope`"),
+        ("package"  = String, Path, description = "Package name without its scope"),
+        ("file"     = String, Path, description = "`{package}-{version}.tgz`"),
+    ),
+    responses(
+        (status = 200, description = "npm .tgz tarball", body = ArtifactBytes, content_type = "application/octet-stream"),
+        (status = 403, description = "Access denied"),
+        (status = 404, description = "Unknown registry, or a file name that is not this package's"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/proxy/{registry}/{scope}/{package}/-/{file}")]
+pub async fn download_scoped_tarball_file(
+    path: web::Path<(String, String, String, String)>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+) -> Result<impl Responder, AppError> {
+    let (registry, scope, package, file) = path.into_inner();
+    if !scope.starts_with('@') {
+        return Err(AppError::not_found(format!(
+            "'{scope}' is not an npm scope"
+        )));
+    }
+    let version = version_from_file(&package, &file)?;
+    let package = format!("{scope}/{package}");
+    serve_tarball(
+        &registry, &package, version, identity, svc, local_svc, &map, &mode_map,
+    )
+    .await
+}
+
+/// The version in npm's file name `{package}-{version}.tgz`, scope dropped.
+fn version_from_file<'a>(package: &str, file: &'a str) -> Result<&'a str, AppError> {
+    file.strip_suffix(".tgz")
+        .and_then(|stem| stem.strip_prefix(package))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::not_found(format!("'{file}' is not a tarball of '{package}'")))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the three tarball routes' extractors, passed through"
+)]
+async fn serve_tarball(
+    registry: &str,
+    package: &str,
+    version: &str,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    map: &RegistryMap,
+    mode_map: &RegistryModeMap,
+) -> Result<HttpResponse, AppError> {
+    require_npm(registry, map)?;
 
     let mut resp = serve_local_or_proxy_artifact(
         svc,
         local_svc,
-        &mode_map,
-        &registry,
-        &package,
-        &version,
+        mode_map,
+        registry,
+        package,
+        version,
         identity,
         LocalOrProxyArtifactOpts {
             artifact_suffix: "tarball",
@@ -182,7 +290,7 @@ pub async fn download_tarball(
     .await?;
     resp.headers_mut().insert(
         actix_web::http::header::CONTENT_DISPOSITION,
-        attachment_disposition(&tarball_file_name(&package, &version))?,
+        attachment_disposition(&tarball_file_name(package, version))?,
     );
     Ok(resp)
 }
@@ -401,7 +509,22 @@ async fn forward_npm_audit(
 
 #[cfg(test)]
 mod tests {
-    use super::tarball_file_name;
+    use super::{tarball_file_name, version_from_file};
+
+    #[test]
+    fn the_version_is_read_from_npm_file_name() {
+        assert_eq!(
+            version_from_file("lodash", "lodash-4.17.21.tgz").ok(),
+            Some("4.17.21")
+        );
+        assert_eq!(
+            version_from_file("core", "core-7.24.0-rc.1.tgz").ok(),
+            Some("7.24.0-rc.1")
+        );
+        assert!(version_from_file("lodash", "other-1.0.0.tgz").is_err());
+        assert!(version_from_file("lodash", "lodash-.tgz").is_err());
+        assert!(version_from_file("lodash", "lodash-1.0.0.tar").is_err());
+    }
 
     /// npm's own name for the file, which is not the package's name.
     ///

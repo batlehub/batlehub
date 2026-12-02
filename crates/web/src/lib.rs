@@ -277,7 +277,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
             nodedist::{nodedist_file, nodedist_index_json, nodedist_index_tab},
             npm::{
                 audit_bulk, audit_bulk_legacy, audit_quick, audit_quick_legacy,
-                download_tarball as npm_download_tarball, get_packument, get_version,
+                download_scoped_tarball_file as npm_download_scoped_tarball_file,
+                download_tarball as npm_download_tarball,
+                download_tarball_file as npm_download_tarball_file, get_packument, get_version,
                 npm_dist_tag_add, npm_dist_tag_remove, npm_dist_tags, npm_ping, npm_publish,
                 npm_whoami,
             },
@@ -1052,6 +1054,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(audit_quick_legacy);
         // npm tarball (literal "tarball" suffix)
         cfg.service(npm_download_tarball);
+        // npm's own tarball path, which a lockfile-driven install builds itself
+        cfg.service(npm_download_tarball_file);
+        cfg.service(npm_download_scoped_tarball_file);
         // npm publish (PUT same path as packument — different method, registered before GET)
         cfg.service(npm_publish);
     }

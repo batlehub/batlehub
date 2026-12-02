@@ -408,8 +408,10 @@ GET /proxy/{registry}/{owner}/{repo}/tags	skip: no arm yet
 GET /proxy/{registry}/{owner}/{repo}/tarball/{tag}	skip: no arm yet
 GET /proxy/{registry}/{owner}/{repo}/zipball/{tag}	skip: no arm yet
 GET /proxy/{registry}/{package}	profiled
+GET /proxy/{registry}/{package}/-/{file}	skip: no arm yet
 GET /proxy/{registry}/{package}/{version}	skip: no arm yet
 GET /proxy/{registry}/{package}/{version}/tarball	profiled
+GET /proxy/{registry}/{scope}/{package}/-/{file}	skip: no arm yet
 POST /proxy/{registry}/{platform}/	skip: no arm yet
 GET /proxy/{registry}/{platform}/current_repodata.json	skip: no arm yet
 GET /proxy/{registry}/{platform}/repodata.json	profiled

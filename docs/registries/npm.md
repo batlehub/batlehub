@@ -110,8 +110,10 @@ npm install @myorg/my-package
 | `GET` | `/proxy/{registry}/-/whoami` | `npm whoami`. |
 | `GET` | `/proxy/{registry}/{package}` | Fetch package metadata (all versions / packument). |
 | `PUT` | `/proxy/{registry}/{package}` | Publish a new npm package version (`npm publish`). |
+| `GET` | `/proxy/{registry}/{package}/-/{file}` | Download a tarball on the path npm itself publishes, `{package}/-/{file}`. |
 | `GET` | `/proxy/{registry}/{package}/{version}` | Fetch package version metadata. |
 | `GET` | `/proxy/{registry}/{package}/{version}/tarball` | Download npm package tarball for a specific version. |
+| `GET` | `/proxy/{registry}/{scope}/{package}/-/{file}` | [`download_tarball_file`] for a scoped package: `@scope/{package}/-/{file}`. |
 <!-- END endpoints -->
 
 :::

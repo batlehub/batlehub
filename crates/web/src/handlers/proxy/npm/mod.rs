@@ -19,8 +19,8 @@ pub mod write;
 
 pub use cli::{npm_dist_tag_add, npm_dist_tag_remove, npm_dist_tags, npm_ping, npm_whoami};
 pub use read::{
-    audit_bulk, audit_bulk_legacy, audit_quick, audit_quick_legacy, download_tarball,
-    get_packument, get_version,
+    audit_bulk, audit_bulk_legacy, audit_quick, audit_quick_legacy, download_scoped_tarball_file,
+    download_tarball, download_tarball_file, get_packument, get_version,
 };
 pub use write::npm_publish;
 

@@ -446,6 +446,7 @@ fn matrix() -> Vec<Row> {
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg/9.8.7"),
         Row::new("cargo", "/proxy/reg/pkg/9.8.7/download").meta(cargo_index_meta),
         Row::new("npm", "/proxy/reg/pkg/9.8.7/tarball"),
+        Row::new("npm", "/proxy/reg/pkg/-/pkg-9.8.7.tgz"),
         Row::new("npm", "/proxy/reg/pkg"),
         Row::new("nuget", "/proxy/reg/nuget/v3/flat/pkg/index.json"),
         // Axis B here was survey finding 6, and the row that calibrated the axis:
@@ -1301,6 +1302,8 @@ const ROUTE_INVENTORY: &[(&str, Coverage)] = &[
     ("/proxy/{registry}/{package}", Coverage::Row),
     ("/proxy/{registry}/{package}/{version}", Coverage::Row),
     ("/proxy/{registry}/{package}/{version}/tarball", Coverage::Row),
+    ("/proxy/{registry}/{package}/-/{file}", Coverage::Row),
+    ("/proxy/{registry}/{scope}/{package}/-/{file}", Coverage::NoRow("package read, not yet exercised: the matrix seeds an unscoped `pkg`")),
     ("/proxy/{registry}/{platform}/current_repodata.json", Coverage::NoRow("package read, not yet exercised")),
     ("/proxy/{registry}/{platform}/repodata.json", Coverage::NoRow("package read, not yet exercised")),
     ("/proxy/{registry}/{platform}/repodata_shards.msgpack.zst", Coverage::NoRow("package read, not yet exercised: CEP-16's shard index, the same whole-channel document as repodata.json and served through the same gate")),
