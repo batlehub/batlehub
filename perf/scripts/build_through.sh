@@ -61,14 +61,16 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
-# fresh_db <name> — prints a DATABASE_URL for a new, empty database.
+# fresh_db <name> — a new, empty database; its URL in DB_URL. Not called in
+# `$(…)`: the subshell would keep the DATABASES entry cleanup reads.
 fresh_db() {
   local db="bt_${1}_$$"
-  psql -q "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db" >/dev/null
   DATABASES+=("$db")
-  python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' \
-    "$DATABASE_URL" "$db"
+  psql -q "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db" >/dev/null
+  DB_URL="$(python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' \
+    "$DATABASE_URL" "$db")"
 }
 
 # server_cpu — the server's user+system CPU so far, in seconds.
@@ -87,7 +89,8 @@ start_server() {
   python3 -I perf/scripts/gate_levels.py layer "$level" "$CONFIG" >"$OUT/$run/layer.toml"
   rm -rf "$WORK/storage-$run"
   mkdir -p "$WORK/storage-$run"
-  DATABASE_URL="$(fresh_db "$run")" PROXY_CACHE__SERVER__PORT="$PORT" \
+  fresh_db "$run"
+  DATABASE_URL="$DB_URL" PROXY_CACHE__SERVER__PORT="$PORT" \
     PROXY_CACHE__STORAGE__PATH="$WORK/storage-$run" \
     ./target/release/batlehub --config "$CONFIG" --config "$OUT/$run/layer.toml" \
     >"$OUT/$run/server.log" 2>&1 &
