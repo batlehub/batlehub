@@ -204,7 +204,7 @@ pub async fn download_tarball_file(
     .await
 }
 
-/// [`download_tarball_file`] for a scoped package: `@scope/{package}/-/{file}`.
+/// Download a scoped package's tarball on the path npm itself publishes, `@scope/{package}/-/{file}`.
 #[utoipa::path(
     get,
     path = "/proxy/{registry}/{scope}/{package}/-/{file}",

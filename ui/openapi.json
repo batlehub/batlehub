@@ -23394,7 +23394,7 @@
         "tags": [
           "proxy/npm"
         ],
-        "summary": "[`download_tarball_file`] for a scoped package: `@scope/{package}/-/{file}`.",
+        "summary": "Download a scoped package's tarball on the path npm itself publishes, `@scope/{package}/-/{file}`.",
         "operationId": "download_scoped_tarball_file",
         "parameters": [
           {
