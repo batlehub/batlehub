@@ -1,10 +1,11 @@
 # BatleHub's own build fetched through a BatleHub proxy — perf/scripts/build_through.sh.
 #
-# Per gate level a fresh proxy in front of the real crates.io and npmjs, a cold
-# and a warm client fetching Cargo.lock and ui/pnpm-lock.yaml through it, the
-# offline build once, then parallel cold clients. Report-only: the numbers go
-# to the job summary and an artifact; the job fails only when a fetch or the
-# build could not complete.
+# One job per gate level, all at once: a fresh proxy in front of the real
+# crates.io and npmjs, a cold and a warm client fetching Cargo.lock and
+# ui/pnpm-lock.yaml through it, then the offline build from what came down. A
+# load job runs parallel cold clients; the report job merges them, with which
+# packages did not come down and why. Report-only: a job fails only when a
+# fetch or the build could not complete.
 name: Build through the proxy
 
 on:
@@ -22,7 +23,7 @@ on:
         description: "Gate level of the load phase"
         default: "max"
       compile:
-        description: "Offline build: once, each or never"
+        description: "Offline build in each level's job: once or never"
         default: "once"
   pull_request:
     types: [labeled]
@@ -39,12 +40,33 @@ env:
   DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
 
 jobs:
-  build-through:
-    name: Build through the proxy
+  plan:
+    name: Plan
     if: >-
       github.event_name != 'pull_request' || github.event.label.name == 'build-through'
     runs-on: ubuntu-latest
+    outputs:
+      levels: ${{ steps.levels.outputs.levels }}
+    steps:
+      - id: levels
+        env:
+          LEVELS: ${{ inputs.levels || 'none min medium high max block' }}
+        run: |
+          # shellcheck disable=SC2086 # the split is the point
+          printf 'levels=%s\n' "$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' $LEVELS)" >>"$GITHUB_OUTPUT"
+
+  level:
+    name: "Level ${{ matrix.level || 'load' }}"
+    needs: plan
+    runs-on: ubuntu-latest
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        level: ${{ fromJSON(needs.plan.outputs.levels) }}
+        include:
+          # The load phase: no gate level of its own (BUILD_LEVELS="").
+          - level: ""
     services:
       postgres:
         image: postgres:17-alpine
@@ -76,14 +98,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev postgresql-client
-      - name: Report self-check
-        run: python3 -I perf/scripts/build_through_report.py selftest
       - name: Build through the proxy
         env:
-          BUILD_LEVELS: ${{ inputs.levels || 'none min medium high max block' }}
-          BUILD_PARALLEL: ${{ inputs.parallel || '4' }}
+          BUILD_LEVELS: ${{ matrix.level }}
+          # The load job runs the parallel clients; a level job runs one of each.
+          BUILD_PARALLEL: ${{ matrix.level == '' && (inputs.parallel || '4') || '1' }}
           BUILD_LOAD_LEVEL: ${{ inputs.load_level || 'max' }}
-          BUILD_COMPILE: ${{ inputs.compile || 'once' }}
+          BUILD_COMPILE: ${{ matrix.level == '' && 'never' || inputs.compile || 'once' }}
         run: bash perf/scripts/build_through.sh
       - name: Summary
         if: always()
@@ -91,6 +112,40 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: build-through
+          name: build-through-${{ matrix.level || 'load' }}
           path: perf/results/build-through/
+          if-no-files-found: warn
+
+  report:
+    name: Build through the proxy
+    needs: [plan, level]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-through-*
+          path: jobs
+      - name: Report self-check
+        run: |
+          python3 -I perf/scripts/build_through_report.py selftest
+          python3 -I perf/scripts/build_through_packages.py selftest
+      - name: Merge and report
+        run: |
+          mkdir -p all
+          for job in jobs/*/; do
+            cat "$job/runs.jsonl" >>all/runs.jsonl 2>/dev/null || true
+            for run in "$job"*/; do [[ -d "$run" ]] && cp -r "$run" all/; done
+          done
+          {
+            python3 -I perf/scripts/build_through_report.py all/runs.jsonl
+            python3 -I perf/scripts/build_through_packages.py all Cargo.lock ui/pnpm-lock.yaml
+          } | tee all/build-through.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-through
+          path: all/
           if-no-files-found: warn

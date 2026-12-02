@@ -22,6 +22,8 @@
 # Knobs: BUILD_LEVELS (none min medium high max block; "" for the load only), BUILD_PARALLEL (4),
 # BUILD_LOAD_LEVEL (max), BUILD_COMPILE (once), BUILD_HOLD_TIMEOUT (3600),
 # BUILD_RETRY_SECS (15), BUILD_OUT (perf/results/build-through).
+# Per run, packages.json: every version's downloads, verdict and findings, read
+# by build_through_packages.py into which packages did not come down and why.
 # Needs psql, cargo and pnpm on PATH; reaches crates.io, npmjs and api.osv.dev.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -111,6 +113,30 @@ stop_server() {
   kill "$SERVER_PID"
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=""
+}
+
+# dump_packages <run> <split-epoch> <phase-before> <phase-after> — what the
+# run's database says about every version: each download allowed or refused
+# (and why), per phase; the verdicts, their findings, what was cached. Read
+# after stop_server: the shutdown flushes the buffered access events.
+dump_packages() {
+  local run="$1" split="$2" before="$3" after="$4"
+  psql -qAt "$DB_URL" >"$OUT/$run/packages.json" <<SQL
+SELECT json_build_object(
+  'access', (SELECT coalesce(json_agg(a), '[]') FROM (
+    SELECT registry, package_name AS name, package_version AS version, outcome, reason_code,
+           CASE WHEN created_at < to_timestamp($split) THEN '$before' ELSE '$after' END AS phase,
+           count(*) AS n, min(created_at) AS first_at, max(created_at) AS last_at
+    FROM access_events WHERE action = 'download' GROUP BY 1, 2, 3, 4, 5, 6) a),
+  'verdicts', (SELECT coalesce(json_agg(v), '[]') FROM (
+    SELECT registry, package_name AS name, version, state, reason_codes, evaluated_at
+    FROM artifact_verdicts) v),
+  'findings', (SELECT coalesce(json_agg(f), '[]') FROM (
+    SELECT registry, package_name AS name, version, scanner, code, severity, summary
+    FROM artifact_findings) f),
+  'cached', (SELECT coalesce(json_agg(c), '[]') FROM (
+    SELECT registry, package_name AS name, version FROM artifact_cache_meta) c));
+SQL
 }
 
 # new_client <dir> — empty cargo and pnpm caches pointed at the proxy, and a
@@ -220,10 +246,12 @@ for level in $LEVELS; do
     new_client "$WORK/$run-$phase"
     cpu="$(server_cpu)"
     t="$(now)"
+    [[ "$phase" == warm ]] && warm_at="$t"
     fetch "$run" "$level" "$phase" "$WORK/$run-$phase" || failed=1
     server_row "$run" "$level" "$phase" "$cpu" "$t"
   done
   stop_server "$run"
+  dump_packages "$run" "$warm_at" cold warm
   if [[ "$COMPILE" == each || ("$COMPILE" == once && "$compiled" == no) ]]; then
     log "offline build from the $level warm client"
     compile "$run" "$WORK/$run-warm" || failed=1
@@ -248,7 +276,11 @@ if (( PARALLEL > 1 )); then
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   server_row "$run" "$LOAD_LEVEL" load "$cpu" "$t"
   stop_server "$run"
+  dump_packages "$run" 0 load load
 fi
 
-python3 -I perf/scripts/build_through_report.py "$RUNS" | tee "$OUT/build-through.md"
+{
+  python3 -I perf/scripts/build_through_report.py "$RUNS"
+  python3 -I perf/scripts/build_through_packages.py "$OUT" Cargo.lock ui/pnpm-lock.yaml
+} | tee "$OUT/build-through.md"
 exit "$failed"
