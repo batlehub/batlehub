@@ -15,7 +15,7 @@ on:
     inputs:
       levels:
         description: "Gate levels, in order (perf/scripts/gate_levels.py)"
-        default: "none min medium high max block"
+        default: "none min medium high max block block-pm"
       parallel:
         description: "Cold clients at once in the load phase (1: no load phase)"
         default: "4"
@@ -50,7 +50,7 @@ jobs:
     steps:
       - id: levels
         env:
-          LEVELS: ${{ inputs.levels || 'none min medium high max block' }}
+          LEVELS: ${{ inputs.levels || 'none min medium high max block block-pm' }}
         run: |
           # shellcheck disable=SC2086 # the split is the point
           printf 'levels=%s\n' "$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' $LEVELS)" >>"$GITHUB_OUTPUT"
@@ -100,6 +100,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev postgresql-client
+      - name: Install postmortem and bubblewrap
+        if: matrix.level == 'block-pm'
+        env:
+          # The version mise.toml and Containerfile.worker pin: the worker's scanner.
+          POSTMORTEM_VERSION: "2.9.2"
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu 24.04's AppArmor lets `bwrap --version` pass and every real
+          # sandbox fail, which the worker reads as a scanner error: lift it,
+          # then prove a namespace can be created (as test.yaml's quarantine job).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-user --unshare-net --ro-bind / / --dev /dev /bin/true \
+            || { echo "::error::bwrap cannot create a user namespace on this runner"; exit 1; }
+          mkdir -p /tmp/pm
+          curl -fsSL --proto '=https' --proto-redir '=https' \
+            "https://github.com/mlab-sh/postmortem/releases/download/v${POSTMORTEM_VERSION}/postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C /tmp/pm
+          sudo install -m 0755 "$(find /tmp/pm -type f -name postmortem | head -1)" /usr/local/bin/postmortem
+          postmortem --version
       - name: Build through the proxy
         env:
           BUILD_LEVELS: ${{ matrix.level }}

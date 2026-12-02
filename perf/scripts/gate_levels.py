@@ -18,6 +18,8 @@ request that passes, not of a refusal:
   block   the verdict gate in block mode, nothing served before osv answers: this
           one measures the hold (perf/scripts/build_through.sh only; the soak's
           mock versions would stay held)
+  block-pm  block with postmortem required beside osv: the real binary, run by
+          the worker under bwrap, offline (perf/scripts/build_through.sh only)
 
 What it does not measure: the *hold*. A release_age_gate holds a version
 younger than its age, and a `block` security profile holds an unscanned one
@@ -32,7 +34,7 @@ from pathlib import Path
 
 LEVELS = ["none", "min", "medium", "high", "max"]
 # Not in LEVELS: gate_levels.sh and its report run the request-path levels only.
-HOLD_LEVELS = ["block"]
+HOLD_LEVELS = ["block", "block-pm"]
 
 # devfile's mock versions are undated and stayed held in the measurement,
 # so a security profile there would measure the hold, not the
@@ -73,6 +75,16 @@ required_scanners = ["osv"]
 max_severity = "critical"
 unknown_severity = "low"
 """
+# postmortem offline (no --enrich, no timeline): its own archive signals only,
+# so no vuln.mlab.sh budget and no network inside the sandbox. The binary is
+# the script's BUILD_POSTMORTEM, a real path: bwrap clears PATH and a mise shim.
+POSTMORTEM = """[scanners.postmortem]
+type = "postmortem"
+command = "${BUILD_POSTMORTEM}"
+online = false
+timeline = false
+"""
+BLOCK_PM = BLOCK.replace('["osv"]', '["osv", "postmortem"]')
 SIGNED = """[[registries.rules]]
 kind = "require_signed_release"
 enabled = true
@@ -113,8 +125,11 @@ def layer(level: str, base: Path = BASE) -> str:
         "high": CVE + "\n" + SECURITY,
         "max": CVE + "\n" + SIGNED + MAX_EXTRA + "\n" + SECURITY,
         "block": BLOCK,
+        "block-pm": BLOCK_PM,
     }[level]
     out = [f"# gate level: {level} (perf/scripts/gate_levels.py)\n"]
+    if level == "block-pm":
+        out.append("\n" + POSTMORTEM)
     if not body:
         return "".join(out)
     for reg in tomllib.loads(base.read_text()).get("registries", []):

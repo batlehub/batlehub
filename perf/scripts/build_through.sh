@@ -19,9 +19,11 @@
 #
 #   DATABASE_URL=postgresql://… bash perf/scripts/build_through.sh
 #
-# Knobs: BUILD_LEVELS (none min medium high max block; "" for the load only), BUILD_PARALLEL (4),
+# Knobs: BUILD_LEVELS (none min medium high max block block-pm; "" for the load only), BUILD_PARALLEL (4),
 # BUILD_LOAD_LEVEL (max), BUILD_COMPILE (once), BUILD_HOLD_TIMEOUT (3600),
-# BUILD_RETRY_SECS (15), BUILD_OUT (perf/results/build-through).
+# BUILD_RETRY_SECS (15), BUILD_OUT (perf/results/build-through), BUILD_POSTMORTEM
+# (block-pm's binary; default the one on PATH, through mise when it is a shim).
+# block-pm needs bwrap able to create a user namespace, as the worker does.
 # Per run, packages.json: every version's downloads, verdict and findings, read
 # by build_through_packages.py into which packages did not come down and why.
 # Needs psql, cargo and pnpm on PATH; reaches crates.io, npmjs and api.osv.dev.
@@ -35,7 +37,7 @@ for tool in psql cargo pnpm; do
 done
 
 OUT="${BUILD_OUT:-perf/results/build-through}"
-LEVELS="${BUILD_LEVELS-none min medium high max block}"
+LEVELS="${BUILD_LEVELS-none min medium high max block block-pm}"
 PARALLEL="${BUILD_PARALLEL:-4}"
 LOAD_LEVEL="${BUILD_LOAD_LEVEL:-max}"
 COMPILE="${BUILD_COMPILE:-once}"
@@ -49,6 +51,11 @@ WORK="$(mktemp -d)"
 RUNS="$OUT/runs.jsonl"
 SERVER_PID=""
 DATABASES=()
+if [[ " $LEVELS " == *" block-pm "* ]]; then
+  BUILD_POSTMORTEM="${BUILD_POSTMORTEM:-$(mise which postmortem 2>/dev/null || command -v postmortem || true)}"
+  [[ -x "$BUILD_POSTMORTEM" ]] || { echo "ERROR: block-pm needs postmortem (BUILD_POSTMORTEM)" >&2; exit 1; }
+  export BUILD_POSTMORTEM
+fi
 
 log() { printf '\n==> %s\n' "$*"; }
 now() { echo "$EPOCHREALTIME"; }
@@ -262,6 +269,13 @@ for level in $LEVELS; do
   done
   stop_server "$run"
   dump_packages "$run" "$warm_at" cold warm
+  # Served is not scanned: an Unsupported answer releases a version too, and
+  # only the duration histogram's outcome="ok" counts a scan that ran.
+  if [[ "$level" == block-pm ]]; then
+    pm_ok="$(awk '/^batlehub_scan_job_duration_seconds_count\{/ && /scanner="postmortem"/ && /outcome="ok"/ {n += $NF} END {print n + 0}' "$OUT/$run/metrics.txt")"
+    log "postmortem: $pm_ok scans completed"
+    (( pm_ok > 0 )) || { echo "ERROR: $run: postmortem completed no scan" >&2; failed=1; }
+  fi
   if [[ "$COMPILE" == each || ("$COMPILE" == once && "$compiled" == no) ]]; then
     log "offline build from the $level warm client"
     compile "$run" "$WORK/$run-warm" || failed=1
