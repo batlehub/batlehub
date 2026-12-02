@@ -90,7 +90,9 @@ jobs:
           key: build-through
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11
+          # ui's packageManager pin: any other pnpm 11 downloads that version
+          # from npmjs at every `pnpm` call, past the proxy (pmOnFail).
+          package_json_file: ui/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -105,6 +107,8 @@ jobs:
           BUILD_PARALLEL: ${{ matrix.level == '' && (inputs.parallel || '4') || '1' }}
           BUILD_LOAD_LEVEL: ${{ inputs.load_level || 'max' }}
           BUILD_COMPILE: ${{ matrix.level == '' && 'never' || inputs.compile || 'once' }}
+          # A version switch fails here instead of reaching npmjs unseen.
+          pnpm_config_pm_on_fail: error
         run: bash perf/scripts/build_through.sh
       - name: Summary
         if: always()

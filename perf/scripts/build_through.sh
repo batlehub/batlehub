@@ -210,6 +210,16 @@ server_row() {
     "$(server_rss_peak)" "$(since "$5")" >>"$RUNS"
 }
 
+# stamp — prefix each line with the seconds since it started: a step that
+# prints nothing shows as the gap before the next line.
+stamp() {
+  local t0="${EPOCHREALTIME/./}" d line
+  while IFS= read -r line; do
+    d=$((${EPOCHREALTIME/./} - t0))
+    printf '%5d.%d %s\n' $((d / 1000000)) $((d / 100000 % 10)) "$line"
+  done
+}
+
 # compile <run> <client-dir> — the offline build, from a fetched client.
 compile() {
   local run="$1" dir="$2" t
@@ -219,7 +229,7 @@ compile() {
   local cargo_s ui_s
   cargo_s="$(since "$t")"
   t="$(now)"
-  (cd "$dir/ui" && pnpm run generate && pnpm run build) >>"$OUT/$run/compile.log" 2>&1 || return 1
+  (cd "$dir/ui" && pnpm run generate && pnpm run build) 2>&1 | stamp >>"$OUT/$run/compile.log" || return 1
   ui_s="$(since "$t")"
   printf '{"run":"%s","phase":"compile","cargo_build_s":%s,"ui_build_s":%s}\n' "$run" "$cargo_s" "$ui_s" >>"$RUNS"
 }
