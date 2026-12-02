@@ -19,7 +19,7 @@
 #
 #   DATABASE_URL=postgresql://… bash perf/scripts/build_through.sh
 #
-# Knobs: BUILD_LEVELS (none min medium high max block), BUILD_PARALLEL (4),
+# Knobs: BUILD_LEVELS (none min medium high max block; "" for the load only), BUILD_PARALLEL (4),
 # BUILD_LOAD_LEVEL (max), BUILD_COMPILE (once), BUILD_HOLD_TIMEOUT (3600),
 # BUILD_RETRY_SECS (15), BUILD_OUT (perf/results/build-through).
 # Needs psql, cargo and pnpm on PATH; reaches crates.io, npmjs and api.osv.dev.
@@ -33,7 +33,7 @@ for tool in psql cargo pnpm; do
 done
 
 OUT="${BUILD_OUT:-perf/results/build-through}"
-LEVELS="${BUILD_LEVELS:-none min medium high max block}"
+LEVELS="${BUILD_LEVELS-none min medium high max block}"
 PARALLEL="${BUILD_PARALLEL:-4}"
 LOAD_LEVEL="${BUILD_LOAD_LEVEL:-max}"
 COMPILE="${BUILD_COMPILE:-once}"
@@ -92,7 +92,7 @@ start_server() {
   fresh_db "$run"
   DATABASE_URL="$DB_URL" PROXY_CACHE__SERVER__PORT="$PORT" \
     PROXY_CACHE__STORAGE__PATH="$WORK/storage-$run" \
-    ./target/release/batlehub --config "$CONFIG" --config "$OUT/$run/layer.toml" \
+    "$WORK/batlehub" --config "$CONFIG" --config "$OUT/$run/layer.toml" \
     >"$OUT/$run/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 120); do
@@ -169,7 +169,7 @@ fetch() {
   ca="$(retrying "$logf" cargo_fetch "$dir")" || status=cargo-failed
   cs="$(since "$t")"
   t="$(now)"
-  pa="$(retrying "$logf" pnpm_install "$dir")" || status=pnpm-failed
+  pa="$(retrying "$logf" pnpm_install "$dir")" || { [[ "$status" == ok ]] && status=pnpm-failed || status=cargo+pnpm-failed; }
   ps="$(since "$t")"
   printf '{"run":"%s","level":"%s","phase":"%s","client":"%s","status":"%s","cargo_s":%s,"cargo_attempts":%s,"pnpm_s":%s,"pnpm_attempts":%s,"cargo_mib":%s,"pnpm_mib":%s}\n' \
     "$run" "$level" "$phase" "$(basename "$dir")" "$status" "$cs" "$ca" "$ps" "$pa" \
@@ -203,6 +203,8 @@ mkdir -p "$OUT"
 log "Building the server under test (release)"
 cargo build --release -p batlehub-server >"$OUT/server-build.log" 2>&1 \
   || { tail -40 "$OUT/server-build.log" >&2; echo "ERROR: the server did not build" >&2; exit 1; }
+# A copy: a disk cleanup of target/ during a multi-hour run took the load phase.
+cp target/release/batlehub "$WORK/batlehub"
 SRC="$WORK/src"
 mkdir -p "$SRC"
 git archive HEAD | tar -x -C "$SRC"
