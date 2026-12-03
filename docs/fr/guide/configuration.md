@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: 3fa811c4941a7cd9
+sourceHash: 7c5cf6b169d9cfb2
 ---
 
 # Référence de configuration

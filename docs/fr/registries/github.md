@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/github.md
-sourceHash: 8b4dd012c07c9bb1
+sourceHash: ad07b1f64e83d3d6
 ---
 
 # GitHub

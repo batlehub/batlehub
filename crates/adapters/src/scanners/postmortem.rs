@@ -451,6 +451,9 @@ impl PostmortemScanner {
             conf.write_all(render_ignore(&self.ignore).as_bytes())
                 .await
                 .map_err(io_err)?;
+            // tokio's `write_all` returns with the write still in flight: without
+            // the flush postmortem can read an empty `--config` and drop every rule.
+            conf.flush().await.map_err(io_err)?;
             args.extend(["--config".into(), format!("./{CONF}")]);
         }
         let out = subprocess::run(
