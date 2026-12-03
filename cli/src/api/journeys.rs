@@ -90,17 +90,28 @@ pub fn timestamped_signature(secret: &str, data: &[u8]) -> (String, String) {
     (timestamp, signature)
 }
 
+/// `{ "items": [{registry, name, version}…] }`, the body of both batches.
+fn coordinates(items: &[(String, String, String)]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(registry, name, version)| {
+            json!({ "registry": registry, "name": name, "version": version })
+        })
+        .collect();
+    json!({ "items": items })
+}
+
 impl BatleHubClient {
     // ── check (RFC 0040 §6.1): cached metadata only, at most 50 ─────────────
 
     pub async fn access_batch(&self, items: &[(String, String, String)]) -> Result<Value> {
-        let items: Vec<Value> = items
-            .iter()
-            .map(|(registry, name, version)| {
-                json!({ "registry": registry, "name": name, "version": version })
-            })
-            .collect();
-        self.post("/api/v1/packages/access/batch", &json!({ "items": items }))
+        self.post("/api/v1/packages/access/batch", &coordinates(items))
+            .await
+    }
+
+    /// Queue the first-sight scans of at most 50 coordinates.
+    pub async fn queue_scans(&self, items: &[(String, String, String)]) -> Result<Value> {
+        self.post("/api/v1/packages/scans/batch", &coordinates(items))
             .await
     }
 
