@@ -38,14 +38,16 @@
 //!
 //! # Observed, not read
 //!
-//! On postmortem 2.9.2, the version `mise.toml` and `Containerfile.worker`
+//! On postmortem 2.9.3, the version `mise.toml` and `Containerfile.worker`
 //! pin, with the canaries in the tests (a `curl | sh`, a base64 `eval`, a
 //! credential read in each ecosystem's language): the offline scan reads the
 //! source of npm, PyPI, RubyGems, Composer and Go archives and **not the
 //! code** of a crate or a jar — a `build.rs` piping `curl` into `sh` comes
 //! back clean. In a crate it flags only what sits around the code
 //! (`.github/workflows/`, shell scripts, a `Dockerfile`), which `cargo build`
-//! never runs.
+//! never runs. 2.9.3 reads a crate's code, `build.rs` included, only under
+//! `$CARGO_HOME/registry/src/<index>/<name>-<version>`, where this layout does
+//! not put it.
 //! So on cargo and Maven the scanner only [`supports`](ArtifactScanner::supports)
 //! the kind with `online` on, and is otherwise skipped with the startup
 //! warning every uncovered required scanner gets.

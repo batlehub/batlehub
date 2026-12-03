@@ -104,7 +104,7 @@ jobs:
         if: matrix.level == 'block-pm'
         env:
           # The version mise.toml and Containerfile.worker pin: the worker's scanner.
-          POSTMORTEM_VERSION: "2.9.2"
+          POSTMORTEM_VERSION: "2.9.3"
         run: |
           sudo apt-get install -y --no-install-recommends bubblewrap
           # Ubuntu 24.04's AppArmor lets `bwrap --version` pass and every real

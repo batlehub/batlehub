@@ -1174,8 +1174,8 @@ jobs:
         env:
           # The version Containerfile.worker and mise.toml pin, so step 14 runs
           # the postmortem the worker image ships (issue #458).
-          POSTMORTEM_VERSION: "2.9.2"
-          POSTMORTEM_SHA256: c2c53a1004999e78c89ff3ece5e7e4e5f77701a04f49a87aff7b6aeb1254e2be
+          POSTMORTEM_VERSION: "2.9.3"
+          POSTMORTEM_SHA256: 4e4d7f1dd85a89398e045ff595d1a898c52e1e33feb3c523a90a6125a7a97a39
         run: |
           set -euo pipefail
           asset="postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
