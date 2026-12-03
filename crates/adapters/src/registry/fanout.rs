@@ -25,18 +25,20 @@ impl FanoutRegistryClient {
             clients,
         }
     }
-}
 
-#[async_trait]
-impl RegistryClient for FanoutRegistryClient {
-    fn registry_type(&self) -> &str {
-        &self.registry_type
-    }
-
-    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+    /// The first upstream that does not answer `NotFound`.
+    async fn first_found<'a, F, Fut>(
+        &'a self,
+        pkg: &PackageId,
+        resolve: F,
+    ) -> Result<PackageMetadata, CoreError>
+    where
+        F: Fn(&'a Arc<dyn RegistryClient>) -> Fut,
+        Fut: std::future::Future<Output = Result<PackageMetadata, CoreError>>,
+    {
         let mut last = CoreError::NotFound(format!("{} not found in any upstream", pkg.name));
         for client in &self.clients {
-            match client.resolve_metadata(pkg).await {
+            match resolve(client).await {
                 Ok(meta) => return Ok(meta),
                 Err(CoreError::NotFound(msg)) => {
                     tracing::debug!(upstream = client.registry_type(), %msg, "upstream miss, trying next");
@@ -46,6 +48,25 @@ impl RegistryClient for FanoutRegistryClient {
             }
         }
         Err(last)
+    }
+}
+
+#[async_trait]
+impl RegistryClient for FanoutRegistryClient {
+    fn registry_type(&self) -> &str {
+        &self.registry_type
+    }
+
+    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+        self.first_found(pkg, |c| c.resolve_metadata(pkg)).await
+    }
+
+    async fn resolve_metadata_for_scan(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<PackageMetadata, CoreError> {
+        self.first_found(pkg, |c| c.resolve_metadata_for_scan(pkg))
+            .await
     }
 
     async fn list_versions(&self, package: &str) -> Result<Vec<String>, CoreError> {

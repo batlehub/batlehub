@@ -465,7 +465,7 @@ impl ScanWorker {
         let Some(client) = client else {
             return package;
         };
-        match client.resolve_metadata(&job.package).await {
+        match client.resolve_metadata_for_scan(&job.package).await {
             Ok(meta) => {
                 let queued_date = package.published_at;
                 package = meta;

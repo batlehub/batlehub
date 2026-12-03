@@ -171,6 +171,18 @@ impl RegistryClient for CargoRegistryClient {
         "cargo"
     }
 
+    /// The sparse index, as for a download: it carries the date, checksum and
+    /// yank flag the rules read, and the API's `links` are only for display.
+    async fn resolve_metadata_for_scan(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<PackageMetadata, CoreError> {
+        match self.resolve_from_index(pkg).await? {
+            Some(meta) => Ok(meta),
+            None => self.resolve_metadata(pkg).await,
+        }
+    }
+
     async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
         // A download resolves from the sparse index: crates.io's API answers
         // about one request a second to a client like this one, and a build's
@@ -639,6 +651,12 @@ mod tests {
             client.resolve_metadata(&missing).await,
             Err(CoreError::NotFound(_))
         ));
+
+        // A scan job's coordinate has no `artifact`: still the index, not the API.
+        let scanned = PackageId::new("crates", "serde", "1.0.1");
+        let meta = client.resolve_metadata_for_scan(&scanned).await.unwrap();
+        assert_eq!(meta.checksum.as_deref(), Some("bb"));
+        assert!(meta.published_at.is_some());
         api.assert_async().await;
     }
 }

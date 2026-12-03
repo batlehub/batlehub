@@ -438,6 +438,20 @@ pub trait RegistryClient: Send + Sync {
     /// as the rule engine depends on them.
     async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError>;
 
+    /// The metadata the scan worker judges a version on: the fields the rules
+    /// read, not the display-only ones a package page shows.
+    ///
+    /// The default is [`Self::resolve_metadata`]. A kind whose full resolution
+    /// goes through a slower API than its download path overrides it: a scan
+    /// job carries no `artifact`, so cargo's resolved through crates.io's API,
+    /// one call per crate, and a build's first fetch queued hundreds at once.
+    async fn resolve_metadata_for_scan(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<PackageMetadata, CoreError> {
+        self.resolve_metadata(pkg).await
+    }
+
     /// Stream the raw artifact bytes from the upstream registry, along with any
     /// upstream `Cache-Control` header.
     async fn fetch_artifact(&self, pkg: &PackageId) -> Result<FetchedArtifact, CoreError>;
