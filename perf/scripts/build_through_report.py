@@ -27,6 +27,16 @@ def server_row(runs, run, phase):
     return next((r for r in runs if r.get("run") == run and r.get("phase") == phase and "server_cpu_s" in r), None)
 
 
+def prefetch_row(runs, run):
+    return next((r for r in runs if r.get("run") == run and r.get("phase") == "prefetch"), None)
+
+
+def prefetch_cell(r):
+    if r is None:
+        return "off"
+    return f"{r['prefetch_s']:.1f}" + ("" if r["exit"] == 0 else f" (exit {r['exit']})")
+
+
 def total(r):
     return r["cargo_s"] + r["pnpm_s"]
 
@@ -48,8 +58,8 @@ def report(runs):
     out += [
         "Seconds to fetch every crate (`cargo fetch --locked`) and every ui/ package "
         "(`pnpm install --frozen-lockfile`) through the proxy: total (vs `none`) = cargo + pnpm.\n",
-        "| level | cold: proxy goes upstream | warm: proxy serves its cache | server CPU s cold / warm | peak RSS MiB |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| level | scans queued first s | cold: proxy goes upstream | warm: proxy serves its cache | server CPU s cold / warm | peak RSS MiB |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     base = {ph: (fetch_rows(runs, "none", ph) or [None])[0] for ph in ("cold", "warm")}
     for lv in levels:
@@ -59,7 +69,7 @@ def report(runs):
         cpu = f"{sc['server_cpu_s'] if sc else '—'} / {sw['server_cpu_s'] if sw else '—'}"
         rss = sw["server_rss_peak_mib"] if sw else (sc["server_rss_peak_mib"] if sc else "—")
         b = {ph: None if lv == "none" else base[ph] for ph in base}
-        out.append(f"| `{lv}` | {cell(c, b['cold'])} | {cell(w, b['warm'])} | {cpu} | {rss} |")
+        out.append(f"| `{lv}` | {prefetch_cell(prefetch_row(runs, lv))} | {cell(c, b['cold'])} | {cell(w, b['warm'])} | {cpu} | {rss} |")
 
     comp = [r for r in runs if r.get("phase") == "compile"]
     if comp:
@@ -76,9 +86,9 @@ def report(runs):
             "",
             f"## Load: {len(load)} cold clients at once, level `{load[0]['level']}`",
             "",
-            "| clients | fastest s | median s | slowest s | alone, cold s | wall s | server CPU s | peak RSS MiB | failed |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-            f"| {len(load)} | {min(totals):.1f} | {statistics.median(totals):.1f} | {max(totals):.1f} "
+            "| clients | scans queued first s | fastest s | median s | slowest s | alone, cold s | wall s | server CPU s | peak RSS MiB | failed |",
+            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            f"| {len(load)} | {prefetch_cell(prefetch_row(runs, 'load'))} | {min(totals):.1f} | {statistics.median(totals):.1f} | {max(totals):.1f} "
             f"| {f'{total(single):.1f}' if single else '—'} | {srv['wall_s'] if srv else '—'} "
             f"| {srv['server_cpu_s'] if srv else '—'} | {srv['server_rss_peak_mib'] if srv else '—'} "
             f"| {', '.join(failed) or 'none'} |",
@@ -105,16 +115,17 @@ def selftest():
         f("none", "none", "cold", 10, 5), s("none", "none", "cold"),
         f("none", "none", "warm", 4, 2), s("none", "none", "warm"),
         {"run": "none", "phase": "compile", "cargo_build_s": 300.0, "ui_build_s": 40.0},
+        {"run": "block", "level": "block", "phase": "prefetch", "prefetch_s": 12.5, "exit": 0},
         f("block", "block", "cold", 70, 30, ca=4, pa=2), s("block", "block", "cold"),
         f("block", "block", "warm", 5, 2), s("block", "block", "warm"),
         f("load", "block", "load", 80, 30, client="a"), f("load", "block", "load", 90, 40, client="b", status="pnpm-failed"),
         s("load", "block", "load"),
     ]
     md = report(runs)
-    assert "| `none` | 15.0 = 10.0 + 5.0 | 6.0 = 4.0 + 2.0 |" in md, md
-    assert "| `block` | 100.0 (+85.0) = 70.0 + 30.0, 4 retries | 7.0 (+1.0) = 5.0 + 2.0 |" in md, md
+    assert "| `none` | off | 15.0 = 10.0 + 5.0 | 6.0 = 4.0 + 2.0 |" in md, md
+    assert "| `block` | 12.5 | 100.0 (+85.0) = 70.0 + 30.0, 4 retries | 7.0 (+1.0) = 5.0 + 2.0 |" in md, md
     assert "| `none` | 300.0 | 40.0 |" in md, md
-    assert "| 2 | 110.0 | 120.0 | 130.0 | 100.0 | 10 | 3.0 | 90 | b |" in md, md
+    assert "| 2 | off | 110.0 | 120.0 | 130.0 | 100.0 | 10 | 3.0 | 90 | b |" in md, md
     print("selftest ok")
 
 

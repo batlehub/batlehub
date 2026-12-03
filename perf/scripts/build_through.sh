@@ -15,13 +15,18 @@
 #
 # A refused fetch is retried every BUILD_RETRY_SECS until BUILD_HOLD_TIMEOUT:
 # the `block` level holds every version until osv has answered, and the time
-# that takes is what it measures.
+# that takes is what it measures. With BUILD_PREFETCH=1 (the default) every
+# cold fetch is preceded by `batlehub-cli check --queue-scans` on Cargo.lock and
+# ui/pnpm-lock.yaml, so the scans of every pin are queued up front: `cargo
+# fetch` stops at its first refusal and otherwise meets the holds 2–3 crates
+# per attempt. Its time is the `prefetch` row of runs.jsonl; BUILD_PREFETCH=0
+# measures the hold without it.
 #
 #   DATABASE_URL=postgresql://… bash perf/scripts/build_through.sh
 #
 # Knobs: BUILD_LEVELS (none min medium high max block block-pm; "" for the load only), BUILD_PARALLEL (4),
 # BUILD_LOAD_LEVEL (max), BUILD_COMPILE (once), BUILD_HOLD_TIMEOUT (3600),
-# BUILD_RETRY_SECS (15), BUILD_OUT (perf/results/build-through), BUILD_POSTMORTEM
+# BUILD_RETRY_SECS (15), BUILD_PREFETCH (1), BUILD_OUT (perf/results/build-through), BUILD_POSTMORTEM
 # (block-pm's binary; default the one on PATH, through mise when it is a shim).
 # block-pm needs bwrap able to create a user namespace, as the worker does.
 # Per run, packages.json: every version's downloads, verdict and findings, read
@@ -43,6 +48,7 @@ LOAD_LEVEL="${BUILD_LOAD_LEVEL:-max}"
 COMPILE="${BUILD_COMPILE:-once}"
 HOLD_TIMEOUT="${BUILD_HOLD_TIMEOUT:-3600}"
 RETRY_SECS="${BUILD_RETRY_SECS:-15}"
+PREFETCH="${BUILD_PREFETCH:-1}"
 PORT=8190
 BASE="http://127.0.0.1:$PORT"
 CONFIG=perf/config.build-through.toml
@@ -193,6 +199,20 @@ pnpm_install() {
     --ignore-scripts --store-dir "$1/pnpm/store" --config.cache-dir="$1/pnpm/cache")
 }
 
+# prefetch <run> <level> — queue the scans of every pin of both lockfiles
+# (anonymous may read both registries; the admin token lists them for the
+# CLI), appended to runs.jsonl. Its exit is the check's: recorded, not fatal.
+prefetch() {
+  [[ "$PREFETCH" == 1 ]] || return 0
+  local run="$1" level="$2" t code=0
+  t="$(now)"
+  (cd "$SRC" && BATLEHUB_SERVER="$BASE" BATLEHUB_TOKEN=perf-admin-token \
+    "$WORK/batlehub-cli" check --queue-scans --lock Cargo.lock --lock ui/pnpm-lock.yaml) \
+    >>"$OUT/$run/prefetch.log" 2>&1 || code=$?
+  printf '{"run":"%s","level":"%s","phase":"prefetch","prefetch_s":%s,"exit":%s}\n' \
+    "$run" "$level" "$(since "$t")" "$code" >>"$RUNS"
+}
+
 # fetch <run> <level> <phase> <client-dir> — one client's cargo then pnpm
 # fetch, appended to runs.jsonl.
 fetch() {
@@ -243,11 +263,11 @@ compile() {
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-log "Building the server under test (release)"
-cargo build --release -p batlehub-server >"$OUT/server-build.log" 2>&1 \
+log "Building the server under test and its CLI (release)"
+cargo build --release -p batlehub-server -p batlehub-cli >"$OUT/server-build.log" 2>&1 \
   || { tail -40 "$OUT/server-build.log" >&2; echo "ERROR: the server did not build" >&2; exit 1; }
 # A copy: a disk cleanup of target/ during a multi-hour run took the load phase.
-cp target/release/batlehub "$WORK/batlehub"
+cp target/release/batlehub target/release/batlehub-cli "$WORK/"
 SRC="$WORK/src"
 mkdir -p "$SRC"
 git archive HEAD | tar -x -C "$SRC"
@@ -263,6 +283,7 @@ for level in $LEVELS; do
     new_client "$WORK/$run-$phase"
     cpu="$(server_cpu)"
     t="$(now)"
+    [[ "$phase" == cold ]] && prefetch "$run" "$level"
     [[ "$phase" == warm ]] && warm_at="$t"
     fetch "$run" "$level" "$phase" "$WORK/$run-$phase" || failed=1
     server_row "$run" "$level" "$phase" "$cpu" "$t"
@@ -291,6 +312,7 @@ if (( PARALLEL > 1 )); then
   start_server "$run" "$LOAD_LEVEL"
   cpu="$(server_cpu)"
   t="$(now)"
+  prefetch "$run" "$LOAD_LEVEL"
   pids=()
   for i in $(seq 1 "$PARALLEL"); do
     new_client "$WORK/load-$i"
