@@ -107,10 +107,7 @@ pub fn version_reads_crate_code(version_output: &str) -> bool {
     let Some(v) = version_output.split_whitespace().nth(1) else {
         return false;
     };
-    let mut parts = v
-        .trim_start_matches('v')
-        .split('.')
-        .map(|p| p.parse::<u64>());
+    let mut parts = v.trim_start_matches('v').split('.').map(str::parse::<u64>);
     match (parts.next(), parts.next(), parts.next()) {
         (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => (major, minor, patch) >= (2, 9, 3),
         _ => false,
