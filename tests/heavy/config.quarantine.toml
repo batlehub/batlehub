@@ -363,3 +363,39 @@ api_url = "${HEAVY_OSV_URL}/case/unrated"
 [scanners.osvvector]
 type = "osv"
 api_url = "${HEAVY_OSV_URL}/case/vector"
+
+# ── Step 14 (issue #458): postmortem online, on a crate ──────────────────────
+#
+# postmortem's offline scan reads nothing of a crate, so `tree --online` is
+# the only postmortem answer cargo gets. Its `crates` endpoint is this
+# instance's own cargo registry, through the tap, so the crate document it
+# reads is the one `GET /proxy/{registry}/api/v1/crates/{name}` serves. Its
+# `github` endpoint is a dead port, so the answer does not hang on
+# api.github.com's anonymous budget: the repository signals are missing on
+# purpose (`stats-failed`), and what is left is the registry's own history.
+# `max_severity = "medium"` because postmortem rates those signals medium.
+[[registries]]
+type = "cargo"
+name = "cargo-pm-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+# postmortem sends no credential: the read it makes is anonymous.
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.security]
+mode = "block"
+min_age_secs = 3600
+mature_age_secs = 0
+scanners = ["pmonline"]
+required_scanners = ["pmonline"]
+max_severity = "medium"
+
+[scanners.pmonline]
+type = "postmortem"
+command = "${HEAVY_POSTMORTEM}"
+online = true
+timeline = false
+endpoints = { crates = "${HEAVY_PM_CRATES}", github = "http://127.0.0.1:9" }

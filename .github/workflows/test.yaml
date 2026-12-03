@@ -1169,6 +1169,22 @@ jobs:
           tar -xzf "/tmp/$asset" -C /tmp yr
           sudo install -m 0755 /tmp/yr /usr/local/bin/yr
           yr --version
+      - name: Install postmortem
+        if: matrix.suite == 'quarantine'
+        env:
+          # The version Containerfile.worker and mise.toml pin, so step 14 runs
+          # the postmortem the worker image ships (issue #458).
+          POSTMORTEM_VERSION: "2.9.2"
+          POSTMORTEM_SHA256: c2c53a1004999e78c89ff3ece5e7e4e5f77701a04f49a87aff7b6aeb1254e2be
+        run: |
+          set -euo pipefail
+          asset="postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "/tmp/$asset" \
+            "https://github.com/mlab-sh/postmortem/releases/download/v${POSTMORTEM_VERSION}/$asset"
+          echo "${POSTMORTEM_SHA256}  /tmp/$asset" | sha256sum -c -
+          tar -xzf "/tmp/$asset" -C /tmp
+          sudo install -m 0755 "/tmp/postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu/postmortem" /usr/local/bin/postmortem
+          postmortem --version
       - name: Check PHP and Composer
         if: matrix.suite == 'composer'
         run: |

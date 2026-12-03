@@ -53,6 +53,13 @@
 #      is read as medium and served (12); the case of 11 on a registry with
 #      `unknown_severity = "unknown"` is served, and that registry's
 #      `security.unknown-served` warning is in the startup log (13).
+#  14. **postmortem reads a crate, online.** (Issue #458.) Its offline scan
+#      reads nothing of a crate, so the real postmortem runs `tree --online`
+#      under `bwrap`, its `crates` endpoint pointed at this instance's own
+#      cargo registry: the tap sees it read `api/v1/crates/{name}` there, and
+#      a crate whose history carries a dormant release and a new publisher
+#      (`nu-ansi-term@0.50.3`) is denied with both codes. A postmortem that
+#      stops reading crates turns this step red instead of passing clean.
 #   9. **An operator's YARA rule refuses.** (RFC 0036 §6.6.) A rule the suite
 #      writes, matching a line of left-pad's own `index.js` and carrying no
 #      `severity` meta, run by the real `yr` under `bwrap`: the version is
@@ -67,8 +74,9 @@
 # Environment knobs: DATABASE_URL (required), HEAVY_PORT (8108),
 # HEAVY_TAP_PORT (8117), HEAVY_OSV_PORT (8127), HEAVY_SINK_PORT (8137),
 # HEAVY_QUARANTINE_SKIP_SANDBOX, COVERAGE. Needs yara-x's `yr` on PATH (the
-# server refuses a `[scanners.yara]` it cannot start, sandbox or not). Needs network: registry.npmjs.org
-# for the packages. No step asks api.osv.dev any more (RFC 0041 phase 0): OSV
+# server refuses a `[scanners.yara]` it cannot start, sandbox or not), and
+# postmortem on PATH for the same reason. Needs network: registry.npmjs.org
+# for the packages, crates.io for step 14. No step asks api.osv.dev any more (RFC 0041 phase 0): OSV
 # fails closed, so a CI 429 would hold a version, and an advisory published
 # later against a package a step expects served would refuse it. Every `osv`
 # lookup is api.osv.dev's own answer, recorded verbatim in
@@ -91,6 +99,7 @@ MAL_REG="npm-mal-$HEAVY_RUN"
 UNRATED_REG="npm-unrated-$HEAVY_RUN"
 VECTOR_REG="npm-vector-$HEAVY_RUN"
 OPEN_REG="npm-unrated-open-$HEAVY_RUN"
+PM_REG="cargo-pm-$HEAVY_RUN"
 OSV_PORT="${HEAVY_OSV_PORT:-8127}"
 SINK_PORT="${HEAVY_SINK_PORT:-8137}"
 export HEAVY_OSV_URL="http://127.0.0.1:$OSV_PORT"
@@ -156,6 +165,13 @@ rule heavy_left_pad_canary {
     $a
 }
 EOF
+
+# Step 14's scanner: the real postmortem, its crates endpoint this server's
+# own cargo registry, through the tap.
+heavy_need postmortem "postmortem (mise install, the version mise.toml pins)"
+HEAVY_POSTMORTEM="$(command -v postmortem)"
+export HEAVY_POSTMORTEM
+export HEAVY_PM_CRATES="$HEAVY_TAP_BASE/proxy/$PM_REG"
 
 # Step 7's two fixtures: an OSV that answers clean until `$OSV_FLAG` exists,
 # and the receiver the flip alert is asserted at.
@@ -1189,5 +1205,48 @@ rated_case 13 "$OPEN_REG" allowed ""
 { grep -q "security.unknown-served" "$HEAVY_WORK/server.log" && grep -q "$OPEN_REG" "$HEAVY_WORK/server.log"; } \
   || heavy_fail "step 13: the server did not log security.unknown-served for $OPEN_REG at startup"
 heavy_log "ESCAPE-HATCH-OK (unknown_severity = \"unknown\" served the unrated advisory, and said so at startup)"
+
+# ── 14. postmortem reads a crate, online (issue #458) ─────────────────────────
+#
+# No cargo here: the client under test is postmortem itself, and the download
+# request is only what queues the scan. `nu-ansi-term@0.50.3` carries a
+# 443-day gap before it and a publisher its previous release did not have —
+# history, so the answer does not move with the date. GitHub is a dead port
+# (see the config), so `stale` and `low-stars` never enter it.
+
+if [[ "$SKIP_SANDBOX" == "1" ]]; then
+  heavy_log "PM-ONLINE-UNMEASURED (HEAVY_QUARANTINE_SKIP_SANDBOX=1: postmortem runs under bwrap like every binary scanner)"
+else
+  PM_CRATE="nu-ansi-term"
+  PM_VERSION="0.50.3"
+  heavy_mark "pm-online"
+  heavy_log "first contact with $PM_REG:$PM_CRATE@$PM_VERSION, then postmortem tree --online"
+  PM_FIRST="$(curl -sS -o /dev/null -w "$CURL_CODE" -H "Authorization: Bearer $ADMIN_TOKEN" \
+    "$HEAVY_TAP_BASE/proxy/$PM_REG/$PM_CRATE/$PM_VERSION/download")"
+  [[ "$PM_FIRST" == "403" ]] || heavy_fail "step 14: first contact answered $PM_FIRST, expected the 403 hold"
+  set +e
+  "$CLI" wait "$PM_REG:$PM_CRATE@$PM_VERSION" --timeout 5m --interval 3s >"$HEAVY_WORK/wait-pm.out" 2>&1
+  RC=$?
+  set -e
+  "$CLI" why "$PM_REG:$PM_CRATE@$PM_VERSION" >"$HEAVY_WORK/why-pm.out" 2>&1 || true
+  if [[ $RC -ne 4 ]]; then
+    cat "$HEAVY_WORK/wait-pm.out" "$HEAVY_WORK/why-pm.out" >&2
+    heavy_fail "step 14: batlehub wait exited $RC; expected 4 (denied by postmortem's online signals)"
+  fi
+  # postmortem's own read, on the wire: anonymous, through the new route.
+  heavy_wire_re_after "pm-online" "GET /proxy/$PM_REG/api/v1/crates/$PM_CRATE -> 200" \
+    "step 14: postmortem did not read the crate document through this instance"
+  for code in DORMANT_RELEASE PUBLISHER_CHANGED; do
+    grep -q "$code" "$HEAVY_WORK/why-pm.out" \
+      || { cat "$HEAVY_WORK/why-pm.out" >&2; heavy_fail "step 14: the verdict does not carry $code"; }
+  done
+  heavy_mark "pm-refused"
+  PM_AGAIN="$(curl -sS -o /dev/null -w "$CURL_CODE" -H "Authorization: Bearer $ADMIN_TOKEN" \
+    "$HEAVY_TAP_BASE/proxy/$PM_REG/$PM_CRATE/$PM_VERSION/download")"
+  [[ "$PM_AGAIN" == "403" ]] || heavy_fail "step 14: the denied crate answered $PM_AGAIN"
+  heavy_wire_re_after "pm-refused" "GET /proxy/$PM_REG/$PM_CRATE/$PM_VERSION/download -> 403 .*X-BatleHub-Verdict: denied" \
+    "step 14: the crate was not refused as denied on the wire"
+  heavy_log "PM-ONLINE-OK (postmortem read the crate through this instance and its history denied it)"
+fi
 
 heavy_done QUARANTINE-HEAVY-OK
