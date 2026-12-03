@@ -544,7 +544,7 @@ pub async fn check_access_batch(
 /// One token per item from the caller's bucket of the item's registry — what
 /// the downloads `check` predicts would cost. The first item over a blocking
 /// limit refuses the batch with the middleware's `429`.
-async fn charge(
+pub(super) async fn charge(
     rl: &crate::RateLimitService,
     req: &actix_web::HttpRequest,
     identity: &AuthIdentity,

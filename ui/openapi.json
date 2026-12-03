@@ -8032,6 +8032,48 @@
         ]
       }
     },
+    "/api/v1/packages/scans/batch": {
+      "post": {
+        "tags": [
+          "front-office"
+        ],
+        "summary": "Queue the first-sight security scans of up to 50 versions, as a download\nof each would — and only for a caller who could download it. Writes the\nsame `SCAN_PENDING` hold and `FirstSeen` job the download's first sight\ndoes; fetches no artifact and caches nothing. A version with a verdict is\nleft alone. Each item is charged to the caller's rate-limit bucket of its\nregistry, as the download would be.",
+        "operationId": "queue_scans_batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One answer per item, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 50 items"
+          },
+          "429": {
+            "description": "An item exceeded its registry's rate limit"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/registries": {
       "get": {
         "tags": [
@@ -31443,6 +31485,46 @@
           }
         }
       },
+      "ScanQueueAnswer": {
+        "type": "object",
+        "required": [
+          "registry",
+          "name",
+          "version",
+          "outcome"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ScanQueueOutcome"
+          },
+          "registry": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "ScanQueueOutcome": {
+        "type": "string",
+        "description": "What was done for one coordinate.",
+        "enum": [
+          "queued",
+          "already_known",
+          "not_gated",
+          "refused",
+          "error"
+        ]
+      },
       "ScanQueuePage": {
         "type": "object",
         "description": "A page of `/admin/scans`.",
@@ -31475,6 +31557,21 @@
             "format": "int64",
             "description": "Matching rows inside the caller's registries across every page,\ncounted before the namespace check: an upper bound.",
             "minimum": 0
+          }
+        }
+      },
+      "ScanQueueResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScanQueueAnswer"
+            },
+            "description": "In request order."
           }
         }
       },

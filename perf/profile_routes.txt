@@ -167,6 +167,7 @@ GET /api/v1/mise/auto-wire	skip: no arm yet
 GET /api/v1/packages	profiled
 GET /api/v1/packages/access	profiled
 POST /api/v1/packages/access/batch	profiled
+POST /api/v1/packages/scans/batch	skip: no arm yet
 GET /api/v1/registries	skip: no arm yet
 GET /api/v1/sbom/export	skip: no arm yet
 GET /api/v1/sbom/{registry}/{name}/{version}	profiled

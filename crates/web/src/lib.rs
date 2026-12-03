@@ -459,6 +459,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(list_packages);
     cfg.service(check_access);
     cfg.service(check_access_batch); // RFC 0040 §6.1, `check`
+    cfg.service(crate::handlers::front_office::scan_queue::queue_scans_batch); // `check --queue-scans`
     cfg.service(invalidate_explore_cache);
     cfg.service(admin_list_packages);
     cfg.service(package_detail);

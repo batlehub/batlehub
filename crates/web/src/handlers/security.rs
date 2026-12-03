@@ -1826,7 +1826,7 @@ pub async fn backfill_verdicts(
 /// caller spelled it, which answers `404` rather than `502`. The endpoint's
 /// job is to explain a refusal, and a second failure while explaining the
 /// first is not worth a different status.
-async fn resolve_ref_for(
+pub(crate) async fn resolve_ref_for(
     svc: &ProxyService,
     pkg: &PackageId,
 ) -> Option<batlehub_core::entities::ResolvedRef> {
