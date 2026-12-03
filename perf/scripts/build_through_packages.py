@@ -18,6 +18,7 @@ Writes <out-dir>/packages.jsonl, one row per run, phase and version.
 """
 
 import json
+import math
 import os
 import re
 import statistics
@@ -31,8 +32,11 @@ NPM_REGISTRY = "npm"
 PLATFORM = {"os": "linux", "cpu": "x64", "libc": "glibc"}
 LIST_CAP = 25
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-FAILED_REQUEST = re.compile(
-    r'http\.user_agent=(\S+).*?http\.target=(\S+).*?http\.route="([^"]+)".*?http\.status_code=(\d+)')
+# One anchored field each, rather than one pattern with lazy gaps between them.
+REQUEST_FIELDS = [re.compile(p) for p in (
+    r"http\.user_agent=(\S+)", r"http\.target=(\S+)", r'http\.route="([^"]+)"', r"http\.status_code=(\d+)")]
+PLATFORM_LINE = re.compile(r"\s+(os|cpu|libc): \[(.*)\]")
+FIRST_TRY, HELD, REFUSED, NEVER_ASKED = "first try", "held", "refused", "never asked"
 
 
 def cargo_lock(text):
@@ -53,38 +57,51 @@ def platform_ok(field, values):
     return want not in {v[1:] for v in values if v.startswith("!")} and (not allowed or want in allowed)
 
 
-def pnpm_lock(text):
-    """The `packages:` keys of a v9 lockfile this platform installs."""
-    out, key, ok, inside = set(), None, True, False
-
-    def flush():
-        if key and ok:
-            name, _, version = key.rpartition("@")
-            out.add((NPM_REGISTRY, name, version))
-
+def packages_section(text):
+    """The lines of a lockfile's top-level `packages:` block."""
+    inside = False
     for line in text.splitlines():
         if not line.startswith(" ") and line.strip():
-            if inside:
-                flush()
-                key = None
             inside = line.rstrip() == "packages:"
-            continue
-        if not inside:
-            continue
+        elif inside:
+            yield line
+
+
+def installs_here(line):
+    m = PLATFORM_LINE.match(line)
+    return not m or platform_ok(m.group(1), [v.strip().strip("'\"") for v in m.group(2).split(",")])
+
+
+def pnpm_lock(text):
+    """The `packages:` keys of a v9 lockfile this platform installs."""
+    keep, key = {}, None
+    for line in packages_section(text):
         if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
-            flush()
-            key, ok = line.strip().rstrip(":").strip("'"), True
-        else:
-            m = re.match(r"\s+(os|cpu|libc): \[(.*)\]", line)
-            if m and not platform_ok(m.group(1), [v.strip().strip("'\"") for v in m.group(2).split(",")]):
-                ok = False
-    if inside:
-        flush()
-    return out
+            key = line.strip().rstrip(":").strip("'")
+            keep[key] = True
+        elif key and not installs_here(line):
+            keep[key] = False
+    return {(NPM_REGISTRY, *k.rsplit("@", 1)) for k, ok in keep.items() if ok}
 
 
 def ts(value):
     return datetime.fromisoformat(value)
+
+
+def outcome(slot):
+    """The status of one expected version, from its accesses in a phase."""
+    if slot is None:
+        return {"status": NEVER_ASKED}
+    refusals = slot["refusals"]
+    if slot["allowed"] and not refusals:
+        return {"status": FIRST_TRY}
+    if slot["allowed"]:
+        first_refused = min(ts(r["first_at"]) for r in refusals.values())
+        return {"status": HELD,
+                "wait_s": round((ts(slot["allowed"]["first_at"]) - first_refused).total_seconds(), 1),
+                "reasons": sorted(refusals)}
+    last = max(refusals.items(), key=lambda kv: kv[1]["last_at"])
+    return {"status": REFUSED, "reason": last[0], "refusals": sum(r["n"] for r in refusals.values())}
 
 
 def classify(dump, expected):
@@ -105,22 +122,7 @@ def classify(dump, expected):
     for phase, pkgs in seen.items():
         rows = {}
         for pkg in sorted(expected):
-            s = pkgs.get(pkg)
-            row = {"registry": pkg[0], "name": pkg[1], "version": pkg[2]}
-            if s is None:
-                row["status"] = "never asked"
-            elif s["allowed"] and not s["refusals"]:
-                row["status"] = "first try"
-            elif s["allowed"]:
-                first_refused = min(ts(r["first_at"]) for r in s["refusals"].values())
-                row["status"] = "held"
-                row["wait_s"] = round((ts(s["allowed"]["first_at"]) - first_refused).total_seconds(), 1)
-                row["reasons"] = sorted(s["refusals"])
-            else:
-                last = max(s["refusals"].items(), key=lambda kv: kv[1]["last_at"])
-                row["status"] = "refused"
-                row["reason"] = last[0]
-                row["refusals"] = sum(r["n"] for r in s["refusals"].values())
+            row = {"registry": pkg[0], "name": pkg[1], "version": pkg[2], **outcome(pkgs.get(pkg))}
             v = verdicts.get(pkg)
             if v:
                 row["verdict"] = v["state"]
@@ -139,18 +141,75 @@ def failed_requests(log_path):
         return counts
     with open(log_path, errors="replace") as fh:
         for line in fh:
-            if "status_code" in line:
-                m = FAILED_REQUEST.search(ANSI.sub("", line))
-                if m:
-                    client, target, route, status = m.groups()
-                    if route == "default":  # no route matched: the path is the only name it has
-                        route = "/".join(target.split("?")[0].split("/")[:7]) + "/… (no route)"
-                    counts[(client.split("/")[0], status, route)] += 1
+            fields = request_fields(line) if "status_code" in line else None
+            if fields:
+                client, target, route, status = fields
+                if route == "default":  # no route matched: the path is the only name it has
+                    route = "/".join(target.split("?")[0].split("/")[:7]) + "/… (no route)"
+                counts[(client.split("/")[0], status, route)] += 1
     return counts
+
+
+def request_fields(line):
+    """(user agent, target, route, status) of a request log line, or None."""
+    plain = ANSI.sub("", line)
+    found = [p.search(plain) for p in REQUEST_FIELDS]
+    return None if not all(found) else tuple(m.group(1) for m in found)
 
 
 def pkg_label(row):
     return f"`{row['name']}@{row['version']}` ({row['registry']})"
+
+
+def refused_table(refused):
+    out = ["| refused at the end | last reason | refusals | verdict | findings |",
+           "| --- | --- | ---: | --- | --- |"]
+    for r in sorted(refused, key=lambda r: (r["reason"], r["name"]))[:LIST_CAP]:
+        verdict = f"{r.get('verdict', '—')} {' '.join(r.get('verdict_codes') or [])}".strip()
+        found = "<br>".join(r.get("findings", [])) or "—"
+        out.append(f"| {pkg_label(r)} | `{r['reason']}` | {r['refusals']} | {verdict} | {found} |")
+    if len(refused) > LIST_CAP:
+        out.append(f"| … and {len(refused) - LIST_CAP} more in packages.jsonl | | | | |")
+    return out + [""]
+
+
+def never_asked_line(never):
+    per_registry = Counter(r["registry"] for r in never)
+    sample = ", ".join(pkg_label(r) for r in never[:10])
+    more = ", …" if len(never) > 10 else ""
+    return ["Never asked: " + ", ".join(f"{n} from `{reg}`" for reg, n in per_registry.items())
+            + f" — {sample}{more}.", ""]
+
+
+def phase_details(run, phase, by):
+    """The section under the summary table for one run's phase; empty when all came down first try."""
+    held_why = Counter(code for r in by[HELD] for code in r["reasons"])
+    if not (by[REFUSED] or by[NEVER_ASKED] or held_why):
+        return []
+    out = ["", f"### `{run}`, {phase}", ""]
+    if held_why:
+        out += ["Held, then served — refusal codes met: "
+                + ", ".join(f"`{c}` ×{n}" for c, n in held_why.most_common()) + ".", ""]
+    if by[REFUSED]:
+        out += refused_table(by[REFUSED])
+    if by[NEVER_ASKED]:
+        out += never_asked_line(by[NEVER_ASKED])
+    return out
+
+
+def summary_row(run, phase, by):
+    waits = [r["wait_s"] for r in by[HELD]]
+    wait = f"{statistics.median(waits):.0f} / {max(waits):.0f}" if waits else "—"
+    return (f"| `{run}` | {phase} | {len(by[FIRST_TRY])} | {len(by[HELD])} | {wait} "
+            f"| {len(by[REFUSED])} | {len(by[NEVER_ASKED])} |")
+
+
+def failed_section(run, failed):
+    if not failed:
+        return []
+    return (["", f"Non-2xx answers in `{run}`'s server log, by client, status and route:", "",
+             "| client | status | route | count |", "| --- | ---: | --- | ---: |"]
+            + [f"| {c} | {s} | `{route}` | {n} |" for (c, s, route), n in failed.most_common(8)])
 
 
 def report(runs, expected):
@@ -169,41 +228,12 @@ def report(runs, expected):
     details = []
     for run, phases, failed in runs:
         for phase in sorted(phases, key=["cold", "warm", "load"].index):
-            rows = list(phases[phase].values())
             by = defaultdict(list)
-            for r in rows:
+            for r in phases[phase].values():
                 by[r["status"]].append(r)
-            waits = [r["wait_s"] for r in by["held"]]
-            wait = f"{statistics.median(waits):.0f} / {max(waits):.0f}" if waits else "—"
-            out.append(f"| `{run}` | {phase} | {len(by['first try'])} | {len(by['held'])} | {wait} "
-                       f"| {len(by['refused'])} | {len(by['never asked'])} |")
-            held_why = Counter(code for r in by["held"] for code in r["reasons"])
-            if by["refused"] or by["never asked"] or held_why:
-                details += ["", f"### `{run}`, {phase}", ""]
-            if held_why:
-                details.append("Held, then served — refusal codes met: "
-                               + ", ".join(f"`{c}` ×{n}" for c, n in held_why.most_common()) + ".")
-                details.append("")
-            if by["refused"]:
-                details += ["| refused at the end | last reason | refusals | verdict | findings |",
-                            "| --- | --- | ---: | --- | --- |"]
-                for r in sorted(by["refused"], key=lambda r: (r["reason"], r["name"]))[:LIST_CAP]:
-                    verdict = f"{r.get('verdict', '—')} {' '.join(r.get('verdict_codes') or [])}".strip()
-                    found = "<br>".join(r.get("findings", [])) or "—"
-                    details.append(f"| {pkg_label(r)} | `{r['reason']}` | {r['refusals']} | {verdict} | {found} |")
-                if len(by["refused"]) > LIST_CAP:
-                    details.append(f"| … and {len(by['refused']) - LIST_CAP} more in packages.jsonl | | | | |")
-                details.append("")
-            if by["never asked"]:
-                per_registry = Counter(r["registry"] for r in by["never asked"])
-                sample = ", ".join(pkg_label(r) for r in by["never asked"][:10])
-                details.append("Never asked: " + ", ".join(f"{n} from `{reg}`" for reg, n in per_registry.items())
-                               + f" — {sample}{', …' if len(by['never asked']) > 10 else ''}.")
-                details.append("")
-        if failed:
-            details += ["", f"Non-2xx answers in `{run}`'s server log, by client, status and route:", "",
-                        "| client | status | route | count |", "| --- | ---: | --- | ---: |"]
-            details += [f"| {c} | {s} | `{route}` | {n} |" for (c, s, route), n in failed.most_common(8)]
+            out.append(summary_row(run, phase, by))
+            details += phase_details(run, phase, by)
+        details += failed_section(run, failed)
     return "\n".join(out + details) + "\n"
 
 
@@ -259,11 +289,11 @@ def selftest():
     phases = classify(dump, expected)
     cold = {k[1]: v for k, v in phases["cold"].items()}
     assert cold["ok"]["status"] == "first try", cold
-    assert cold["slow"]["status"] == "held" and cold["slow"]["wait_s"] == 60.0, cold["slow"]
+    assert cold["slow"]["status"] == "held" and math.isclose(cold["slow"]["wait_s"], 60.0), cold["slow"]
     assert cold["bad"]["status"] == "refused" and cold["bad"]["reason"] == "VULNERABILITY", cold["bad"]
     assert cold["bad"]["refusals"] == 5 and cold["bad"]["findings"] == ["GHSA-1 (critical): boom"], cold["bad"]
-    assert cold["never"]["status"] == "never asked", cold["never"]
-    assert phases["warm"][("npm", "bad", "1.0.0")]["status"] == "never asked"
+    assert cold["never"]["status"] == NEVER_ASKED, cold["never"]
+    assert phases["warm"][("npm", "bad", "1.0.0")]["status"] == NEVER_ASKED
     md = report([("block", phases, Counter({("pnpm", "404", "default"): 7}))], expected)
     assert "| `block` | cold | 1 | 1 | 60 / 60 | 1 | 1 |" in md, md
     assert "| `block` | warm | 1 | 0 | — | 0 | 3 |" in md, md

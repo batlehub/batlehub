@@ -65,7 +65,10 @@ fi
 
 log() { printf '\n==> %s\n' "$*"; }
 now() { echo "$EPOCHREALTIME"; }
-since() { python3 -I -c 'import sys; print(f"{float(sys.argv[2]) - float(sys.argv[1]):.1f}")' "$1" "$(now)"; }
+since() {
+  local start="$1"
+  python3 -I -c 'import sys; print(f"{float(sys.argv[2]) - float(sys.argv[1]):.1f}")' "$start" "$(now)"
+}
 
 cleanup() {
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
@@ -195,8 +198,9 @@ cargo_fetch() {
 }
 
 pnpm_install() {
-  (cd "$1/ui" && npm_config_userconfig="$1/npmrc" pnpm install --frozen-lockfile \
-    --ignore-scripts --store-dir "$1/pnpm/store" --config.cache-dir="$1/pnpm/cache")
+  local dir="$1"
+  (cd "$dir/ui" && npm_config_userconfig="$dir/npmrc" pnpm install --frozen-lockfile \
+    --ignore-scripts --store-dir "$dir/pnpm/store" --config.cache-dir="$dir/pnpm/cache")
 }
 
 # prefetch <run> <level> — queue the scans of every pin of both lockfiles
@@ -232,9 +236,11 @@ fetch() {
 
 # server_row <run> <level> <phase> <cpu-before> <wall-start>
 server_row() {
+  local run="$1" level="$2" phase="$3" cpu_before="$4" wall_start="$5"
   printf '{"run":"%s","level":"%s","phase":"%s","server_cpu_s":%s,"server_rss_peak_mib":%s,"wall_s":%s}\n' \
-    "$1" "$2" "$3" "$(python3 -I -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))' "$4" "$(server_cpu)")" \
-    "$(server_rss_peak)" "$(since "$5")" >>"$RUNS"
+    "$run" "$level" "$phase" \
+    "$(python3 -I -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))' "$cpu_before" "$(server_cpu)")" \
+    "$(server_rss_peak)" "$(since "$wall_start")" >>"$RUNS"
 }
 
 # stamp — prefix each line with the seconds since it started: a step that

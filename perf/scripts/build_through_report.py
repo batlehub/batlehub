@@ -52,6 +52,48 @@ def cell(r, base):
     return f"{t:.1f}{delta} = {r['cargo_s']:.1f} + {r['pnpm_s']:.1f}{retries}{status}"
 
 
+def first(rows):
+    return rows[0] if rows else None
+
+
+def peak_rss(warm, cold):
+    """The warm phase's peak, which includes the cold one's; the cold one's if warm did not run."""
+    for row in (warm, cold):
+        if row:
+            return row["server_rss_peak_mib"]
+    return "—"
+
+
+def level_row(runs, lv, base):
+    c, w = first(fetch_rows(runs, lv, "cold")), first(fetch_rows(runs, lv, "warm"))
+    sc, sw = server_row(runs, lv, "cold"), server_row(runs, lv, "warm")
+    cpu = f"{sc['server_cpu_s'] if sc else '—'} / {sw['server_cpu_s'] if sw else '—'}"
+    b = {ph: None if lv == "none" else base[ph] for ph in base}
+    return (f"| `{lv}` | {prefetch_cell(prefetch_row(runs, lv))} | {cell(c, b['cold'])} "
+            f"| {cell(w, b['warm'])} | {cpu} | {peak_rss(sw, sc)} |")
+
+
+def load_section(runs):
+    load = fetch_rows(runs, "load", "load")
+    if not load:
+        return []
+    srv = server_row(runs, "load", "load")
+    totals = [total(r) for r in load]
+    failed = [r["client"] for r in load if r["status"] != "ok"]
+    single = first(fetch_rows(runs, load[0]["level"], "cold"))
+    return [
+        "",
+        f"## Load: {len(load)} cold clients at once, level `{load[0]['level']}`",
+        "",
+        "| clients | scans queued first s | fastest s | median s | slowest s | alone, cold s | wall s | server CPU s | peak RSS MiB | failed |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        f"| {len(load)} | {prefetch_cell(prefetch_row(runs, 'load'))} | {min(totals):.1f} | {statistics.median(totals):.1f} | {max(totals):.1f} "
+        f"| {f'{total(single):.1f}' if single else '—'} | {srv['wall_s'] if srv else '—'} "
+        f"| {srv['server_cpu_s'] if srv else '—'} | {srv['server_rss_peak_mib'] if srv else '—'} "
+        f"| {', '.join(failed) or 'none'} |",
+    ]
+
+
 def report(runs):
     levels = list(dict.fromkeys(r["level"] for r in runs if r.get("run") not in (None, "load") and "level" in r))
     out = ["# Building BatleHub through BatleHub\n"]
@@ -61,38 +103,15 @@ def report(runs):
         "| level | scans queued first s | cold: proxy goes upstream | warm: proxy serves its cache | server CPU s cold / warm | peak RSS MiB |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    base = {ph: (fetch_rows(runs, "none", ph) or [None])[0] for ph in ("cold", "warm")}
-    for lv in levels:
-        c = (fetch_rows(runs, lv, "cold") or [None])[0]
-        w = (fetch_rows(runs, lv, "warm") or [None])[0]
-        sc, sw = server_row(runs, lv, "cold"), server_row(runs, lv, "warm")
-        cpu = f"{sc['server_cpu_s'] if sc else '—'} / {sw['server_cpu_s'] if sw else '—'}"
-        rss = sw["server_rss_peak_mib"] if sw else (sc["server_rss_peak_mib"] if sc else "—")
-        b = {ph: None if lv == "none" else base[ph] for ph in base}
-        out.append(f"| `{lv}` | {prefetch_cell(prefetch_row(runs, lv))} | {cell(c, b['cold'])} | {cell(w, b['warm'])} | {cpu} | {rss} |")
+    base = {ph: first(fetch_rows(runs, "none", ph)) for ph in ("cold", "warm")}
+    out += [level_row(runs, lv, base) for lv in levels]
 
     comp = [r for r in runs if r.get("phase") == "compile"]
     if comp:
         out += ["", "## The offline build", "", "| from level | `cargo build --release` s | ui `pnpm build` s |", "| --- | ---: | ---: |"]
         out += [f"| `{r['run']}` | {r['cargo_build_s']:.1f} | {r['ui_build_s']:.1f} |" for r in comp]
 
-    load = fetch_rows(runs, "load", "load")
-    if load:
-        srv = server_row(runs, "load", "load")
-        totals = [total(r) for r in load]
-        failed = [r["client"] for r in load if r["status"] != "ok"]
-        single = (fetch_rows(runs, load[0]["level"], "cold") or [None])[0]
-        out += [
-            "",
-            f"## Load: {len(load)} cold clients at once, level `{load[0]['level']}`",
-            "",
-            "| clients | scans queued first s | fastest s | median s | slowest s | alone, cold s | wall s | server CPU s | peak RSS MiB | failed |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-            f"| {len(load)} | {prefetch_cell(prefetch_row(runs, 'load'))} | {min(totals):.1f} | {statistics.median(totals):.1f} | {max(totals):.1f} "
-            f"| {f'{total(single):.1f}' if single else '—'} | {srv['wall_s'] if srv else '—'} "
-            f"| {srv['server_cpu_s'] if srv else '—'} | {srv['server_rss_peak_mib'] if srv else '—'} "
-            f"| {', '.join(failed) or 'none'} |",
-        ]
+    out += load_section(runs)
     out += [
         "",
         "A retry is a refused fetch run again after `BUILD_RETRY_SECS`: under `block` that is the "
