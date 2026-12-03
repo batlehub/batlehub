@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/refused-downloads.md
-sourceHash: da74023543728ab6
+sourceHash: 332d7148190cce75
 ---
 
 # Pourquoi un téléchargement est refusé
@@ -143,7 +143,10 @@ ou épinglez la version précédente d'ici là.
 Un scanner requis par le registre n'a pas encore répondu. C'est normal à la
 première requête pour une version : c'est cette requête qui a mis l'analyse en
 file. Réessayez dans une minute ou deux. Si cela dure, le scan worker est
-peut-être arrêté : prévenez votre administrateur.
+peut-être arrêté : prévenez votre administrateur. Un client qui s'arrête au
+premier refus, comme `cargo fetch`, rencontre ces retenues quelques-unes à la
+fois : mettez d'abord tout le fichier de verrouillage en file avec
+[`batlehub-cli check --queue-scans`](/fr/use/cli#check-queue-scans).
 
 #### `SCANNER_ERROR` {#scanner-error}
 

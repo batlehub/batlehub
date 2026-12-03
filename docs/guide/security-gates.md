@@ -397,7 +397,10 @@ This one exists only on a `[security]` registry, and replaces the block list
 and flags gates there. It reads the version's stored verdict:
 
 - **First sight:** a version never seen before queues a scan and is held as
-  `SCAN_PENDING`.
+  `SCAN_PENDING`. A user can trigger first sight for a whole lockfile ahead
+  of the install with
+  [`batlehub-cli check --queue-scans`](/use/cli#check-queue-scans). It needs
+  the same permission as the download and fetches no artifact.
 - **Re-evaluated on read:** the age hold and the pending scanners are
   recomputed at every read, so a hold lifts on its own.
 - **Served states:** only `allowed` and `warned` are served.

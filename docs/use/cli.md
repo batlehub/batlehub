@@ -1803,9 +1803,9 @@ The CI contract. Polls the verdict and exits **0** when the version becomes serv
 batlehub-cli wait npm/left-pad@1.3.1 --timeout 2h && npm ci
 ```
 
-A version this instance has never been asked for has no verdict to wait on: request the artifact once (the first request is what creates the hold and queues the scan), then wait.
+A version this instance has never been asked for has no verdict to wait on: request the artifact once (the first request is what creates the hold and queues the scan), or queue a whole lockfile with [`check --queue-scans`](#check-queue-scans), then wait.
 
-### `check [--lock <file>…] [--strict]` {#check}
+### `check [--lock <file>…] [--strict] [--queue-scans]` {#check}
 
 Answers whether the pinned dependencies of this project would install. Without
 `--lock`, `check` reads every lockfile it knows in the current directory: the
@@ -1839,6 +1839,31 @@ answers from the metadata it already holds and never fetches upstream for a
 `batlehub-cli why <coordinate>` resolves it. Each pin counts against your rate
 limit like a download. A lockfile over 16 MiB is refused with exit 2 before
 anything is sent.
+
+#### Queue the scans first: `--queue-scans` {#check-queue-scans}
+
+On a registry with a `[security]` profile, a version nobody has asked for yet
+is held as [`SCAN_PENDING`](/use/refused-downloads#scan-pending) until its scan
+has run. pnpm and npm ask for every package at once and meet all the holds in
+one go. `cargo fetch` stops at its first refusal, so a cold build meets them
+two or three crates per attempt. `--queue-scans` queues the scan of every pin
+first, the way its download would, and then runs the check:
+
+```bash
+batlehub-cli check --queue-scans   # every pin queued; the new ones are ⏳
+batlehub-cli check --strict && cargo fetch --locked
+```
+
+It asks `POST /api/v1/packages/scans/batch`, 50 pins at a time. The server
+does for each pin what the first download would do, and nothing more: it
+checks that you may download the version, runs the registry's rules, records
+the `SCAN_PENDING` hold and queues the scan. It fetches no artifact. A version
+that already has a verdict is left alone. A registry without a security
+profile is reported as `not gated`. The counts go to stderr
+(`scans: 212 already known, 3 queued`), with one line per pin that was refused
+or failed. The exit code is still the check's, and a pin queued a moment ago
+is ⏳, so this exits 0 unless you add `--strict`. Each pin counts against your
+rate limit like a download.
 
 ---
 

@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: ee5439d6ee3d1e95
+sourceHash: b26c8389415556a0
 ---
 
 # batlehub-cli
@@ -1899,9 +1899,10 @@ batlehub-cli wait npm/left-pad@1.3.1 --timeout 2h && npm ci
 
 Une version que cette instance ne s'est jamais vu demander n'a pas de verdict à
 attendre : demandez l'artefact une fois (c'est la première requête qui crée la
-retenue et met l'analyse en file), puis attendez.
+retenue et met l'analyse en file), ou mettez tout un fichier de verrouillage en
+file avec [`check --queue-scans`](#check-queue-scans), puis attendez.
 
-### `check [--lock <file>…] [--strict]` {#check}
+### `check [--lock <file>…] [--strict] [--queue-scans]` {#check}
 
 Répond à la question : les dépendances épinglées de ce projet
 s'installeraient-elles ? Sans `--lock`, `check` lit tous les fichiers de
@@ -1938,6 +1939,34 @@ chercher l'amont pour un `check`. Une version qu'il n'a pas encore résolue est
 ⏳ « not yet resolved », et `batlehub-cli why <coordonnée>` la résout. Chaque
 version compte dans votre limite de débit comme un téléchargement. Un fichier
 de verrouillage de plus de 16 Mio est refusé avec le code 2, avant tout envoi.
+
+#### Mettre les analyses en file d'abord : `--queue-scans` {#check-queue-scans}
+
+Sur un registre doté d'un profil `[security]`, une version que personne n'a
+encore demandée est retenue en
+[`SCAN_PENDING`](/fr/use/refused-downloads#scan-pending) jusqu'à ce que son
+analyse ait tourné. pnpm et npm demandent tous les paquets à la fois et
+rencontrent toutes les retenues d'un coup. `cargo fetch` s'arrête au premier
+refus : un build à froid les rencontre donc deux ou trois crates par tentative.
+`--queue-scans` met d'abord en file l'analyse de chaque version épinglée, comme
+le ferait son téléchargement, puis lance la vérification :
+
+```bash
+batlehub-cli check --queue-scans   # tout est en file ; les nouvelles sont ⏳
+batlehub-cli check --strict && cargo fetch --locked
+```
+
+La commande interroge `POST /api/v1/packages/scans/batch` par lots de 50. Pour
+chaque version, le serveur fait ce que ferait le premier téléchargement, et rien
+de plus : il vérifie que vous pouvez la télécharger, applique les règles du
+registre, enregistre la retenue `SCAN_PENDING` et met l'analyse en file. Aucun
+artefact n'est récupéré. Une version qui a déjà un verdict n'est pas touchée.
+Un registre sans profil de sécurité est signalé `not gated`. Les comptes
+partent sur stderr (`scans: 212 already known, 3 queued`), avec une ligne par
+version refusée ou en échec. Le code de sortie reste celui de la vérification,
+et une version mise en file à l'instant est ⏳ : la commande sort donc en 0,
+sauf avec `--strict`. Chaque version compte dans votre limite de débit comme un
+téléchargement.
 
 ---
 

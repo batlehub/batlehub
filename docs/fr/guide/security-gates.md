@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/security-gates.md
-sourceHash: 0004f9ab1fad4bc8
+sourceHash: 8d8f5e3e47e9aec1
 ---
 
 # Contrôles de sécurité
@@ -423,7 +423,11 @@ garde-fous de la liste de blocage et des flags. Il lit le verdict stocké de la
 version :
 
 - **Première rencontre :** une version jamais vue met une analyse en file et
-  est retenue en `SCAN_PENDING`.
+  est retenue en `SCAN_PENDING`. Un utilisateur peut déclencher cette première
+  rencontre pour tout un fichier de verrouillage avant l'installation, avec
+  [`batlehub-cli check --queue-scans`](/fr/use/cli#check-queue-scans). Il lui
+  faut la même permission que pour le téléchargement, et aucun artefact n'est
+  récupéré.
 - **Réévalué à la lecture :** la retenue d'âge et les scanners en attente sont
   recalculés à chaque lecture, de sorte qu'une retenue se lève d'elle-même.
 - **États servis :** seuls `allowed` et `warned` sont servis. `quarantined` et
