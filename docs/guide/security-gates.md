@@ -606,6 +606,11 @@ also not refused at load on such a registry, and runs as a rule next to
   `findings:read`, which adds the scanners' findings to the message, is granted
   to `admin` only.
 - **`Retry-After`:** only on a time-bound hold.
+- **cargo, scan pending:** a hold that only waits for its scan (`SCAN_PENDING`
+  and nothing else) is a `503` with `Retry-After: 2`, for every caller, with
+  the headers above only for a caller holding `quarantine:read`. cargo gives up
+  the whole fetch on a `4xx` and retries a `5xx`, so a cold `cargo fetch`
+  asks for every crate at once instead of two or three per attempt.
 - **Warned downloads:** a `warned` download is a normal `200` with the same
   headers.
 

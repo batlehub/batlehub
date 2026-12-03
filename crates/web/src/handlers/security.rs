@@ -31,6 +31,13 @@
 //! (§4.4, decisions 32 and the Maven row). With `quarantine:read` the answer
 //! is the `403` above; with `findings:read` the body also carries a findings
 //! summary line.
+//!
+//! One more exception, for every caller: on cargo a hold that only waits for
+//! a scanner is a `503` with `Retry-After` ([`hold_is_retried`]), because
+//! cargo gives up the whole fetch on a `4xx` and retries a `5xx`. It tells a
+//! prober that a version is being scanned for the second or so the scan
+//! takes, a version the grants already let it read, and that a first request
+//! of its own just created.
 
 use std::sync::Arc;
 
@@ -39,7 +46,9 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use batlehub_core::{
-    entities::{Action, Identity, PackageId, RegistryKind, ScanTrigger, Verdict, VerdictState},
+    entities::{
+        Action, Identity, PackageId, ReasonCode, RegistryKind, ScanTrigger, Verdict, VerdictState,
+    },
     services::{authz, ProxyService},
 };
 
@@ -182,6 +191,41 @@ pub fn hold_is_always_403(kind: RegistryKind) -> bool {
     matches!(kind, RegistryKind::Goproxy | RegistryKind::Maven)
 }
 
+/// Seconds a client is told to wait before asking again for a version whose
+/// only hold is `SCAN_PENDING`. A first-sight scan answered in about 230 ms
+/// on the build-through run, and cargo caps a `Retry-After` at 10 s.
+pub const PENDING_RETRY_AFTER_SECS: u64 = 2;
+
+/// Whether a hold on `kind` that is only `SCAN_PENDING` is answered `503` with
+/// [`PENDING_RETRY_AFTER_SECS`] instead of its `403`/`404`.
+///
+/// cargo aborts the whole fetch on the first `4xx`, so a cold `cargo fetch`
+/// behind a `block` registry revealed two or three new crates per attempt:
+/// 238 attempts, over an hour, for scans that each took a fraction of a
+/// second. A `5xx` is spurious to cargo (`maybe_spurious` in its
+/// `util/network/retry.rs`): it retries after `Retry-After` while the other
+/// downloads go on, so every crate is asked for, and queued, at once.
+///
+/// The `503` names no reason, so a caller who may not learn why still does
+/// not; that the version is wanted is something it could already see by
+/// downloading it once it is allowed. Other kinds keep their status until a
+/// real client of theirs has been run against this: npm's heavy suite reads
+/// `SCAN_PENDING` from the `403` body today.
+pub fn hold_is_retried(kind: RegistryKind) -> bool {
+    matches!(kind, RegistryKind::Cargo)
+}
+
+/// A hold that only waits for a scanner: no finding, no age, nothing a retry
+/// a few seconds later would not settle.
+fn pending_only(verdict: &Verdict) -> bool {
+    verdict.state == VerdictState::Quarantined
+        && !verdict.reason_codes.is_empty()
+        && verdict
+            .reason_codes
+            .iter()
+            .all(|c| *c == ReasonCode::ScanPending)
+}
+
 /// The response for a refused artifact request under `verdict`.
 pub fn hold_response(
     kind: RegistryKind,
@@ -193,6 +237,20 @@ pub fn hold_response(
         "{}:{}@{}",
         verdict.package.registry, verdict.package.name, verdict.package.version
     );
+    if hold_is_retried(kind) && pending_only(verdict) {
+        let mut builder = HttpResponse::ServiceUnavailable();
+        let message = match visibility {
+            HoldVisibility::Hidden => format!("{coord} is not available yet; retry"),
+            HoldVisibility::Reason | HoldVisibility::Findings => {
+                verdict_headers(&mut builder, verdict, now);
+                verdict.short_message()
+            }
+        };
+        let (ct, body) = native_body(kind, &message);
+        builder.content_type(ct);
+        builder.insert_header(("Retry-After", PENDING_RETRY_AFTER_SECS.to_string()));
+        return builder.body(body);
+    }
     match visibility {
         HoldVisibility::Hidden => {
             if hold_is_always_403(kind) {
@@ -280,17 +338,15 @@ pub async fn hold_http_response(
 ) -> HttpResponse {
     let kind = registry_kind(svc, &pkg.registry).await;
     let visibility = hold_visibility(&svc.hot, pkg, identity).await;
+    let response = hold_response(kind, verdict, visibility, chrono::Utc::now());
     metrics::counter!(
         "batlehub_verdict_denials_served_total",
         "registry" => pkg.registry.clone(),
         "code" => "response",
-        "status" => match (visibility, hold_is_always_403(kind)) {
-            (HoldVisibility::Hidden, false) => "404",
-            _ => "403",
-        },
+        "status" => response.status().as_str().to_owned(),
     )
     .increment(1);
-    hold_response(kind, verdict, visibility, chrono::Utc::now())
+    response
 }
 
 // ── scan status (RFC 0044) ───────────────────────────────────────────────────
@@ -1876,6 +1932,78 @@ mod tests {
                 "{kind}: nothing leaks"
             );
         }
+    }
+
+    fn pending(registry: &str) -> Verdict {
+        Verdict {
+            package: PackageId::new(registry, "zip", "9.8.2"),
+            reason_codes: vec![ReasonCode::ScanPending],
+            findings: vec![],
+            available_at: None,
+            ..held()
+        }
+    }
+
+    #[test]
+    fn a_cargo_scan_pending_hold_is_a_503_cargo_retries_and_names_no_reason() {
+        let now = Utc::now();
+        let resp = hold_response(
+            RegistryKind::Cargo,
+            &pending("crates"),
+            HoldVisibility::Hidden,
+            now,
+        );
+        assert_eq!(resp.status(), 503);
+        let h = resp.headers();
+        assert_eq!(
+            h.get("Retry-After").and_then(|v| v.to_str().ok()),
+            Some(PENDING_RETRY_AFTER_SECS.to_string().as_str())
+        );
+        assert!(h.get(HEADER_VERDICT).is_none(), "nothing leaks");
+        let body = futures::executor::block_on(actix_web::body::to_bytes(resp.into_body()))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        assert!(!body.contains("SCAN_PENDING"), "{body}");
+
+        let visible = hold_response(
+            RegistryKind::Cargo,
+            &pending("crates"),
+            HoldVisibility::Reason,
+            now,
+        );
+        assert_eq!(visible.status(), 503);
+        assert_eq!(
+            visible
+                .headers()
+                .get(HEADER_REASON)
+                .and_then(|v| v.to_str().ok()),
+            Some("SCAN_PENDING")
+        );
+    }
+
+    #[test]
+    fn only_a_pure_cargo_scan_pending_hold_becomes_a_503() {
+        let now = Utc::now();
+        // npm's heavy suite reads SCAN_PENDING from the 403 body.
+        let npm = hold_response(
+            RegistryKind::Npm,
+            &pending("npm-sec"),
+            HoldVisibility::Reason,
+            now,
+        );
+        assert_eq!(npm.status(), 403);
+        // An age hold is not settled by a retry seconds later.
+        let aged = hold_response(RegistryKind::Cargo, &held(), HoldVisibility::Hidden, now);
+        assert_eq!(aged.status(), 404);
+        // Nor is a pending scan beside a finding.
+        let mut mixed = pending("crates");
+        mixed.reason_codes.push(ReasonCode::Vulnerability);
+        let resp = hold_response(RegistryKind::Cargo, &mixed, HoldVisibility::Hidden, now);
+        assert_eq!(resp.status(), 404);
+        let mut denied = pending("crates");
+        denied.state = VerdictState::Denied;
+        let resp = hold_response(RegistryKind::Cargo, &denied, HoldVisibility::Hidden, now);
+        assert_eq!(resp.status(), 404);
     }
 
     #[test]

@@ -642,6 +642,12 @@ Préférez les champs du profil lui-même.
   `findings:read`, qui ajoute au message les constats des scanners, n'est
   accordé qu'à `admin`.
 - **`Retry-After` :** seulement sur une retenue bornée dans le temps.
+- **cargo, scan en attente :** une retenue qui n'attend que son scan
+  (`SCAN_PENDING` et rien d'autre) est un `503` avec `Retry-After: 2`, pour
+  tout appelant, les en-têtes ci-dessus n'étant envoyés qu'à un appelant qui
+  détient `quarantine:read`. cargo abandonne tout le fetch sur un `4xx` et
+  réessaie un `5xx` : un `cargo fetch` à froid demande donc toutes les crates
+  d'un coup, au lieu de deux ou trois par tentative.
 - **Téléchargements avertis :** un téléchargement `warned` est un `200`
   normal, avec les mêmes en-têtes.
 
