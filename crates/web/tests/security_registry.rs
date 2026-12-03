@@ -2243,8 +2243,6 @@ async fn an_allowlist_refusal_queues_no_scan_and_records_no_verdict() {
     assert!(lab.queue.open_jobs().await.is_empty());
 }
 
-// ── queueing a lockfile's scans ahead of the install ─────────────────────────
-
 async fn queue_scans<S: TestService>(
     app: &S,
     token: Option<&str>,
@@ -2271,8 +2269,6 @@ fn outcomes(body: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
-/// The download's first sight, written ahead of it: a `SCAN_PENDING` hold and
-/// one `FirstSeen` job, then left alone by a second ask.
 #[actix_web::test]
 async fn queueing_scans_writes_the_first_sight_hold_and_job_once() {
     let (app, lab) = lab(SecurityMode::Block, old()).await;
@@ -2295,14 +2291,11 @@ async fn queueing_scans_writes_the_first_sight_hold_and_job_once() {
     assert_eq!(outcomes(&body), ["already_known"]);
     assert_eq!(lab.queue.open_jobs().await.len(), 1, "nothing re-queued");
 
-    // The worker answers before the install asks: the first download serves.
     lab.worker.run_once().await.unwrap();
     let (code, body) = status(&app, &tarball("1.1.0")).await;
     assert_eq!(code, 200, "{body}");
 }
 
-/// Only a caller who could download the version may queue its scan, and the
-/// refusal is decided before anything is resolved or written.
 #[actix_web::test]
 async fn queueing_scans_needs_what_the_download_needs() {
     let (app, lab) = lab(SecurityMode::Block, old()).await;
@@ -2329,8 +2322,6 @@ async fn queueing_scans_needs_what_the_download_needs() {
     assert!(lab.verdicts.get(&coord("1.1.0")).await.unwrap().is_none());
 }
 
-/// A rule ahead of the verdict gate refuses as it does on a download: no hold,
-/// no job.
 #[actix_web::test]
 async fn queueing_scans_runs_the_rules_ahead_of_the_gate() {
     use batlehub_core::rules::{Allowlist, AllowlistEntrySpec, PackageAllowlistVersionRule};
