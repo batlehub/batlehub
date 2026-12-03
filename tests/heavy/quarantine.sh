@@ -1223,7 +1223,8 @@ else
   heavy_log "first contact with $PM_REG:$PM_CRATE@$PM_VERSION, then postmortem tree --online"
   PM_FIRST="$(curl -sS -o /dev/null -w "$CURL_CODE" -H "Authorization: Bearer $ADMIN_TOKEN" \
     "$HEAVY_TAP_BASE/proxy/$PM_REG/$PM_CRATE/$PM_VERSION/download")"
-  [[ "$PM_FIRST" == "403" ]] || heavy_fail "step 14: first contact answered $PM_FIRST, expected the 403 hold"
+  # cargo's pending hold is the retryable 503 (cargo aborts a fetch on any 4xx).
+  [[ "$PM_FIRST" == "503" ]] || heavy_fail "step 14: first contact answered $PM_FIRST, expected the 503 pending hold"
   set +e
   "$CLI" wait "$PM_REG:$PM_CRATE@$PM_VERSION" --timeout 5m --interval 3s >"$HEAVY_WORK/wait-pm.out" 2>&1
   RC=$?
