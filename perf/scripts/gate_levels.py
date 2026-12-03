@@ -79,7 +79,9 @@ unknown_severity = "low"
 # so no vuln.mlab.sh budget and no network inside the sandbox. Its obfuscation
 # signal rates minified npm bundles (vite, @vue/compiler-sfc, …) critical, which
 # this level's max_severity refuses: capped at high, it stays on the verdict and
-# below the gate. The binary is the script's
+# below the gate. Most of a crate's findings are its `.github/` workflows,
+# which nothing runs on install: ignored by path, the code is still read.
+# The binary is the script's
 # BUILD_POSTMORTEM, a real path: bwrap clears PATH and a mise shim.
 POSTMORTEM = """[scanners.postmortem]
 type = "postmortem"
@@ -87,6 +89,10 @@ command = "${BUILD_POSTMORTEM}"
 online = false
 timeline = false
 severity_caps = { obfuscation = "high" }
+
+[[scanners.postmortem.ignore]]
+path = "**/.github/**"
+reason = "CI files a package ships; nothing runs them on install"
 """
 BLOCK_PM = BLOCK.replace('["osv"]', '["osv", "postmortem"]')
 SIGNED = """[[registries.rules]]
