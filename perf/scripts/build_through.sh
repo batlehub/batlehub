@@ -75,7 +75,7 @@ trap 'exit 130' INT TERM
 # fresh_db <name> — a new, empty database; its URL in DB_URL. Not called in
 # `$(…)`: the subshell would keep the DATABASES entry cleanup reads.
 fresh_db() {
-  local db="bt_${1}_$$"
+  local db="bt_${1//-/_}_$$" # a level name may carry a dash; an identifier may not
   DATABASES+=("$db")
   psql -q "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db" >/dev/null
   DB_URL="$(python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' \

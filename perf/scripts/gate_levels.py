@@ -76,8 +76,10 @@ max_severity = "critical"
 unknown_severity = "low"
 """
 # postmortem offline (no --enrich, no timeline): its own archive signals only,
-# so no vuln.mlab.sh budget and no network inside the sandbox. The binary is
-# the script's BUILD_POSTMORTEM, a real path: bwrap clears PATH and a mise shim.
+# so no vuln.mlab.sh budget and no network inside the sandbox. On a crate those
+# signals are none (#458): there, this level proves the worker runs the real
+# binary, not that it detects anything. The binary is the script's
+# BUILD_POSTMORTEM, a real path: bwrap clears PATH and a mise shim.
 POSTMORTEM = """[scanners.postmortem]
 type = "postmortem"
 command = "${BUILD_POSTMORTEM}"
