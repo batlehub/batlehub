@@ -14,7 +14,7 @@
     "axe-core": "4.14.1",
     "jsdom": "^31.0.1",
     "mermaid": "^12.3.0",
-    "puppeteer-core": "25.18.1",
+    "puppeteer-core": "25.19.0",
     "vitepress": "^1.6.4",
     "vitepress-plugin-mermaid": "^2.0.17"
   },
