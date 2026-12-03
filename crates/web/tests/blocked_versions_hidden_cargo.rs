@@ -137,3 +137,49 @@ async fn proxy_direct_download_of_a_blocked_version_is_still_denied() {
     let req = admin_get("/proxy/local-crates/serde/1.1.0/download");
     assert_eq!(call_service(&app, req).await.status(), 403);
 }
+
+#[actix_web::test]
+async fn the_crate_document_marks_a_blocked_version_yanked() {
+    let app = app().await;
+    let url = "/proxy/local-crates/api/v1/crates/serde";
+    let before: Value = serde_json::from_str(&get_text(&app, url).await).unwrap();
+    assert_eq!(before["versions"][0]["yanked"], Value::Bool(false));
+
+    block_version(&app, "local-crates", "serde", "1.1.0").await;
+
+    let after: Value = serde_json::from_str(&get_text(&app, url).await).unwrap();
+    assert_eq!(after["versions"][0]["num"], "1.1.0");
+    assert_eq!(after["versions"][0]["yanked"], Value::Bool(true));
+    assert_eq!(after["versions"][1]["yanked"], Value::Bool(false));
+}
+
+#[actix_web::test]
+async fn the_crate_document_refuses_an_identity_without_read_access() {
+    let p = local_registry_app_parts("local-crates", "cargo", RegistryMode::Proxy, None);
+    {
+        let mut hot = p.proxy_svc.hot.write().await;
+        hot.grants = [(
+            "local-crates".to_owned(),
+            Arc::new(fixture_grants(
+                "local-crates",
+                "cargo",
+                &RegistryMode::Proxy,
+                &rbac_policy_deny_anonymous_perms(),
+            )),
+        )]
+        .into();
+    }
+    let app = build_local_registry_app(p, cargo_index_map("local-crates"), None).await;
+    let req = TestRequest::get()
+        .uri("/proxy/local-crates/api/v1/crates/serde")
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status(), 401);
+}
+
+#[actix_web::test]
+async fn the_crate_document_is_not_served_by_a_local_registry() {
+    let p = local_registry_app_parts("local-crates", "cargo", RegistryMode::Local, None);
+    let app = build_local_registry_app(p, cargo_index_map("local-crates"), None).await;
+    let req = admin_get("/proxy/local-crates/api/v1/crates/serde");
+    assert_eq!(call_service(&app, req).await.status(), 404);
+}

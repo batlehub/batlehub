@@ -550,6 +550,11 @@ const LONG_TAIL: &[Conformance] = &[
         "cargo owner --remove",
     )
     .body(r#"{"users":["someone"]}"#),
+    Conformance::get(
+        "/proxy/cargo/api/v1/crates/serde",
+        "/proxy/{registry}/api/v1/crates/{name}",
+        "postmortem 2.9.2 `tree --online`, observed: its `crates` endpoint + `/api/v1/crates/{name}`",
+    ),
     Conformance::put(
         "/proxy/nuget/nuget/api/v2/symbolpackage",
         "/proxy/{registry}/nuget/api/v2/symbolpackage",

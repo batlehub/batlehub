@@ -11,8 +11,8 @@ use batlehub_core::{
 };
 
 use super::http_client::{
-    cache_control, encode_path, ensure_same_origin, fetch_text_document, new_http_client,
-    percent_encode, to_registry_error, UpstreamHttpOptions,
+    cache_control, encode_path, ensure_same_origin, fetch_json_document, fetch_text_document,
+    new_http_client, percent_encode, to_registry_error, UpstreamHttpOptions,
 };
 
 /// crates.io (or compatible) registry client.
@@ -245,6 +245,11 @@ impl RegistryClient for CargoRegistryClient {
         package: &str,
         kind: DocumentKind,
     ) -> Result<VersionDocument, CoreError> {
+        if kind == DocumentKind::CRATE_INFO {
+            let url = format!("{}/api/v1/crates/{}", self.base_url, encode_path(package));
+            return fetch_json_document(self.get(&url), &format!("crate document for '{package}'"))
+                .await;
+        }
         if kind != DocumentKind::Versions {
             return Err(CoreError::NotSupported(format!(
                 "cargo has no '{kind}' listing document"
@@ -658,5 +663,29 @@ mod tests {
         assert_eq!(meta.checksum.as_deref(), Some("bb"));
         assert!(meta.published_at.is_some());
         api.assert_async().await;
+    }
+
+    /// The whole upstream document, untyped: postmortem reads fields
+    /// (`published_by`, `repository`) the typed `CratesIoResponse` drops.
+    #[tokio::test]
+    async fn the_crate_info_document_is_the_upstream_json_whole() {
+        let mut server = mockito::Server::new_async().await;
+        let body = r#"{"crate":{"name":"serde","repository":"https://github.com/serde-rs/serde"},
+            "versions":[{"num":"1.0.0","published_by":{"login":"dtolnay"}}]}"#;
+        let m = server
+            .mock("GET", "/api/v1/crates/serde")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create_async()
+            .await;
+        let c = CargoRegistryClient::new(server.url(), &Default::default()).unwrap();
+        let doc = c
+            .fetch_version_document("serde", DocumentKind::CRATE_INFO)
+            .await
+            .unwrap();
+        m.assert_async().await;
+        let json = doc.body.as_json().unwrap();
+        assert_eq!(json["versions"][0]["published_by"]["login"], "dtolnay");
     }
 }

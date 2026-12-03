@@ -308,6 +308,31 @@ async fn proxy_cargo_download_accessible_by_user() {
     assert!(std::str::from_utf8(&body).unwrap().contains("serde"));
 }
 
+#[actix_web::test]
+async fn proxy_cargo_crate_document_is_the_upstream_json() {
+    let app = make_app(InMemoryRepo::new()).await;
+    let req = TestRequest::get()
+        .uri("/proxy/cargo/api/v1/crates/serde")
+        .insert_header(("Authorization", bearer(USER_TOKEN)))
+        .to_request();
+    let resp = call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = read_body_json(resp).await;
+    assert_eq!(body["crate"]["name"], "serde");
+    assert_eq!(body["versions"][0]["published_by"]["login"], "alice");
+}
+
+#[actix_web::test]
+async fn proxy_cargo_crate_document_is_not_routed_for_another_kind() {
+    let app = make_app(InMemoryRepo::new()).await;
+    let req = TestRequest::get()
+        .uri("/proxy/npm/api/v1/crates/serde")
+        .insert_header(("Authorization", bearer(USER_TOKEN)))
+        .to_request();
+    let resp = call_service(&app, req).await;
+    assert_eq!(resp.status(), 404);
+}
+
 // ── npm tarball (source:read) ─────────────────────────────────────────────────
 
 #[actix_web::test]

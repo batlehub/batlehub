@@ -10333,6 +10333,62 @@
         ]
       }
     },
+    "/proxy/{registry}/api/v1/crates/{name}": {
+      "get": {
+        "tags": [
+          "proxy/cargo"
+        ],
+        "summary": "The crates.io API's crate document, read from upstream (`postmortem tree --online`).",
+        "description": "What postmortem reads per crate (issue #458), so a scan worker pointed\nhere through its `endpoints.crates` resolves through this instance's\nauthorisation and metadata cache rather than crates.io directly. A read\nlike the sparse index: `releases:read`, blocked versions marked `yanked`.\nA local registry has no such document and answers `404`.",
+        "operationId": "cargo_crate_info",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Crate name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The upstream crate document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid crate name"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry, local registry, or crate not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/api/v1/crates/{name}/owners": {
       "get": {
         "tags": [

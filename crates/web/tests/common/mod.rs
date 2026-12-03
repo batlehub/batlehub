@@ -585,6 +585,15 @@ impl RegistryClient for FixedRegistry {
                 synthesised: None,
             }),
 
+            ("cargo", k) if k == DocumentKind::CRATE_INFO => {
+                Ok(VersionDocument::json(serde_json::json!({
+                    "crate": { "name": package, "max_version": "1.1.0" },
+                    "versions": [
+                        { "num": "1.1.0", "yanked": false, "published_by": { "login": "alice" } },
+                        { "num": "1.0.0", "yanked": false, "published_by": { "login": "alice" } }
+                    ]
+                })))
+            }
             ("cargo", DocumentKind::Versions) => Ok(VersionDocument::text(
                 "text/plain; charset=utf-8",
                 format!(

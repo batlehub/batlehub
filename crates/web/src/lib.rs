@@ -207,9 +207,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         inbound_webhook::{list_inbound_events, receive_inbound_webhook},
         proxy::{
             cargo::{
-                cargo_add_owners, cargo_owners, cargo_publish, cargo_registry_config,
-                cargo_registry_index, cargo_remove_owners, cargo_unyank, cargo_yank,
-                download_crate,
+                cargo_add_owners, cargo_crate_info, cargo_owners, cargo_publish,
+                cargo_registry_config, cargo_registry_index, cargo_remove_owners, cargo_unyank,
+                cargo_yank, download_crate,
             },
             composer::{
                 composer_dist, composer_p2_metadata, composer_packages_json,
@@ -660,6 +660,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(cargo_yank);
         cfg.service(cargo_unyank);
         cfg.service(cargo_owners);
+        // The upstream crate document postmortem reads (#458); one segment
+        // short of `…/owners`, so the two never match the same path.
+        cfg.service(cargo_crate_info);
         // `cargo owner --add` / `--remove` (RFC 0009 §7.6). Same path as the GET,
         // different methods, so ordering between them does not matter.
         cfg.service(cargo_add_owners);

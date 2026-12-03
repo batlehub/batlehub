@@ -1134,6 +1134,7 @@ const ROUTE_INVENTORY: &[(&str, Coverage)] = &[
     ("/proxy/{registry}/api/searchPlugins", Coverage::NoRow("package read, not yet exercised")),
     ("/proxy/{registry}/api/security-advisories/", Coverage::NoPackage("Composer advisory feed; CVE data, not package contents")),
     ("/proxy/{registry}/api/v1/crates", Coverage::NoRow("package read, not yet exercised")),
+    ("/proxy/{registry}/api/v1/crates/{name}", Coverage::NoRow("proxy-mode read of the upstream crate document (issue #458); a local registry answers 404, so this local matrix has no row to seed. `blocked_versions_hidden_cargo.rs` asserts the refusal of an identity without read access, the blocked-version marking and the local 404, through the same funnel as the sparse index")),
     ("/proxy/{registry}/api/v1/crates/{name}/owners", Coverage::NoRow("package read; `local_read_authorization.rs` asserts a crate the caller cannot read answers the missing crate's 404, on GET and PUT")),
     ("/proxy/{registry}/api/v1/gems/{name}.json", Coverage::Row),
     ("/proxy/{registry}/api/v1/versions/{name}.json", Coverage::Row),
