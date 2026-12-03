@@ -34,7 +34,7 @@ pub use extract::ExtractPolicy;
 #[cfg(feature = "sbom")]
 pub use guarddog::GuarddogScanner;
 #[cfg(feature = "sbom")]
-pub use postmortem::PostmortemScanner;
+pub use postmortem::{IgnoreRule as PostmortemIgnoreRule, PostmortemScanner};
 #[cfg(feature = "sbom")]
 pub use trivy::TrivyScanner;
 #[cfg(feature = "sbom")]

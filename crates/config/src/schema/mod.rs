@@ -62,8 +62,9 @@ pub use rules::{
     VersionGateConfig,
 };
 pub use security::{
-    default_roles, EscalationConfig, ProcessRole, SandboxConfig, ScannerConfig, SecurityConfig,
-    SecurityRescanConfig, WorkerConfig, MIN_AGE_FLOOR_SECS,
+    default_roles, EscalationConfig, PostmortemIgnoreConfig, ProcessRole, SandboxConfig,
+    ScannerConfig, SecurityConfig, SecurityRescanConfig, WorkerConfig, MIN_AGE_FLOOR_SECS,
+    POSTMORTEM_ENDPOINT_KEYS,
 };
 pub use server::{
     default_service_name, is_secure_issuer_url, parse_trusted_proxies, CacheBackend, CacheConfig,
@@ -3701,6 +3702,56 @@ impl AppConfig {
                          call fails with a 401 nobody reads",
                         cfg.type_name()
                     );
+                }
+                ScannerConfig::Postmortem {
+                    endpoints,
+                    severity_caps,
+                    ignore,
+                    ..
+                } => {
+                    for (category, cap) in severity_caps {
+                        if Severity::parse(cap).is_none() {
+                            bail!(
+                                "[scanners.{name}.severity_caps] {category} = '{cap}' is not a severity"
+                            );
+                        }
+                    }
+                    for (i, rule) in ignore.iter().enumerate() {
+                        if rule.dependency.is_none()
+                            && rule.category.is_none()
+                            && rule.path.is_none()
+                        {
+                            bail!(
+                                "[[scanners.{name}.ignore]] #{i} states no dependency, category or \
+                                 path, so it would suppress every finding"
+                            );
+                        }
+                        if rule.reason.trim().is_empty() {
+                            bail!("[[scanners.{name}.ignore]] #{i} needs a reason");
+                        }
+                        if let Some(d) = &rule.expires {
+                            if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+                                bail!(
+                                    "[[scanners.{name}.ignore]] #{i} expires = '{d}' is not a \
+                                     YYYY-MM-DD date; postmortem would treat it as lapsed"
+                                );
+                            }
+                        }
+                    }
+                    for (key, url) in endpoints {
+                        if !POSTMORTEM_ENDPOINT_KEYS.contains(&key.as_str()) {
+                            bail!(
+                                "[scanners.{name}.endpoints] unknown key '{key}'; postmortem would \
+                                 ignore its whole config and use the public services. Known: {}",
+                                POSTMORTEM_ENDPOINT_KEYS.join(", ")
+                            );
+                        }
+                        if !(url.starts_with("http://") || url.starts_with("https://")) {
+                            bail!(
+                                "[scanners.{name}.endpoints] {key} = '{url}' is not an http(s) URL"
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }

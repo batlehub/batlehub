@@ -498,7 +498,7 @@ Scanner by scanner:
 | --- | --- |
 | `osv` | A `MAL-` id or alias: `KNOWN_MALICIOUS`, `critical`. Otherwise, in order: the record's own `database_specific.severity` (GitHub's `MODERATE` is `medium`); else the highest such rating among its *twins*, the records it names as aliases or that name it; else the highest CVSS base score computed from the `severity[]` vectors (v2, v3, v4) or bare numbers of the record and its twins, a score of `0.0` being `low`. A `RUSTSEC-` record marked informational (`unsound`, `unmaintained`, `notice`) is `low`. A `withdrawn` record is ignored. A record with none of these is `unknown` |
 | `trivy` | Trivy's own `Severity`. Its `UNKNOWN` is `unknown`, judged by `unknown_severity` |
-| `postmortem` | The finding's `severity`. Without one: malware signals and install hooks `high`, typosquats `medium`. Timeline transitions are `medium`; a version missing from the release history is `high` |
+| `postmortem` | The finding's `severity`. Without one: malware signals and install hooks `high`, typosquats `medium`. Timeline transitions are `medium`; a version missing from the release history is `high`. With `online`, each `tree --online` signal takes the package's `severity` as postmortem rated it (its `info` is `low`): `new-publisher` and `dormant-release` are `PUBLISHER_CHANGED` and `DORMANT_RELEASE`, every other signal (`stale`, `low-stars`, …) is `MALWARE_SIGNAL` |
 | `socket` | The alert's `severity`. Without one, the default of the alert's kind |
 | `guarddog` | By rule family: install and exec rules `high`, exfiltration and steganography `high`, typosquat `medium`, any other rule `medium` |
 | `yara` | The rule's `severity` meta, `high` when it has none |

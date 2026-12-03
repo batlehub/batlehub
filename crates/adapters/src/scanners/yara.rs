@@ -166,6 +166,7 @@ impl ArtifactScanner for YaraScanner {
                 work_dir: work.path().to_path_buf(),
                 needs_network: false,
                 timeout: self.timeout,
+                writable_binds: Vec::new(),
             },
         )
         .await?;

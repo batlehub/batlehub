@@ -1663,6 +1663,31 @@
       ],
       "type": "object"
     },
+    "PostmortemIgnoreConfig": {
+      "additionalProperties": false,
+      "description": "`[[scanners.<name>.ignore]]`: suppresses a postmortem finding when every\nstated field matches. `path` is a glob on the finding's file. Past\n`expires` (`YYYY-MM-DD`, inclusive) the finding comes back.",
+      "properties": {
+        "category": {
+          "type": "string"
+        },
+        "dependency": {
+          "type": "string"
+        },
+        "expires": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
     "ProcessRole": {
       "description": "What a process does (`[server].roles`, RFC 0018 §4.1).",
       "enum": [
@@ -2817,15 +2842,48 @@
         },
         {
           "properties": {
+            "cache_dir": {
+              "description": "postmortem's on-disk cache, shared by every online run of this\nworker: mounted writable at `~/.postmortem/cache` in the online\nsandbox only, never in the one that opens the artifact.",
+              "type": "string"
+            },
             "command": {
               "type": "string"
+            },
+            "endpoints": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "postmortem's `network.endpoints` (base URL per service), written\ninto the sandbox's `~/.postmortem/config.yml`. Keys are checked at\nload against [`POSTMORTEM_ENDPOINT_KEYS`]: postmortem ignores a\nwhole file with an unknown key and goes to the public services.",
+              "type": "object"
             },
             "escalation": {
               "$ref": "#/$defs/EscalationConfig"
             },
+            "github_token": {
+              "description": "Raises api.github.com's anonymous 60 requests an hour. Written\ninto the sandbox's config file, never into its environment.",
+              "type": "string"
+            },
+            "ignore": {
+              "default": [],
+              "description": "postmortem's `[[ignore]]` rules, handed to the offline run with\n`--config`. The archive's own `postmortem.conf` is never read.",
+              "items": {
+                "$ref": "#/$defs/PostmortemIgnoreConfig"
+              },
+              "type": "array"
+            },
             "online": {
               "default": false,
+              "description": "`postmortem tree --online` on the coordinate: repository\nreputation and publisher signals. The only mode that says anything\nabout a crate or a jar, whose source the offline scan does not read.",
               "type": "boolean"
+            },
+            "severity_caps": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "`scan` category (`obfuscation`, `ioc`, …) → the highest severity a\nfinding of it keeps. Escalation only raises; this is the one knob\nthat lowers postmortem's own rating, per category.",
+              "type": "object"
             },
             "timeline": {
               "default": true,

@@ -152,6 +152,50 @@ impl EscalationConfig {
     }
 }
 
+/// The `network.endpoints` keys postmortem 2.9.2 accepts, as its own parse
+/// error lists them.
+pub const POSTMORTEM_ENDPOINT_KEYS: &[&str] = &[
+    "npm",
+    "pypi",
+    "crates",
+    "rubygems",
+    "packagist",
+    "cocoapods",
+    "jsr",
+    "hackage",
+    "crandb",
+    "metacpan",
+    "clojars",
+    "hex",
+    "pub_dev",
+    "deps_dev",
+    "github",
+    "github_raw",
+    "gitlab",
+    "codeberg",
+    "vuln",
+    "arch_security",
+    "aur",
+    "brew",
+];
+
+/// `[[scanners.<name>.ignore]]`: suppresses a postmortem finding when every
+/// stated field matches. `path` is a glob on the finding's file. Past
+/// `expires` (`YYYY-MM-DD`, inclusive) the finding comes back.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PostmortemIgnoreConfig {
+    #[serde(default)]
+    pub dependency: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub expires: Option<String>,
+}
+
 /// `[scanners.<name>]`, tagged by `type`.
 ///
 /// Every scanner the RFC names parses, so a config written for the full set
@@ -177,10 +221,37 @@ pub enum ScannerConfig {
     },
     Postmortem {
         command: String,
+        /// `postmortem tree --online` on the coordinate: repository
+        /// reputation and publisher signals. The only mode that says anything
+        /// about a crate or a jar, whose source the offline scan does not read.
         #[serde(default)]
         online: bool,
         #[serde(default = "default_true")]
         timeline: bool,
+        /// postmortem's `network.endpoints` (base URL per service), written
+        /// into the sandbox's `~/.postmortem/config.yml`. Keys are checked at
+        /// load against [`POSTMORTEM_ENDPOINT_KEYS`]: postmortem ignores a
+        /// whole file with an unknown key and goes to the public services.
+        #[serde(default)]
+        endpoints: std::collections::BTreeMap<String, String>,
+        /// Raises api.github.com's anonymous 60 requests an hour. Written
+        /// into the sandbox's config file, never into its environment.
+        #[serde(default)]
+        github_token: Option<String>,
+        /// postmortem's on-disk cache, shared by every online run of this
+        /// worker: mounted writable at `~/.postmortem/cache` in the online
+        /// sandbox only, never in the one that opens the artifact.
+        #[serde(default)]
+        cache_dir: Option<String>,
+        /// `scan` category (`obfuscation`, `ioc`, …) → the highest severity a
+        /// finding of it keeps. Escalation only raises; this is the one knob
+        /// that lowers postmortem's own rating, per category.
+        #[serde(default)]
+        severity_caps: std::collections::BTreeMap<String, String>,
+        /// postmortem's `[[ignore]]` rules, handed to the offline run with
+        /// `--config`. The archive's own `postmortem.conf` is never read.
+        #[serde(default)]
+        ignore: Vec<PostmortemIgnoreConfig>,
         #[serde(default)]
         escalation: Option<EscalationConfig>,
     },

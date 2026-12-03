@@ -3901,6 +3901,44 @@ fn a_socket_scanner_without_a_key_is_refused_and_an_absent_command_loads() {
     .expect("a command absent from this process loads");
 }
 
+/// postmortem ignores its whole `config.yml` over one unknown endpoint key
+/// and goes to the public services (issue #458), so the typo fails here.
+#[test]
+fn a_postmortem_endpoint_typo_is_refused_at_load() {
+    let ok = parse_config(
+        r#"
+        [scanners.pm]
+        type = "postmortem"
+        command = "/usr/local/bin/postmortem"
+        online = true
+        github_token = "t"
+        cache_dir = "/var/cache/postmortem"
+        endpoints = { crates = "https://batlehub.example/proxy/crates", github = "https://ghe.example/api/v3" }
+        "#,
+    );
+    ok.validate().expect("known keys load");
+    let err = validation_error(
+        r#"
+        [scanners.pm]
+        type = "postmortem"
+        command = "/usr/local/bin/postmortem"
+        endpoints = { cratez = "https://batlehub.example/proxy/crates" }
+        "#,
+        "an unknown endpoint key must not load",
+    );
+    assert!(err.contains("cratez") && err.contains("crates"), "{err}");
+    let err = validation_error(
+        r#"
+        [scanners.pm]
+        type = "postmortem"
+        command = "/usr/local/bin/postmortem"
+        endpoints = { npm = "batlehub.example/proxy/npm" }
+        "#,
+        "a scheme-less endpoint must not load",
+    );
+    assert!(err.contains("http"), "{err}");
+}
+
 #[test]
 fn mature_age_below_min_age_and_an_unknown_severity_are_refused() {
     let err = validation_error(
@@ -5774,4 +5812,41 @@ fn every_warning_code_is_in_the_known_list() {
         }
     }
     assert_eq!(n, warnings::ALL.len());
+}
+
+/// Option 1 and 2 of issue #458: a severity cap per category and postmortem's
+/// own `[[ignore]]` rules load, and a rule that would hide everything, has no
+/// reason or an unreadable date does not.
+#[test]
+fn postmortem_caps_and_ignore_rules_are_checked_at_load() {
+    let pm = |extra: &str| {
+        format!(
+            "[scanners.pm]\ntype = \"postmortem\"\ncommand = \"/usr/local/bin/postmortem\"\n{extra}"
+        )
+    };
+    parse_config(&pm(r#"
+severity_caps = { obfuscation = "medium" }
+[[scanners.pm.ignore]]
+category = "obfuscation"
+path = "**/dist/**"
+reason = "minified bundles"
+expires = "2027-06-30"
+"#))
+    .validate()
+    .expect("a cap and a dated rule load");
+    for (extra, needle) in [
+        ("severity_caps = { obfuscation = \"meh\" }", "meh"),
+        ("[[scanners.pm.ignore]]\nreason = \"all\"", "every finding"),
+        (
+            "[[scanners.pm.ignore]]\ncategory = \"ioc\"\nreason = \" \"",
+            "reason",
+        ),
+        (
+            "[[scanners.pm.ignore]]\ncategory = \"ioc\"\nreason = \"r\"\nexpires = \"demain\"",
+            "demain",
+        ),
+    ] {
+        let err = validation_error(&pm(extra), "must not load");
+        assert!(err.contains(needle), "{extra}: {err}");
+    }
 }

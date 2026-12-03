@@ -8,7 +8,8 @@
 //! process that opens it while holding database and storage credentials. So
 //! a scanner runs with: new user, pid, ipc and uts namespaces; **no network**
 //! unless the scanner declares it needs one; the root filesystem bind-mounted
-//! read-only; the per-job work directory as the only writable mount, and
+//! read-only; the per-job work directory as the only writable mount (plus,
+//! for an invocation that never opens the artifact, the binds it names), and
 //! that one `nosuid`/`nodev`; `--die-with-parent` and `--new-session`; an
 //! empty environment but for `HOME` and `PATH`; and the rlimits of
 //! `[worker.sandbox]`. argv is passed directly — there is no shell anywhere
@@ -63,6 +64,10 @@ pub struct Invocation {
     /// `online = true`, the timeline, `trivy` against a server).
     pub needs_network: bool,
     pub timeout: Duration,
+    /// Extra writable mounts, `(host, in the sandbox)`, bound after the work
+    /// directory so one may land inside it. Only for an invocation that never
+    /// sees artifact bytes: postmortem's online cache (issue #458).
+    pub writable_binds: Vec<(PathBuf, PathBuf)>,
 }
 
 /// What came back.
@@ -101,10 +106,19 @@ pub fn bwrap_argv(_sandbox: &Sandbox, inv: &Invocation) -> Vec<String> {
         "/proc".into(),
         "--dev".into(),
         "/dev".into(),
-        // The one writable mount: the work directory, mounted over itself.
+        // The writable mount: the work directory, mounted over itself.
         "--bind".into(),
         work.clone(),
         work.clone(),
+    ]);
+    for (host, inside) in &inv.writable_binds {
+        argv.extend([
+            "--bind".into(),
+            host.to_string_lossy().into_owned(),
+            inside.to_string_lossy().into_owned(),
+        ]);
+    }
+    argv.extend([
         "--chdir".into(),
         work.clone(),
         // An empty environment but for the two things a binary needs to
@@ -177,6 +191,15 @@ pub async fn run(sandbox: &Sandbox, inv: &Invocation) -> Result<Output, ScannerE
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     if sandbox.runtime == "none" {
+        // No mount namespace to bind into: a symlink stands in for the mount.
+        for (host, inside) in &inv.writable_binds {
+            if let Some(parent) = inside.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| ScannerError::Other(format!("io: {e}")))?;
+            }
+            std::os::unix::fs::symlink(host, inside)
+                .map_err(|e| ScannerError::Other(format!("io: {e}")))?;
+        }
         // The sandbox would have cleared it; without one, the scanner still
         // gets a clean environment rather than the worker's.
         cmd.env_clear()
@@ -321,6 +344,7 @@ mod tests {
             work_dir: PathBuf::from("/tmp/batlehub-job-1"),
             needs_network,
             timeout: Duration::from_secs(5),
+            writable_binds: Vec::new(),
         }
     }
 
@@ -357,6 +381,30 @@ mod tests {
         assert!(!argv.iter().any(|a| a.contains("sh -c")));
     }
 
+    /// An extra mount follows the work directory's, or the work directory's
+    /// bind would hide it.
+    #[test]
+    fn a_writable_bind_is_mounted_after_the_work_directory() {
+        let mut inv = inv(true);
+        inv.writable_binds = vec![(
+            PathBuf::from("/var/cache/pm"),
+            PathBuf::from("/tmp/batlehub-job-1/.postmortem/cache"),
+        )];
+        let argv = bwrap_argv(&Sandbox::default(), &inv);
+        let binds: Vec<usize> = argv
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--bind")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(binds.len(), 2, "{argv:?}");
+        assert_eq!(argv[binds[0] + 1], "/tmp/batlehub-job-1");
+        assert_eq!(
+            &argv[binds[1] + 1..binds[1] + 3],
+            ["/var/cache/pm", "/tmp/batlehub-job-1/.postmortem/cache"]
+        );
+    }
+
     #[test]
     fn a_scanner_that_needs_the_network_keeps_the_namespace() {
         let argv = bwrap_argv(&Sandbox::default(), &inv(true));
@@ -382,6 +430,7 @@ mod tests {
                 work_dir: dir.path().to_path_buf(),
                 needs_network: false,
                 timeout: Duration::from_secs(5),
+                writable_binds: Vec::new(),
             },
         )
         .await
@@ -409,6 +458,7 @@ mod tests {
                 work_dir: dir.path().to_path_buf(),
                 needs_network: false,
                 timeout: Duration::from_millis(200),
+                writable_binds: Vec::new(),
             },
         )
         .await

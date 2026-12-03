@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: d84ef320d6485981
+sourceHash: 116d60bd27fd22e0
 ---
 
 # Référence de configuration
@@ -3708,7 +3708,16 @@ max_entries      = 50000
 type     = "postmortem"
 command  = "/usr/local/bin/postmortem"
 timeline = true                      # npm uniquement : les signaux de transition (changement de publieur, …)
-online   = false                     # `--enrich` ; conserve le namespace réseau du bac à sable à true
+online   = false                     # `tree --online` sur la coordonnée ; le seul mode qui couvre cargo et Maven
+# github_token = "…"                 # api.github.com accorde 60 requêtes anonymes par heure
+# cache_dir    = "/var/cache/batlehub/postmortem"   # partagé par toutes les exécutions en ligne de ce worker
+# endpoints    = { crates = "https://batlehub.example/proxy/crates", npm = "https://batlehub.example/proxy/npm" }
+# severity_caps = { obfuscation = "medium" }   # les bundles minifiés le déclenchent ; le plafond garde le signal, sous la barrière
+# [[scanners.postmortem.ignore]]               # les règles propres de postmortem, passées par --config
+# category = "obfuscation"
+# path     = "**/dist/**"
+# reason   = "sortie de build minifiée"
+# expires  = "2027-06-30"                      # passé cette date, le constat revient
 
 [scanners.trivy]
 type         = "trivy"
@@ -3734,7 +3743,7 @@ rules_dir = "/etc/batlehub/yara"     # *.yar / *.yara à toute profondeur ; work
 | `type` de scanner | Disponible | Clés | Notes |
 |---|---|---|---|
 | `osv` | maintenant | `api_url` | La requête OSV.dev déjà derrière `cve_gate`, sous forme de scanner : une vulnérabilité au `max_severity` du registre ou au-dessus est un constat. Tourne sur tous les types ayant une URL de paquet ; les types proxifiés par chemin, `nodedist`, les places de marché et Terraform n'en ont pas. |
-| `postmortem` | maintenant | `command`, `online`, `timeline` | L'archive est extraite, sous la politique du bac à sable, dans la disposition où son écosystème garde une dépendance (`node_modules/<name>`, `site-packages/…`, `vendor/…`), un fichier de verrouillage est écrit depuis la coordonnée — jamais en exécutant l'outil de l'écosystème — et `postmortem scan --json --no-config` tourne dans `bwrap`. Constats : `INSTALL_HOOK`, `MALWARE_SIGNAL` (IOC, obfuscation, API sensible), `TYPOSQUAT_SUSPECT` ; avec `timeline`, les codes de transition à la version analysée (npm). Couvre npm, PyPI, Cargo, RubyGems, Composer, Go et Maven. |
+| `postmortem` | maintenant | `command`, `online`, `timeline`, `endpoints`, `github_token`, `cache_dir`, `severity_caps`, `ignore` | L'archive est extraite, sous la politique du bac à sable, dans la disposition où son écosystème garde une dépendance (`node_modules/<name>`, `site-packages/…`, `vendor/…`), un fichier de verrouillage est écrit depuis la coordonnée — jamais en exécutant l'outil de l'écosystème — et `postmortem scan --json --no-config` tourne dans `bwrap`, sans réseau. Constats : `INSTALL_HOOK`, `MALWARE_SIGNAL` (IOC, obfuscation, API sensible), `TYPOSQUAT_SUSPECT`. Cette analyse lit le source des archives npm, PyPI, RubyGems, Composer et Go, et **rien** d'un crate ni d'un jar (postmortem 2.9.2 : un `build.rs` qui envoie `curl` dans `sh` revient propre) ; hors ligne, le scanner ne couvre donc ni cargo ni Maven : il y est ignoré, et le placer dans leurs `required_scanners` produit un avertissement au démarrage. Avec `online = true`, une seconde exécution, `postmortem tree --online`, lit la coordonnée et jamais l'artefact, avec le réseau : réputation du dépôt et signaux de publication (`stale`, `low-stars`, `new-publisher`, `dormant-release`, …), sur toutes les sortes ci-dessus, cargo et Maven compris. Un registre qui n'a pas répondu donne `SCANNER_ERROR`, jamais un résultat propre ; un hébergeur de code muet ne retire que les signaux du dépôt, et donne aussi `SCANNER_ERROR` quand il ne reste rien d'autre. `timeline` (npm) ajoute les codes de transition à la version analysée. `endpoints` fixe l'URL de base de postmortem par service (ses clés : `npm`, `pypi`, `crates`, `rubygems`, `packagist`, `github`, `github_raw`, `deps_dev`, `vuln`, …) ; une clé inconnue est refusée au chargement, car postmortem ignorerait tout le fichier et irait aux services publics. Un registre cargo sert `crates` à `https://<hôte>/proxy/<registre>`, un registre npm sert `npm` de la même façon. `github_token` relève les 60 requêtes anonymes par heure d'api.github.com ; il est écrit dans le fichier de configuration du bac à sable, jamais dans son environnement. `cache_dir` est le cache propre de postmortem, partagé par toutes les exécutions en ligne du worker et jamais monté dans celle qui ouvre l'artefact. `severity_caps` associe une catégorie de `scan` (`obfuscation`, `ioc`, `sensitive_api`, `install_hook`, …) à la sévérité la plus haute que gardent ses constats — `escalation` ne fait que monter, c'est donc ainsi qu'une catégorie qui signale des bundles minifiés légitimes reste sous `max_severity` sans être jetée ; l'enregistrement brut du constat garde la note de postmortem. `[[scanners.<name>.ignore]]` sont les règles `[[ignore]]` propres de postmortem (`dependency`, `category`, glob `path`, `reason`, `expires` au format `YYYY-MM-DD`), écrites par le worker et passées à l'analyse hors ligne avec `--config`, ce qui tient aussi à l'écart le `postmortem.conf` de l'archive ; une règle qui ne précise ni `dependency`, ni `category`, ni `path`, sans raison ou avec une date illisible est refusée au chargement. Passé `expires`, postmortem ne supprime plus et le constat revient. |
 | `trivy` | maintenant | `endpoint`, `timeout_secs` | Le **client** Trivy, contre le serveur d'`endpoint` (le `trivy.enabled` du chart en déploie un) ou contre sa propre base quand il est vide. Analyse le SBOM CycloneDX que cette instance a déjà enregistré pour l'artefact, à défaut l'archive extraite. Constats : `VULNERABILITY`, avec la CVE en référence. |
 | `guarddog` | maintenant | `command`, `ecosystems` | GuardDog de DataDog sur les archives npm, PyPI et Go, sous le même bac à sable. Second avis facultatif ; absent du profil par défaut, et le seul scanner qui ne soit pas sur l'image du worker — il est livré sur la variante `-worker-guarddog`, qu'un déploiement emploie à la place. La correspondance règle → constat se fait par famille de règles et est *lue, non observée* tant que cette image ne l'a pas exécutée. |
 | `sigstore` | maintenant | `rekor_url`, `require_for` | La provenance npm : les attestations que le packument annonce pour la version sont récupérées, et chaque entrée de journal de transparence qu'elles citent est recherchée dans Rekor. `PROVENANCE_MISSING` sur les types de `require_for`, `PROVENANCE_INVALID` quand une entrée citée n'est pas dans le journal. Un contrôle d'existence et d'inclusion, pas une vérification Sigstore complète. |

@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/security-gates.md
-sourceHash: 8d8f5e3e47e9aec1
+sourceHash: fd89cb9d5b8e2019
 ---
 
 # Contrôles de sécurité
@@ -530,7 +530,7 @@ Scanner par scanner :
 | --- | --- |
 | `osv` | Un identifiant ou un alias `MAL-` : `KNOWN_MALICIOUS`, `critical`. Sinon, dans l'ordre : le `database_specific.severity` de l'avis lui-même (le `MODERATE` de GitHub vaut `medium`) ; à défaut, la plus haute de ces notes parmi ses *jumeaux*, les avis qu'il nomme comme alias ou qui le nomment ; à défaut, le plus haut score de base CVSS calculé à partir des vecteurs `severity[]` (v2, v3, v4) ou des nombres bruts de l'avis et de ses jumeaux, un score de `0.0` valant `low`. Un avis `RUSTSEC-` marqué informatif (`unsound`, `unmaintained`, `notice`) vaut `low`. Un avis `withdrawn` est ignoré. Un avis sans rien de tout cela vaut `unknown` |
 | `trivy` | Le `Severity` de Trivy. Son `UNKNOWN` vaut `unknown`, jugé par `unknown_severity` |
-| `postmortem` | La `severity` du constat. Sans elle : signaux de malware et hooks d'installation `high`, typosquats `medium`. Les transitions de l'historique valent `medium` ; une version absente de l'historique des releases vaut `high` |
+| `postmortem` | La `severity` du constat. Sans elle : signaux de malware et hooks d'installation `high`, typosquats `medium`. Les transitions de l'historique valent `medium` ; une version absente de l'historique des releases vaut `high`. Avec `online`, chaque signal de `tree --online` prend la `severity` que postmortem a donnée au paquet (son `info` vaut `low`) : `new-publisher` et `dormant-release` sont `PUBLISHER_CHANGED` et `DORMANT_RELEASE`, tout autre signal (`stale`, `low-stars`, …) est `MALWARE_SIGNAL` |
 | `socket` | La `severity` de l'alerte. Sans elle, le défaut du type de l'alerte |
 | `guarddog` | Par famille de règles : règles d'installation et d'exécution `high`, exfiltration et stéganographie `high`, typosquat `medium`, toute autre règle `medium` |
 | `yara` | La méta `severity` de la règle, `high` si elle n'en a pas |

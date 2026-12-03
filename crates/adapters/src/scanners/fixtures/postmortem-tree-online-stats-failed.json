@@ -1,0 +1,32 @@
+{
+  "root": "/tmp/pm458/probe/ghdead/proj",
+  "ecosystems": [
+    "rust"
+  ],
+  "stats": {
+    "total": 1,
+    "direct": 1,
+    "transitive": 0,
+    "max_depth": 1,
+    "deduped": 0
+  },
+  "scored": true,
+  "roots": [
+    {
+      "name": "nu-ansi-term",
+      "version": "0.50.3",
+      "ecosystem": "rust",
+      "direct": true,
+      "repo": "nushell/nu-ansi-term",
+      "signals": [
+        "stats-failed",
+        "dormant-release (443d gap)",
+        "new-publisher"
+      ],
+      "severity": "medium",
+      "risk": 45,
+      "dep": 0,
+      "children": []
+    }
+  ]
+}

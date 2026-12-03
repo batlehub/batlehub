@@ -1,7 +1,7 @@
 ---
 title: Le worker d'analyse
 sourcePath: operations/scan-worker.md
-sourceHash: 92cd175a53504540
+sourceHash: 4b3c11041f2d5de5
 ---
 
 # Le worker d'analyse
@@ -124,7 +124,10 @@ dans cette architecture.
   `--new-session` ;
 - **aucun réseau**, sauf si l'analyseur déclare en avoir besoin ;
 - la racine montée en lecture seule, et le répertoire de travail du travail
-  comme unique montage inscriptible, lui-même `nosuid` et `nodev` ;
+  comme unique montage inscriptible, lui-même `nosuid` et `nodev`. Seule
+  exception, le `cache_dir` de postmortem, monté dans son exécution
+  `tree --online`, qui lit la coordonnée et jamais l'artefact ; l'exécution
+  qui ouvre l'artefact ne le reçoit jamais ;
 - un environnement vide hormis `HOME` et `PATH`, et un argv passé directement —
   il n'y a aucun shell sur ce chemin ;
 - les limites mémoire et CPU de `[worker.sandbox]`, et une extraction bornée par

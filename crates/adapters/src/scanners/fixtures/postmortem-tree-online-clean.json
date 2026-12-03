@@ -1,0 +1,28 @@
+{
+  "root": "/tmp/pm458/probe/k-cargo/proj",
+  "ecosystems": [
+    "rust"
+  ],
+  "stats": {
+    "total": 1,
+    "direct": 1,
+    "transitive": 0,
+    "max_depth": 1,
+    "deduped": 0
+  },
+  "scored": true,
+  "roots": [
+    {
+      "name": "serde",
+      "version": "1.0.228",
+      "ecosystem": "rust",
+      "direct": true,
+      "repo": "serde-rs/serde",
+      "stars": 11091,
+      "risk": 0,
+      "dep": 0,
+      "language": "Rust",
+      "children": []
+    }
+  ]
+}
