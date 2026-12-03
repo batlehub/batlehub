@@ -396,14 +396,15 @@ impl PostmortemScanner {
         if self.ignore.is_empty() {
             args.push("--no-config".into());
         } else {
-            let conf = work.path().join(CONF);
-            std::fs::OpenOptions::new()
+            use tokio::io::AsyncWriteExt;
+            let mut conf = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&conf)
-                .and_then(|mut f| {
-                    std::io::Write::write_all(&mut f, render_ignore(&self.ignore).as_bytes())
-                })
+                .open(work.path().join(CONF))
+                .await
+                .map_err(io_err)?;
+            conf.write_all(render_ignore(&self.ignore).as_bytes())
+                .await
                 .map_err(io_err)?;
             args.extend(["--config".into(), format!("./{CONF}")]);
         }
@@ -1505,6 +1506,120 @@ mod tests {
             findings.iter().any(|f| f.code == ReasonCode::MalwareSignal),
             "{findings:?}"
         );
+    }
+
+    /// A stand-in postmortem: prints `stdout` and `stderr`, exits `code`, and
+    /// leaves its argv and any `--config` file it was given beside itself.
+    fn fake(stdout: &str, stderr: &str, code: i32) -> (tempfile::TempDir, PostmortemScanner) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display();
+        std::fs::write(dir.path().join("out.json"), stdout).unwrap();
+        std::fs::write(dir.path().join("err.txt"), stderr).unwrap();
+        let bin = dir.path().join("postmortem");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{d}/args.txt'\n\
+                 cp {CONF} '{d}/conf.txt' 2>/dev/null\n\
+                 cat '{d}/out.json'\ncat '{d}/err.txt' >&2\nexit {code}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let s = PostmortemScanner {
+            command: bin,
+            ..scanner()
+        };
+        (dir, s)
+    }
+
+    fn canary() -> ScanInput {
+        input(
+            RegistryKind::Npm,
+            "evil-pad",
+            "1.3.1",
+            Some(include_bytes!("fixtures/evil-pad-1.3.1.tgz")),
+        )
+    }
+
+    fn read(dir: &tempfile::TempDir, file: &str) -> String {
+        std::fs::read_to_string(dir.path().join(file)).unwrap_or_default()
+    }
+
+    /// Exit 1 is the gate tripping, an answer: the findings are mapped, and
+    /// with no rule the run keeps `--no-config`.
+    #[tokio::test]
+    async fn an_offline_scan_that_trips_the_gate_is_an_answer() {
+        let (dir, s) = fake(SCAN, "", 1);
+        let findings = s.scan(&canary()).await.unwrap();
+        assert!(findings.iter().any(|f| f.code == ReasonCode::InstallHook));
+        let args = read(&dir, "args.txt");
+        assert!(
+            args.starts_with("scan . --json") && args.contains("--no-config"),
+            "{args}"
+        );
+        assert!(read(&dir, "conf.txt").is_empty());
+    }
+
+    #[tokio::test]
+    async fn ignore_rules_reach_the_offline_run_through_config() {
+        let (dir, mut s) = fake(SCAN, "", 0);
+        s.ignore = vec![IgnoreRule {
+            category: Some("install_hook".into()),
+            reason: "r".into(),
+            ..IgnoreRule::default()
+        }];
+        s.scan(&canary()).await.unwrap();
+        let args = read(&dir, "args.txt");
+        assert!(
+            args.contains(&format!("--config ./{CONF}")) && !args.contains("--no-config"),
+            "{args}"
+        );
+        assert!(read(&dir, "conf.txt").contains("category = \"install_hook\""));
+    }
+
+    #[tokio::test]
+    async fn an_offline_scan_that_recognises_nothing_or_crashes_is_not_clean() {
+        let (_d, s) = fake("", "no ecosystem", 2);
+        assert!(matches!(
+            s.scan(&canary()).await,
+            Err(ScannerError::Unsupported(_))
+        ));
+        let (_d, s) = fake("", "boom", 5);
+        assert!(matches!(
+            s.scan(&canary()).await,
+            Err(ScannerError::Crashed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_online_tree_maps_its_signals_and_refuses_an_ignored_config_or_a_failure() {
+        let crate_input = || input(RegistryKind::Cargo, "nu-ansi-term", "0.50.3", None);
+        let (dir, mut s) = fake(TREE_SIGNALS, "", 0);
+        s.online = true;
+        let findings = s.scan(&crate_input()).await.unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == ReasonCode::DormantRelease),
+            "{findings:?}"
+        );
+        assert!(read(&dir, "args.txt").starts_with("tree . --online"));
+
+        let (_d, mut s) = fake(TREE_SIGNALS, "warn: ignoring ~/.postmortem/config.yml", 0);
+        s.online = true;
+        assert!(matches!(
+            s.scan(&crate_input()).await,
+            Err(ScannerError::Other(_))
+        ));
+
+        let (_d, mut s) = fake("", "boom", 3);
+        s.online = true;
+        assert!(matches!(
+            s.scan(&crate_input()).await,
+            Err(ScannerError::Crashed(_))
+        ));
     }
 
     #[test]

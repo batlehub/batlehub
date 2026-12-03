@@ -3708,51 +3708,7 @@ impl AppConfig {
                     severity_caps,
                     ignore,
                     ..
-                } => {
-                    for (category, cap) in severity_caps {
-                        if Severity::parse(cap).is_none() {
-                            bail!(
-                                "[scanners.{name}.severity_caps] {category} = '{cap}' is not a severity"
-                            );
-                        }
-                    }
-                    for (i, rule) in ignore.iter().enumerate() {
-                        if rule.dependency.is_none()
-                            && rule.category.is_none()
-                            && rule.path.is_none()
-                        {
-                            bail!(
-                                "[[scanners.{name}.ignore]] #{i} states no dependency, category or \
-                                 path, so it would suppress every finding"
-                            );
-                        }
-                        if rule.reason.trim().is_empty() {
-                            bail!("[[scanners.{name}.ignore]] #{i} needs a reason");
-                        }
-                        if let Some(d) = &rule.expires {
-                            if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
-                                bail!(
-                                    "[[scanners.{name}.ignore]] #{i} expires = '{d}' is not a \
-                                     YYYY-MM-DD date; postmortem would treat it as lapsed"
-                                );
-                            }
-                        }
-                    }
-                    for (key, url) in endpoints {
-                        if !POSTMORTEM_ENDPOINT_KEYS.contains(&key.as_str()) {
-                            bail!(
-                                "[scanners.{name}.endpoints] unknown key '{key}'; postmortem would \
-                                 ignore its whole config and use the public services. Known: {}",
-                                POSTMORTEM_ENDPOINT_KEYS.join(", ")
-                            );
-                        }
-                        if !(url.starts_with("http://") || url.starts_with("https://")) {
-                            bail!(
-                                "[scanners.{name}.endpoints] {key} = '{url}' is not an http(s) URL"
-                            );
-                        }
-                    }
-                }
+                } => validate_postmortem(name, endpoints, severity_caps, ignore)?,
                 _ => {}
             }
             let Some(esc) = cfg.escalation() else {
@@ -5453,3 +5409,55 @@ mod tests;
 
 /// What `Identity::auth_provider` reads for a static `[[auth.tokens]]` entry.
 pub const STATIC_TOKEN_PROVIDER: &str = "static-token";
+
+/// `[scanners.<name>]` of `type = "postmortem"`: what postmortem itself would
+/// misread, refused at load rather than discovered in a verdict.
+fn validate_postmortem(
+    name: &str,
+    endpoints: &std::collections::BTreeMap<String, String>,
+    severity_caps: &std::collections::BTreeMap<String, String>,
+    ignore: &[PostmortemIgnoreConfig],
+) -> Result<()> {
+    for (category, cap) in severity_caps {
+        if Severity::parse(cap).is_none() {
+            bail!("[scanners.{name}.severity_caps] {category} = '{cap}' is not a severity");
+        }
+    }
+    for (i, rule) in ignore.iter().enumerate() {
+        validate_ignore_rule(name, i, rule)?;
+    }
+    for (key, url) in endpoints {
+        if !POSTMORTEM_ENDPOINT_KEYS.contains(&key.as_str()) {
+            bail!(
+                "[scanners.{name}.endpoints] unknown key '{key}'; postmortem would \
+                 ignore its whole config and use the public services. Known: {}",
+                POSTMORTEM_ENDPOINT_KEYS.join(", ")
+            );
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("[scanners.{name}.endpoints] {key} = '{url}' is not an http(s) URL");
+        }
+    }
+    Ok(())
+}
+
+fn validate_ignore_rule(name: &str, i: usize, rule: &PostmortemIgnoreConfig) -> Result<()> {
+    if rule.dependency.is_none() && rule.category.is_none() && rule.path.is_none() {
+        bail!(
+            "[[scanners.{name}.ignore]] #{i} states no dependency, category or \
+             path, so it would suppress every finding"
+        );
+    }
+    if rule.reason.trim().is_empty() {
+        bail!("[[scanners.{name}.ignore]] #{i} needs a reason");
+    }
+    if let Some(d) = &rule.expires {
+        if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+            bail!(
+                "[[scanners.{name}.ignore]] #{i} expires = '{d}' is not a \
+                 YYYY-MM-DD date; postmortem would treat it as lapsed"
+            );
+        }
+    }
+    Ok(())
+}

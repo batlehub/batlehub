@@ -194,10 +194,12 @@ pub async fn run(sandbox: &Sandbox, inv: &Invocation) -> Result<Output, ScannerE
         // No mount namespace to bind into: a symlink stands in for the mount.
         for (host, inside) in &inv.writable_binds {
             if let Some(parent) = inside.parent() {
-                std::fs::create_dir_all(parent)
+                tokio::fs::create_dir_all(parent)
+                    .await
                     .map_err(|e| ScannerError::Other(format!("io: {e}")))?;
             }
-            std::os::unix::fs::symlink(host, inside)
+            tokio::fs::symlink(host, inside)
+                .await
                 .map_err(|e| ScannerError::Other(format!("io: {e}")))?;
         }
         // The sandbox would have cleared it; without one, the scanner still
