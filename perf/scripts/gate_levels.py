@@ -77,15 +77,16 @@ unknown_severity = "low"
 """
 # postmortem offline (no --enrich, no timeline): its own archive signals only,
 # so no vuln.mlab.sh budget and no network inside the sandbox. Its obfuscation
-# signals deny legitimate minified npm packages at critical; `severity_caps`
-# is the knob for that, left unset so this level shows postmortem's own
-# rating. The binary is the script's
+# signal rates minified npm bundles (vite, @vue/compiler-sfc, …) critical, which
+# this level's max_severity refuses: capped at high, it stays on the verdict and
+# below the gate. The binary is the script's
 # BUILD_POSTMORTEM, a real path: bwrap clears PATH and a mise shim.
 POSTMORTEM = """[scanners.postmortem]
 type = "postmortem"
 command = "${BUILD_POSTMORTEM}"
 online = false
 timeline = false
+severity_caps = { obfuscation = "high" }
 """
 BLOCK_PM = BLOCK.replace('["osv"]', '["osv", "postmortem"]')
 SIGNED = """[[registries.rules]]
