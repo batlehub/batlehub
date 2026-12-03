@@ -585,6 +585,10 @@ fn build_scanners_with(
                 out.insert(
                     name.clone(),
                     Arc::new(batlehub_adapters::scanners::PostmortemScanner {
+                        reads_crate_code: check
+                            && batlehub_adapters::scanners::postmortem::reads_crate_code(
+                                std::path::Path::new(command),
+                            ),
                         command: require_command(name, command)?,
                         sandbox: sandbox.clone(),
                         extract: extract.clone(),

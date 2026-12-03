@@ -171,6 +171,7 @@ impl ArtifactScanner for GuarddogScanner {
                 needs_network: false,
                 timeout: self.timeout,
                 writable_binds: Vec::new(),
+                env: Vec::new(),
             },
         )
         .await?;

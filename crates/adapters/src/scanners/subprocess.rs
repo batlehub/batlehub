@@ -68,6 +68,9 @@ pub struct Invocation {
     /// directory so one may land inside it. Only for an invocation that never
     /// sees artifact bytes: postmortem's online cache (issue #458).
     pub writable_binds: Vec<(PathBuf, PathBuf)>,
+    /// Set in the scanner's otherwise empty environment, after `HOME` and
+    /// `PATH`: postmortem's `CARGO_HOME` (issue #458).
+    pub env: Vec<(String, String)>,
 }
 
 /// What came back.
@@ -130,8 +133,11 @@ pub fn bwrap_argv(_sandbox: &Sandbox, inv: &Invocation) -> Vec<String> {
         "--setenv".into(),
         "PATH".into(),
         "/usr/local/bin:/usr/bin:/bin".into(),
-        "--".into(),
     ]);
+    for (key, value) in &inv.env {
+        argv.extend(["--setenv".into(), key.clone(), value.clone()]);
+    }
+    argv.extend(["--".into()]);
     argv.push(inv.command.to_string_lossy().into_owned());
     argv.extend(inv.args.iter().cloned());
     argv
@@ -206,7 +212,8 @@ pub async fn run(sandbox: &Sandbox, inv: &Invocation) -> Result<Output, ScannerE
         // gets a clean environment rather than the worker's.
         cmd.env_clear()
             .env("HOME", &inv.work_dir)
-            .env("PATH", std::env::var("PATH").unwrap_or_default());
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .envs(inv.env.iter().map(|(k, v)| (k, v)));
     }
     apply_rlimits(&mut cmd, sandbox);
 
@@ -347,6 +354,7 @@ mod tests {
             needs_network,
             timeout: Duration::from_secs(5),
             writable_binds: Vec::new(),
+            env: Vec::new(),
         }
     }
 
@@ -385,6 +393,20 @@ mod tests {
 
     /// An extra mount follows the work directory's, or the work directory's
     /// bind would hide it.
+    #[test]
+    fn an_invocations_env_is_set_after_the_cleared_environment() {
+        let mut inv = inv(false);
+        inv.env = vec![("CARGO_HOME".into(), "/tmp/batlehub-job-1/.cargo".into())];
+        let argv = bwrap_argv(&Sandbox::default(), &inv);
+        let clear = argv.iter().position(|a| a == "--clearenv").unwrap();
+        let set = argv
+            .windows(3)
+            .position(|w| w == ["--setenv", "CARGO_HOME", "/tmp/batlehub-job-1/.cargo"]);
+        assert!(set.is_some_and(|i| i > clear), "{argv:?}");
+        let sep = argv.iter().position(|a| a == "--").unwrap();
+        assert!(set.is_some_and(|i| i < sep), "{argv:?}");
+    }
+
     #[test]
     fn a_writable_bind_is_mounted_after_the_work_directory() {
         let mut inv = inv(true);
@@ -433,6 +455,7 @@ mod tests {
                 needs_network: false,
                 timeout: Duration::from_secs(5),
                 writable_binds: Vec::new(),
+                env: Vec::new(),
             },
         )
         .await
@@ -461,6 +484,7 @@ mod tests {
                 needs_network: false,
                 timeout: Duration::from_millis(200),
                 writable_binds: Vec::new(),
+                env: Vec::new(),
             },
         )
         .await

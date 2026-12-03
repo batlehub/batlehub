@@ -167,6 +167,7 @@ impl ArtifactScanner for YaraScanner {
                 needs_network: false,
                 timeout: self.timeout,
                 writable_binds: Vec::new(),
+                env: Vec::new(),
             },
         )
         .await?;

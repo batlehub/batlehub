@@ -173,6 +173,7 @@ impl ArtifactScanner for TrivyScanner {
                 needs_network: true,
                 timeout: self.timeout,
                 writable_binds: Vec::new(),
+                env: Vec::new(),
             },
         )
         .await?;

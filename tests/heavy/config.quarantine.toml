@@ -366,8 +366,9 @@ api_url = "${HEAVY_OSV_URL}/case/vector"
 
 # ── Step 14 (issue #458): postmortem online, on a crate ──────────────────────
 #
-# postmortem's offline scan does not read a crate's code, so `tree --online` is
-# the only postmortem answer cargo gets. Its `crates` endpoint is this
+# The offline scan reads the crate's code (postmortem 2.9.3, under the
+# CARGO_HOME the worker sets); `tree --online` adds the registry's history,
+# which is what this step denies on. Its `crates` endpoint is this
 # instance's own cargo registry, through the tap, so the crate document it
 # reads is the one `GET /proxy/{registry}/api/v1/crates/{name}` serves. Its
 # `github` endpoint is a dead port, so the answer does not hang on
