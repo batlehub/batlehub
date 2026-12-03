@@ -68,6 +68,26 @@ fn mark_line(line: &str, blocked: &BlockedVersions) -> Option<(String, String)> 
     Some((serde_json::to_string(&value).ok()?, version))
 }
 
+/// The crates.io crate document (`api/v1/crates/{name}`): the same marking,
+/// on `versions[].num`. `crate.max_version` is left as upstream wrote it;
+/// nothing resolves through it on this route.
+pub fn mark_yanked_crate_doc(doc: &mut Value, blocked: &BlockedVersions) -> Vec<String> {
+    let mut marked = Vec::new();
+    let Some(versions) = doc.get_mut("versions").and_then(Value::as_array_mut) else {
+        return marked;
+    };
+    for v in versions.iter_mut().filter_map(Value::as_object_mut) {
+        let Some(num) = v.get("num").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if blocked.contains(&num) && v.get("yanked").and_then(Value::as_bool) != Some(true) {
+            v.insert("yanked".to_owned(), true.into());
+            marked.push(num);
+        }
+    }
+    marked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +183,27 @@ mod tests {
         assert!(body
             .lines()
             .all(|l| serde_json::from_str::<Value>(l).unwrap()["yanked"] == Value::Bool(true)));
+    }
+
+    #[test]
+    fn the_crate_document_marks_its_blocked_versions_yanked() {
+        let mut doc = serde_json::json!({ "crate": { "name": "serde" }, "versions": [
+            { "num": "1.1.0", "yanked": false },
+            { "num": "1.0.0", "yanked": true },
+            { "num": "0.9.0", "yanked": false },
+        ] });
+        let marked = mark_yanked_crate_doc(&mut doc, &blocked(&["1.1.0", "1.0.0"]));
+        assert_eq!(
+            marked,
+            vec!["1.1.0".to_owned()],
+            "an upstream yank is not newly hidden"
+        );
+        assert_eq!(doc["versions"][0]["yanked"], Value::Bool(true));
+        assert_eq!(doc["versions"][2]["yanked"], Value::Bool(false));
+        assert_eq!(
+            doc["versions"].as_array().unwrap().len(),
+            3,
+            "marked, not removed"
+        );
     }
 }

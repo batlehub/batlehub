@@ -50,3 +50,8 @@ zstd = "0.13"
 # the age gate — so the mock has to produce the real shape, not random bytes.
 flate2 = "1"
 tar = "0.4"
+
+# Its own workspace, so the root's [patch.crates-io] does not reach it: the same
+# cookie shim (RUSTSEC-2026-0594, actix-web 4 still requires cookie ^0.16).
+[patch.crates-io]
+cookie = { path = "../../patches/cookie" }

@@ -69,7 +69,7 @@ pub struct ForgeBranchResponse {
 /// name the forge is asked about: authorization ran on `org/secret?` while
 /// the forge answered for `org/secret` (inkdex VULN-SSRF, PR #304). The
 /// clients encode every segment now; this keeps the two names one name.
-fn validate_forge_repo(owner_repo: &str) -> Result<(), AppError> {
+pub(crate) fn validate_forge_repo(owner_repo: &str) -> Result<(), AppError> {
     let ok = |seg: &str| {
         !seg.is_empty()
             && seg != "."
@@ -116,17 +116,27 @@ async fn forge_for(
             family.as_str()
         )));
     }
-    authorize_repo_read(svc, identity, client, registry, owner_repo).await
+    authorize_repo_read(
+        svc,
+        identity,
+        client,
+        registry,
+        owner_repo,
+        Action::ReleasesRead,
+    )
+    .await
 }
 
 /// `forge_for`'s steps after the `api_reads` gate: a forge, and a caller who
-/// may read the repository's releases (RFC 0052 §4.2 rule 2 reuses them).
-async fn authorize_repo_read(
+/// may `action` the repository (RFC 0052 §4.2 rule 2 reuses them, and the raw
+/// route before it asks the forge for `HEAD`'s default branch).
+pub(crate) async fn authorize_repo_read(
     svc: &web::Data<Arc<ProxyService>>,
     identity: &AuthIdentity,
     client: Arc<dyn batlehub_core::ports::RegistryClient>,
     registry: &str,
     owner_repo: &str,
+    action: Action,
 ) -> Result<Arc<dyn batlehub_core::ports::RegistryClient>, AppError> {
     if client.forge().is_none() {
         return Err(AppError::not_found(format!(
@@ -137,14 +147,17 @@ async fn authorize_repo_read(
     // hierarchy: a repository whose releases a caller may not read does not
     // disclose its tags either.
     let pkg = PackageId::new(registry, owner_repo, "*");
-    authz::authorize_grants_public(&svc.hot, &pkg, &identity.0, Action::ReleasesRead)
+    authz::authorize_grants_public(&svc.hot, &pkg, &identity.0, action)
         .await
         .map_err(|_| {
-            AppError::forbidden("this endpoint requires the 'releases:read' permission")
+            AppError::forbidden(format!(
+                "this endpoint requires the '{}' permission",
+                action.as_str()
+            ))
         })?;
     // RFC 0051 §5.1 point 4 — an unlisted repository is refused before the
     // forge is asked anything.
-    authz::authorize_name(&svc.hot, &pkg, &identity.0, Action::ReleasesRead)
+    authz::authorize_name(&svc.hot, &pkg, &identity.0, action)
         .await
         .map_err(AppError::from)?;
     Ok(client)
@@ -315,6 +328,115 @@ pub async fn forge_branch(
     }))
 }
 
+/// A repository, in GitHub's field names (ADR-0003): what postmortem's
+/// `github` endpoint reads for its reputation signals, and nothing else of
+/// the document.
+#[derive(Serialize, ToSchema)]
+pub struct ForgeRepositoryResponse {
+    pub full_name: String,
+    pub default_branch: String,
+    pub stargazers_count: u64,
+    pub archived: bool,
+    pub created_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub language: Option<String>,
+}
+
+/// The repository document, typed, cached for the registry's passthrough
+/// TTL so a fleet of scan workers asks GitHub once per repository.
+///
+/// Its path is api.github.com's, so postmortem's `github` endpoint can be
+/// `https://<host>/proxy/<registry>`. A Bearer token postmortem sends is
+/// read as a BatleHub token, never forwarded.
+#[utoipa::path(
+    get,
+    path = "/proxy/{registry}/repos/{owner}/{repo}",
+    tag = "proxy/github",
+    params(
+        ("registry" = String, Path, description = "Registry name"),
+        ("owner"    = String, Path, description = "Repository owner"),
+        ("repo"     = String, Path, description = "Repository name"),
+    ),
+    responses(
+        (status = 200, description = "The repository", body = ForgeRepositoryResponse),
+        (status = 400, description = "Not a repository name"),
+        (status = 403, description = "`releases:read` required"),
+        (status = 404, description = "Unknown registry, not a forge, the family is not enabled, or no such repository"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/proxy/{registry}/repos/{owner}/{repo}")]
+pub async fn forge_repository(
+    path: web::Path<(String, String, String)>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+) -> Result<HttpResponse, AppError> {
+    let (registry, owner, repo) = path.into_inner();
+    let owner_repo = format!("{owner}/{repo}");
+    let client = forge_for(
+        &svc,
+        &identity,
+        &registry,
+        &owner_repo,
+        ApiReadFamily::Repository,
+    )
+    .await?;
+    let answer = repository_document(&svc, client, &registry, &owner_repo).await?;
+    Ok(HttpResponse::build(
+        actix_web::http::StatusCode::from_u16(answer.status)
+            .unwrap_or(actix_web::http::StatusCode::BAD_GATEWAY),
+    )
+    .content_type(answer.bytes.content_type)
+    .body(answer.bytes.body))
+}
+
+/// The repository document behind `forge_repository`, from the cache when it
+/// is there: also how the raw route turns `HEAD` into the default branch, so
+/// both ask GitHub once per repository and TTL. A repository the forge does
+/// not know is a `404` answer, never cached.
+pub(crate) async fn repository_document(
+    svc: &web::Data<Arc<ProxyService>>,
+    client: Arc<dyn batlehub_core::ports::RegistryClient>,
+    registry: &str,
+    owner_repo: &str,
+) -> Result<batlehub_core::services::proxy::Passthrough, AppError> {
+    use batlehub_core::{
+        error::CoreError,
+        services::proxy::{FetchOutcome, UpstreamBytes},
+    };
+    let ttl = super::upstream::passthrough_ttl(svc, registry).await;
+    let key = format!("forge-repository:{registry}:{owner_repo}");
+    svc.cached_passthrough(registry, &key, Some(ttl), || async {
+        let forge = client.forge().ok_or_else(|| {
+            CoreError::NotSupported(format!("registry '{registry}' is not a git forge"))
+        })?;
+        match forge.repository(owner_repo).await {
+            Ok(r) => {
+                let body = serde_json::to_vec(&ForgeRepositoryResponse {
+                    full_name: r.full_name,
+                    default_branch: r.default_branch,
+                    stargazers_count: r.stargazers_count,
+                    archived: r.archived,
+                    created_at: r.created_at,
+                    pushed_at: r.pushed_at,
+                    language: r.language,
+                })
+                .map_err(|e| CoreError::Registry(e.to_string()))?;
+                Ok(FetchOutcome::Cacheable(UpstreamBytes::json(body)))
+            }
+            Err(CoreError::NotFound(m)) => Ok(FetchOutcome::Definite {
+                status: 404,
+                bytes: UpstreamBytes::json(
+                    serde_json::json!({ "message": m }).to_string().into_bytes(),
+                ),
+            }),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(AppError::from)
+}
+
 // ── RFC 0052: GitHub artifact attestations ──────────────────────────────────
 
 /// The two query parameters mise sends, forwarded upstream once bounded.
@@ -423,9 +545,16 @@ pub async fn github_attestations(
             "unknown registry: {registry}"
         )));
     };
-    authorize_repo_read(&svc, &identity, client, &registry, &owner_repo)
-        .await
-        .map_err(|e| never_404(e, AppError::forbidden))?;
+    authorize_repo_read(
+        &svc,
+        &identity,
+        client,
+        &registry,
+        &owner_repo,
+        Action::ReleasesRead,
+    )
+    .await
+    .map_err(|e| never_404(e, AppError::forbidden))?;
     let ttl = super::upstream::passthrough_ttl(&svc, &registry).await;
     let answer = svc
         .forge_attestations(&registry, &owner_repo, &digest, &query, ttl)

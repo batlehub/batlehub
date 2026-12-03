@@ -241,6 +241,56 @@ async fn proxy_upstream_index(
     .await
 }
 
+/// The crates.io API's crate document, read from upstream (`postmortem tree --online`).
+///
+/// What postmortem reads per crate (issue #458), so a scan worker pointed
+/// here through its `endpoints.crates` resolves through this instance's
+/// authorisation and metadata cache rather than crates.io directly. A read
+/// like the sparse index: `releases:read`, blocked versions marked `yanked`.
+/// A local registry has no such document and answers `404`.
+#[utoipa::path(
+    get,
+    path = "/proxy/{registry}/api/v1/crates/{name}",
+    tag = "proxy/cargo",
+    params(
+        ("registry" = String, Path, description = "Registry name"),
+        ("name"     = String, Path, description = "Crate name"),
+    ),
+    responses(
+        (status = 200, description = "The upstream crate document", body = UpstreamDocument),
+        (status = 400, description = "Invalid crate name"),
+        (status = 403, description = "Access denied"),
+        (status = 404, description = "Unknown registry, local registry, or crate not found"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/proxy/{registry}/api/v1/crates/{name}")]
+pub async fn cargo_crate_info(
+    path: web::Path<(String, String)>,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+    svc: web::Data<Arc<ProxyService>>,
+    identity: AuthIdentity,
+) -> Result<impl Responder, AppError> {
+    let (registry, name) = path.into_inner();
+    require_cargo(&registry, &map)?;
+    if mode_map.get(&registry) == RegistryMode::Local {
+        return Err(AppError::not_found(format!(
+            "registry '{registry}' has no upstream crate document"
+        )));
+    }
+    batlehub_core::services::validate_package_name(&name).map_err(AppError::from)?;
+    proxy_document(
+        svc,
+        PackageId::listing(&registry, &name, "__crate__"),
+        identity,
+        Action::ReleasesRead,
+        batlehub_core::ports::DocumentKind::CRATE_INFO,
+        String::new(),
+    )
+    .await
+}
+
 /// Download a `.crate` file for a specific version.
 #[utoipa::path(
     get,

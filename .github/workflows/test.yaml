@@ -561,7 +561,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11
+          package_json_file: ui/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -760,7 +760,7 @@ jobs:
           tool: cargo-llvm-cov
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11
+          package_json_file: ui/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -1169,6 +1169,22 @@ jobs:
           tar -xzf "/tmp/$asset" -C /tmp yr
           sudo install -m 0755 /tmp/yr /usr/local/bin/yr
           yr --version
+      - name: Install postmortem
+        if: matrix.suite == 'quarantine'
+        env:
+          # The version Containerfile.worker and mise.toml pin, so step 14 runs
+          # the postmortem the worker image ships (issue #458).
+          POSTMORTEM_VERSION: "2.9.3"
+          POSTMORTEM_SHA256: 4e4d7f1dd85a89398e045ff595d1a898c52e1e33feb3c523a90a6125a7a97a39
+        run: |
+          set -euo pipefail
+          asset="postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "/tmp/$asset" \
+            "https://github.com/mlab-sh/postmortem/releases/download/v${POSTMORTEM_VERSION}/$asset"
+          echo "${POSTMORTEM_SHA256}  /tmp/$asset" | sha256sum -c -
+          tar -xzf "/tmp/$asset" -C /tmp
+          sudo install -m 0755 "/tmp/postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu/postmortem" /usr/local/bin/postmortem
+          postmortem --version
       - name: Check PHP and Composer
         if: matrix.suite == 'composer'
         run: |
@@ -1633,6 +1649,12 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+      # The node phase's lockfile half: pnpm builds npm's own tarball path.
+      - name: Set up pnpm
+        if: matrix.phase == 'node'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ui/package.json
       - name: Install the .NET SDK
         if: matrix.phase == 'dotnet' || matrix.phase == 'mise-backends'
         run: |

@@ -617,6 +617,9 @@ fn strip(
         // The one protocol that marks rather than removes: `yanked` is cargo's
         // own "exists, do not select", and keeps an existing lockfile's
         // diagnostics honest where a deleted line would not.
+        RegistryKind::Cargo if ctx.document == DocumentKind::CRATE_INFO => Some(with_json(doc, |json| {
+            cargo::mark_yanked_crate_doc(json, blocked)
+        })),
         RegistryKind::Cargo => Some(with_text(doc, |body| cargo::mark_yanked(body, blocked))),
 
         RegistryKind::Pypi => Some(strip_pypi(ctx, doc, blocked)),

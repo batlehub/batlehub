@@ -167,6 +167,7 @@ GET /api/v1/mise/auto-wire	skip: no arm yet
 GET /api/v1/packages	profiled
 GET /api/v1/packages/access	profiled
 POST /api/v1/packages/access/batch	profiled
+POST /api/v1/packages/scans/batch	skip: no arm yet
 GET /api/v1/registries	skip: no arm yet
 GET /api/v1/sbom/export	skip: no arm yet
 GET /api/v1/sbom/{registry}/{name}/{version}	profiled
@@ -205,6 +206,7 @@ POST /proxy/{registry}/api/updates/upload	skip: no arm yet
 POST /proxy/{registry}/api/upload	skip: no arm yet
 GET /proxy/{registry}/api/v1/crates	skip: no arm yet
 PUT /proxy/{registry}/api/v1/crates/new	skip: no arm yet
+GET /proxy/{registry}/api/v1/crates/{name}	skip: no arm yet
 DELETE /proxy/{registry}/api/v1/crates/{name}/owners	skip: no arm yet
 GET /proxy/{registry}/api/v1/crates/{name}/owners	skip: no arm yet
 PUT /proxy/{registry}/api/v1/crates/{name}/owners	skip: no arm yet
@@ -323,8 +325,10 @@ GET /proxy/{registry}/plugins/list	skip: no arm yet
 GET /proxy/{registry}/prerelease_specs.4.8.gz	skip: no arm yet
 GET /proxy/{registry}/pypi/{package}/json	skip: no arm yet
 GET /proxy/{registry}/quick/Marshal.4.8/{filename}	skip: no arm yet
+GET /proxy/{registry}/raw.githubusercontent.com/{owner}/{repo}/{git_ref}/{path}	skip: no arm yet
 GET /proxy/{registry}/registry/config.json	skip: no arm yet
 GET /proxy/{registry}/registry/{path}	profiled
+GET /proxy/{registry}/repos/{owner}/{repo}	skip: no arm yet
 GET /proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}	skip: no arm yet
 PUT /proxy/{registry}/rpm/upload	skip: no arm yet
 GET /proxy/{registry}/rpm/{path}	profiled
@@ -408,8 +412,10 @@ GET /proxy/{registry}/{owner}/{repo}/tags	skip: no arm yet
 GET /proxy/{registry}/{owner}/{repo}/tarball/{tag}	skip: no arm yet
 GET /proxy/{registry}/{owner}/{repo}/zipball/{tag}	skip: no arm yet
 GET /proxy/{registry}/{package}	profiled
+GET /proxy/{registry}/{package}/-/{file}	skip: no arm yet
 GET /proxy/{registry}/{package}/{version}	skip: no arm yet
 GET /proxy/{registry}/{package}/{version}/tarball	profiled
+GET /proxy/{registry}/{scope}/{package}/-/{file}	skip: no arm yet
 POST /proxy/{registry}/{platform}/	skip: no arm yet
 GET /proxy/{registry}/{platform}/current_repodata.json	skip: no arm yet
 GET /proxy/{registry}/{platform}/repodata.json	profiled

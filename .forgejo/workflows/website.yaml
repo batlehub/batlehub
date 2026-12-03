@@ -33,7 +33,7 @@ jobs:
       # The runner has no pnpm of its own.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11
+          package_json_file: docs/package.json
       # `page` and `base_url` are attacker-controllable strings on a dispatch, so
       # they go through the environment rather than `${{ }}` interpolation into
       # the script body. The page name also ends up in a URL: keep it to the

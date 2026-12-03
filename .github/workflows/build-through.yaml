@@ -1,0 +1,174 @@
+# BatleHub's own build fetched through a BatleHub proxy — perf/scripts/build_through.sh.
+#
+# One job per gate level, all at once: a fresh proxy in front of the real
+# crates.io and npmjs, a cold and a warm client fetching Cargo.lock and
+# ui/pnpm-lock.yaml through it, then the offline build from what came down. A
+# load job runs parallel cold clients; the report job merges them, with which
+# packages did not come down and why. Report-only: a job fails only when a
+# fetch or the build could not complete.
+name: Build through the proxy
+
+on:
+  # Same two ways in as profile.yaml: a dispatch-only workflow does not exist
+  # until it is on the default branch, so a pull request can ask with a label.
+  workflow_dispatch:
+    inputs:
+      levels:
+        description: "Gate levels, in order (perf/scripts/gate_levels.py)"
+        default: "none min medium high max block block-pm"
+      parallel:
+        description: "Cold clients at once in the load phase (1: no load phase)"
+        default: "4"
+      load_level:
+        description: "Gate level of the load phase"
+        default: "max"
+      compile:
+        description: "Offline build in each level's job: once or never"
+        default: "once"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-through-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  DATABASE_URL: postgresql://postgres:testpass@localhost:5432/postgres
+
+jobs:
+  plan:
+    name: Plan
+    if: >-
+      github.event_name != 'pull_request' || github.event.label.name == 'build-through'
+    runs-on: ubuntu-latest
+    outputs:
+      levels: ${{ steps.levels.outputs.levels }}
+    steps:
+      - id: levels
+        env:
+          LEVELS: ${{ inputs.levels || 'none min medium high max block block-pm' }}
+        run: |
+          # shellcheck disable=SC2086 # the split is the point
+          printf 'levels=%s\n' "$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' $LEVELS)" >>"$GITHUB_OUTPUT"
+
+  level:
+    name: "Level ${{ matrix.level || 'load' }}"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        level: ${{ fromJSON(needs.plan.outputs.levels) }}
+        include:
+          # The load phase: no gate level of its own (BUILD_LEVELS="").
+          - level: ""
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "stable"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Caches the server under test only: the clients' CARGO_HOME and
+          # target are temporary, or the cold fetch would not be cold.
+          key: build-through
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          # ui's packageManager pin: any other pnpm 11 downloads that version
+          # from npmjs at every `pnpm` call, past the proxy (pmOnFail).
+          package_json_file: ui/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev postgresql-client
+      - name: Install postmortem and bubblewrap
+        if: matrix.level == 'block-pm'
+        env:
+          # The version mise.toml and Containerfile.worker pin: the worker's scanner.
+          POSTMORTEM_VERSION: "2.9.3"
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu 24.04's AppArmor lets `bwrap --version` pass and every real
+          # sandbox fail, which the worker reads as a scanner error: lift it,
+          # then prove a namespace can be created (as test.yaml's quarantine job).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-user --unshare-net --ro-bind / / --dev /dev /bin/true \
+            || { echo "::error::bwrap cannot create a user namespace on this runner"; exit 1; }
+          mkdir -p /tmp/pm
+          curl -fsSL --proto '=https' --proto-redir '=https' \
+            "https://github.com/mlab-sh/postmortem/releases/download/v${POSTMORTEM_VERSION}/postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C /tmp/pm
+          sudo install -m 0755 "$(find /tmp/pm -type f -name postmortem | head -1)" /usr/local/bin/postmortem
+          postmortem --version
+      - name: Build through the proxy
+        env:
+          BUILD_LEVELS: ${{ matrix.level }}
+          # The load job runs the parallel clients; a level job runs one of each.
+          BUILD_PARALLEL: ${{ matrix.level == '' && (inputs.parallel || '4') || '1' }}
+          BUILD_LOAD_LEVEL: ${{ inputs.load_level || 'max' }}
+          BUILD_COMPILE: ${{ matrix.level == '' && 'never' || inputs.compile || 'once' }}
+          # A version switch fails here instead of reaching npmjs unseen.
+          pnpm_config_pm_on_fail: error
+        run: bash perf/scripts/build_through.sh
+      - name: Summary
+        if: always()
+        run: cat perf/results/build-through/build-through.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: build-through-${{ matrix.level || 'load' }}
+          path: perf/results/build-through/
+          if-no-files-found: warn
+
+  report:
+    name: Build through the proxy
+    needs: [plan, level]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-through-*
+          path: jobs
+      - name: Report self-check
+        run: |
+          python3 -I perf/scripts/build_through_report.py selftest
+          python3 -I perf/scripts/build_through_packages.py selftest
+      - name: Merge and report
+        run: |
+          mkdir -p all
+          for job in jobs/*/; do
+            cat "$job/runs.jsonl" >>all/runs.jsonl 2>/dev/null || true
+            for run in "$job"*/; do [[ -d "$run" ]] && cp -r "$run" all/; done
+          done
+          {
+            python3 -I perf/scripts/build_through_report.py all/runs.jsonl
+            python3 -I perf/scripts/build_through_packages.py all Cargo.lock ui/pnpm-lock.yaml
+          } | tee all/build-through.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-through
+          path: all/
+          if-no-files-found: warn

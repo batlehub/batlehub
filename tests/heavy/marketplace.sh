@@ -165,7 +165,7 @@ cargo build -p batlehub-cli >"$WORK/cli-build.log" 2>&1 \
 HOME="$WORK/cli-home" BATLEHUB_SERVER="$BASE" BATLEHUB_TOKEN="$ADMIN_TOKEN" \
   target/debug/batlehub-cli publish "$JBZIP" -r jbm </dev/null >"$WORK/jb-publish.out" 2>&1 \
   || { cat "$WORK/jb-publish.out" >&2; echo "ERROR: batlehub-cli publish to jbm failed" >&2; exit 1; }
-curl -fsS "$BASE/proxy/jbm/updatePlugins.xml" | grep -q "id=\"$JB_PLUGIN_ID\"" \
+grep -q "id=\"$JB_PLUGIN_ID\"" <<<"$(curl -fsS "$BASE/proxy/jbm/updatePlugins.xml")" \
   || { echo "ERROR: updatePlugins.xml does not list $JB_PLUGIN_ID after the CLI publish" >&2; exit 1; }
 
 # ── 3. VS Code: headless install from this instance only ─────────────────────

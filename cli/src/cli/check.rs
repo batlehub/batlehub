@@ -4,6 +4,13 @@
 //! only, 50 at a time), and the ones that are not ✅ are listed with their
 //! reason. Exit 4 on any ⛔ — and on any ⏳ with `--strict` — so a CI step run
 //! before `npm ci` fails naming a dependency, not a `403` deep in npm's log.
+//!
+//! `--queue-scans` first asks `POST /api/v1/packages/scans/batch` (50 at a
+//! time) to queue the security scan of every pin the server has not seen yet,
+//! as the download's first sight would, so a client that stops at its first
+//! refusal (`cargo fetch`) does not meet the holds one crate at a time. What
+//! it queued is summed up on stderr; it does not change the exit code, which
+//! the check that follows decides as above — a freshly queued pin is ⏳.
 
 use std::path::{Path, PathBuf};
 
@@ -31,6 +38,10 @@ pub struct CheckArgs {
     /// Fail on a dependency that is not pullable *yet* (⏳) too
     #[arg(long)]
     pub strict: bool,
+    /// First queue the security scan of every pin the server has not seen
+    /// yet, so the install does not meet the holds one at a time
+    #[arg(long)]
+    pub queue_scans: bool,
 }
 
 /// One pinned dependency and the server's answer for it.
@@ -200,6 +211,10 @@ pub async fn run(args: CheckArgs, client: &BatleHubClient) -> Result<()> {
         }
     }
 
+    if args.queue_scans {
+        queue_scans(client, &asks).await?;
+    }
+
     let mut rows = Vec::with_capacity(asks.len());
     for chunk in asks.chunks(BATCH) {
         let items: Vec<(String, String, String)> = chunk
@@ -246,6 +261,37 @@ pub async fn run(args: CheckArgs, client: &BatleHubClient) -> Result<()> {
     if refused > 0 || (args.strict && waiting > 0) {
         return Err(CliError::reported(ExitCode::Refused).into());
     }
+    Ok(())
+}
+
+/// Queue the scans of every ask, 50 at a time, and say what was done.
+async fn queue_scans(
+    client: &BatleHubClient,
+    asks: &[(String, String, String, String)],
+) -> Result<()> {
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for chunk in asks.chunks(BATCH) {
+        let items: Vec<(String, String, String)> = chunk
+            .iter()
+            .map(|(_, r, n, v)| (r.clone(), n.clone(), v.clone()))
+            .collect();
+        let answer = client.queue_scans(&items).await?;
+        for a in answer["items"].as_array().into_iter().flatten() {
+            let outcome = a["outcome"].as_str().unwrap_or("error");
+            *counts.entry(outcome.replace('_', " ")).or_default() += 1;
+            if matches!(outcome, "refused" | "error") {
+                warn(&format!(
+                    "{}/{}@{}: scan not queued ({outcome}): {}",
+                    a["registry"].as_str().unwrap_or_default(),
+                    a["name"].as_str().unwrap_or_default(),
+                    a["version"].as_str().unwrap_or_default(),
+                    a["detail"].as_str().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    let summary: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    eprintln!("scans: {}", summary.join(", "));
     Ok(())
 }
 

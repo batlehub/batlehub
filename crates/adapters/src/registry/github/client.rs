@@ -12,8 +12,8 @@ use super::super::http_client::{
 };
 use super::super::ssrf;
 use super::models::{
-    GhAsset, GhAttestations, GhBranch, GhCommit, GhRef, GhRelease, GhTag, GhTagObject,
-    GhVerification,
+    GhAsset, GhAttestations, GhBranch, GhCommit, GhRef, GhRelease, GhRepository, GhTag,
+    GhTagObject, GhVerification,
 };
 use batlehub_core::{
     entities::{
@@ -23,8 +23,8 @@ use batlehub_core::{
     error::CoreError,
     ports::{
         AttestationQuery, BudgetRole, DocumentKind, FetchedArtifact, ForgeAsset, ForgeCommit,
-        ForgeRegistry, ForgeRelease, ForgeReleaseSource, ForgeTag, RateLimitBudget, RegistryClient,
-        ResolvedTarget, VersionDocument,
+        ForgeRegistry, ForgeRelease, ForgeReleaseSource, ForgeRepository, ForgeTag,
+        RateLimitBudget, RegistryClient, ResolvedTarget, VersionDocument,
     },
 };
 
@@ -635,6 +635,33 @@ impl ForgeRegistry for GithubRegistryClient {
     /// tagger date is not here; `resolve_ref` is what fetches one when a
     /// coordinate needs it, and paying two calls per tag to fill a listing
     /// would spend the whole rate-limit budget on a display.
+    async fn repository(&self, owner_repo: &str) -> Result<ForgeRepository, CoreError> {
+        let url = format!(
+            "{}/repos/{}",
+            self.base_url,
+            percent_encode_path(owner_repo)
+        );
+        let resp = self.api_get(&url).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(CoreError::NotFound(format!("{owner_repo} not found")));
+        }
+        let r: GhRepository = resp
+            .error_for_status()
+            .map_err(to_registry_error)?
+            .json()
+            .await
+            .map_err(to_registry_error)?;
+        Ok(ForgeRepository {
+            full_name: r.full_name,
+            default_branch: r.default_branch,
+            stargazers_count: r.stargazers_count,
+            archived: r.archived,
+            created_at: r.created_at,
+            pushed_at: r.pushed_at,
+            language: r.language,
+        })
+    }
+
     async fn tags(&self, owner_repo: &str) -> Result<Vec<ForgeTag>, CoreError> {
         let url = format!(
             "{}/repos/{}/tags?per_page=100",
@@ -1382,6 +1409,47 @@ mod forge_tests {
 
     fn client(server: &Server) -> GithubRegistryClient {
         GithubRegistryClient::new(server.url(), &UpstreamHttpOptions::default()).unwrap()
+    }
+
+    /// The repository document is reduced to the fields postmortem reads,
+    /// whatever else GitHub sends; a repository it does not know is a
+    /// `NotFound`, not an empty document (ADR-0003).
+    #[tokio::test]
+    async fn a_repository_reads_only_the_reputation_fields() {
+        let mut server = Server::new_async().await;
+        let _ok = server
+            .mock("GET", "/repos/serde-rs/serde")
+            .with_body(
+                r#"{"full_name":"serde-rs/serde","default_branch":"master",
+                    "stargazers_count":9000,"archived":false,
+                    "created_at":"2014-08-21T00:00:00Z","pushed_at":"2026-11-30T00:00:00Z",
+                    "language":"Rust","owner":{"login":"serde-rs"},"private":false}"#,
+            )
+            .create_async()
+            .await;
+        let _gone = server
+            .mock("GET", "/repos/acme/gone")
+            .with_status(404)
+            .create_async()
+            .await;
+
+        let repo = client(&server).repository("serde-rs/serde").await.unwrap();
+        assert_eq!(repo.default_branch, "master");
+        assert_eq!(repo.stargazers_count, 9000);
+        assert_eq!(repo.pushed_at.as_deref(), Some("2026-11-30T00:00:00Z"));
+        assert_eq!(
+            serde_json::to_value(&repo)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            7,
+            "nothing but the seven fields"
+        );
+        assert!(matches!(
+            client(&server).repository("acme/gone").await,
+            Err(CoreError::NotFound(_))
+        ));
     }
 
     /// The three facts an import chooses a release by, out of the shape

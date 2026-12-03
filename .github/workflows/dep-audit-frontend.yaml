@@ -68,7 +68,7 @@ jobs:
       # Node stopped distributing it in v25.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11
+          package_json_file: ui/package.json
       # Audit resolves straight from the committed pnpm-lock.yaml — no install,
       # no lifecycle scripts. It covers the whole tree (direct + transitive) and
       # fails the job on any high/critical advisory.

@@ -573,7 +573,7 @@ anonymous = [\"releases:read\", \"releases:list\", \"source:read\"]
 admin = [\"*\"]
 "
 reload_config "t + '''$EXTRA_NPM'''"
-curl -fsS "$HEAVY_TAP_BASE/api/v1/registries" | grep -q "\"$NPM_B\"" \
+grep -q "\"$NPM_B\"" <<<"$(curl -fsS "$HEAVY_TAP_BASE/api/v1/registries")" \
   || heavy_fail "the reloaded registry list does not name $NPM_B"
 
 M8="$HEAVY_WORK/machine-pick"

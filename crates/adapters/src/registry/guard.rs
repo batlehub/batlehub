@@ -63,6 +63,14 @@ impl RegistryClient for CoordinateGuard {
         self.inner.resolve_metadata(pkg).await
     }
 
+    async fn resolve_metadata_for_scan(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<PackageMetadata, CoreError> {
+        self.check(pkg)?;
+        self.inner.resolve_metadata_for_scan(pkg).await
+    }
+
     async fn fetch_artifact(&self, pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
         self.check(pkg)?;
         self.inner.fetch_artifact(pkg).await

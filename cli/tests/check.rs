@@ -283,6 +283,52 @@ fn check_says_when_no_registry_serves_a_lockfile() {
     batch.assert();
 }
 
+/// `--queue-scans` queues every pin before the check, says what it did, and
+/// leaves the exit code to the check: a freshly queued pin waits, and passes.
+#[test]
+fn check_queue_scans_queues_every_pin_before_the_check() {
+    let wait = answer(
+        "waiting",
+        json!([{"kind": "verdict", "state": "wait", "reason_code": "SCAN_PENDING"}]),
+    );
+    let (dir, mut s, batch) = two(json!([wait.clone(), wait]));
+    let queue = s
+        .mock("POST", "/api/v1/packages/scans/batch")
+        .match_body(Matcher::Json(json!({ "items": [
+            {"registry": "r", "name": "a", "version": "1.0.0"},
+            {"registry": "r", "name": "b", "version": "2.0.0"},
+        ]})))
+        .with_body(
+            json!({ "items": [
+                {"registry": "r", "name": "a", "version": "1.0.0", "outcome": "queued", "detail": null},
+                {"registry": "r", "name": "b", "version": "2.0.0", "outcome": "refused", "detail": "access denied"},
+            ]})
+            .to_string(),
+        )
+        .expect(1)
+        .create();
+    let (code, _, stderr) = run(dir.path(), &["check", "--queue-scans"], &s.url());
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("scans: 1 queued, 1 refused"), "{stderr}");
+    assert!(
+        stderr.contains("r/b@2.0.0: scan not queued (refused)"),
+        "{stderr}"
+    );
+    queue.assert();
+    batch.assert();
+
+    // Without the flag, nothing is queued.
+    let pullable = answer("pullable", json!([]));
+    let (dir, mut s, _) = two(json!([pullable.clone(), pullable]));
+    let none = s
+        .mock("POST", "/api/v1/packages/scans/batch")
+        .expect(0)
+        .create();
+    let (code, _, stderr) = run(dir.path(), &["check"], &s.url());
+    assert_eq!(code, 0, "{stderr}");
+    none.assert();
+}
+
 #[test]
 fn check_with_no_lockfile_is_a_usage_error() {
     let dir = tempfile::tempdir().unwrap();

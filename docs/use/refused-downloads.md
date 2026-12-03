@@ -134,7 +134,9 @@ version until then.
 A scanner the registry requires has not answered yet. This is normal on the
 first request for a version: that request is what queued the scan. Retry in a
 minute or two. If it lasts, the scan worker may be down: tell your
-administrator.
+administrator. A client that stops at its first refusal, such as `cargo fetch`,
+meets these holds a few at a time: queue the whole lockfile first with
+[`batlehub-cli check --queue-scans`](/use/cli#check-queue-scans).
 
 #### `SCANNER_ERROR` {#scanner-error}
 

@@ -623,7 +623,44 @@ EOF
   cw_step "$out" "$dir" "${DENY[@]}" node dist/index.js \
     || { cat "$out" >&2; heavy_fail "node: the compiled program did not run"; }
   cw_ran node "$out" "000042"
-  heavy_log "CLOSED-WORLD-NODE-OK (tsc $NODE_DEPS_TYPESCRIPT compiled it, $(head -1 "$out"))"
+
+  # A lockfile-driven install never reads the packument's tarball URL: `npm ci`
+  # maps a lockfile's registry.npmjs.org URL onto the configured registry, and
+  # pnpm builds the URL itself. Both ask for npm's own `{name}/-/{name}-{v}.tgz`.
+  local ci="$HEAVY_WORK/node-ci"
+  mkdir -p "$ci"
+  cp "$dir/package.json" "$dir/.npmrc" "$ci/"
+  sed -E 's#"resolved": "[^"]*/proxy/'"$NPM_REG"'/([^"/]+)/([^"/]+)/tarball"#"resolved": "https://registry.npmjs.org/\1/-/\1-\2.tgz"#' \
+    "$dir/package-lock.json" >"$ci/package-lock.json"
+  grep -q '"resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"' "$ci/package-lock.json" \
+    || heavy_fail "node: the lockfile rewrite did not produce npm's own tarball URL"
+  heavy_mark node-ci
+  heavy_log "npm ci from a lockfile, with egress denied"
+  cw_step "$out" "$ci" "${DENY[@]}" npm_config_cache="$HEAVY_WORK/npm-ci-cache" \
+    npm ci --no-audit --no-fund \
+    || { cat "$out" >&2; heavy_fail "node: npm ci failed inside the closed world"; }
+  heavy_wire_after node-ci "GET /proxy/$NPM_REG/left-pad/-/left-pad-1.3.0.tgz -> 200" \
+    "npm ci did not fetch left-pad on npm's own tarball path"
+
+  heavy_need pnpm pnpm
+  local pn="$HEAVY_WORK/node-pnpm"
+  mkdir -p "$pn"
+  cp "$dir/package.json" "$dir/.npmrc" "$pn/"
+  cw_step "$out" "$pn" "${DENY[@]}" pnpm install --lockfile-only --store-dir "$HEAVY_WORK/pnpm-store" \
+    || { cat "$out" >&2; heavy_fail "node: pnpm could not resolve a lockfile inside the closed world"; }
+  # Resolved through the proxy, pnpm records this server's `…/tarball` URL; a
+  # lockfile resolved against npmjs (ui/'s) records none and pnpm builds it.
+  sed -i -E 's/, tarball: [^}]*\}/}/' "$pn/pnpm-lock.yaml"
+  ! grep -q 'tarball:' "$pn/pnpm-lock.yaml" \
+    || heavy_fail "node: the pnpm lockfile still names a tarball URL"
+  heavy_mark node-pnpm
+  heavy_log "pnpm install --frozen-lockfile, with egress denied"
+  cw_step "$out" "$pn" "${DENY[@]}" pnpm install --frozen-lockfile --ignore-scripts \
+    --store-dir "$HEAVY_WORK/pnpm-store" \
+    || { cat "$out" >&2; heavy_fail "node: pnpm install --frozen-lockfile failed inside the closed world"; }
+  heavy_wire_after node-pnpm "GET /proxy/$NPM_REG/left-pad/-/left-pad-1.3.0.tgz -> 200" \
+    "pnpm did not fetch left-pad on npm's own tarball path"
+  heavy_log "CLOSED-WORLD-NODE-OK (tsc $NODE_DEPS_TYPESCRIPT compiled it, $(head -1 "$out"); npm ci and pnpm --frozen-lockfile on npm's tarball path)"
 }
 
 # ── §3. Python ───────────────────────────────────────────────────────────────
@@ -1554,7 +1591,7 @@ EOF
     && { cat "$out" >&2; heavy_fail "mise-auto-wire: acme-deploy installed though upstream took its name"; }
   heavy_log "mise-auto-wire: with the name dropped, mise said:"
   heavy_client_said "$out" 'not found|acme-deploy' 3
-  curl -sS "$HEAVY_BASE/metrics" | grep -qE '^batlehub_mise_overlay_collisions[{]resolution="drop"[}] 1$' \
+  grep -qE '^batlehub_mise_overlay_collisions[{]resolution="drop"[}] 1$' <<<"$(curl -sS "$HEAVY_BASE/metrics")" \
     || heavy_fail "mise-auto-wire: batlehub_mise_overlay_collisions{resolution=\"drop\"} is not 1"
   heavy_wire_seen_after aw-collide "evil-corp" \
     && heavy_fail "mise-auto-wire: a request named the upstream entry's repository"

@@ -11,9 +11,12 @@ rules:
     - pattern: $L.lock().expect(...)
     - pattern: $L.read().expect(...)
     - pattern: $L.write().expect(...)
+  # semgrep cannot scope a match to a Rust `mod` block (`mod $M { ... }` never
+  # matches), so test helpers inside one are recognised by their message.
+  - pattern-not: $L.$F().expect("=~/^test/")
   - pattern-not-inside: |
       #[cfg(test)]
-      mod $M { ... }
+      impl $T { ... }
 - id: bh-upstream-body-uncapped
   languages: [rust]
   severity: WARNING
@@ -92,6 +95,10 @@ rules:
         let $G = $L.write().await;
         ...
         $E.await;
+  # Taking a second lock is how a multi-lock transaction is built, not a stall.
+  - pattern-not: |
+        let $G = $L.$M().await;
+        let $H = $K.$N().await;
   - pattern-not: |
         let $G = $L.read().await;
         ...

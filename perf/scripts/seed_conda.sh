@@ -98,7 +98,7 @@ fi
 echo " ok"
 
 echo -n "    checking $PLAIN_REG is NOT filtered..."
-if curl -sf -H "$AUTH" "$BASE/proxy/$PLAIN_REG/$PLATFORM/repodata.json" | grep -qF "$BLOCKED_FILE"; then
+if grep -qF "$BLOCKED_FILE" <<<"$(curl -sf -H "$AUTH" "$BASE/proxy/$PLAIN_REG/$PLATFORM/repodata.json")"; then
   echo " ok"
 else
   echo " FAILED"

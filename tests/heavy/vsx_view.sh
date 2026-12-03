@@ -224,7 +224,7 @@ done
 curl -sf -o /dev/null "http://127.0.0.1:$EDITOR_PORT/" || { cat "$HEAVY_WORK/editor.log" >&2; heavy_fail "the editor's web server never answered on $EDITOR_PORT"; }
 # The page the server composes carries the gallery it read off product.json —
 # the web workbench takes its product configuration from the server.
-curl -s "http://127.0.0.1:$EDITOR_PORT/" | grep -q "$(python3 -c 'import html,sys;print(html.escape(sys.argv[1], quote=True))' "$GALLERY/vscode/gallery")" \
+grep -q "$(python3 -c 'import html,sys;print(html.escape(sys.argv[1], quote=True))' "$GALLERY/vscode/gallery")" <<<"$(curl -s "http://127.0.0.1:$EDITOR_PORT/")" \
   || heavy_fail "the workbench page does not name the proxy as its gallery — product.json was not read"
 heavy_log "Editor (VS Code $VSCODE_VERSION, web) at http://127.0.0.1:$EDITOR_PORT, gallery = the proxy"
 CODE=("$CODE_SERVER" --server-data-dir "$EDITOR_DATA/server" --user-data-dir "$EDITOR_DATA/user" --extensions-dir "$EDITOR_DATA/extensions")

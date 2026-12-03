@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/cargo.md
-sourceHash: 6e5f8a8406d549f4
+sourceHash: 245280649ac41a35
 ---
 
 # Cargo
@@ -119,6 +119,7 @@ cargo add my-lib --registry internal
 |--------|------|-------------|
 | `GET` | `/proxy/{registry}/{name}/{version}/download` | Download a `.crate` file for a specific version. |
 | `GET` | `/proxy/{registry}/api/v1/crates` | `cargo search`. |
+| `GET` | `/proxy/{registry}/api/v1/crates/{name}` | The crates.io API's crate document, read from upstream (`postmortem tree --online`). |
 | `PUT` | `/proxy/{registry}/api/v1/crates/{name}/{version}/unyank` | Unyank a previously yanked crate version. |
 | `DELETE` | `/proxy/{registry}/api/v1/crates/{name}/{version}/yank` | Yank a published crate version. |
 | `GET` | `/proxy/{registry}/api/v1/crates/{name}/owners` | List owners of a crate (`cargo owner --list`). |

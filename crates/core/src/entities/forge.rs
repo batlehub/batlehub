@@ -512,16 +512,21 @@ pub enum ApiReadFamily {
     Tags,
     Commits,
     Branches,
+    /// `GET …/repos/{owner}/{repo}`: the repository document, typed
+    /// (ADR-0003). GitHub only.
+    Repository,
 }
 
 impl ApiReadFamily {
-    pub const ALL: [ApiReadFamily; 3] = [Self::Tags, Self::Commits, Self::Branches];
+    pub const ALL: [ApiReadFamily; 4] =
+        [Self::Tags, Self::Commits, Self::Branches, Self::Repository];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Tags => "tags",
             Self::Commits => "commits",
             Self::Branches => "branches",
+            Self::Repository => "repository",
         }
     }
 
@@ -530,6 +535,7 @@ impl ApiReadFamily {
             "tags" => Some(Self::Tags),
             "commits" => Some(Self::Commits),
             "branches" => Some(Self::Branches),
+            "repository" => Some(Self::Repository),
             _ => None,
         }
     }

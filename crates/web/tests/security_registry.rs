@@ -2242,3 +2242,146 @@ async fn an_allowlist_refusal_queues_no_scan_and_records_no_verdict() {
     assert_eq!(code, 403);
     assert!(lab.queue.open_jobs().await.is_empty());
 }
+
+async fn queue_scans<S: TestService>(
+    app: &S,
+    token: Option<&str>,
+    items: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let mut req = TestRequest::post()
+        .uri("/api/v1/packages/scans/batch")
+        .set_json(serde_json::json!({ "items": items }));
+    if let Some(t) = token {
+        req = req.insert_header(("Authorization", bearer(t)));
+    }
+    let resp = call_service(app, req.to_request()).await;
+    let code = resp.status().as_u16();
+    let body = actix_web::test::read_body(resp).await;
+    (code, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+fn outcomes(body: &serde_json::Value) -> Vec<&str> {
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["outcome"].as_str().unwrap())
+        .collect()
+}
+
+#[actix_web::test]
+async fn queueing_scans_writes_the_first_sight_hold_and_job_once() {
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    let item = serde_json::json!([{ "registry": REG, "name": "pkg", "version": "1.1.0" }]);
+
+    let (code, body) = queue_scans(&app, Some(USER_TOKEN), item.clone()).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(outcomes(&body), ["queued"]);
+    let jobs = lab.queue.open_jobs().await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].trigger, ScanTrigger::FirstSeen);
+    assert!(jobs[0].published_at.is_some(), "the job carries the date");
+    let held = lab.verdicts.get(&coord("1.1.0")).await.unwrap().unwrap();
+    assert!(
+        held.reason_codes.contains(&ReasonCode::ScanPending),
+        "{held:?}"
+    );
+
+    let (_, body) = queue_scans(&app, Some(USER_TOKEN), item).await;
+    assert_eq!(outcomes(&body), ["already_known"]);
+    assert_eq!(lab.queue.open_jobs().await.len(), 1, "nothing re-queued");
+
+    lab.worker.run_once().await.unwrap();
+    let (code, body) = status(&app, &tarball("1.1.0")).await;
+    assert_eq!(code, 200, "{body}");
+}
+
+#[actix_web::test]
+async fn queueing_scans_needs_what_the_download_needs() {
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    {
+        let mut perms = rbac_policy_perms();
+        perms
+            .roles
+            .insert(batlehub_core::entities::Role::Anonymous, Vec::new());
+        let grants = fixture_grants(REG, "npm", &RegistryMode::Proxy, &perms);
+        lab.hot
+            .write()
+            .await
+            .grants
+            .insert(REG.to_owned(), Arc::new(grants));
+    }
+    let items = serde_json::json!([
+        { "registry": REG, "name": "pkg", "version": "1.1.0" },
+        { "registry": "no-such-registry", "name": "pkg", "version": "1.1.0" },
+    ]);
+    let (code, body) = queue_scans(&app, None, items).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(outcomes(&body), ["refused", "refused"]);
+    assert!(lab.queue.open_jobs().await.is_empty());
+    assert!(lab.verdicts.get(&coord("1.1.0")).await.unwrap().is_none());
+}
+
+#[actix_web::test]
+async fn queueing_scans_runs_the_rules_ahead_of_the_gate() {
+    use batlehub_core::rules::{Allowlist, AllowlistEntrySpec, PackageAllowlistVersionRule};
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    {
+        let mut hot = lab.hot.write().await;
+        let sec = hot.security.get(REG).cloned().expect("the lab's profile");
+        let service = Arc::new(VerdictService::new(
+            Arc::clone(&lab.verdicts) as Arc<dyn VerdictRepository>,
+            Arc::clone(&lab.queue) as Arc<dyn ScanQueue>,
+        ));
+        let list = Arc::new(Allowlist::new(
+            RegistryKind::Npm,
+            &[AllowlistEntrySpec {
+                name: "pkg".to_owned(),
+                versions: Some(vec!["^2".to_owned()]),
+            }],
+            vec![],
+        ));
+        hot.policies.insert(
+            REG.to_owned(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: Some(Duration::from_secs(300)),
+                firewall_only: false,
+                serve_stale_metadata: false,
+                artifact_ttl: None,
+                rules: vec![
+                    Box::new(PackageAllowlistVersionRule::new(list)),
+                    Box::new(VerdictGateRule::new(service, sec, None)),
+                ],
+            }),
+        );
+    }
+    let items = serde_json::json!([{ "registry": REG, "name": "pkg", "version": "1.1.0" }]);
+    let (_, body) = queue_scans(&app, Some(USER_TOKEN), items).await;
+    assert_eq!(outcomes(&body), ["refused"], "{body}");
+    assert!(lab.queue.open_jobs().await.is_empty());
+    assert!(lab.verdicts.get(&coord("1.1.0")).await.unwrap().is_none());
+}
+
+#[actix_web::test]
+async fn queueing_scans_validates_and_caps_the_batch() {
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    let items = serde_json::json!([{ "registry": REG, "name": "pkg", "version": "../../etc/x" }]);
+    let (_, body) = queue_scans(&app, Some(USER_TOKEN), items).await;
+    assert_eq!(outcomes(&body), ["error"]);
+    assert!(lab.queue.open_jobs().await.is_empty());
+
+    let many: Vec<_> = (0..51)
+        .map(|i| serde_json::json!({ "registry": REG, "name": "pkg", "version": format!("1.0.{i}") }))
+        .collect();
+    let (code, _) = queue_scans(&app, Some(USER_TOKEN), many.into()).await;
+    assert_eq!(code, 400);
+}
+
+#[actix_web::test]
+async fn queueing_scans_on_a_registry_without_the_section_does_nothing() {
+    let app = proxy_registry_app("npm-plain", "npm").await;
+    let items = serde_json::json!([{ "registry": "npm-plain", "name": "pkg", "version": "1.1.0" }]);
+    let (code, body) = queue_scans(&app, Some(USER_TOKEN), items).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(outcomes(&body), ["not_gated"]);
+}

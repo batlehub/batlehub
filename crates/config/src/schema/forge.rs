@@ -162,7 +162,8 @@ impl RawConfig {
 /// the release listing (RFC 0019 §4.1).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ApiReadsConfig {
-    /// `tags`, `commits`, `branches`. Nothing else is accepted: `contents`
+    /// `tags`, `commits`, `branches`, `repository` (GitHub only, ADR-0003).
+    /// Nothing else is accepted: `contents`
     /// and `git/blobs` are raw by another door, and an unknown family would
     /// proxy writes.
     #[serde(default)]

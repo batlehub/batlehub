@@ -133,6 +133,20 @@ pub(super) struct GhAttestations {
     pub attestations: Vec<serde_json::Value>,
 }
 
+/// `GET /repos/{o}/{r}`, reduced to `ForgeRepository`'s fields.
+#[derive(Debug, Deserialize)]
+pub(super) struct GhRepository {
+    pub full_name: String,
+    pub default_branch: String,
+    #[serde(default)]
+    pub stargazers_count: u64,
+    #[serde(default)]
+    pub archived: bool,
+    pub created_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub language: Option<String>,
+}
+
 /// One entry of `GET /repos/{o}/{r}/tags`. Confirmed against api.github.com
 /// on 2026-09-04: `name` and `commit.sha`, with no date on the listing.
 #[derive(Debug, Deserialize)]

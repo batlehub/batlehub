@@ -114,7 +114,10 @@ architecture:
   `--new-session`;
 - **no network** unless the scanner declares it needs one;
 - the root filesystem bind-mounted read-only, and the per-job work directory as
-  the only writable mount, itself `nosuid` and `nodev`;
+  the only writable mount, itself `nosuid` and `nodev`. The one exception is
+  postmortem's `cache_dir`, mounted into its `tree --online` run, which reads
+  the coordinate and never the artifact; the run that opens the artifact
+  never gets it;
 - an empty environment but for `HOME` and `PATH`, and argv passed directly —
   there is no shell anywhere in this path;
 - the memory and CPU limits of `[worker.sandbox]`, and extraction bounded by

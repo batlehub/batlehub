@@ -62,8 +62,9 @@ pub use rules::{
     VersionGateConfig,
 };
 pub use security::{
-    default_roles, EscalationConfig, ProcessRole, SandboxConfig, ScannerConfig, SecurityConfig,
-    SecurityRescanConfig, WorkerConfig, MIN_AGE_FLOOR_SECS,
+    default_roles, EscalationConfig, PostmortemIgnoreConfig, ProcessRole, SandboxConfig,
+    ScannerConfig, SecurityConfig, SecurityRescanConfig, WorkerConfig, MIN_AGE_FLOOR_SECS,
+    POSTMORTEM_ENDPOINT_KEYS,
 };
 pub use server::{
     default_service_name, is_secure_issuer_url, parse_trusted_proxies, CacheBackend, CacheConfig,
@@ -3702,6 +3703,13 @@ impl AppConfig {
                         cfg.type_name()
                     );
                 }
+                ScannerConfig::Postmortem {
+                    endpoints,
+                    severity_caps,
+                    directory_caps,
+                    ignore,
+                    ..
+                } => validate_postmortem(name, endpoints, severity_caps, directory_caps, ignore)?,
                 _ => {}
             }
             let Some(esc) = cfg.escalation() else {
@@ -4694,7 +4702,7 @@ impl AppConfig {
             if batlehub_core::entities::ApiReadFamily::parse(family).is_none() {
                 bail!(
                     "registry '{}': api_reads.families entry '{family}' is not one of tags, \
-                     commits, branches",
+                     commits, branches, repository",
                     registry.name
                 );
             }
@@ -5402,3 +5410,64 @@ mod tests;
 
 /// What `Identity::auth_provider` reads for a static `[[auth.tokens]]` entry.
 pub const STATIC_TOKEN_PROVIDER: &str = "static-token";
+
+/// `[scanners.<name>]` of `type = "postmortem"`: what postmortem itself would
+/// misread, refused at load rather than discovered in a verdict.
+fn validate_postmortem(
+    name: &str,
+    endpoints: &std::collections::BTreeMap<String, String>,
+    severity_caps: &std::collections::BTreeMap<String, String>,
+    directory_caps: &std::collections::BTreeMap<String, String>,
+    ignore: &[PostmortemIgnoreConfig],
+) -> Result<()> {
+    for (category, cap) in severity_caps {
+        if Severity::parse(cap).is_none() {
+            bail!("[scanners.{name}.severity_caps] {category} = '{cap}' is not a severity");
+        }
+    }
+    for (dir, cap) in directory_caps {
+        if dir.is_empty() || dir.contains('/') || dir == "." || dir == ".." {
+            bail!("[scanners.{name}.directory_caps] '{dir}' is not one directory name");
+        }
+        if Severity::parse(cap).is_none() {
+            bail!("[scanners.{name}.directory_caps] {dir} = '{cap}' is not a severity");
+        }
+    }
+    for (i, rule) in ignore.iter().enumerate() {
+        validate_ignore_rule(name, i, rule)?;
+    }
+    for (key, url) in endpoints {
+        if !POSTMORTEM_ENDPOINT_KEYS.contains(&key.as_str()) {
+            bail!(
+                "[scanners.{name}.endpoints] unknown key '{key}'; postmortem would \
+                 ignore its whole config and use the public services. Known: {}",
+                POSTMORTEM_ENDPOINT_KEYS.join(", ")
+            );
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("[scanners.{name}.endpoints] {key} = '{url}' is not an http(s) URL");
+        }
+    }
+    Ok(())
+}
+
+fn validate_ignore_rule(name: &str, i: usize, rule: &PostmortemIgnoreConfig) -> Result<()> {
+    if rule.dependency.is_none() && rule.category.is_none() && rule.path.is_none() {
+        bail!(
+            "[[scanners.{name}.ignore]] #{i} states no dependency, category or \
+             path, so it would suppress every finding"
+        );
+    }
+    if rule.reason.trim().is_empty() {
+        bail!("[[scanners.{name}.ignore]] #{i} needs a reason");
+    }
+    if let Some(d) = &rule.expires {
+        if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+            bail!(
+                "[[scanners.{name}.ignore]] #{i} expires = '{d}' is not a \
+                 YYYY-MM-DD date; postmortem would treat it as lapsed"
+            );
+        }
+    }
+    Ok(())
+}

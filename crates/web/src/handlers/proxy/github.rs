@@ -300,6 +300,86 @@ pub async fn download_zipball(
     .await
 }
 
+/// A raw file at raw.githubusercontent.com's path shape, `{owner}/{repo}/{ref}/{path}`,
+/// so postmortem's `github_raw` endpoint can be `https://<host>/proxy/<registry>/raw.githubusercontent.com`.
+/// The `raw.githubusercontent.com` segment cannot be a GitHub owner (no dots in a login),
+/// so no repository is shadowed. `HEAD` is the repository's default branch, read through
+/// the same cached document as the `repository` family, after the caller is authorized.
+/// Everything else is [`download_raw`]: the raw policy, the mutable-ref rules, the cache.
+#[utoipa::path(
+    get,
+    path = "/proxy/{registry}/raw.githubusercontent.com/{owner}/{repo}/{git_ref}/{path}",
+    tag = "proxy/github",
+    params(
+        ("registry" = String, Path, description = "Registry name"),
+        ("owner"    = String, Path, description = "Repository owner"),
+        ("repo"     = String, Path, description = "Repository name"),
+        ("git_ref"  = String, Path, description = "Branch, tag, commit SHA, or `HEAD` for the default branch"),
+        ("path"     = String, Path, description = "File path within the repository"),
+    ),
+    responses(
+        (status = 200, description = "Raw file content", body = ArtifactBytes, content_type = "application/octet-stream"),
+        (status = 400, description = "Not a repository name"),
+        (status = 403, description = "Access denied, or raw is off for this registry"),
+        (status = 404, description = "File, repository or registry not found"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/proxy/{registry}/raw.githubusercontent.com/{owner}/{repo}/{git_ref}/{path:.*}")]
+pub async fn download_raw_githubusercontent(
+    path: web::Path<(String, String, String, String, String)>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+    map: web::Data<RegistryMap>,
+) -> Result<impl Responder, AppError> {
+    let (registry, owner, repo, git_ref, file_path) = path.into_inner();
+    let owner_repo = format!("{owner}/{repo}");
+    let git_ref = if git_ref == "HEAD" {
+        require_github(&registry, &map)?;
+        batlehub_core::services::validate_package_name(&owner_repo).map_err(AppError::from)?;
+        super::forge_api::validate_forge_repo(&owner_repo)?;
+        let client = svc
+            .hot
+            .read()
+            .await
+            .registries
+            .get(&registry)
+            .cloned()
+            .ok_or_else(|| AppError::not_found(format!("unknown registry '{registry}'")))?;
+        let client = super::forge_api::authorize_repo_read(
+            &svc,
+            &identity,
+            client,
+            &registry,
+            &owner_repo,
+            Action::SourceRead,
+        )
+        .await?;
+        let doc =
+            super::forge_api::repository_document(&svc, client, &registry, &owner_repo).await?;
+        if doc.status != 200 {
+            return Err(AppError::not_found(format!("{owner_repo} not found")));
+        }
+        serde_json::from_slice::<serde_json::Value>(&doc.bytes.body)
+            .ok()
+            .and_then(|v| v.get("default_branch")?.as_str().map(str::to_owned))
+            .ok_or_else(|| AppError::bad_gateway(format!("{owner_repo}: no default branch")))?
+    } else {
+        git_ref
+    };
+    github_proxy(
+        &registry,
+        owner_repo,
+        git_ref,
+        Some(format!("raw/{file_path}")),
+        Action::SourceRead,
+        svc,
+        identity,
+        &map,
+    )
+    .await
+}
+
 /// Download a raw file from a GitHub repository.
 #[utoipa::path(
     get,

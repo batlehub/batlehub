@@ -207,9 +207,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         inbound_webhook::{list_inbound_events, receive_inbound_webhook},
         proxy::{
             cargo::{
-                cargo_add_owners, cargo_owners, cargo_publish, cargo_registry_config,
-                cargo_registry_index, cargo_remove_owners, cargo_unyank, cargo_yank,
-                download_crate,
+                cargo_add_owners, cargo_crate_info, cargo_owners, cargo_publish,
+                cargo_registry_config, cargo_registry_index, cargo_remove_owners, cargo_unyank,
+                cargo_yank, download_crate,
             },
             composer::{
                 composer_dist, composer_p2_metadata, composer_packages_json,
@@ -277,7 +277,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
             nodedist::{nodedist_file, nodedist_index_json, nodedist_index_tab},
             npm::{
                 audit_bulk, audit_bulk_legacy, audit_quick, audit_quick_legacy,
-                download_tarball as npm_download_tarball, get_packument, get_version,
+                download_scoped_tarball_file as npm_download_scoped_tarball_file,
+                download_tarball as npm_download_tarball,
+                download_tarball_file as npm_download_tarball_file, get_packument, get_version,
                 npm_dist_tag_add, npm_dist_tag_remove, npm_dist_tags, npm_ping, npm_publish,
                 npm_whoami,
             },
@@ -457,6 +459,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(list_packages);
     cfg.service(check_access);
     cfg.service(check_access_batch); // RFC 0040 §6.1, `check`
+    cfg.service(crate::handlers::front_office::scan_queue::queue_scans_batch); // `check --queue-scans`
     cfg.service(invalidate_explore_cache);
     cfg.service(admin_list_packages);
     cfg.service(package_detail);
@@ -657,6 +660,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(cargo_yank);
         cfg.service(cargo_unyank);
         cfg.service(cargo_owners);
+        // The upstream crate document postmortem reads (#458); one segment
+        // short of `…/owners`, so the two never match the same path.
+        cfg.service(cargo_crate_info);
         // `cargo owner --add` / `--remove` (RFC 0009 §7.6). Same path as the GET,
         // different methods, so ordering between them does not matter.
         cfg.service(cargo_add_owners);
@@ -699,6 +705,13 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         // RFC 0052 — Github scope only, before `download_raw`, whose
         // `{owner}/{repo}/raw/…` would claim a repository named `repos`.
         cfg.service(crate::handlers::proxy::forge_api::github_attestations); // …/repos/{o}/{r}/attestations/{digest}
+                                                                             // ADR-0003 `[api_reads]` family `repository`: api.github.com's path,
+                                                                             // so postmortem's `github` endpoint can point here.
+        cfg.service(crate::handlers::proxy::forge_api::forge_repository); // …/repos/{o}/{r}
+                                                                          // raw.githubusercontent.com's path shape for postmortem's `github_raw`
+                                                                          // endpoint; before `download_raw`, though no GitHub login has a dot.
+        cfg.service(crate::handlers::proxy::github::download_raw_githubusercontent);
+        // …/raw.githubusercontent.com/{o}/{r}/{ref}/{path}
     }
     fn gh_routes(cfg: &mut UtoipaServiceConfig) {
         // GitHub releases (owner/repo structure, multi-segment) — also serves Forgejo's.
@@ -1052,6 +1065,9 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(audit_quick_legacy);
         // npm tarball (literal "tarball" suffix)
         cfg.service(npm_download_tarball);
+        // npm's own tarball path, which a lockfile-driven install builds itself
+        cfg.service(npm_download_tarball_file);
+        cfg.service(npm_download_scoped_tarball_file);
         // npm publish (PUT same path as packument — different method, registered before GET)
         cfg.service(npm_publish);
     }

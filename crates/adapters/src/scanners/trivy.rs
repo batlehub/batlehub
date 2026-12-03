@@ -172,6 +172,8 @@ impl ArtifactScanner for TrivyScanner {
                 // A server to talk to, or a database to download.
                 needs_network: true,
                 timeout: self.timeout,
+                writable_binds: Vec::new(),
+                env: Vec::new(),
             },
         )
         .await?;

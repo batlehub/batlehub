@@ -273,11 +273,15 @@ fn plain(v: &str) -> bool {
 fn well_formed(
     u: &mut arbitrary::Unstructured<'_>,
     kind: RegistryKind,
+    document: DocumentKind,
     pool: &[String],
 ) -> arbitrary::Result<Option<VersionDocument>> {
     let listed: Vec<&String> = pool.iter().filter(|v| plain(v)).collect();
     Ok(Some(match kind {
         RegistryKind::Npm => well_formed_packument(u, &listed)?,
+        RegistryKind::Cargo if document == DocumentKind::CRATE_INFO => {
+            well_formed_crate_doc(u, &listed)?
+        }
         RegistryKind::Cargo => well_formed_sparse_index(u, &listed)?,
         RegistryKind::Maven => well_formed_maven_metadata(u, &listed)?,
         _ => return Ok(None),
@@ -338,6 +342,26 @@ fn well_formed_sparse_index(
     Ok(VersionDocument::text("text/plain", body))
 }
 
+/// crates.io's `api/v1/crates/{name}`: a `versions[]` of `num` and `yanked`.
+fn well_formed_crate_doc(
+    u: &mut arbitrary::Unstructured<'_>,
+    listed: &[&String],
+) -> arbitrary::Result<VersionDocument> {
+    let mut versions = Vec::new();
+    for _ in 0..u.int_in_range(0..=8u8)? {
+        if listed.is_empty() {
+            break;
+        }
+        versions.push(serde_json::json!({
+            "num": pick(u, listed)?,
+            "yanked": u.arbitrary::<bool>()?,
+        }));
+    }
+    Ok(VersionDocument::json(
+        serde_json::json!({ "crate": { "name": "pkg" }, "versions": versions }),
+    ))
+}
+
 fn well_formed_maven_metadata(
     u: &mut arbitrary::Unstructured<'_>,
     listed: &[&String],
@@ -393,6 +417,18 @@ fn assert_clean(kind: RegistryKind, doc: &VersionDocument, blocked: &BlockedVers
                     assert!(
                         !blocked.contains(t),
                         "dist-tag {tag:?} still names blocked {t:?}"
+                    );
+                }
+            }
+        }
+        (RegistryKind::Cargo, DocumentBody::Json(v)) => {
+            for entry in v["versions"].as_array().into_iter().flatten() {
+                let num = entry["num"].as_str().unwrap_or_default();
+                if blocked.contains(num) {
+                    assert_eq!(
+                        entry["yanked"],
+                        Value::Bool(true),
+                        "blocked {num:?} is not yanked in the crate document"
                     );
                 }
             }
@@ -468,7 +504,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let mut well_formed_doc = None;
     if mode == 2 {
-        match well_formed(&mut u, kind, &pool) {
+        match well_formed(&mut u, kind, document, &pool) {
             Ok(d) => well_formed_doc = d,
             Err(_) => return,
         }

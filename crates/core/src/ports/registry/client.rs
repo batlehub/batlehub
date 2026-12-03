@@ -369,6 +369,11 @@ impl DocumentKind {
     /// the v2 one: the stack-level `description` differs from the default
     /// version's for 9 of 31 stacks on `registry.devfile.io` (RFC 0035 §8).
     pub const LEGACY_INDEX: Self = Self::Secondary("legacy-index");
+    /// The crates.io API's crate document — `api/v1/crates/{name}`, the
+    /// crate's metadata and every version with its publisher — as against
+    /// the sparse index. What `postmortem tree --online` reads for a crate
+    /// (issue #458), and what the cargo client already reads to download.
+    pub const CRATE_INFO: Self = Self::Secondary("crate-info");
 
     /// Every kind, [`Self::Versions`] first. For exhaustive consumers — the
     /// listing-filter fuzz target drives every `(RegistryKind, DocumentKind)`
@@ -405,6 +410,7 @@ impl DocumentKind {
         Self::BUILD_LOG,
         Self::RELAYED,
         Self::LEGACY_INDEX,
+        Self::CRATE_INFO,
     ];
 
     /// The cache-key and log discriminant.
@@ -437,6 +443,20 @@ pub trait RegistryClient: Send + Sync {
     /// `PackageMetadata::is_signed` when the upstream provides that information,
     /// as the rule engine depends on them.
     async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError>;
+
+    /// The metadata the scan worker judges a version on: the fields the rules
+    /// read, not the display-only ones a package page shows.
+    ///
+    /// The default is [`Self::resolve_metadata`]. A kind whose full resolution
+    /// goes through a slower API than its download path overrides it: a scan
+    /// job carries no `artifact`, so cargo's resolved through crates.io's API,
+    /// one call per crate, and a build's first fetch queued hundreds at once.
+    async fn resolve_metadata_for_scan(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<PackageMetadata, CoreError> {
+        self.resolve_metadata(pkg).await
+    }
 
     /// Stream the raw artifact bytes from the upstream registry, along with any
     /// upstream `Cache-Control` header.

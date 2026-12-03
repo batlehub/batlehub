@@ -234,6 +234,16 @@ tasks:
         PROFILE_ARMS='{{.ARMS | default "."}}'
         bash perf/scripts/profile.sh
 
+  perf:build-through:
+    desc: "BatleHub's own build fetched through a BatleHub proxy (real crates.io + npmjs), cold and warm per gate level, then N parallel cold clients; report in perf/results/build-through (needs DATABASE_URL, psql, pnpm). LEVELS, PARALLEL, LOAD_LEVEL, COMPILE"
+    cmds:
+      - python3 -I perf/scripts/build_through_report.py selftest
+      - BUILD_LEVELS='{{.LEVELS | default "none min medium high max block"}}'
+        BUILD_PARALLEL={{.PARALLEL | default "4"}}
+        BUILD_LOAD_LEVEL={{.LOAD_LEVEL | default "max"}}
+        BUILD_COMPILE={{.COMPILE | default "once"}}
+        bash perf/scripts/build_through.sh
+
   perf:soak:
     desc: "Soak the server under constant load and fail if it did not give back what it took (leak gate; needs DATABASE_URL and k6). DURATION, RATE, WARMUP, SETTLE, PROFILE"
     cmds:

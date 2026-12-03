@@ -320,7 +320,7 @@ log "Healthy at $BASE (measuring pid $SERVER_PROC)"
 # `/metrics` is what the pool numbers come from. A server built without it, or
 # with `metrics_enabled = false`, would silently report a flat zero for every
 # connection gauge — which is indistinguishable from a pool that never grows.
-curl -sf "$BASE/metrics" | grep -q batlehub_db_pool_size \
+grep -q batlehub_db_pool_size <<<"$(curl -sf "$BASE/metrics")" \
   || { echo "ERROR: /metrics does not expose batlehub_db_pool_size — the pool leak check cannot run" >&2; exit 1; }
 
 # ── Pre-flight, which is also the seed ────────────────────────────────────────

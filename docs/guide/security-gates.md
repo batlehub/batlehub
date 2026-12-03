@@ -397,7 +397,10 @@ This one exists only on a `[security]` registry, and replaces the block list
 and flags gates there. It reads the version's stored verdict:
 
 - **First sight:** a version never seen before queues a scan and is held as
-  `SCAN_PENDING`.
+  `SCAN_PENDING`. A user can trigger first sight for a whole lockfile ahead
+  of the install with
+  [`batlehub-cli check --queue-scans`](/use/cli#check-queue-scans). It needs
+  the same permission as the download and fetches no artifact.
 - **Re-evaluated on read:** the age hold and the pending scanners are
   recomputed at every read, so a hold lifts on its own.
 - **Served states:** only `allowed` and `warned` are served.
@@ -495,7 +498,7 @@ Scanner by scanner:
 | --- | --- |
 | `osv` | A `MAL-` id or alias: `KNOWN_MALICIOUS`, `critical`. Otherwise, in order: the record's own `database_specific.severity` (GitHub's `MODERATE` is `medium`); else the highest such rating among its *twins*, the records it names as aliases or that name it; else the highest CVSS base score computed from the `severity[]` vectors (v2, v3, v4) or bare numbers of the record and its twins, a score of `0.0` being `low`. A `RUSTSEC-` record marked informational (`unsound`, `unmaintained`, `notice`) is `low`. A `withdrawn` record is ignored. A record with none of these is `unknown` |
 | `trivy` | Trivy's own `Severity`. Its `UNKNOWN` is `unknown`, judged by `unknown_severity` |
-| `postmortem` | The finding's `severity`. Without one: malware signals and install hooks `high`, typosquats `medium`. Timeline transitions are `medium`; a version missing from the release history is `high` |
+| `postmortem` | The finding's `severity`. Without one: malware signals and install hooks `high`, typosquats `medium`. Timeline transitions are `medium`; a version missing from the release history is `high`. With `online`, each `tree --online` signal takes the package's `severity` as postmortem rated it (its `info` is `low`): `new-publisher` and `dormant-release` are `PUBLISHER_CHANGED` and `DORMANT_RELEASE`, every other signal (`stale`, `low-stars`, …) is `MALWARE_SIGNAL` |
 | `socket` | The alert's `severity`. Without one, the default of the alert's kind |
 | `guarddog` | By rule family: install and exec rules `high`, exfiltration and steganography `high`, typosquat `medium`, any other rule `medium` |
 | `yara` | The rule's `severity` meta, `high` when it has none |
@@ -606,6 +609,11 @@ also not refused at load on such a registry, and runs as a rule next to
   `findings:read`, which adds the scanners' findings to the message, is granted
   to `admin` only.
 - **`Retry-After`:** only on a time-bound hold.
+- **cargo, scan pending:** a hold that only waits for its scan (`SCAN_PENDING`
+  and nothing else) is a `503` with `Retry-After: 2`, for every caller, with
+  the headers above only for a caller holding `quarantine:read`. cargo gives up
+  the whole fetch on a `4xx` and retries a `5xx`, so a cold `cargo fetch`
+  asks for every crate at once instead of two or three per attempt.
 - **Warned downloads:** a `warned` download is a normal `200` with the same
   headers.
 

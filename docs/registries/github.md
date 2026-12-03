@@ -126,7 +126,7 @@ document on this origin.
 
 ## Typed API reads
 
-The release listing and the release by tag are served already. Three more
+The release listing and the release by tag are served already. Four more
 read-only JSON routes are available on request:
 
 ```toml
@@ -139,12 +139,25 @@ families = ["tags", "commits", "branches"]
 | `tags` | `GET /proxy/<registry>/<owner>/<repo>/tags` |
 | `commits` | `GET /proxy/<registry>/<owner>/<repo>/commits/<sha>` |
 | `branches` | `GET /proxy/<registry>/<owner>/<repo>/branches/<name>` |
+| `repository` | `GET /proxy/<registry>/repos/<owner>/<repo>` |
 
 They answer BatleHub's own shape, not the forge's: there is no upstream URL in
 them to follow, no field that means something different per forge, and no room
-for a passthrough to grow into one. A family the registry did not ask for
+for a passthrough to grow into one. `repository` is the exception in naming
+only. It sits at api.github.com's path and answers seven of GitHub's own fields
+(`full_name`, `default_branch`, `stargazers_count`, `archived`, `created_at`,
+`pushed_at`, `language`), cached for the registry's passthrough TTL, so that
+[postmortem's online scan](/guide/configuration#scanners-and-worker) can use
+`https://<host>/proxy/<registry>` as its `github` endpoint
+([ADR-0003](/adr/0003-a-typed-repository-read-is-not-the-wildcard-rfc-0019-refused)). A family the registry did not ask for
 answers `404`. `contents` and `git/blobs` are never accepted — they are raw
 content by another door, and `[registries.raw]` is where that decision lives.
+
+With `[registries.raw]` on, raw files are also served at
+raw.githubusercontent.com's path shape,
+`GET /proxy/<registry>/raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`,
+with `HEAD` as the default branch. That is postmortem's `github_raw`
+endpoint, and the raw policy applies to it unchanged.
 
 **Release documents are rewritten.** `tarball_url`, `zipball_url` and each
 asset's `browser_download_url` are repointed at this proxy, and the forge's own

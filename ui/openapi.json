@@ -8032,6 +8032,48 @@
         ]
       }
     },
+    "/api/v1/packages/scans/batch": {
+      "post": {
+        "tags": [
+          "front-office"
+        ],
+        "summary": "Queue the first-sight security scans of up to 50 versions, as a download\nof each would — and only for a caller who could download it. Writes the\nsame `SCAN_PENDING` hold and `FirstSeen` job the download's first sight\ndoes; fetches no artifact and caches nothing. A version with a verdict is\nleft alone. Each item is charged to the caller's rate-limit bucket of its\nregistry, as the download would be.",
+        "operationId": "queue_scans_batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One answer per item, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 50 items"
+          },
+          "429": {
+            "description": "An item exceeded its registry's rate limit"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/registries": {
       "get": {
         "tags": [
@@ -10282,6 +10324,62 @@
           },
           "409": {
             "description": "Version already published"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/v1/crates/{name}": {
+      "get": {
+        "tags": [
+          "proxy/cargo"
+        ],
+        "summary": "The crates.io API's crate document, read from upstream (`postmortem tree --online`).",
+        "description": "What postmortem reads per crate (issue #458), so a scan worker pointed\nhere through its `endpoints.crates` resolves through this instance's\nauthorisation and metadata cache rather than crates.io directly. A read\nlike the sparse index: `releases:read`, blocked versions marked `yanked`.\nA local registry has no such document and answers `404`.",
+        "operationId": "cargo_crate_info",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Crate name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The upstream crate document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid crate name"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry, local registry, or crate not found"
           }
         },
         "security": [
@@ -16812,6 +16910,88 @@
         ]
       }
     },
+    "/proxy/{registry}/raw.githubusercontent.com/{owner}/{repo}/{git_ref}/{path}": {
+      "get": {
+        "tags": [
+          "proxy/github"
+        ],
+        "summary": "A raw file at raw.githubusercontent.com's path shape, `{owner}/{repo}/{ref}/{path}`,\nso postmortem's `github_raw` endpoint can be `https://<host>/proxy/<registry>/raw.githubusercontent.com`.\nThe `raw.githubusercontent.com` segment cannot be a GitHub owner (no dots in a login),\nso no repository is shadowed. `HEAD` is the repository's default branch, read through\nthe same cached document as the `repository` family, after the caller is authorized.\nEverything else is [`download_raw`]: the raw policy, the mutable-ref rules, the cache.",
+        "operationId": "download_raw_githubusercontent",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "Repository owner",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "git_ref",
+            "in": "path",
+            "description": "Branch, tag, commit SHA, or `HEAD` for the default branch",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path within the repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw file content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a repository name"
+          },
+          "403": {
+            "description": "Access denied, or raw is off for this registry"
+          },
+          "404": {
+            "description": "File, repository or registry not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/registry/config.json": {
       "get": {
         "tags": [
@@ -16892,6 +17072,71 @@
           },
           "404": {
             "description": "Crate not found in index"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/repos/{owner}/{repo}": {
+      "get": {
+        "tags": [
+          "proxy/github"
+        ],
+        "summary": "The repository document, typed, cached for the registry's passthrough\nTTL so a fleet of scan workers asks GitHub once per repository.",
+        "description": "Its path is api.github.com's, so postmortem's `github` endpoint can be\n`https://<host>/proxy/<registry>`. A Bearer token postmortem sends is\nread as a BatleHub token, never forwarded.",
+        "operationId": "forge_repository",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "Repository owner",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgeRepositoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a repository name"
+          },
+          "403": {
+            "description": "`releases:read` required"
+          },
+          "404": {
+            "description": "Unknown registry, not a forge, the family is not enabled, or no such repository"
           }
         },
         "security": [
@@ -22443,6 +22688,68 @@
         ]
       }
     },
+    "/proxy/{registry}/{package}/-/{file}": {
+      "get": {
+        "tags": [
+          "proxy/npm"
+        ],
+        "summary": "Download a tarball on the path npm itself publishes, `{package}/-/{file}`.",
+        "description": "A lockfile-driven install (`pnpm install --frozen-lockfile`, `npm ci`)\nbuilds this URL from the registry base and never reads the packument that\nwould have pointed it at `…/{version}/tarball`.",
+        "operationId": "download_tarball_file",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "description": "Unscoped package name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "description": "`{package}-{version}.tgz`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "npm .tgz tarball",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry, or a file name that is not this package's"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/{package}/{version}": {
       "get": {
         "tags": [
@@ -23318,6 +23625,76 @@
           },
           "404": {
             "description": "Asset not found or unknown registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/{scope}/{package}/-/{file}": {
+      "get": {
+        "tags": [
+          "proxy/npm"
+        ],
+        "summary": "Download a scoped package's tarball on the path npm itself publishes, `@scope/{package}/-/{file}`.",
+        "operationId": "download_scoped_tarball_file",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "path",
+            "description": "`@scope`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "package",
+            "in": "path",
+            "description": "Package name without its scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "description": "`{package}-{version}.tgz`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "npm .tgz tarball",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry, or a file name that is not this package's"
           }
         },
         "security": [
@@ -27497,6 +27874,50 @@
           }
         }
       },
+      "ForgeRepositoryResponse": {
+        "type": "object",
+        "description": "A repository, in GitHub's field names (ADR-0003): what postmortem's\n`github` endpoint reads for its reputation signals, and nothing else of\nthe document.",
+        "required": [
+          "full_name",
+          "default_branch",
+          "stargazers_count",
+          "archived"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pushed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stargazers_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ForgeTagDto": {
         "type": "object",
         "required": [
@@ -31311,6 +31732,46 @@
           }
         }
       },
+      "ScanQueueAnswer": {
+        "type": "object",
+        "required": [
+          "registry",
+          "name",
+          "version",
+          "outcome"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ScanQueueOutcome"
+          },
+          "registry": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "ScanQueueOutcome": {
+        "type": "string",
+        "description": "What was done for one coordinate.",
+        "enum": [
+          "queued",
+          "already_known",
+          "not_gated",
+          "refused",
+          "error"
+        ]
+      },
       "ScanQueuePage": {
         "type": "object",
         "description": "A page of `/admin/scans`.",
@@ -31343,6 +31804,21 @@
             "format": "int64",
             "description": "Matching rows inside the caller's registries across every page,\ncounted before the namespace check: an upper bound.",
             "minimum": 0
+          }
+        }
+      },
+      "ScanQueueResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScanQueueAnswer"
+            },
+            "description": "In request order."
           }
         }
       },

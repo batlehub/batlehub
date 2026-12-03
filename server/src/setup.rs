@@ -569,17 +569,59 @@ fn build_scanners_with(
                 command,
                 online,
                 timeline,
+                endpoints,
+                github_token,
+                cache_dir,
+                severity_caps,
+                directory_caps,
+                ignore,
                 ..
             } => {
+                let cache_dir = cache_dir.as_deref().map(std::path::PathBuf::from);
+                if let Some(dir) = &cache_dir {
+                    std::fs::create_dir_all(dir).map_err(|e| {
+                        anyhow::anyhow!("[scanners.{name}] cache_dir '{}': {e}", dir.display())
+                    })?;
+                }
                 out.insert(
                     name.clone(),
                     Arc::new(batlehub_adapters::scanners::PostmortemScanner {
+                        reads_crate_code: check
+                            && batlehub_adapters::scanners::postmortem::reads_crate_code(
+                                std::path::Path::new(command),
+                            ),
                         command: require_command(name, command)?,
                         sandbox: sandbox.clone(),
                         extract: extract.clone(),
                         online: *online,
                         timeline: *timeline,
                         timeout: job_timeout,
+                        endpoints: endpoints.clone(),
+                        github_token: github_token.clone().filter(|t| !t.is_empty()),
+                        cache_dir,
+                        // Validated at load.
+                        severity_caps: severity_caps
+                            .iter()
+                            .filter_map(|(c, s)| {
+                                Some((c.clone(), batlehub_core::entities::Severity::parse(s)?))
+                            })
+                            .collect(),
+                        directory_caps: directory_caps
+                            .iter()
+                            .filter_map(|(d, s)| {
+                                Some((d.clone(), batlehub_core::entities::Severity::parse(s)?))
+                            })
+                            .collect(),
+                        ignore: ignore
+                            .iter()
+                            .map(|r| batlehub_adapters::scanners::PostmortemIgnoreRule {
+                                dependency: r.dependency.clone(),
+                                category: r.category.clone(),
+                                path: r.path.clone(),
+                                reason: r.reason.clone(),
+                                expires: r.expires.clone(),
+                            })
+                            .collect(),
                     }),
                 );
             }

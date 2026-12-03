@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/security-gates.md
-sourceHash: 0004f9ab1fad4bc8
+sourceHash: fd89cb9d5b8e2019
 ---
 
 # Contrôles de sécurité
@@ -423,7 +423,11 @@ garde-fous de la liste de blocage et des flags. Il lit le verdict stocké de la
 version :
 
 - **Première rencontre :** une version jamais vue met une analyse en file et
-  est retenue en `SCAN_PENDING`.
+  est retenue en `SCAN_PENDING`. Un utilisateur peut déclencher cette première
+  rencontre pour tout un fichier de verrouillage avant l'installation, avec
+  [`batlehub-cli check --queue-scans`](/fr/use/cli#check-queue-scans). Il lui
+  faut la même permission que pour le téléchargement, et aucun artefact n'est
+  récupéré.
 - **Réévalué à la lecture :** la retenue d'âge et les scanners en attente sont
   recalculés à chaque lecture, de sorte qu'une retenue se lève d'elle-même.
 - **États servis :** seuls `allowed` et `warned` sont servis. `quarantined` et
@@ -526,7 +530,7 @@ Scanner par scanner :
 | --- | --- |
 | `osv` | Un identifiant ou un alias `MAL-` : `KNOWN_MALICIOUS`, `critical`. Sinon, dans l'ordre : le `database_specific.severity` de l'avis lui-même (le `MODERATE` de GitHub vaut `medium`) ; à défaut, la plus haute de ces notes parmi ses *jumeaux*, les avis qu'il nomme comme alias ou qui le nomment ; à défaut, le plus haut score de base CVSS calculé à partir des vecteurs `severity[]` (v2, v3, v4) ou des nombres bruts de l'avis et de ses jumeaux, un score de `0.0` valant `low`. Un avis `RUSTSEC-` marqué informatif (`unsound`, `unmaintained`, `notice`) vaut `low`. Un avis `withdrawn` est ignoré. Un avis sans rien de tout cela vaut `unknown` |
 | `trivy` | Le `Severity` de Trivy. Son `UNKNOWN` vaut `unknown`, jugé par `unknown_severity` |
-| `postmortem` | La `severity` du constat. Sans elle : signaux de malware et hooks d'installation `high`, typosquats `medium`. Les transitions de l'historique valent `medium` ; une version absente de l'historique des releases vaut `high` |
+| `postmortem` | La `severity` du constat. Sans elle : signaux de malware et hooks d'installation `high`, typosquats `medium`. Les transitions de l'historique valent `medium` ; une version absente de l'historique des releases vaut `high`. Avec `online`, chaque signal de `tree --online` prend la `severity` que postmortem a donnée au paquet (son `info` vaut `low`) : `new-publisher` et `dormant-release` sont `PUBLISHER_CHANGED` et `DORMANT_RELEASE`, tout autre signal (`stale`, `low-stars`, …) est `MALWARE_SIGNAL` |
 | `socket` | La `severity` de l'alerte. Sans elle, le défaut du type de l'alerte |
 | `guarddog` | Par famille de règles : règles d'installation et d'exécution `high`, exfiltration et stéganographie `high`, typosquat `medium`, toute autre règle `medium` |
 | `yara` | La méta `severity` de la règle, `high` si elle n'en a pas |
@@ -642,6 +646,12 @@ Préférez les champs du profil lui-même.
   `findings:read`, qui ajoute au message les constats des scanners, n'est
   accordé qu'à `admin`.
 - **`Retry-After` :** seulement sur une retenue bornée dans le temps.
+- **cargo, scan en attente :** une retenue qui n'attend que son scan
+  (`SCAN_PENDING` et rien d'autre) est un `503` avec `Retry-After: 2`, pour
+  tout appelant, les en-têtes ci-dessus n'étant envoyés qu'à un appelant qui
+  détient `quarantine:read`. cargo abandonne tout le fetch sur un `4xx` et
+  réessaie un `5xx` : un `cargo fetch` à froid demande donc toutes les crates
+  d'un coup, au lieu de deux ou trois par tentative.
 - **Téléchargements avertis :** un téléchargement `warned` est un `200`
   normal, avec les mêmes en-têtes.
 
