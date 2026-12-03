@@ -54,7 +54,7 @@
 #      `unknown_severity = "unknown"` is served, and that registry's
 #      `security.unknown-served` warning is in the startup log (13).
 #  14. **postmortem reads a crate, online.** (Issue #458.) Its offline scan
-#      reads nothing of a crate, so the real postmortem runs `tree --online`
+#      does not read a crate's code, so the real postmortem runs `tree --online`
 #      under `bwrap`, its `crates` endpoint pointed at this instance's own
 #      cargo registry: the tap sees it read `api/v1/crates/{name}` there, and
 #      a crate whose history carries a dormant release and a new publisher

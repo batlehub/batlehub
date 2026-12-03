@@ -41,8 +41,11 @@
 //! On postmortem 2.9.2, the version `mise.toml` and `Containerfile.worker`
 //! pin, with the canaries in the tests (a `curl | sh`, a base64 `eval`, a
 //! credential read in each ecosystem's language): the offline scan reads the
-//! source of npm, PyPI, RubyGems, Composer and Go archives and **nothing** of
-//! a crate or a jar — a `build.rs` piping `curl` into `sh` comes back clean.
+//! source of npm, PyPI, RubyGems, Composer and Go archives and **not the
+//! code** of a crate or a jar — a `build.rs` piping `curl` into `sh` comes
+//! back clean. In a crate it flags only what sits around the code
+//! (`.github/workflows/`, shell scripts, a `Dockerfile`), which `cargo build`
+//! never runs.
 //! So on cargo and Maven the scanner only [`supports`](ArtifactScanner::supports)
 //! the kind with `online` on, and is otherwise skipped with the startup
 //! warning every uncovered required scanner gets.
@@ -296,7 +299,7 @@ impl PostmortemScanner {
 
     /// The kinds whose archive the offline scan reads (postmortem 2.9.2,
     /// `the_real_postmortem_answers_for_all_seven_ecosystems_as_the_spike_recorded`).
-    /// A crate or a jar is recognised and read for nothing.
+    /// A crate's or a jar's code is not read; only the files around it are.
     fn reads_source(kind: RegistryKind) -> bool {
         matches!(
             kind,
@@ -747,8 +750,8 @@ impl ArtifactScanner for PostmortemScanner {
             findings = self.offline_scan(&layout, artifact).await?;
         } else if !self.online {
             return Err(ScannerError::Unsupported(format!(
-                "postmortem's offline scan reads nothing of a {} artifact; only `online = true` \
-                 says anything about it",
+                "postmortem's offline scan does not read the code of a {} artifact; only `online = true` \
+                 covers it",
                 input.kind
             )));
         }
@@ -986,7 +989,7 @@ mod tests {
             assert!(!layout.dir.starts_with('/'));
         }
         assert!(PostmortemScanner::layout(RegistryKind::Generic, "x", "1").is_none());
-        // Offline, a crate and a jar are read for nothing: not covered, so
+        // Offline, a crate's and a jar's code is not read: not covered, so
         // the worker skips them and startup warns, rather than a clean.
         assert!(!scanner().supports(RegistryKind::Cargo));
         assert!(!scanner().supports(RegistryKind::Maven));
@@ -1219,7 +1222,7 @@ mod tests {
                         .await;
                     assert!(
                         matches!(refused, Err(ScannerError::Unsupported(_))),
-                        "{kind}: an offline scan that reads nothing must not answer clean: \
+                        "{kind}: an offline scan that does not read the code must not answer clean: \
                          {refused:?}"
                     );
                 }
