@@ -705,6 +705,13 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         // RFC 0052 — Github scope only, before `download_raw`, whose
         // `{owner}/{repo}/raw/…` would claim a repository named `repos`.
         cfg.service(crate::handlers::proxy::forge_api::github_attestations); // …/repos/{o}/{r}/attestations/{digest}
+                                                                             // ADR-0003 `[api_reads]` family `repository`: api.github.com's path,
+                                                                             // so postmortem's `github` endpoint can point here.
+        cfg.service(crate::handlers::proxy::forge_api::forge_repository); // …/repos/{o}/{r}
+                                                                          // raw.githubusercontent.com's path shape for postmortem's `github_raw`
+                                                                          // endpoint; before `download_raw`, though no GitHub login has a dot.
+        cfg.service(crate::handlers::proxy::github::download_raw_githubusercontent);
+        // …/raw.githubusercontent.com/{o}/{r}/{ref}/{path}
     }
     fn gh_routes(cfg: &mut UtoipaServiceConfig) {
         // GitHub releases (owner/repo structure, multi-segment) — also serves Forgejo's.

@@ -248,6 +248,14 @@ pub enum ScannerConfig {
         /// that lowers postmortem's own rating, per category.
         #[serde(default)]
         severity_caps: std::collections::BTreeMap<String, String>,
+        /// Directory name → the highest severity a finding located under a
+        /// directory of that name keeps, whatever its category. Defaults to
+        /// `{ ".github" = "low" }`: the CI files a package ships run on its
+        /// author's CI, never on install, and flagged ~1000 crate findings in
+        /// one build. Capped rather than ignored, so a payload hidden there
+        /// still shows in the verdict. `{}` turns the default off.
+        #[serde(default = "default_postmortem_directory_caps")]
+        directory_caps: std::collections::BTreeMap<String, String>,
         /// postmortem's `[[ignore]]` rules, handed to the offline run with
         /// `--config`. The archive's own `postmortem.conf` is never read.
         #[serde(default)]
@@ -450,6 +458,11 @@ fn default_mode() -> SecurityMode {
 fn default_day() -> u64 {
     86_400
 }
+/// `.github` capped at `low`: see `ScannerConfig::Postmortem::directory_caps`.
+fn default_postmortem_directory_caps() -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([(".github".to_owned(), "low".to_owned())])
+}
+
 fn default_true() -> bool {
     true
 }

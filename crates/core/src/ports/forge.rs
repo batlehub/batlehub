@@ -65,6 +65,15 @@ pub trait ForgeRegistry: Send + Sync {
         ))
     }
 
+    /// The repository's own document, reduced to [`ForgeRepository`]
+    /// (`[api_reads]` family `repository`, ADR-0003). The default refuses,
+    /// as [`Self::tags`] does.
+    async fn repository(&self, _owner_repo: &str) -> Result<ForgeRepository, CoreError> {
+        Err(CoreError::NotFound(
+            "this forge client cannot read a repository".to_owned(),
+        ))
+    }
+
     /// What the forge can say about who made this object and whether that is
     /// verifiable (RFC 0019 phase 5).
     ///
@@ -123,6 +132,24 @@ impl AttestationQuery {
         }
         v
     }
+}
+
+/// A repository, reduced to what a reputation check reads (ADR-0003): the
+/// fields keep GitHub's names because postmortem's `github` endpoint reads
+/// them by name, and nothing else of the document is carried. Timestamps are
+/// the forge's RFC 3339 text, unparsed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ForgeRepository {
+    pub full_name: String,
+    pub default_branch: String,
+    pub stargazers_count: u64,
+    pub archived: bool,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub pushed_at: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// One tag, in this proxy's own shape (RFC 0019 §4.1 `[api_reads]`).

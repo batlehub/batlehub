@@ -573,6 +573,7 @@ fn build_scanners_with(
                 github_token,
                 cache_dir,
                 severity_caps,
+                directory_caps,
                 ignore,
                 ..
             } => {
@@ -603,6 +604,12 @@ fn build_scanners_with(
                             .iter()
                             .filter_map(|(c, s)| {
                                 Some((c.clone(), batlehub_core::entities::Severity::parse(s)?))
+                            })
+                            .collect(),
+                        directory_caps: directory_caps
+                            .iter()
+                            .filter_map(|(d, s)| {
+                                Some((d.clone(), batlehub_core::entities::Severity::parse(s)?))
                             })
                             .collect(),
                         ignore: ignore

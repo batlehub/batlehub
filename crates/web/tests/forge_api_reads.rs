@@ -30,8 +30,8 @@ use batlehub_core::{
     entities::{ApiReadFamily, PackageId, PackageMetadata, RawPolicy, RefKind, ScriptAction},
     error::CoreError,
     ports::{
-        DocumentKind, FetchedArtifact, ForgeCommit, ForgeRegistry, ForgeTag, RegistryClient,
-        ResolvedTarget, VersionDocument,
+        DocumentKind, FetchedArtifact, ForgeCommit, ForgeRegistry, ForgeRepository, ForgeTag,
+        RegistryClient, ResolvedTarget, VersionDocument,
     },
     rules::{BlockListRule, RawPolicyRule, Rule},
     services::RegistryPolicy,
@@ -74,6 +74,20 @@ impl ForgeRegistry for Forge {
             sha: A.to_owned(),
             date: None,
         }])
+    }
+    async fn repository(&self, owner_repo: &str) -> Result<ForgeRepository, CoreError> {
+        if owner_repo != REPO {
+            return Err(CoreError::NotFound(format!("{owner_repo} not found")));
+        }
+        Ok(ForgeRepository {
+            full_name: REPO.into(),
+            default_branch: "main".into(),
+            stargazers_count: 42,
+            archived: false,
+            created_at: Some("2019-10-03T00:00:00Z".into()),
+            pushed_at: Some("2026-12-01T00:00:00Z".into()),
+            language: Some("Go".into()),
+        })
     }
 }
 
@@ -189,6 +203,25 @@ async fn the_repository_allowlist_narrows_raw() {
 }
 
 #[actix_web::test]
+async fn raw_githubusercontent_shape_serves_head_as_the_default_branch() {
+    let shaped = |git_ref: &str, repo: &str| {
+        format!("/proxy/{REG}/raw.githubusercontent.com/{repo}/{git_ref}/README.md")
+    };
+    let app = lab(on(), vec![]).await;
+    let head = get(&app, &shaped("HEAD", REPO)).await;
+    assert_eq!(head.status(), 200);
+    let main = get(&app, &raw_uri("main", "README.md")).await;
+    assert_eq!(body_of(head).await, body_of(main).await);
+    assert_eq!(get(&app, &shaped("v1.0.0", REPO)).await.status(), 200);
+    assert_eq!(get(&app, &shaped("HEAD", "acme/gone")).await.status(), 404);
+
+    let app = lab(RawPolicy::default(), vec![]).await;
+    let resp = get(&app, &shaped("HEAD", REPO)).await;
+    assert_eq!(resp.status(), 403, "raw off is off on this shape too");
+    assert!(body_of(resp).await.contains("[registries.raw]"));
+}
+
+#[actix_web::test]
 async fn a_branch_is_refused_when_raw_must_be_pinned() {
     let app = lab(
         RawPolicy {
@@ -241,6 +274,7 @@ async fn a_family_the_registry_did_not_ask_for_is_not_there() {
         format!("/proxy/{REG}/{REPO}/tags"),
         format!("/proxy/{REG}/{REPO}/commits/{A}"),
         format!("/proxy/{REG}/{REPO}/branches/main"),
+        format!("/proxy/{REG}/repos/{REPO}"),
     ] {
         let resp = get(&app, &uri).await;
         assert_eq!(resp.status(), 404, "{uri}");
@@ -272,6 +306,26 @@ async fn the_three_families_answer_this_proxys_own_shape() {
     // resolver's own classification is the answer rather than a redirect.
     let resp = get(&app, &format!("/proxy/{REG}/{REPO}/branches/v1.0.0")).await;
     assert_eq!(resp.status(), 404);
+}
+
+#[actix_web::test]
+async fn the_repository_family_answers_githubs_field_names_only() {
+    let app = lab(RawPolicy::default(), vec![ApiReadFamily::Repository]).await;
+    let v = get_json(&app, &format!("/proxy/{REG}/repos/{REPO}")).await;
+    assert_eq!(v["full_name"], REPO);
+    assert_eq!(v["stargazers_count"], 42);
+    assert_eq!(v["pushed_at"], "2026-12-01T00:00:00Z");
+    assert_eq!(v["default_branch"], "main");
+    assert_eq!(v.as_object().map(|o| o.len()), Some(7), "{v}");
+
+    let resp = get(&app, &format!("/proxy/{REG}/repos/acme/gone")).await;
+    assert_eq!(resp.status(), 404);
+    let resp = get(&app, &format!("/proxy/{REG}/repos/acme/a%3Fb")).await;
+    assert_eq!(
+        resp.status(),
+        400,
+        "a name the forge would read differently"
+    );
 }
 
 /// The route pattern is generic, so it also matches on a package registry —

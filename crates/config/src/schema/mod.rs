@@ -3706,9 +3706,10 @@ impl AppConfig {
                 ScannerConfig::Postmortem {
                     endpoints,
                     severity_caps,
+                    directory_caps,
                     ignore,
                     ..
-                } => validate_postmortem(name, endpoints, severity_caps, ignore)?,
+                } => validate_postmortem(name, endpoints, severity_caps, directory_caps, ignore)?,
                 _ => {}
             }
             let Some(esc) = cfg.escalation() else {
@@ -4701,7 +4702,7 @@ impl AppConfig {
             if batlehub_core::entities::ApiReadFamily::parse(family).is_none() {
                 bail!(
                     "registry '{}': api_reads.families entry '{family}' is not one of tags, \
-                     commits, branches",
+                     commits, branches, repository",
                     registry.name
                 );
             }
@@ -5416,11 +5417,20 @@ fn validate_postmortem(
     name: &str,
     endpoints: &std::collections::BTreeMap<String, String>,
     severity_caps: &std::collections::BTreeMap<String, String>,
+    directory_caps: &std::collections::BTreeMap<String, String>,
     ignore: &[PostmortemIgnoreConfig],
 ) -> Result<()> {
     for (category, cap) in severity_caps {
         if Severity::parse(cap).is_none() {
             bail!("[scanners.{name}.severity_caps] {category} = '{cap}' is not a severity");
+        }
+    }
+    for (dir, cap) in directory_caps {
+        if dir.is_empty() || dir.contains('/') || dir == "." || dir == ".." {
+            bail!("[scanners.{name}.directory_caps] '{dir}' is not one directory name");
+        }
+        if Severity::parse(cap).is_none() {
+            bail!("[scanners.{name}.directory_caps] {dir} = '{cap}' is not a severity");
         }
     }
     for (i, rule) in ignore.iter().enumerate() {

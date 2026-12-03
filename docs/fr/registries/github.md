@@ -145,7 +145,7 @@ s'exécuter comme document sur cette origine.
 
 ## Lectures d'API typées
 
-La liste des releases et la release par tag sont déjà servies. Trois autres
+La liste des releases et la release par tag sont déjà servies. Quatre autres
 routes JSON en lecture seule sont disponibles sur demande :
 
 ```toml
@@ -158,13 +158,27 @@ families = ["tags", "commits", "branches"]
 | `tags` | `GET /proxy/<registry>/<owner>/<repo>/tags` |
 | `commits` | `GET /proxy/<registry>/<owner>/<repo>/commits/<sha>` |
 | `branches` | `GET /proxy/<registry>/<owner>/<repo>/branches/<name>` |
+| `repository` | `GET /proxy/<registry>/repos/<owner>/<repo>` |
 
 Elles répondent dans la forme propre de BatleHub, pas dans celle de la forge : on
 n'y trouve aucune URL amont à suivre, aucun champ dont le sens change d'une forge
-à l'autre, et aucune place pour qu'un passe-plat en devienne un. Une famille que
+à l'autre, et aucune place pour qu'un passe-plat en devienne un. `repository` ne
+fait exception que par ses noms. Elle se trouve au chemin d'api.github.com et
+répond sept des champs propres de GitHub (`full_name`, `default_branch`,
+`stargazers_count`, `archived`, `created_at`, `pushed_at`, `language`), mis en
+cache pour la durée de passe-plat du registre, afin que
+[le scan en ligne de postmortem](/fr/guide/configuration#scanners-and-worker) puisse
+prendre `https://<host>/proxy/<registry>` comme endpoint `github`
+([ADR-0003](/adr/0003-a-typed-repository-read-is-not-the-wildcard-rfc-0019-refused)). Une famille que
 le registre n'a pas demandée répond `404`. `contents` et `git/blobs` ne sont
 jamais acceptées — c'est du contenu brut par une autre porte, et cette décision
 vit dans `[registries.raw]`.
+
+Avec `[registries.raw]` activé, les fichiers bruts sont aussi servis sous la
+forme de chemin de raw.githubusercontent.com,
+`GET /proxy/<registry>/raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`,
+où `HEAD` désigne la branche par défaut. C'est l'endpoint `github_raw` de
+postmortem, et la politique raw s'y applique sans changement.
 
 **Les documents de release sont réécrits.** `tarball_url`, `zipball_url` et le
 `browser_download_url` de chaque asset sont redirigés vers ce proxy, et les liens

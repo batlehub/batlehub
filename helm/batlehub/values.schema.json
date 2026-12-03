@@ -128,7 +128,7 @@
       "properties": {
         "families": {
           "default": [],
-          "description": "`tags`, `commits`, `branches`. Nothing else is accepted: `contents`\nand `git/blobs` are raw by another door, and an unknown family would\nproxy writes.",
+          "description": "`tags`, `commits`, `branches`, `repository` (GitHub only, ADR-0003).\nNothing else is accepted: `contents`\nand `git/blobs` are raw by another door, and an unknown family would\nproxy writes.",
           "items": {
             "type": "string"
           },
@@ -2853,6 +2853,16 @@
             },
             "command": {
               "type": "string"
+            },
+            "directory_caps": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {
+                ".github": "low"
+              },
+              "description": "Directory name → the highest severity a finding located under a\ndirectory of that name keeps, whatever its category. Defaults to\n`{ \".github\" = \"low\" }`: the CI files a package ships run on its\nauthor's CI, never on install, and flagged ~1000 crate findings in\none build. Capped rather than ignored, so a payload hidden there\nstill shows in the verdict. `{}` turns the default off.",
+              "type": "object"
             },
             "endpoints": {
               "additionalProperties": {

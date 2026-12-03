@@ -896,6 +896,10 @@ registry.
   release documents, which is where the URLs that matter are; a typed answer
   for tags, commits and branches has no upstream URL in it at all, which is
   a stronger reading of §11 q11's "no wildcard" than rewriting would be.
+  A fourth family, `repository`, was added on 2026-12-03 for postmortem's
+  online scan and answers a closed set of GitHub's own field names instead;
+  [ADR-0003](/adr/0003-a-typed-repository-read-is-not-the-wildcard-rfc-0019-refused)
+  records why that is still not the wildcard q11 refused.
 - **`branches/{name}` answers through the resolver**, not through a direct
   API call, so the branch head the family reports and the commit
   `tarball/{branch}` serves are the same fact and the resolution is

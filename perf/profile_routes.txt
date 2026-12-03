@@ -325,8 +325,10 @@ GET /proxy/{registry}/plugins/list	skip: no arm yet
 GET /proxy/{registry}/prerelease_specs.4.8.gz	skip: no arm yet
 GET /proxy/{registry}/pypi/{package}/json	skip: no arm yet
 GET /proxy/{registry}/quick/Marshal.4.8/{filename}	skip: no arm yet
+GET /proxy/{registry}/raw.githubusercontent.com/{owner}/{repo}/{git_ref}/{path}	skip: no arm yet
 GET /proxy/{registry}/registry/config.json	skip: no arm yet
 GET /proxy/{registry}/registry/{path}	profiled
+GET /proxy/{registry}/repos/{owner}/{repo}	skip: no arm yet
 GET /proxy/{registry}/repos/{owner}/{repo}/attestations/{digest}	skip: no arm yet
 PUT /proxy/{registry}/rpm/upload	skip: no arm yet
 GET /proxy/{registry}/rpm/{path}	profiled

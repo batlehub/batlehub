@@ -5836,6 +5836,8 @@ expires = "2027-06-30"
     .expect("a cap and a dated rule load");
     for (extra, needle) in [
         ("severity_caps = { obfuscation = \"meh\" }", "meh"),
+        ("directory_caps = { \".github\" = \"meh\" }", "meh"),
+        ("directory_caps = { \"a/b\" = \"low\" }", "a/b"),
         ("[[scanners.pm.ignore]]\nreason = \"all\"", "every finding"),
         (
             "[[scanners.pm.ignore]]\ncategory = \"ioc\"\nreason = \" \"",
@@ -5849,4 +5851,27 @@ expires = "2027-06-30"
         let err = validation_error(&pm(extra), "must not load");
         assert!(err.contains(needle), "{extra}: {err}");
     }
+}
+
+/// Issue #458: `.github` is capped at `low` unless the operator says
+/// otherwise, and `{}` turns the default off.
+#[test]
+fn postmortem_caps_ci_directories_by_default() {
+    let caps = |extra: &str| {
+        let cfg = parse_config(&format!(
+            "[scanners.pm]\ntype = \"postmortem\"\ncommand = \"/usr/local/bin/postmortem\"\n{extra}"
+        ));
+        match &cfg.scanners["pm"] {
+            ScannerConfig::Postmortem { directory_caps, .. } => directory_caps.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(caps("").get(".github").map(String::as_str), Some("low"));
+    assert!(caps("directory_caps = {}").is_empty());
+    assert_eq!(
+        caps("directory_caps = { ci = \"medium\" }")
+            .keys()
+            .collect::<Vec<_>>(),
+        ["ci"]
+    );
 }

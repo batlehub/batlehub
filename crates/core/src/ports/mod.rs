@@ -35,8 +35,8 @@ pub use cluster::{ClusterStatePort, ReplicaConfig};
 pub use config_change::{ConfigChangeRecord, ConfigChangeRepository};
 pub use forge::{
     budget_allows, token_fingerprint, AttestationQuery, BudgetRole, ForgeCommit, ForgeRegistry,
-    ForgeTag, RateLimitBudget, RateLimitObservation, RefResolutionRepository, ResolvedTarget,
-    StoredRefResolution,
+    ForgeRepository, ForgeTag, RateLimitBudget, RateLimitObservation, RefResolutionRepository,
+    ResolvedTarget, StoredRefResolution,
 };
 pub use governance::{
     version_node_key, BetaChannelEntry, BetaChannelPort, GrantRepository, NodeKind, OwnerEntry,
