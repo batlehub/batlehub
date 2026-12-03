@@ -24,7 +24,7 @@
     "coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@lucide/vue": "^1.80.0",
+    "@lucide/vue": "^1.81.0",
     "@shikijs/langs": "^4.6.0",
     "@shikijs/themes": "^4.6.0",
     "@vueuse/core": "^15.1.0",
