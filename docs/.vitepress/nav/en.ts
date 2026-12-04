@@ -288,6 +288,7 @@ export const sidebar = {
         { text: "Overview", link: "/contributing/" },
         { text: "Working on BatleHub", link: "/contributing/contributing" },
         { text: "Testing", link: "/contributing/testing" },
+        { text: "Personas", link: "/contributing/personas" },
         { text: "Vulnerability scanning & SBOMs", link: "/contributing/security-scanning" },
         { text: "Translating the docs", link: "/contributing/translating" },
       ],
@@ -382,6 +383,10 @@ export const sidebar = {
     {
       text: "In the works",
       items: [
+        {
+          text: "0015-bis — Organisations",
+          link: "/rfc/0015-bis-organisations",
+        },
         {
           text: "0018-bis — Worker under load",
           link: "/rfc/0018-bis-the-worker-under-load-invocations-slots-and-results-by-content",

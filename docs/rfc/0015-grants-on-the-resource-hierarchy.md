@@ -13,6 +13,7 @@ reference: true
 | Co-author   | —                                                             |
 | Created     | 2026-08-27                                                    |
 | Supersedes  | — (proposes absorbing [RFC 0011-bis](/rfc/0011-bis-namespace-scoped-visibility) on acceptance, see §9.1) |
+| Followed by | [RFC 0015-bis](/rfc/0015-bis-organisations) — gives the namespace node an owner: organisations, their members and roles |
 | Touches     | `crates/core` (permission vocabulary, decision function, namespace resolution), `crates/config` (grant blocks, namespace blocks, migration), `crates/adapters` (grant storage, SQL predicates, migration), `crates/web` (every handler's declared verb, admin API), `cli/`, `ui/`, docs |
 
 ---
