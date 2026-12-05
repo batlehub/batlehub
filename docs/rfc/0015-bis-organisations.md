@@ -365,6 +365,12 @@ registry tier and is not changed here (§6.P).
 A user who is a member several ways (directly and through a group) holds the
 union of the roles, as grants compose.
 
+A `group:` member matches ignoring spaces on both sides, the claim check's
+rule, so a migrated `PlatformTeam` still reaches an IdP sending `Platform Team`;
+a `user:` member matches exactly. This holds for membership only (role grants,
+`team` visibility, `/me/orgs`), in Rust and in SQL alike: an RFC 0015 grant
+naming the same group stays exact.
+
 #### Writes are exclusive to the organisation
 
 Grants only add (RFC 0015 §4.3), so a registry-tier `"role:user" =
@@ -505,7 +511,7 @@ Refused at the API:
 | slug malformed, taken, or previously used | `422` / `409` | no lookalike takeover of a deleted org's links |
 | name over 100 or description over 1 000 characters | `422` | bounded input (§7.3) |
 | over 500 members, 100 namespaces, or 20 orgs created by one user | `422` | bounded state (§7.5) |
-| `user:` subject this instance has never seen | `422`, "no user by that name has signed in here" | a typo is otherwise a member nobody holds (§15 decision 17) |
+| `user:` subject this instance has never seen — not declared by a static token of the loaded config, owning no personal access token (in any state), and absent from the access log | `422`, "no user by that name is known here" | a typo is otherwise a member nobody holds (§15 decision 17) |
 | `cargo owner --add/--remove` under an attached namespace | `409`, the org page's URL | ownership is the organisation's (§4.2) |
 
 `AppConfig::validate()` rejects nothing new; `org_grants` is a boolean the
@@ -523,7 +529,7 @@ schema already types. Warnings, shown on the organisation's Settings tab
 
 | Method / path | Gate | CLI |
 | --- | --- | --- |
-| `GET /api/v1/orgs` | any caller; lists orgs whose page they may see | `org list` |
+| `GET /api/v1/orgs` | any caller; one page (`page`, `per_page` ≤ 100) of the orgs whose page they may see | `org list` |
 | `POST /api/v1/orgs` | `orgs:create` (instance) | `org create <slug> [--name] [--description]` |
 | `GET /api/v1/orgs/{slug}` | page visible (§4.2) | `org show <slug>` |
 | `PATCH /api/v1/orgs/{slug}` | owner | `org edit <slug> …` |
@@ -541,10 +547,16 @@ schema already types. Warnings, shown on the organisation's Settings tab
 
 `{subject}` is RFC 0015's subject spelling, `user:<provider>:<id>` as stored
 (`user:oidc:alice`) or `group:<provider>:<name>`; `role:`, `token:` and `*` are
-refused. A `user:` subject must be one this instance has seen — the sources
-`list_subjects` already merges [R31] — or it is refused (§4.3); a `group:`
-subject is accepted as written, because groups are not recorded anywhere, and
-the Members tab shows "not seen yet" beside a group no sign-in has carried. The
+refused. A `user:` subject must be one this instance has seen — a
+`static-token:<user_id>` a loaded `[[auth.tokens]]` entry declares (a static
+token never signs in, and a read writes no event), the `<provider>:<id>` owner
+of a personal access token in any state, or a subject of the access log, each one
+exact lookup — or it is refused (§4.3); the `subjects` lookup draws its prefix
+matches from the same three sources. A `group:`
+subject is accepted as written, because a sign-in records no group, and the
+Members tab shows "not seen yet" (`seen: false` on the member row) beside a
+group no personal access token has carried — `user_tokens.groups`, the one
+place a group is recorded, so the marker is a hint and never a refusal. The
 `subjects` lookup gives an owner the exact spelling without the admin-only
 `/api/v1/admin/subjects`, and answers only prefix matches of three characters or
 more, so it is not an enumeration of the directory. The Packages tab's Upload
@@ -557,7 +569,26 @@ The package owner endpoints keep their paths and change their gate:
 `owners:write` is evaluated at the **package's** resource, not the
 registry's, so an org owner (who holds it at namespace tier) and a package
 owner can use them; the console gains the owners list on the package page's
-Admin tab.
+Admin tab. Under an attached namespace adding an owner there answers `409`, as
+`cargo owner --add` does; `owners:read` and removal keep working, for the
+hand-over. Three routes the table leaves implicit are served as
+`GET /api/v1/admin/orgs` (the admin list and its ownerless worklist), `PATCH`'s
+`slug` field (the one admin rename) and `POST /api/v1/orgs/{slug}/visibility/apply`
+(the Settings tab's *Apply to existing packages*).
+
+The console's §4.5 screens read four more things, each only by a caller the
+rule names. `OrgMemberDto.via_groups`, to owners and admins: the org's group
+members that a **live** token of a `user:` member carries, the remove dialog's
+warning — a group a user carries only on a sign-in is recorded nowhere and is
+never named. `OrgNamespaceDto.operator`, to members and admins: the TOML
+visibility floor, the seal, `org_grants = false` and the node's gate overrides.
+`package_count` on `/me/orgs` (every package: a member sees them all) and on
+the admin list, and `owner_rows_left` (packages whose owner rows survive, the
+hand-over's worklist) on the admin list and, for owners and admins, the page.
+And `organisation` on the package detail (`GET /api/v1/explore/packages/{r}/{name}`),
+present only when the caller may see the org's page — the rule of
+`GET /api/v1/orgs/{slug}`, so the header is never an oracle (T8). The subjects
+lookup returns bare subjects: no display name is stored, so none is shown.
 
 The old surfaces — `GET/POST/DELETE /api/v1/admin/registries/{r}/namespaces`,
 `/api/v1/me/namespaces*`, `namespace list|claim|remove` — stay for one minor
@@ -615,7 +646,8 @@ the first two lines without the button.
 ```
 
 A member who is not an owner sees the same table without the controls and
-without Add member. Remove on a user who is also in a member group asks:
+without Add member. Remove on a user a live access token of whom carries a
+member group asks:
 
 ```text
 ┌ Remove carol ─────────────────────────────────────────────┐
@@ -633,8 +665,8 @@ so "revoke" never silently leaves access in place.
 ┌ Add a member ─────────────────────────────────────────────┐
 │ Kind   (•) User  ( ) Group                                │
 │ Who    [car____________]                                  │
-│          oidc:carol      Carol Martin                     │
-│          oidc:carlos     Carlos Ruiz                      │
+│          oidc:carol                                       │
+│          oidc:carlos                                      │
 │ Role   [Maintainer ▾]  can publish and yank               │
 │                                     [Cancel]  [Add]       │
 └───────────────────────────────────────────────────────────┘
@@ -653,6 +685,7 @@ select says in one line what the role may do.
 │   (•) Internal                                                            │
 │   ( ) Organisation                                                        │
 │   ( ) Private                                                             │
+│   ( ) Not set — the registry's default applies                            │
 │   [Apply to existing packages]                                            │
 │ Set in config (read-only)                                                 │
 │   npm-local/@acme     floor internal · rules: release_age 0 · not sealed  │
@@ -660,6 +693,8 @@ select says in one line what the role may do.
 │                                                     [Delete organisation] │
 ```
 
+*Not set* is checked for an organisation without a default; saving it sends
+`default_visibility: null`, which clears (an absent field is left alone).
 Delete is disabled with "Detach every namespace first" while one is attached.
 
 **`/me/orgs` — P1, P4 (nominal and empty)**
@@ -692,7 +727,9 @@ The empty state replaces today's "you are not a member" card [R6].
 ```
 
 The banner is the P3 worklist of §2.P; the slug of a migrated org can be
-changed once by an admin while it has no owner (§6.3).
+changed once by an admin while it has no owner (§6.3). The page opens to
+administrators only, as `GET /api/v1/admin/orgs` does, read from `/api/v1/me`'s
+`role` rather than a verb.
 
 **Package page header — P1**
 
@@ -723,7 +760,7 @@ One page for both cases, so the page itself is not an oracle.
 ✕ 3 packages exist under @acme; only an administrator can detach it.
 ✕ @acme/legacy is owned by someone outside this organisation; only an
   administrator can attach @acme.
-✕ No user by that name has signed in here.
+✕ No user by that name is known here.
 ```
 
 Each error names what to do or who can; none discloses a hidden org's name.
@@ -923,7 +960,10 @@ migration can produce, since attach refuses overlap — and the existing
   pass. The ownership checks (`check_ownership_publish_access`,
   `check_ownership_lifecycle_access`, `claim_unowned_package`,
   `register_initial_owner`) [R3] are skipped under an attached namespace
-  (motivation 1). `check_team_visibility` [R9] reads org membership.
+  (motivation 1). A lookup error there does not skip `register_initial_owner`:
+  the row is written, because an unowned package outside any organisation
+  would be claimed by the next publisher, and a row under one (held by a
+  member the gate just accepted) is what the hand-over removes. `check_team_visibility` [R9] reads org membership.
 
 ### 6.2 `crates/config`
 
@@ -935,25 +975,38 @@ migration can produce, since attach refuses overlap — and the existing
 - Phase 1, migration `075_visibility_private_and_galaxy_separator.sql`:
   `local_packages.visibility` CHECK gains `private` [R14], added `NOT VALID`
   and validated in a second statement so the table is not locked for the
-  scan; `team_namespaces.separator` set to `.` on Galaxy registries [R29].
-  The same phase sets `set_ignore_missing(true)` on the embedded migrator
+  scan. Galaxy claims stored with `/` [R29] cannot be told apart in SQL,
+  because the registry kind is config and not a column: the server repairs
+  them at startup, after the migrations, by registry name
+  (`fix_dotted_separators`), in `team_namespaces` and in `org_namespaces`
+  (which 076 fills from it), idempotently. The same phase sets `set_ignore_missing(true)` on the embedded migrator
   [R24], so a binary can start on a database one migration ahead of it —
   what makes the rollback of phase 2 possible (§13).
 - Phase 2, migration `076_organisations.sql`, one transaction:
   `organisations`, `org_members` (`UNIQUE(org, subject)`), `org_namespaces`
   (`UNIQUE(registry, prefix)`, a `separator` column), `org_slug_tombstones`.
   Data move: one organisation per distinct space-stripped `group_id` (today's
-  matching rule, so `Platform Team` and `PlatformTeam` stay one), the group
-  as a `maintainer`, **no owner** (§15 decision 15), every claim as an
+  matching rule, so `Platform Team` and `PlatformTeam` stay one, and §4.2's
+  member matching keeps that rule), the group as a `maintainer`, **no owner** (§15 decision 15), every claim as an
   `org_namespaces` row with its stored separator. Slug: lower-case,
-  `[^a-z0-9]` runs → `-`, trimmed, cut to 39, `org-<n>` when empty, a
-  numeric suffix on collision; an admin may rename a migrated slug once
+  `[^a-z0-9]` runs → `-`, trimmed, cut to 39, `org--<n>` when empty,
+  `<base>--<n>` on collision (`n` unique per group). A derived base never
+  holds `--`, so neither form can collide with a base or with each other; a
+  plain `-<k>` suffix could, with a group literally named `<base>-2`, and
+  abort the migration. An admin may rename a migrated slug once
   while it has no owner. Nested claims are copied as they are and flagged on
   the admin page. A claim on a sealed node is migrated anyway with §4.3's
   warning: refusing it would drop an access the estate has today.
   `team_namespaces` is dropped in the following minor (§13).
 - Attach takes a per-registry advisory lock before its overlap check, so two
-  concurrent attaches cannot both pass rule 4.
+  concurrent attaches cannot both pass rule 4. Rule 5 against a concurrent
+  publish is closed without that lock, which the ownership store does not
+  take: the attach re-checks owner rows after it commits (and takes itself
+  back on a foreign one), and a publish re-checks for an attached namespace
+  after writing its owner row (and takes the row back). Each writes before it
+  reads, so they cannot both miss each other. A failure to remove owner rows
+  after a committed attach leaves the attach standing, logged and audited
+  with the count left, for the hand-over to finish.
 - `local_packages.visibility` CHECK gains `private` in phase 1's migration
   (below); no row is rewritten, because `team` keeps its spelling (§15
   decision 16).
@@ -1042,9 +1095,12 @@ as installed with that job's Node 24 [R19] (the `phase_npm` setup, caches
 under `$HEAVY_WORK`), `mvn` as `phase_maven` runs it, and `batlehub-cli`
 built from the tree for the organisation calls. Tokens: `T_ADMIN`, PATs for
 `alice`, `bob`, `carol` and `mallory`, none of whom shares an IdP group, and
-a machine token `release-bot`. The npm and Maven registries grant
-`"role:user" = ["releases:publish", "namespaces:claim"]` at registry tier and
-`"token:release-bot" = ["releases:publish"]` on the `@acme` namespace block,
+a release bot `release-bot` — a static token whose user the namespace grant
+names, `"user:release-bot"`, because a `token:` subject matches no caller yet
+(`SubjectMatcher::Token`, RFC 0015 phase 2). The npm and Maven registries grant
+`"role:user" = ["releases:read", "releases:list", "source:read",
+"releases:publish", "namespaces:claim"]` at registry tier and
+`"user:release-bot" = ["releases:publish"]` on the `@acme` namespace block,
 so every refusal below is the organisation's and not a missing grant. What
 it proves, on the wire, through the tap:
 
@@ -1053,30 +1109,46 @@ it proves, on the wire, through the tap:
    `"role:user" = ["orgs:create"]` reloaded in, the same call shows `-> 201`.
 2. `alice` attaches `@acme` on the npm registry and `fr.acme` on the Maven
    one; both `POST /api/v1/orgs/acme/namespaces -> 201`. `mallory` creates
-   `evil` and attaches `@acme/tools` on npm: `-> 409`, and the body does not
-   contain `acme` — `@acme` holds no package yet, so she cannot see its page.
+   `evil` and attaches `@acme/tools` on npm: `-> 409`, and the body, her own
+   prefix taken out, does not contain `acme` — `@acme` holds no package yet, so
+   she cannot see its page. Observed: *"@acme/tools overlaps a namespace
+   another organisation owns"*.
 3. `alice` adds `bob` as `maintainer`. `npm publish` of `@acme/ui@1.0.0` as
    `alice`, then `@acme/ui@1.0.1` as `bob`: both `PUT /proxy/<npm>/@acme%2fui
-   -> 201`. **This is motivation 1**, which today ends `-> 403` with *owned
+   -> 200` (the npm publish route answers `200`, as it always has). **This is motivation 1**, which today ends `-> 403` with *owned
    by another publisher*.
 4. `npm publish @acme/ui@1.0.2` as `carol` (not a member, but holding
    `releases:publish` at registry tier) exits non-zero with npm's `E403`; the
-   tap shows the `PUT -> 403` and no later request. Whether npm prints the
-   body's message line is recorded here and §4.5's mock follows it. This is
+   tap shows the `PUT -> 403` and no request after it (npm 11 reads the
+   packument first), and the refused `1.0.2` tarball answers `404` to the
+   admin — nothing was stored. npm prints the body's message on its own line
+   (npm 11.19, Node 24.21): *"403 Forbidden - PUT …/@acme%2fui - '@acme'
+   belongs to an organisation you cannot publish to; ask one of its owners"*,
+   followed by npm's generic *"In most cases, you or one of your dependencies
+   …"* paragraph. This is
    the org write gate: the union alone would have let her through.
 5. `alice` adds `carol` as `maintainer` through the API; the **next** `npm
-   publish` as `carol` shows `-> 201`, with no reload between the two (§5.2).
-6. `npm publish @acme/cli@0.1.0` with the `release-bot` token shows `-> 201`:
+   publish` as `carol` shows `-> 200`, with no reload between the two (§5.2).
+6. `npm publish @acme/cli@0.1.0` with the `release-bot` token shows `-> 200`:
    a TOML grant on the namespace node passes the gate (P2's journey).
 7. `alice` sets the org default to `team` and publishes `@acme/secret@1.0.0`
    (the default applies at first publish, §4.2); `npm install @acme/secret`
    as `mallory` with a cold cache exits non-zero, the tap shows the packument
-   `GET /proxy/<npm>/@acme%2fsecret -> 404` and **no** tarball request; as
+   `GET /proxy/<npm>/@acme%2fsecret -> 403` and **no** tarball request; as
    `carol` the tarball request is `-> 200`. `@acme/ui`, published before the
    change, is still installable by `mallory` until *Apply to existing
-   packages* runs, after which her packument request is `-> 404` too.
-8. `mvn deploy` of `fr.acme:lib:1.0.0` as `bob` exits 0 (`PUT
-   …lib-1.0.0.jar -> 2xx`), and `GET /api/v1/orgs/acme/packages` lists both
+   packages* runs, after which her packument request is `-> 403` too. *`403`,
+   not the `404` first written here:* the visibility gate refuses as it has
+   for `team` since before this RFC, and its reason — *"package visibility is
+   'organisation'; you must be a member of the owning organisation"* — names
+   no organisation. That it tells `mallory` the package exists is the existing
+   `team` behaviour, not something this RFC adds. Running this case found a
+   defect: the local packument wrote a scoped `dist.tarball` unencoded
+   (`…/@acme/secret/1.0.0/tarball`, four segments, `404`), so no scoped local
+   package was installable; it now writes `@acme%2Fsecret`, as the proxy path
+   already did.
+8. `mvn deploy:deploy-file` of `fr.acme:lib:1.0.0` as `bob` exits 0 (`PUT
+   …lib-1.0.0.jar -> 201`), and `GET /api/v1/orgs/acme/packages` lists both
    `@acme/ui` and `fr.acme:lib` — one org across two registries.
 9. The operator reloads a TOML `grants = {}` on `@acme`: `bob`'s next `npm
    publish` is `-> 403`, `GET /api/v1/orgs/acme/namespaces` marks the node
@@ -1087,18 +1159,24 @@ it proves, on the wire, through the tap:
 10. `alice`, the only owner, removes herself: `DELETE
     /api/v1/orgs/acme/members/user:alice -> 409`.
 11. `alice` tries to detach `@acme`: `-> 409` (packages under it). An admin
-    detaches it: `-> 204`, `@acme/ui` is still installable by a reader, and
-    `bob`'s next publish now rests on the registry grant alone (`-> 201` in
-    this config) — detaching moved no package and is why it is admin-only.
+    detaches it: `-> 204`; `@acme/ui`'s packument still answers the admin
+    `200` and still refuses `mallory` (`403`) — after case 7's *Apply* it is
+    `team`, and `team` outside any organisation is readable by nobody but an
+    admin, so a detach widens nothing — and `bob`'s next publish now rests on
+    the registry grant alone (`-> 200` in this config). Detaching moved no
+    package and is why it is admin-only. *Corrected: the first wording had a
+    reader install `@acme/ui` after the detach, which case 7 had made `team`.*
 12. Run right after case 7's *Apply to existing packages*, before case 9:
     `mallory` requests `GET /api/v1/orgs/acme`: `-> 404`, byte-identical body
     to `GET /api/v1/orgs/no-such-org`.
 
 Beside it, the console: `tests/heavy/console_fetch.sh` gains `/orgs/acme`,
 `/me/orgs` and `/admin/access/organisations` in its route list, asserting
-each page's API calls answer `2xx` for an owner, that a freshly created org
+each page's API calls answer `2xx` for an owner (for an admin on
+`/admin/access/organisations`, an admin page), that a freshly created org
 with no namespace opens for its owner (§4.5's empty state), and that
-`/orgs/acme` is the `404` page for `mallory`.
+`/orgs/acme` is the `404` page for `mallory` — the same page as an unknown
+slug.
 
 An organisation needs nothing from outside the instance, so it must work
 unchanged on a disconnected one. `tests/heavy/airgap.sh` proves it on the
@@ -1106,13 +1184,24 @@ disconnected server, the tap watching for egress:
 
 13. On the disconnected instance, an admin creates `acme`, attaches `@acme` on
     a local npm registry and adds `bob` as `maintainer`; `npm publish
-    @acme/offline@1.0.0` as `bob` shows `PUT -> 201`, `npm install` of it as
-    a member shows the tarball `-> 200`, and the tap records **no** request
-    to any upstream host during the whole case.
-14. On the same instance, `GET /api/v1/orgs/acme/packages` lists
-    `@acme/offline` beside a package imported from a bundle under the same
-    prefix: an imported package under an attached namespace is governed by
-    the organisation like a published one.
+    @acme/offline@1.0.0` as `bob` shows `PUT -> 200`, `npm install` of it as
+    a member shows the tarball `-> 200`, both clients under the suite's
+    egress denial; every request of the case is to the org API or the local
+    registry, and the instance's miss log holds nothing for that registry — it
+    asked no upstream for anything. `GET /api/v1/orgs/acme/packages` lists
+    exactly `@acme/offline`.
+14. *Not written: the claim does not hold.* It said `GET
+    /api/v1/orgs/acme/packages` lists `@acme/offline` beside a package
+    imported from a bundle under the same prefix. A bundle import writes the
+    **proxy cache** (`artifact:{key}`, `crates/web/src/handlers/air_gap.rs`),
+    never `local_packages`, and an organisation lists and governs
+    `local_packages` only — while an organisation attaches only local or
+    hybrid registries. So an imported package under an attached prefix is
+    neither listed by the organisation nor given its visibility, and on a
+    local registry it is not served at all. Case 13 asserts the listing of
+    the published package alone. Whether import should land in a local
+    registry is an open question for the maintainer, not something this RFC
+    can assert.
 
 No registry kind is added, so the closed-world and soak gates are not owed.
 
@@ -1173,7 +1262,7 @@ that the org must not cross.
 | T5 | Elevation — attach takes over a prefix holding someone else's packages | B2 | attach rule 5 (§4.2), admin-only takeover | an admin can decide a takeover; audited |
 | T6 | Elevation — detach leaves packages publishable by the whole registry | B2 | detach admin-only once packages exist | none |
 | T7 | Elevation — an org unseals a sealed node by union | B4 | attach refused on a seal; a seal suppresses role grants (§5.1) | none |
-| T8 | Info disclosure — a hidden org's existence or members leak | B1 | `404` parity with an unknown slug; member list for members and admins only; the overlap `409` and the publish `403` name the org only to a caller who can see it | slug-taken `409` on create discloses existence to holders of `orgs:create`, accepted (§7.2) |
+| T8 | Info disclosure — a hidden org's existence or members leak | B1 | `404` parity with an unknown slug; member list for members and admins only; the overlap `409`, the publish `403` and the package page's `organisation` name the org only to a caller who can see it; the operator's facts only to members and admins | slug-taken `409` on create discloses existence to holders of `orgs:create`, accepted (§7.2) |
 | T9 | Info disclosure — `team`-visible packages listed to non-members | B1 | visibility gate shared with listings (one matcher, §5.3) | none known; §6.P case 7 |
 | T10 | Spoofing — a member added as `group:*:name` matches a same-named group from another provider | B2 | subjects use `SubjectMatcher`; the console writes `group:<provider>:<name>`; `group:*:` comes only from migration, where the claim already matched any provider | as today for migrated orgs; an owner can re-add the group provider-scoped |
 | T11 | Repudiation — who added a member or attached a prefix is unknowable | B2 | an audit event per write with actor, org, subject, before/after (§10.1) | none |
@@ -1233,6 +1322,17 @@ authentication stays the existing providers'.
 - `GET /api/v1/orgs/{slug}/packages` is paginated (50 per page, as the namespace
   table today [R22]) and filtered in SQL by the shared predicate, never in
   memory.
+- `GET /api/v1/orgs` is open to anonymous callers, so its cost must not grow
+  with the packages behind each organisation: it is paginated (`per_page` ≤
+  100, by slug) and visibility is one query — a member, an admin, or an
+  `EXISTS` over the org's packages through the explore listing's own gate
+  (`local_visibility_predicate_at` and the grant tier's readable scopes) — and
+  the page's rows (owner count, namespaces; the caller's roles) two more. `GET /api/v1/orgs/{slug}`
+  runs the same query narrowed to the slug, so a hidden organisation costs
+  what an unknown one does, not a package scan. `private` packages, whose
+  readers come only from grants on the package, never open an organisation
+  to a non-member, as they never appear in explore: hiding is the safe
+  direction (RFC 0015 §6.3).
 
 ### 7.6 Existing defences that still hold
 
@@ -1309,9 +1409,15 @@ and no mutation does.
   the read path; the org write gate adds one indexed query on write paths
   only.
 - Storage: three small tables; at the §7.5 bounds an org is under 100 KB.
-- The packages tab reuses the existing paginated listing query with the
-  shared predicate; statements per request on
-  `/api/v1/orgs/{slug}/packages` to be measured by the `db_calls` suite.
+- The packages tab reuses the explore listing's predicate in one paginated
+  query (one row per package, its newest visible version) plus its count;
+  `GET /api/v1/orgs` is two statements for visibility (page, count) and two
+  for the rows (summaries, the caller's roles), plus up to two per configured registry hierarchy whose package grants the
+  caller's readable scope needs. Statements per request on both to be
+  measured by the `db_calls` suite. `/me/orgs` adds one grouped package count,
+  the admin list that and one grouped owner-row count; the member list adds two
+  bounded token reads; the package page adds the write gate's namespace lookup
+  and the page check. None is per row.
 
 ---
 
@@ -1376,8 +1482,10 @@ and no mutation does.
   Schema gains `org_grants`. Schema: migration 075, one transaction,
   reversible within one minor (below).
 - **API/CLI.** The old namespace routes and commands answer for one minor
-  release as adapters, with a `Deprecation` header and a CLI warning, then are
-  removed in the next.
+  release as adapters, with a `Deprecation` header (RFC 9745,
+  `Deprecation: @1796342400`, i.e. 2026-12-04) and a CLI warning, then are
+  removed in the next. No `Sunset` header: the removal is a release, not a
+  date.
 - **Operator prerequisites.** None.
 - **Rolling upgrade.** Old replicas must be drained before 076 runs: they
   would keep writing `team_namespaces` claims the new code no longer reads.
@@ -1477,13 +1585,21 @@ and no mutation does.
 | 16 | Rename the visibility value `team` to `org`? *(last-review panel)* | **No: `team` stays the stored and wire value**, labelled *Organisation* in the console and docs. Renaming breaks old replicas mid-upgrade, the `policy` CHECK, every API consumer and the JSON Schema, for a word. |
 | 17 | How does an owner name a member? *(last-review panel)* | **A `user:` this instance has never seen is refused (`422`); groups are accepted as written with a "not seen yet" marker; owners get a bounded prefix lookup of three characters or more** (§4.4). |
 | 18 | How does `ovsx create-namespace` map onto organisations? *(last-review panel)* | **The old verb, at the namespace coordinate as today, stands in for both new verbs; the call's group becomes `maintainer`; a foreign organisation answers `404`** (§6.4). Requiring `orgs:create` would break estates that opened `openvsx:namespace:claim` to users. |
+| 19 | A non-member asks for a `team` package: `403` or `404`? *(§6.P case 7, real-client run)* | **`403`, as every visibility refusal answers today.** The body names no organisation, so T8 holds; it does confirm the package exists, which a `404` would hide, but that would change every visibility refusal, not only organisations' — a change for its own RFC if it is wanted. |
 
 ### Still open
 
-None. Decisions 6 to 11 were the draft's open questions 1 to 6; decisions
-12, 13 and 15 to 18 were raised by the last-review panel. All were settled on
-the recommendation the text was written to (2026-12-04), so no section above
-changed with them.
+Decisions 6 to 11 were the draft's open questions 1 to 6; decisions 12, 13
+and 15 to 18 were raised by the last-review panel; decision 19 by the
+real-client run (2026-12-05).
+
+20. **Should a bundle import land in an organisation's registry?** The
+    real-client run found that an import writes the proxy cache only, never
+    `local_packages`, so a package imported under an attached prefix is
+    neither listed nor governed by the organisation (§6.P case 14). Making
+    imports land in a local registry is an air-gap design change (RFC 0008)
+    rather than an organisation one. *Recommendation: settle it in a bis of
+    RFC 0008, and keep this RFC's claim limited to what case 13 proves.*
 
 ---
 
