@@ -17,6 +17,7 @@ mod eco_terraform;
 mod lifecycle;
 mod publish;
 mod read;
+pub(crate) use read::readable_packages_in;
 
 pub use eco_composer::COMPOSER_DIST_SHA1;
 pub use eco_devfile::DevfileIndex;

@@ -310,8 +310,35 @@ impl AuditTrailStore for PgPackageRepository {
                 .db_err()?
                 .rows_affected();
         }
+        // RFC 0015-bis §9: a membership names the user (`user:<provider>:<id>`, or the
+        // bare id the other tables hold), and an organisation its creator.
+        let mut memberships = sqlx::query(
+            "UPDATE org_members SET subject = 'user:' || $2
+             WHERE subject LIKE 'user:%'
+               AND (subject = 'user:' || $1 OR right(subject, length($1) + 1) = ':' || $1)",
+        )
+        .bind(user_id)
+        .bind(pseudonym)
+        .execute(&mut *tx)
+        .await
+        .db_err()?
+        .rows_affected();
+        memberships += sqlx::query(
+            "UPDATE organisations SET created_by = $2
+             WHERE created_by = $1 OR right(created_by, length($1) + 1) = ':' || $1",
+        )
+        .bind(user_id)
+        .bind(pseudonym)
+        .execute(&mut *tx)
+        .await
+        .db_err()?
+        .rows_affected();
         tx.commit().await.db_err()?;
-        Ok(ErasedElsewhere { tokens, blocks })
+        Ok(ErasedElsewhere {
+            tokens,
+            blocks,
+            memberships,
+        })
     }
 
     async fn subject_export(&self, user_id: &str) -> Result<serde_json::Value, CoreError> {

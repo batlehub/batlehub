@@ -11,7 +11,9 @@ use batlehub_core::{
     services::AdminService,
 };
 
-use crate::{error::AppError, extractors::AuthIdentity};
+use batlehub_core::services::organisation::OrgService;
+
+use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryModeMap};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TeamNamespaceDto {
@@ -84,12 +86,16 @@ pub struct ClaimNamespaceRequest {
     ),
     security(("bearer_token" = [])),
 )]
-#[get("/api/v1/admin/registries/{registry}/namespaces")]
+#[get(
+    "/api/v1/admin/registries/{registry}/namespaces",
+    wrap = "crate::handlers::back_office::deprecated()"
+)]
 pub async fn list_namespaces(
     path: web::Path<(String,)>,
     identity: AuthIdentity,
     store: web::Data<Arc<dyn TeamNamespacePort>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    orgs: Option<web::Data<Arc<OrgService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry,) = path.into_inner();
     crate::handlers::back_office::require_verb(
@@ -99,10 +105,12 @@ pub async fn list_namespaces(
         &hot,
     )
     .await?;
-    let namespaces = store
-        .list_namespaces(&registry)
-        .await
-        .map_err(AppError::from)?;
+    // RFC 0015-bis §13: an adapter over organisations for one minor.
+    let namespaces = match crate::handlers::back_office::org_service(&hot, orgs.as_ref()).await? {
+        Some(orgs) => orgs.as_claims(Some(&registry), None).await,
+        None => store.list_namespaces(&registry).await,
+    }
+    .map_err(AppError::from)?;
     Ok(HttpResponse::Ok().json(with_counts(&store, namespaces).await))
 }
 
@@ -116,11 +124,16 @@ pub async fn list_namespaces(
     responses(
         (status = 204, description = "Namespace claimed"),
         (status = 403, description = "`owners:write` required"),
-        (status = 409, description = "Prefix already claimed"),
+        (status = 409, description = "Prefix already claimed, sealed, or over packages owned outside the group"),
+        (status = 422, description = "Proxy registry, or a malformed prefix or group"),
     ),
     security(("bearer_token" = [])),
 )]
-#[post("/api/v1/admin/registries/{registry}/namespaces")]
+#[post(
+    "/api/v1/admin/registries/{registry}/namespaces",
+    wrap = "crate::handlers::back_office::deprecated()"
+)]
+#[allow(clippy::too_many_arguments)]
 pub async fn claim_namespace(
     path: web::Path<(String,)>,
     body: web::Json<ClaimNamespaceRequest>,
@@ -128,6 +141,9 @@ pub async fn claim_namespace(
     store: web::Data<Arc<dyn TeamNamespacePort>>,
     admin_svc: web::Data<Arc<AdminService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    orgs: Option<web::Data<Arc<OrgService>>>,
+    map: web::Data<RegistryMap>,
+    modes: web::Data<RegistryModeMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry,) = path.into_inner();
     crate::handlers::back_office::require_verb(
@@ -142,6 +158,22 @@ pub async fn claim_namespace(
     }
     if body.group_id.is_empty() {
         return Err(AppError::bad_request("group_id must not be empty"));
+    }
+    // RFC 0015-bis §13: the claim becomes an attach. The group is stored as
+    // sent, because a member subject matches the IdP's spelling exactly.
+    if let Some(orgs) = crate::handlers::back_office::org_service(&hot, orgs.as_ref()).await? {
+        let facts = crate::handlers::back_office::registry_facts(&registry, &map, &modes)?;
+        orgs.claim_for_group(
+            &identity.0,
+            &identity.1,
+            &registry,
+            &body.prefix,
+            body.group_id.trim(),
+            facts,
+        )
+        .await
+        .map_err(AppError::from)?;
+        return Ok(HttpResponse::NoContent().finish());
     }
     let group_id = body.group_id.replace(' ', "");
     // RFC 0015 §4.1 — the claim records the ecosystem's separator, taken from the
@@ -190,16 +222,21 @@ pub async fn claim_namespace(
     responses(
         (status = 204, description = "Namespace released (or did not exist)"),
         (status = 403, description = "`owners:write` required"),
+        (status = 409, description = "Packages lie under the prefix (non-admin caller)"),
     ),
     security(("bearer_token" = [])),
 )]
-#[delete("/api/v1/admin/registries/{registry}/namespaces/{prefix:.*}")]
+#[delete(
+    "/api/v1/admin/registries/{registry}/namespaces/{prefix:.*}",
+    wrap = "crate::handlers::back_office::deprecated()"
+)]
 pub async fn release_namespace(
     path: web::Path<(String, String)>,
     identity: AuthIdentity,
     store: web::Data<Arc<dyn TeamNamespacePort>>,
     admin_svc: web::Data<Arc<AdminService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    orgs: Option<web::Data<Arc<OrgService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, prefix) = path.into_inner();
     crate::handlers::back_office::require_verb(
@@ -209,6 +246,13 @@ pub async fn release_namespace(
         &hot,
     )
     .await?;
+    // RFC 0015-bis §13: the release becomes a detach, under its rule (T6).
+    if let Some(orgs) = crate::handlers::back_office::org_service(&hot, orgs.as_ref()).await? {
+        orgs.release_for_registry(&identity.0, &identity.1, &registry, &prefix)
+            .await
+            .map_err(AppError::from)?;
+        return Ok(HttpResponse::NoContent().finish());
+    }
     store
         .release_namespace(&registry, &prefix)
         .await
@@ -234,12 +278,24 @@ pub async fn release_namespace(
     ),
     security(("bearer_token" = [])),
 )]
-#[get("/api/v1/me/namespaces")]
+#[get(
+    "/api/v1/me/namespaces",
+    wrap = "crate::handlers::back_office::deprecated()"
+)]
 pub async fn my_namespaces(
     identity: AuthIdentity,
     store: web::Data<Arc<dyn TeamNamespacePort>>,
+    hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    orgs: Option<web::Data<Arc<OrgService>>>,
 ) -> Result<impl Responder, AppError> {
     crate::handlers::back_office::require_authenticated(&identity)?;
+    if let Some(orgs) = crate::handlers::back_office::org_service(&hot, orgs.as_ref()).await? {
+        let namespaces = orgs
+            .as_claims(None, Some(&identity.0))
+            .await
+            .map_err(AppError::from)?;
+        return Ok(HttpResponse::Ok().json(with_counts(&store, namespaces).await));
+    }
     let normalized_groups: Vec<String> =
         identity.groups.iter().map(|g| g.replace(' ', "")).collect();
     let namespaces = store
@@ -300,7 +356,10 @@ pub struct NamespacePackageDto {
     ),
     security(("bearer_token" = [])),
 )]
-#[get("/api/v1/me/namespaces/{registry}/{prefix:.*}/packages")]
+#[get(
+    "/api/v1/me/namespaces/{registry}/{prefix:.*}/packages",
+    wrap = "crate::handlers::back_office::deprecated()"
+)]
 pub async fn my_namespace_packages(
     path: web::Path<(String, String)>,
     query: web::Query<NamespacePackagesQuery>,

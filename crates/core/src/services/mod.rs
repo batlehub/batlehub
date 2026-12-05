@@ -21,6 +21,8 @@ pub mod local_registry;
 pub mod metrics;
 pub mod mise_wire;
 pub mod openpgp;
+pub mod org_grants;
+pub mod organisation;
 pub mod ownership_grants;
 pub mod protocols;
 pub mod proxy;

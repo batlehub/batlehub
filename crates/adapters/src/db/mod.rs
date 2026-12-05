@@ -115,6 +115,7 @@ pub use governance::policy::PgPolicyRepository;
 pub use governance::signing_keys::PgSigningKeyStore;
 
 #[cfg(feature = "db-postgres")]
+pub use governance::organisation::PgOrganisationStore;
 pub use governance::team_namespace::PgTeamNamespaceStore;
 
 #[cfg(feature = "db-postgres")]

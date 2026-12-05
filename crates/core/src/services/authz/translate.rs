@@ -114,6 +114,8 @@ pub struct NamespaceSpec {
     pub grants: Option<GrantMap>,
     /// RFC 0015 §4.7 — this namespace's grants are in shadow until the date.
     pub shadow: Option<crate::entities::DryRun>,
+    /// `org_grants = false`: an attached organisation's roles grant nothing here.
+    pub org_grants_off: bool,
 }
 
 /// Build a registry's whole grant hierarchy: the registry node and its
@@ -166,7 +168,8 @@ pub fn build_grants(
                         format!("namespace:{}", ns.match_prefix),
                         ns.grants.clone(),
                     )
-                    .shadowed(ns.shadow.clone()),
+                    .shadowed(ns.shadow.clone())
+                    .with_org_grants_off(ns.org_grants_off),
                 )
             })
             .collect(),
@@ -431,6 +434,9 @@ pub fn instance_node(explicit: Option<&GrantMap>) -> Node {
             Action::TerraformSigningKeysWrite,
             Action::JetbrainsChannelAssign,
             Action::OpenvsxNamespaceClaim,
+            // RFC 0015-bis: admin-only by default, opened by one grant line.
+            Action::OrgsCreate,
+            Action::NamespacesClaim,
             // RFC 0039 §4.5, for the same reason: new, and no translation rule
             // produces it.
             Action::DevfileStackClaim,

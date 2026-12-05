@@ -163,4 +163,16 @@ pub trait OwnershipPort: Send + Sync {
         let _ = identity;
         Ok(vec![])
     }
+
+    /// RFC 0015-bis §13: per organisation slug, how many packages under its
+    /// `namespaces` still have a `package_owners` row — the rows a migration
+    /// left behind, the hand-over's worklist. One read. `None` when this store
+    /// cannot count them (a wrapper must delegate, not fall back to this).
+    async fn owned_under(
+        &self,
+        namespaces: &[crate::entities::OrgNamespace],
+    ) -> Result<Option<Vec<(String, u64)>>, CoreError> {
+        let _ = namespaces;
+        Ok(None)
+    }
 }

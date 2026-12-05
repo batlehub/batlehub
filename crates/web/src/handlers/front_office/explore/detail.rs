@@ -265,6 +265,11 @@ pub struct ExplorePackageDetailResponse {
     /// would leak that the software exists — the same suppression the derived
     /// README applies).
     pub links: Option<PackageLinksDto>,
+    /// RFC 0015-bis §4.5: the organisation owning the package, only when the
+    /// caller may see its page (`GET /api/v1/orgs/{slug}`'s rule); absent
+    /// otherwise, so a hidden organisation is never named here (T8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organisation: Option<crate::handlers::back_office::orgs::PackageOrgDto>,
 }
 
 /// A package's own links, normalised to something a browser can open.
@@ -427,6 +432,7 @@ pub async fn explore_package_detail(
     sbom_svc: Option<web::Data<Arc<SbomService>>>,
     proxy_svc: web::Data<Arc<ProxyService>>,
     mode_map: web::Data<RegistryModeMap>,
+    orgs: Option<web::Data<Arc<batlehub_core::services::organisation::OrgService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = &path.registry;
     let name = &path.name;
@@ -573,6 +579,14 @@ pub async fn explore_package_detail(
             // page ignores is not a switch.
             may_ask_upstream: query.upstream != UpstreamMode::Skip && upstream_detail_enabled,
         })
+        .await,
+        organisation: crate::handlers::back_office::orgs::owning_org(
+            &hot,
+            orgs.as_ref(),
+            &identity,
+            registry,
+            name,
+        )
         .await,
     }))
 }

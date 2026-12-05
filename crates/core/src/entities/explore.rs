@@ -264,9 +264,30 @@ pub struct ExploreViewer {
     pub is_authenticated: bool,
     /// The caller's group memberships, used for `Visibility::Team`.
     pub groups: Vec<String>,
+    /// The caller's user principal (`<provider>:<id>`), for organisation
+    /// membership (RFC 0015-bis): `Visibility::Team` means "a member of the
+    /// owning organisation", and a membership can name the user directly.
+    pub user: Option<String>,
 }
 
 impl ExploreViewer {
+    /// The viewer `identity` is, as every listing query reads it: admins bypass,
+    /// `internal` needs `Role::User`, `team` needs organisation membership.
+    pub fn for_identity(identity: &crate::entities::Identity) -> Self {
+        Self {
+            is_admin: identity.is_admin(),
+            is_authenticated: identity.has_role_at_least(&Role::User),
+            groups: identity.groups.clone(),
+            user: identity.user_principal(),
+        }
+    }
+
+    /// The member-subject spellings this viewer can be stored under in
+    /// `org_members`, for the SQL visibility predicate's `= ANY(...)`.
+    pub fn member_subjects(&self) -> Vec<String> {
+        crate::entities::member_subject_candidates(self.user.as_deref(), &self.groups)
+    }
+
     /// Group ids with spaces removed, matching how `check_team_visibility`
     /// compares them (`g.replace(' ', "")`). Pre-normalising here keeps the
     /// comparison identical on the SQL side, where doing it per row would be

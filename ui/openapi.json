@@ -2362,6 +2362,38 @@
         ]
       }
     },
+    "/api/v1/admin/orgs": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Every organisation, for the admin page; `owners == 0` is the worklist of\nclaim-born organisations nobody runs yet.",
+        "operationId": "admin_list_orgs",
+        "responses": {
+          "200": {
+            "description": "All organisations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrators only"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/packages": {
       "get": {
         "tags": [
@@ -3920,7 +3952,10 @@
             "description": "`owners:write` required"
           },
           "409": {
-            "description": "Prefix already claimed"
+            "description": "Prefix already claimed, sealed, or over packages owned outside the group"
+          },
+          "422": {
+            "description": "Proxy registry, or a malformed prefix or group"
           }
         },
         "security": [
@@ -3964,6 +3999,9 @@
           },
           "403": {
             "description": "`owners:write` required"
+          },
+          "409": {
+            "description": "Packages lie under the prefix (non-admin caller)"
           }
         },
         "security": [
@@ -4015,7 +4053,7 @@
             }
           },
           "403": {
-            "description": "`owners:read` required"
+            "description": "`owners:read` at the package required"
           },
           "503": {
             "description": "Ownership not configured"
@@ -4068,10 +4106,10 @@
             "description": "Owner added"
           },
           "403": {
-            "description": "`owners:write` required"
+            "description": "`owners:write` at the package required"
           },
           "409": {
-            "description": "Already an owner"
+            "description": "Already an owner, or the package lies under an organisation"
           },
           "503": {
             "description": "Ownership not configured"
@@ -4134,7 +4172,7 @@
             "description": "Owner removed"
           },
           "403": {
-            "description": "`owners:write` required"
+            "description": "`owners:write` at the package required"
           },
           "503": {
             "description": "Ownership not configured"
@@ -4201,7 +4239,7 @@
           "back-office"
         ],
         "summary": "Set the visibility of a package (all versions simultaneously).",
-        "description": "Accessible with the registry's `owners:read` (get) or `owners:write` (set)\npermission, or as a member of the team that owns the package namespace.\nAccepted values: `\"public\"`, `\"internal\"`, `\"team\"`.\nThe package name may contain slashes (e.g. `\"frontend/utils\"`).",
+        "description": "Requires `owners:write` at the package (an organisation owner holds it at\nits namespaces). A non-admin may not set a value wider than the operator's\nTOML visibility there, and `team` needs an attached namespace (`422`).\nAccepted values: `\"public\"`, `\"internal\"`, `\"team\"`, `\"private\"`.\nThe package name may contain slashes (e.g. `\"frontend/utils\"`).",
         "operationId": "set_package_visibility",
         "parameters": [
           {
@@ -4241,7 +4279,10 @@
             "description": "Invalid visibility value"
           },
           "403": {
-            "description": "Owners permission or namespace membership required"
+            "description": "`owners:write` at the package required"
+          },
+          "422": {
+            "description": "Wider than the operator allows, or `team` outside an organisation"
           }
         },
         "security": [
@@ -7778,6 +7819,38 @@
         ]
       }
     },
+    "/api/v1/me/orgs": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "summary": "The organisations the caller is a member of, with its role.",
+        "operationId": "my_orgs",
+        "responses": {
+          "200": {
+            "description": "Memberships",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/me/quota": {
       "get": {
         "tags": [
@@ -7831,6 +7904,765 @@
           },
           "404": {
             "description": "No mise-versions registry has auto_wire enabled"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Organisations whose page the caller may see, one page at a time, by slug.",
+        "operationId": "list_orgs",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Zero-based page.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "description": "At most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Visible organisations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Create an organisation; the caller becomes its first owner.",
+        "operationId": "create_org",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrgRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`orgs:create` required"
+          },
+          "409": {
+            "description": "Slug taken or used before"
+          },
+          "422": {
+            "description": "Malformed slug, name or description, or the per-user cap"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "One organisation's page.",
+        "operationId": "get_org",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Delete an organisation with no namespace attached; its slug is never reused.",
+        "operationId": "delete_org",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          },
+          "409": {
+            "description": "A namespace is still attached"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Edit name, description, default visibility; an admin may also rename a migrated slug.",
+        "operationId": "edit_org",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditOrgRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Edited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          },
+          "409": {
+            "description": "Rename refused"
+          },
+          "422": {
+            "description": "Wider than the operator allows, or malformed input"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/handover": {
+      "post": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Hand the packages under the organisation's prefixes to it: remove their\nowner rows. Admins always; an owner when every such owner is a member.",
+        "operationId": "handover_org",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Packages handed over",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgCountResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          },
+          "409": {
+            "description": "A package is owned outside the organisation (non-admin caller)"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/members": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "The members, for members and admins.",
+        "operationId": "list_org_members",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgMemberDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Members and admins only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/members/{subject}": {
+      "put": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Add a member, or change its role.",
+        "operationId": "set_org_member",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "`user:<provider>:<id>` or `group:<provider>:<name>`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrgMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Member set"
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          },
+          "409": {
+            "description": "Demoting the last owner"
+          },
+          "422": {
+            "description": "Not a person or group, unknown user, unknown role, or the member cap"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Remove a member; a member may remove itself (leave).",
+        "operationId": "remove_org_member",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "The member's subject, as listed",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Member removed"
+          },
+          "403": {
+            "description": "Owner, admin, or the member itself only"
+          },
+          "404": {
+            "description": "No such organisation or member"
+          },
+          "409": {
+            "description": "Removing the last owner"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/namespaces": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "The namespaces the organisation owns.",
+        "operationId": "list_org_namespaces",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Namespaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgNamespaceDto"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Attach a namespace (§4.2 rules 1–6).",
+        "operationId": "attach_org_namespace",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachNamespaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Attached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgNamespaceDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner and `namespaces:claim` on the registry required"
+          },
+          "404": {
+            "description": "No such organisation or registry"
+          },
+          "409": {
+            "description": "Overlap, sealed, or packages owned outside the organisation"
+          },
+          "422": {
+            "description": "Proxy registry, malformed prefix, or the namespace cap"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/namespaces/{registry}/{prefix}": {
+      "delete": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Detach a namespace; admins only once a package lies under it.",
+        "operationId": "detach_org_namespace",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "prefix",
+            "in": "path",
+            "description": "Namespace prefix (may contain slashes)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Detached"
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation or namespace"
+          },
+          "409": {
+            "description": "Packages lie under the prefix (non-admin caller)"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/packages": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "The packages under the organisation's namespaces that the caller may see.",
+        "operationId": "list_org_packages",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "registry",
+            "in": "query",
+            "description": "Only this registry.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Packages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgPackageListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/subjects": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Subjects this instance has seen, for an owner adding a member: prefix\nmatches of three characters or more, at most ten.",
+        "operationId": "lookup_org_subjects",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "A prefix of at least three characters.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching `user:` subjects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          },
+          "422": {
+            "description": "`q` shorter than three characters"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/visibility/apply": {
+      "post": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "*Apply to existing packages*: rewrite the visibility of the packages under\nthe organisation's prefixes to its default, never widening one.",
+        "operationId": "apply_org_visibility",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Organisation slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Packages rewritten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgCountResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner (or admin) only"
+          },
+          "404": {
+            "description": "No such organisation, or the caller cannot see it"
+          },
+          "422": {
+            "description": "The organisation has no default visibility"
           }
         },
         "security": [
@@ -9098,8 +9930,14 @@
           "403": {
             "description": "`openvsx:namespace:claim` required"
           },
+          "404": {
+            "description": "Unknown registry, or an organisation of that name the caller does not own"
+          },
           "409": {
             "description": "Already claimed"
+          },
+          "422": {
+            "description": "The name does not map to an organisation slug"
           }
         },
         "security": [
@@ -10492,6 +11330,9 @@
           },
           "404": {
             "description": "Unknown registry, not a local registry, or ownership not enabled"
+          },
+          "409": {
+            "description": "The crate lies under an organisation's namespace"
           }
         },
         "security": [
@@ -23733,6 +24574,14 @@
           "removebetamember",
           "claimnamespace",
           "releasenamespace",
+          "orgcreated",
+          "orgdeleted",
+          "orgedited",
+          "orgmemberset",
+          "orgmemberremoved",
+          "orgnamespaceattached",
+          "orgnamespacedetached",
+          "orgvisibilitydefaultset",
           "resetquota",
           "tombstonecompact",
           "grantwrite",
@@ -24349,6 +25198,21 @@
           "channel": {
             "type": "string",
             "description": "The release channel. The **empty string is Stable**, which is\nJetBrains' own convention and not a missing value — `eco_jetbrains.rs`\nreads it the same way when selecting builds."
+          }
+        }
+      },
+      "AttachNamespaceRequest": {
+        "type": "object",
+        "required": [
+          "registry",
+          "prefix"
+        ],
+        "properties": {
+          "prefix": {
+            "type": "string"
+          },
+          "registry": {
+            "type": "string"
           }
         }
       },
@@ -25858,6 +26722,28 @@
           }
         }
       },
+      "CreateOrgRequest": {
+        "type": "object",
+        "required": [
+          "slug"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the slug."
+          },
+          "slug": {
+            "type": "string",
+            "description": "`[a-z0-9][a-z0-9-]{0,38}`, never reused once deleted."
+          }
+        }
+      },
       "CreateSubscriptionRequest": {
         "type": "object",
         "required": [
@@ -26213,6 +27099,41 @@
           "version": {
             "type": "string",
             "description": "`metadata.version` of the devfile."
+          }
+        }
+      },
+      "EditOrgRequest": {
+        "type": "object",
+        "properties": {
+          "default_visibility": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Visibility",
+                "description": "`null` clears it; absent leaves it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new slug: admins only, once, for a migrated organisation with no owner."
           }
         }
       },
@@ -26685,6 +27606,17 @@
           },
           "name": {
             "type": "string"
+          },
+          "organisation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PackageOrgDto",
+                "description": "RFC 0015-bis §4.5: the organisation owning the package, only when the\ncaller may see its page (`GET /api/v1/orgs/{slug}`'s rule); absent\notherwise, so a hidden organisation is never named here (T8)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "registry": {
             "type": "string"
@@ -29036,6 +29968,37 @@
           }
         }
       },
+      "NamespaceOperatorDto": {
+        "type": "object",
+        "description": "What the operator's TOML says at one attached namespace (§4.3, §4.5).",
+        "required": [
+          "visibility_floor",
+          "sealed",
+          "org_grants_off",
+          "rules"
+        ],
+        "properties": {
+          "org_grants_off": {
+            "type": "boolean",
+            "description": "`org_grants = false` on the prefix's block: roles disabled by operator."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Gate overrides set on the namespace in config, `gate key=value`."
+          },
+          "sealed": {
+            "type": "boolean",
+            "description": "`grants = {}` at or above the prefix: the roles grant nothing here."
+          },
+          "visibility_floor": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "The widest default visibility an owner may pick here."
+          }
+        }
+      },
       "NamespacePackageDto": {
         "type": "object",
         "required": [
@@ -29275,6 +30238,288 @@
           "ok": {
             "type": "boolean",
             "description": "Always `true`; a failure is reported by the status code, not by this field."
+          }
+        }
+      },
+      "OrgCountResponse": {
+        "type": "object",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "Packages whose owner rows were removed, or whose visibility was rewritten.",
+            "minimum": 0
+          }
+        }
+      },
+      "OrgDto": {
+        "type": "object",
+        "description": "One organisation as the caller may see it.",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "created_at",
+          "migrated",
+          "namespaces"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "default_visibility": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Visibility",
+                "description": "The organisation's default for new packages; `null` leaves the operator's."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "member_counts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OrgMemberCountsDto",
+                "description": "`GET /api/v1/orgs/{slug}` only, for members and admins."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "migrated": {
+            "type": "boolean",
+            "description": "Born from a migrated namespace claim; an admin may rename it once while ownerless."
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgNamespaceDto"
+            }
+          },
+          "owner_rows_left": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Packages under its namespaces that still have package owner rows (the\nhand-over's worklist, §13): the admin list, and the page for an owner\nor admin.",
+            "minimum": 0
+          },
+          "owners": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many owners; shown to members and admins only (`0` is the admin worklist).",
+            "minimum": 0
+          },
+          "package_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The packages the caller can see: on `GET /api/v1/orgs/{slug}`, on\n`/me/orgs` (a member sees them all) and on the admin list.",
+            "minimum": 0
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's strongest role, `owner`, `maintainer` or `member`."
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "OrgListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OrgMemberCountsDto": {
+        "type": "object",
+        "required": [
+          "owners",
+          "maintainers",
+          "members"
+        ],
+        "properties": {
+          "maintainers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "owners": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "OrgMemberDto": {
+        "type": "object",
+        "required": [
+          "subject",
+          "kind",
+          "role"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`user` or `group`."
+          },
+          "role": {
+            "type": "string"
+          },
+          "seen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A group: whether a personal access token has ever carried it (the only\nplace this instance records groups; a sign-in records none). `false` is\nthe Members tab's \"not seen yet\". Absent for a user, or when unknown."
+          },
+          "subject": {
+            "type": "string",
+            "description": "`user:<provider>:<id>` or `group:<provider>:<name>`, as stored."
+          },
+          "via_groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "A user, for an owner or admin: this organisation's group members that a\nlive token of the user carries, so a removal leaves that access in place.\nGroups a user carries only on a sign-in are recorded nowhere and never\nlisted. Absent for anyone else, or when unknown."
+          }
+        }
+      },
+      "OrgNamespaceDto": {
+        "type": "object",
+        "required": [
+          "registry",
+          "prefix"
+        ],
+        "properties": {
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NamespaceOperatorDto",
+                "description": "Members and admins only; absent for anyone else (T8)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "registry": {
+            "type": "string"
+          }
+        }
+      },
+      "OrgPackageDto": {
+        "type": "object",
+        "required": [
+          "registry",
+          "name",
+          "latest",
+          "visibility",
+          "updated"
+        ],
+        "properties": {
+          "latest": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "registry": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/Visibility"
+          }
+        }
+      },
+      "OrgPackageListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgPackageDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -29575,6 +30820,22 @@
           "total": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "PackageOrgDto": {
+        "type": "object",
+        "description": "The organisation owning a package, as the package page names it.",
+        "required": [
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
           }
         }
       },
@@ -32273,6 +33534,18 @@
           }
         }
       },
+      "SetOrgMemberRequest": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "`owner`, `maintainer` or `member`."
+          }
+        }
+      },
       "SetVisibilityRequest": {
         "type": "object",
         "required": [
@@ -34333,6 +35606,10 @@
     {
       "name": "explore",
       "description": "Package explorer — browse and search across registries"
+    },
+    {
+      "name": "orgs",
+      "description": "Organisations (RFC 0015-bis) — a namespace with owners and members: pages, membership, attached namespaces, hand-over"
     },
     {
       "name": "back-office",

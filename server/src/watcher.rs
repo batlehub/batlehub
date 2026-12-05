@@ -265,8 +265,12 @@ const CLUSTER_SYNC_SECS: u64 = 15;
 pub(super) fn spawn_cluster_sync(
     admin_svc: Arc<batlehub_core::services::AdminService>,
     reload_svc: Arc<ConfigReloadService>,
+    org_svc: Arc<batlehub_core::services::organisation::OrgService>,
 ) {
     tokio::spawn(async move {
+        // RFC 0015-bis §5.2: rebuild the organisation snapshot when another
+        // replica moved the `orgs` generation.
+        let mut orgs_seen: Option<i64> = None;
         let mut ticker = tokio::time::interval(Duration::from_secs(CLUSTER_SYNC_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -276,6 +280,21 @@ pub(super) fn spawn_cluster_sync(
             // holds a handful of rows. Each reader keeps its own prefix.
             match reload_svc.heartbeat("").await {
                 Ok(generations) => {
+                    let orgs_now = generations
+                        .iter()
+                        .find(|(topic, _)| {
+                            topic == batlehub_core::services::organisation::ORGS_TOPIC
+                        })
+                        .map(|(_, n)| *n);
+                    if orgs_now != orgs_seen {
+                        // The first tick only records the generation: startup built it.
+                        if orgs_seen.is_some() {
+                            if let Err(e) = org_svc.rebuild().await {
+                                tracing::warn!(error = %e, "cluster sync: organisation rebuild failed");
+                            }
+                        }
+                        orgs_seen = orgs_now;
+                    }
                     reload_svc.follow_applied(&generations).await;
                     admin_svc.explore_cache.apply_generations(generations).await;
                 }

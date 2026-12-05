@@ -55,6 +55,7 @@ DELETE /api/v1/admin/notifications/subscriptions/{id}	skip: no arm yet
 GET /api/v1/admin/notifications/subscriptions/{id}	skip: no arm yet
 PUT /api/v1/admin/notifications/subscriptions/{id}	skip: no arm yet
 POST /api/v1/admin/notifications/subscriptions/{id}/test	skip: no arm yet
+GET /api/v1/admin/orgs	skip: no arm yet
 GET /api/v1/admin/packages	skip: no arm yet
 POST /api/v1/admin/packages/block	skip: no arm yet
 POST /api/v1/admin/packages/bulk-block	skip: no arm yet
@@ -162,8 +163,24 @@ GET /api/v1/me/downloads	skip: no arm yet
 GET /api/v1/me/limits	skip: no arm yet
 GET /api/v1/me/namespaces	skip: no arm yet
 GET /api/v1/me/namespaces/{registry}/{prefix}/packages	skip: no arm yet
+GET /api/v1/me/orgs	skip: no arm yet
 GET /api/v1/me/quota	skip: no arm yet
 GET /api/v1/mise/auto-wire	skip: no arm yet
+GET /api/v1/orgs	skip: no arm yet
+POST /api/v1/orgs	skip: no arm yet
+DELETE /api/v1/orgs/{slug}	skip: no arm yet
+GET /api/v1/orgs/{slug}	skip: no arm yet
+PATCH /api/v1/orgs/{slug}	skip: no arm yet
+POST /api/v1/orgs/{slug}/handover	skip: no arm yet
+GET /api/v1/orgs/{slug}/members	skip: no arm yet
+DELETE /api/v1/orgs/{slug}/members/{subject}	skip: no arm yet
+PUT /api/v1/orgs/{slug}/members/{subject}	skip: no arm yet
+GET /api/v1/orgs/{slug}/namespaces	skip: no arm yet
+POST /api/v1/orgs/{slug}/namespaces	skip: no arm yet
+DELETE /api/v1/orgs/{slug}/namespaces/{registry}/{prefix}	skip: no arm yet
+GET /api/v1/orgs/{slug}/packages	skip: no arm yet
+GET /api/v1/orgs/{slug}/subjects	skip: no arm yet
+POST /api/v1/orgs/{slug}/visibility/apply	skip: no arm yet
 GET /api/v1/packages	profiled
 GET /api/v1/packages/access	profiled
 POST /api/v1/packages/access/batch	profiled

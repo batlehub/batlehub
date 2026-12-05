@@ -81,6 +81,11 @@ pub enum CoreError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    /// Well-formed, but a rule refuses the value (`422`): an organisation slug
+    /// that does not parse, a visibility wider than the operator's floor.
+    #[error("Unprocessable: {0}")]
+    Unprocessable(String),
+
     #[error("Invalid configuration: {0}")]
     Config(String),
 

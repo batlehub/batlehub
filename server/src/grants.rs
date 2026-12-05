@@ -173,6 +173,7 @@ pub(super) fn build_registry_grants(reg: &RegistryConfig) -> Result<RegistryGran
                 ns.grants_shadow.as_ref(),
                 &format!("registry '{}', namespace \"{}\"", reg.name, ns.match_prefix),
             )?,
+            org_grants_off: ns.org_grants == Some(false),
         });
     }
 

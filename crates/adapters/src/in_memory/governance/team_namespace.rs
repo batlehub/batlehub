@@ -5,7 +5,10 @@ use async_trait::async_trait;
 use tokio::sync::RwLock;
 
 use batlehub_core::{
-    entities::{NamespacePackage, TeamNamespace, Visibility},
+    entities::{
+        member_subject_key, readable_in, ExploreViewer, NamespacePackage, OrgPackage,
+        ReadableScope, TeamNamespace, Visibility,
+    },
     error::CoreError,
     ports::{LocalRegistryBackend, TeamNamespacePort},
 };
@@ -25,6 +28,9 @@ pub struct InMemoryTeamNamespaceStore {
     /// (registry, package_name) → Visibility
     visibility: Arc<RwLock<HashMap<(String, String), Visibility>>>,
     backend: Option<Arc<dyn LocalRegistryBackend>>,
+    /// RFC 0015-bis: organisations own the namespaces now; the separator of a
+    /// prefix is read from the organisation that owns it.
+    orgs: Option<Arc<dyn batlehub_core::ports::OrganisationPort>>,
 }
 
 impl std::fmt::Debug for InMemoryTeamNamespaceStore {
@@ -48,6 +54,19 @@ impl InMemoryTeamNamespaceStore {
     /// before migration 045 and so is the answer that changes nothing for a
     /// prefix nobody has claimed.
     async fn claim_for(&self, registry: &str, prefix: &str) -> TeamNamespace {
+        if let Some(orgs) = &self.orgs {
+            if let Ok(all) = orgs.all_namespaces(registry).await {
+                if let Some(ns) = all.into_iter().find(|n| n.prefix == prefix) {
+                    return TeamNamespace {
+                        registry: registry.to_owned(),
+                        prefix: prefix.to_owned(),
+                        group_id: String::new(),
+                        claimed_by: None,
+                        separator: ns.separator,
+                    };
+                }
+            }
+        }
         self.namespaces
             .read()
             .await
@@ -70,6 +89,59 @@ impl InMemoryTeamNamespaceStore {
             backend: Some(backend),
             ..Self::default()
         })
+    }
+
+    /// [`Self::with_backend`], with the organisation store that owns the prefixes.
+    pub fn with_backend_and_orgs(
+        backend: Arc<dyn LocalRegistryBackend>,
+        orgs: Arc<dyn batlehub_core::ports::OrganisationPort>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            backend: Some(backend),
+            orgs: Some(orgs),
+            ..Self::default()
+        })
+    }
+}
+
+impl InMemoryTeamNamespaceStore {
+    fn org_store(&self) -> Result<&Arc<dyn batlehub_core::ports::OrganisationPort>, CoreError> {
+        self.orgs.as_ref().ok_or_else(|| {
+            CoreError::Config("organisation listings need an organisation store".into())
+        })
+    }
+
+    /// The Rust twin of the explore listing's SQL gate for one package —
+    /// `local_visibility_predicate_at` AND `readable_predicate` — which
+    /// `pg_organisations` checks against the Postgres store row for row.
+    async fn package_visible(
+        &self,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        registry: &str,
+        name: &str,
+    ) -> Result<bool, CoreError> {
+        let gate = viewer.is_admin
+            || match self.get_visibility(registry, name).await? {
+                Visibility::Public => true,
+                Visibility::Internal => viewer.is_authenticated,
+                // Grants-only, and this gate reads no grant: never (RFC 0015 §4.5).
+                Visibility::Private => false,
+                Visibility::Team => {
+                    let orgs = self.org_store()?;
+                    match orgs.find_namespace(registry, name).await? {
+                        Some(ns) => {
+                            let subjects = viewer.member_subjects();
+                            orgs.members(&ns.slug)
+                                .await?
+                                .iter()
+                                .any(|m| subjects.contains(&member_subject_key(&m.subject)))
+                        }
+                        None => false,
+                    }
+                }
+            };
+        Ok(gate && readable_in(readable, registry, name))
     }
 }
 
@@ -219,6 +291,119 @@ impl TeamNamespacePort for InMemoryTeamNamespaceStore {
             total += backend.get_versions(registry, &name).await?.len() as u64;
         }
         Ok(total)
+    }
+
+    async fn visible_orgs(
+        &self,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        only: Option<&str>,
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<String>, u64), CoreError> {
+        let orgs = self.org_store()?;
+        let subjects = viewer.member_subjects();
+        let mut visible = Vec::new();
+        for org in orgs.list_orgs().await? {
+            if only.is_some_and(|o| o != org.slug) {
+                continue;
+            }
+            let member = orgs
+                .members(&org.slug)
+                .await?
+                .iter()
+                .any(|m| subjects.contains(&member_subject_key(&m.subject)));
+            if viewer.is_admin
+                || member
+                || self
+                    .org_packages(&org.slug, None, viewer, readable, 0, 0)
+                    .await?
+                    .1
+                    > 0
+            {
+                visible.push(org.slug);
+            }
+        }
+        visible.sort();
+        let total = visible.len() as u64;
+        Ok((
+            visible
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect(),
+            total,
+        ))
+    }
+
+    async fn org_packages(
+        &self,
+        slug: &str,
+        registry: Option<&str>,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<OrgPackage>, u64), CoreError> {
+        let orgs = self.org_store()?;
+        let Some(backend) = &self.backend else {
+            return Ok((Vec::new(), 0));
+        };
+        let mut rows: std::collections::BTreeMap<(String, String), OrgPackage> = Default::default();
+        for ns in orgs.namespaces(slug).await? {
+            if registry.is_some_and(|r| r != ns.registry) {
+                continue;
+            }
+            for name in backend.list_package_names(&ns.registry).await? {
+                if !ns.covers(&name)
+                    || !self
+                        .package_visible(viewer, readable, &ns.registry, &name)
+                        .await?
+                {
+                    continue;
+                }
+                let newest = backend
+                    .get_versions(&ns.registry, &name)
+                    .await?
+                    .into_iter()
+                    .max_by_key(|p| p.published_at);
+                if let Some(p) = newest {
+                    rows.insert(
+                        (ns.registry.clone(), name.clone()),
+                        OrgPackage {
+                            registry: ns.registry.clone(),
+                            name,
+                            latest: p.version,
+                            visibility: self.get_visibility(&ns.registry, &p.name).await?,
+                            updated: p.published_at,
+                        },
+                    );
+                }
+            }
+        }
+        let total = rows.len() as u64;
+        Ok((
+            rows.into_values()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect(),
+            total,
+        ))
+    }
+
+    async fn org_package_counts(&self, slugs: &[String]) -> Result<Vec<(String, u64)>, CoreError> {
+        let everyone = ExploreViewer {
+            is_admin: true,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        for slug in slugs {
+            let (_, n) = self.org_packages(slug, None, &everyone, &[], 0, 0).await?;
+            if n > 0 {
+                out.push((slug.clone(), n));
+            }
+        }
+        Ok(out)
     }
 }
 

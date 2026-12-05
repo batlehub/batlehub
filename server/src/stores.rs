@@ -484,6 +484,9 @@ pub(super) struct Stores {
     pub ownership_store: Arc<dyn batlehub_core::ports::OwnershipPort>,
     pub signing_key_store: Arc<dyn batlehub_core::ports::SigningKeyPort>,
     pub team_namespace_store: Arc<dyn batlehub_core::ports::TeamNamespacePort>,
+    /// RFC 0015-bis: organisations, and the role-grant snapshot built from them.
+    pub org_store: Arc<dyn batlehub_core::ports::OrganisationPort>,
+    pub org_grants: Arc<batlehub_core::services::org_grants::OrgGrants>,
     pub policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository>,
     pub sbom_repo: Arc<dyn batlehub_core::ports::SbomRepository>,
     pub forge_stores: crate::hot_config::ForgeStores,
@@ -543,6 +546,9 @@ pub(super) async fn build_stores(
         Arc::new(batlehub_adapters::db::PgSigningKeyStore::new(repo.pool()));
     let team_namespace_store: Arc<dyn batlehub_core::ports::TeamNamespacePort> =
         Arc::new(PgTeamNamespaceStore::new(repo.pool()).with_read_caches(repo.read_caches()));
+    let org_store: Arc<dyn batlehub_core::ports::OrganisationPort> =
+        Arc::new(batlehub_adapters::db::PgOrganisationStore::new(repo.pool()));
+    let org_grants = batlehub_core::services::org_grants::OrgGrants::new();
     // RFC 0015 §6.3 — the package and version policy tiers, the twin of
     // `grant_repo` above for the five policies that compose deepest-wins.
     let policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository> =
@@ -638,6 +644,8 @@ pub(super) async fn build_stores(
         ownership_store,
         signing_key_store,
         team_namespace_store,
+        org_store,
+        org_grants,
         policy_repo,
         sbom_repo,
         forge_stores,

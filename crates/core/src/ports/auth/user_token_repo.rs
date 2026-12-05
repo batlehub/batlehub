@@ -112,4 +112,45 @@ pub trait UserTokenRepository: Send + Sync {
     /// what it owns, and ownership includes which provider it authenticated
     /// through.
     async fn revoke(&self, id: Uuid, owner: &TokenOwner) -> Result<bool, CoreError>;
+
+    /// RFC 0015-bis §4.4: the group strings any personal access token has ever
+    /// carried (`user_tokens.groups`, the creator's groups at creation) whose
+    /// [`group_name_key`](crate::entities::group_name_key) is one of `names`.
+    /// The only place this instance records a group at all: a sign-in records
+    /// none. `None` when this store keeps no token groups.
+    async fn groups_on_tokens(&self, names: &[String]) -> Result<Option<Vec<String>>, CoreError> {
+        let _ = names;
+        Ok(None)
+    }
+
+    /// RFC 0015-bis §4.5: `(principal, group)` for every group a **live**
+    /// (unrevoked, unexpired) token of one of `principals` (`<provider>:<id>`)
+    /// carries — access that outlives a removal of the user's own membership.
+    /// `None` when this store keeps no token groups.
+    async fn live_token_groups(
+        &self,
+        principals: &[String],
+    ) -> Result<Option<Vec<(String, String)>>, CoreError> {
+        let _ = principals;
+        Ok(None)
+    }
+
+    /// RFC 0015-bis §4.3: whether `owner` holds or ever held a personal access
+    /// token, in any state. One exact lookup. `false` for a store that keeps none.
+    async fn token_owner_seen(&self, owner: &TokenOwner) -> Result<bool, CoreError> {
+        let _ = owner;
+        Ok(false)
+    }
+
+    /// RFC 0015-bis §4.4: up to `limit` token owners (`<provider>:<id>`) whose
+    /// principal or bare id starts with `prefix`, ignoring case — the member
+    /// lookup's second source. Empty for a store that keeps none.
+    async fn token_owners_matching(
+        &self,
+        prefix: &str,
+        limit: u64,
+    ) -> Result<Vec<String>, CoreError> {
+        let _ = (prefix, limit);
+        Ok(Vec::new())
+    }
 }

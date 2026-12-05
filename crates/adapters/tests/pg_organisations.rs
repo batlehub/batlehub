@@ -1,0 +1,714 @@
+//! RFC 0015-bis migration 076 (claims → organisations) and the startup repair
+//! of Galaxy separators, against real Postgres.
+//!
+//! Each test makes its own database, migrates it to 075, writes the claims an
+//! old binary would have left, then runs the rest: migration 076 can only be
+//! tested on the data it moves.
+//!
+//!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
+//!     cargo test -p batlehub-adapters --test pg_organisations
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use sqlx::migrate::Migrator;
+use sqlx::{PgPool, Row};
+
+use batlehub_adapters::db::governance::team_namespace::fix_dotted_separators;
+use batlehub_adapters::db::PgOrganisationStore;
+use batlehub_adapters::migrations::embedded_migrator;
+use batlehub_core::entities::validate_slug;
+use batlehub_core::ports::OrganisationPort;
+
+macro_rules! require_db {
+    () => {
+        match common::require_db_url() {
+            Some(url) => url,
+            None => {
+                eprintln!("skipping: DATABASE_URL not set");
+                return;
+            }
+        }
+    };
+}
+
+/// A fresh database on the server `url` names, migrated up to 075, and its name.
+async fn database_at_075(url: &str, tag: &str) -> (PgPool, String) {
+    let admin = PgPool::connect(url).await.expect("connect");
+    let name = format!(
+        "orgmig_{tag}_{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&admin)
+        .await
+        .expect("create database");
+    let base = url.rsplit_once('/').map_or(url, |(b, _)| b);
+    let pool = PgPool::connect(&format!("{base}/{name}"))
+        .await
+        .expect("connect to the fresh database");
+    let full = embedded_migrator();
+    let upto_075 =
+        Migrator::with_migrations(full.iter().filter(|m| m.version < 76).cloned().collect());
+    upto_075.run(&pool).await.expect("migrate to 075");
+    (pool, name)
+}
+
+async fn drop_database(url: &str, pool: PgPool, name: &str) {
+    pool.close().await;
+    let admin = PgPool::connect(url).await.expect("connect");
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name}"
+    )))
+    .execute(&admin)
+    .await;
+}
+
+async fn claim(pool: &PgPool, registry: &str, prefix: &str, group: &str, sep: char) {
+    sqlx::query(
+        "INSERT INTO team_namespaces (registry, prefix, group_id, claimed_by, separator) \
+         VALUES ($1, $2, $3, 'old-admin', $4)",
+    )
+    .bind(registry)
+    .bind(prefix)
+    .bind(group)
+    .bind(sep.to_string())
+    .execute(pool)
+    .await
+    .expect("claim");
+}
+
+async fn run_076(pool: &PgPool) {
+    let mut m = embedded_migrator();
+    m.set_ignore_missing(true);
+    m.run(pool).await.expect("migration 076 must not abort");
+}
+
+/// Finding 3: the second `acme` group used to get `acme-2`, which a group
+/// literally named `acme-2` already held — a primary-key violation that rolled
+/// the migration back and kept the server from starting. Every slug case of §14
+/// (spaces, provider prefix, DN, non-ASCII, empty, collision) in one move.
+#[tokio::test]
+async fn migration_076_slugs_never_collide() {
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "slugs").await;
+    let claims = [
+        ("@acme", "acme"),
+        ("@acme-big", "Acme"),   // another group, same base slug
+        ("@acme-two", "acme-2"), // the base the old suffix produced
+        ("@acme-three", "ACME!"),
+        ("@plat", "Platform Team"),
+        ("@plat2", "PlatformTeam"), // one organisation with `Platform Team`
+        ("@oidc", "oidc1:platform"),
+        ("@dn", "CN=Ops,DC=example"),
+        ("@jp", "日本"),
+        ("@jp2", "中文"),
+    ];
+    for (prefix, group) in claims {
+        claim(&pool, "npm", prefix, group, '/').await;
+    }
+    run_076(&pool).await;
+
+    let orgs = PgOrganisationStore::new(pool.clone());
+    let all = orgs.list_orgs().await.unwrap();
+    let slugs: BTreeSet<String> = all.iter().map(|o| o.slug.clone()).collect();
+    assert_eq!(
+        slugs.len(),
+        9,
+        "one organisation per space-stripped group: {slugs:?}"
+    );
+    for s in &slugs {
+        validate_slug(s).unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert!(
+        slugs.contains("acme-2"),
+        "the literal group keeps its slug: {slugs:?}"
+    );
+    assert!(slugs.contains("acme"), "{slugs:?}");
+    assert!(slugs.contains("oidc1-platform"), "{slugs:?}");
+    assert!(slugs.contains("cn-ops-dc-example"), "{slugs:?}");
+    assert_eq!(
+        slugs.iter().filter(|s| s.starts_with("acme--")).count(),
+        2,
+        "`Acme` and `ACME!` are suffixed: {slugs:?}"
+    );
+    assert_eq!(
+        slugs.iter().filter(|s| s.starts_with("org--")).count(),
+        2,
+        "the two empty bases: {slugs:?}"
+    );
+    assert!(all.iter().all(|o| o.migrated));
+
+    // Every claim moved, every group a maintainer, nobody an owner (§15 d. 15).
+    let dump = orgs.dump().await.unwrap();
+    assert_eq!(dump.namespaces.len(), claims.len());
+    assert!(dump
+        .members
+        .iter()
+        .all(|(_, m)| m.role.to_string() == "maintainer"));
+    let subjects: BTreeSet<&str> = dump
+        .members
+        .iter()
+        .map(|(_, m)| m.subject.as_str())
+        .collect();
+    for s in [
+        "group::Platform Team",
+        "group::PlatformTeam",
+        "group:oidc1:platform",
+        "group::acme-2",
+    ] {
+        assert!(subjects.contains(s), "{s} missing from {subjects:?}");
+    }
+    let plat = dump
+        .namespaces
+        .iter()
+        .find(|n| n.prefix == "@plat")
+        .unwrap();
+    let plat2 = dump
+        .namespaces
+        .iter()
+        .find(|n| n.prefix == "@plat2")
+        .unwrap();
+    assert_eq!(plat.slug, plat2.slug, "space-stripped groups stay one");
+    drop_database(&url, pool, &db).await;
+}
+
+/// Finding 2: migration 076 copies a Galaxy claim's wrong `/` into
+/// `org_namespaces`; the startup repair, which runs after the migrations,
+/// mends both tables, and a second run changes nothing.
+#[tokio::test]
+async fn galaxy_separator_repaired_in_org_namespaces() {
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "galaxy").await;
+    claim(&pool, "galaxy", "acme", "ansible-team", '/').await;
+    claim(&pool, "npm", "@acme", "npm-team", '/').await;
+    run_076(&pool).await;
+
+    let orgs = PgOrganisationStore::new(pool.clone());
+    assert!(
+        orgs.find_namespace("galaxy", "acme.tools")
+            .await
+            .unwrap()
+            .is_none(),
+        "the defect: the copied row matches the exact name only"
+    );
+
+    let fixed = fix_dotted_separators(&pool, &["galaxy".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(fixed, 2, "one row in each table");
+    assert_eq!(
+        fix_dotted_separators(&pool, &["galaxy".to_owned()])
+            .await
+            .unwrap(),
+        0,
+        "idempotent"
+    );
+
+    let ns = orgs
+        .find_namespace("galaxy", "acme.tools")
+        .await
+        .unwrap()
+        .expect("the repaired row covers the collection");
+    assert_eq!(ns.separator, '.');
+    let npm: String = sqlx::query("SELECT separator FROM org_namespaces WHERE registry = 'npm'")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(npm, "/", "other registries untouched");
+    drop_database(&url, pool, &db).await;
+}
+
+/// Finding 5: naming a member is an exact lookup on the access log, not a
+/// capped substring search.
+#[tokio::test]
+async fn event_subject_seen_is_exact() {
+    use batlehub_adapters::db::packages::PoolOptions;
+    use batlehub_adapters::db::PgPackageRepository;
+    use batlehub_core::entities::{AccessEvent, PackageId, Role};
+    use batlehub_core::ports::PackageRepository;
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "seen").await;
+    run_076(&pool).await;
+    let base = url.rsplit_once('/').map_or(url.as_str(), |(b, _)| b);
+    let repo = PgPackageRepository::new(
+        &format!("{base}/{db}"),
+        PoolOptions {
+            max_connections: 2,
+            min_connections: 1,
+            acquire_timeout_secs: 10,
+        },
+    )
+    .await
+    .expect("connect");
+    for user in ["oidc:dan", "oidc:dana", "oidc:dan2"] {
+        repo.record_access(AccessEvent::allowed_download(
+            PackageId::new("npm", "x", "1.0.0"),
+            Some(user.to_owned()),
+            Role::User,
+        ))
+        .await
+        .unwrap();
+    }
+    repo.flush_access_events().await;
+    assert!(repo.event_subject_seen("oidc:dan").await.unwrap());
+    assert!(
+        !repo.event_subject_seen("oidc:da").await.unwrap(),
+        "no prefix match"
+    );
+    assert!(
+        !repo.event_subject_seen("oidc:%").await.unwrap(),
+        "no pattern"
+    );
+    drop(repo);
+    drop_database(&url, pool, &db).await;
+}
+
+/// RFC 0015-bis §7.5: which organisations a viewer sees, and which of their
+/// packages, is decided by `PgTeamNamespaceStore`'s SQL — the explore
+/// listing's gate — and by the in-memory store's Rust twin. Same rows in
+/// both, every viewer, with and without a readable scope sealing a prefix:
+/// the two must answer the same. Also pins the rule itself, and the paging.
+#[tokio::test]
+async fn org_visibility_sql_agrees_with_the_in_memory_twin() {
+    use std::sync::Arc;
+
+    use batlehub_adapters::db::PgTeamNamespaceStore;
+    use batlehub_adapters::in_memory::{InMemoryOrganisationStore, InMemoryTeamNamespaceStore};
+    use batlehub_adapters::local_registry::{InMemoryLocalRegistry, PostgresLocalRegistry};
+    use batlehub_core::entities::{
+        ExploreViewer, OrgMember, OrgNamespace, OrgRole, Organisation, PublishedPackage,
+        ReadableRule, ReadableScope, Visibility,
+    };
+    use batlehub_core::ports::{LocalRegistryBackend, TeamNamespacePort};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "vis").await;
+    run_076(&pool).await;
+
+    const REG: &str = "reg";
+    let pg_orgs = PgOrganisationStore::new(pool.clone());
+    let pg_local = PostgresLocalRegistry::new(pool.clone());
+    let pg = PgTeamNamespaceStore::new(pool.clone());
+    let mem_orgs = InMemoryOrganisationStore::new();
+    let mem_local = Arc::new(InMemoryLocalRegistry::new());
+    let mem = InMemoryTeamNamespaceStore::with_backend_and_orgs(
+        mem_local.clone() as Arc<dyn LocalRegistryBackend>,
+        mem_orgs.clone() as Arc<dyn OrganisationPort>,
+    );
+
+    // (slug, members, namespace prefix, packages)
+    type Seed = (
+        &'static str,
+        &'static [(&'static str, OrgRole)],
+        Option<&'static str>,
+        &'static [(&'static str, Visibility)],
+    );
+    let seeds: &[Seed] = &[
+        (
+            "pub-org",
+            &[],
+            Some("pub"),
+            &[("pub/a", Visibility::Public), ("pub/b", Visibility::Team)],
+        ),
+        (
+            "int-org",
+            &[],
+            Some("int"),
+            &[("int/a", Visibility::Internal)],
+        ),
+        (
+            "team-org",
+            &[("group:oidc:devs", OrgRole::Maintainer)],
+            Some("team"),
+            &[("team/a", Visibility::Team)],
+        ),
+        (
+            "space-org",
+            &[("group:oidc:Dev Ops", OrgRole::Member)],
+            Some("space"),
+            &[("space/a", Visibility::Team)],
+        ),
+        (
+            "priv-org",
+            &[],
+            Some("priv"),
+            &[("priv/a", Visibility::Private)],
+        ),
+        (
+            "empty-org",
+            &[("user:oidc:alice", OrgRole::Owner)],
+            None,
+            &[],
+        ),
+        (
+            "sealed-org",
+            &[],
+            Some("sealed"),
+            &[("sealed/a", Visibility::Public)],
+        ),
+    ];
+    let now = chrono::Utc::now();
+    for (slug, members, prefix, packages) in seeds {
+        let org = Organisation {
+            slug: (*slug).to_owned(),
+            name: (*slug).to_owned(),
+            description: String::new(),
+            default_visibility: None,
+            created_by: None,
+            created_at: now,
+            migrated: false,
+        };
+        for store in [&pg_orgs as &dyn OrganisationPort, &*mem_orgs] {
+            store.create_org(org.clone(), None).await.expect("create");
+            for (subject, role) in *members {
+                store
+                    .set_member(
+                        slug,
+                        OrgMember {
+                            subject: (*subject).to_owned(),
+                            role: *role,
+                        },
+                    )
+                    .await
+                    .expect("member");
+            }
+            if let Some(p) = prefix {
+                store
+                    .attach_namespace(OrgNamespace {
+                        slug: (*slug).to_owned(),
+                        registry: REG.to_owned(),
+                        prefix: (*p).to_owned(),
+                        separator: '/',
+                    })
+                    .await
+                    .expect("attach");
+            }
+        }
+        for (name, vis) in *packages {
+            for version in ["1.0.0", "1.1.0"] {
+                let pkg = PublishedPackage {
+                    registry: REG.to_owned(),
+                    name: (*name).to_owned(),
+                    version: version.to_owned(),
+                    checksum: format!("{:064x}", 0u64),
+                    yanked: false,
+                    deprecated: false,
+                    deprecation_message: None,
+                    unlisted: false,
+                    index_metadata: serde_json::json!({}),
+                    published_at: now + chrono::Duration::seconds(i64::from(version == "1.1.0")),
+                    published_by: None,
+                    signature_bytes: None,
+                    signature_type: None,
+                    visibility: *vis,
+                    retention_keep: false,
+                };
+                for backend in [&pg_local as &dyn LocalRegistryBackend, &*mem_local] {
+                    backend.publish(pkg.clone()).await.expect("publish");
+                    backend
+                        .commit_publish(REG, name, version)
+                        .await
+                        .expect("commit");
+                }
+            }
+            // The in-memory fixture keeps visibility apart from the version rows.
+            mem.set_visibility(REG, name, *vis).await.expect("vis");
+        }
+    }
+
+    let viewer = |admin: bool, authed: bool, user: Option<&str>, groups: &[&str]| ExploreViewer {
+        is_admin: admin,
+        is_authenticated: authed,
+        groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+        user: user.map(str::to_owned),
+    };
+    let viewers = [
+        ("anonymous", viewer(false, false, None, &[])),
+        ("user", viewer(false, true, Some("oidc:mallory"), &[])),
+        ("alice", viewer(false, true, Some("oidc:alice"), &[])),
+        (
+            "devs",
+            viewer(false, true, Some("oidc:bob"), &["oidc:devs"]),
+        ),
+        ("spaced", viewer(false, true, None, &["oidc:DevOps"])),
+        ("admin", viewer(true, true, Some("oidc:root"), &[])),
+    ];
+    let sealed = vec![ReadableScope {
+        registry: REG.to_owned(),
+        default: true,
+        rules: vec![ReadableRule {
+            prefix: "sealed".to_owned(),
+            separator: "/".to_owned(),
+            readable: false,
+        }],
+        packages: vec![],
+    }];
+    let strip = |rows: Vec<batlehub_core::entities::OrgPackage>| {
+        rows.into_iter()
+            .map(|p| (p.registry, p.name, p.latest, p.visibility))
+            .collect::<Vec<_>>()
+    };
+    for readable in [vec![], sealed.clone()] {
+        for (who, v) in &viewers {
+            let sql = pg.visible_orgs(v, &readable, None, 100, 0).await.unwrap();
+            let rust = mem.visible_orgs(v, &readable, None, 100, 0).await.unwrap();
+            assert_eq!(sql, rust, "orgs, {who}, sealed={}", !readable.is_empty());
+            for (slug, ..) in seeds {
+                let sql = pg
+                    .org_packages(slug, None, v, &readable, 100, 0)
+                    .await
+                    .unwrap();
+                let rust = mem
+                    .org_packages(slug, None, v, &readable, 100, 0)
+                    .await
+                    .unwrap();
+                assert_eq!(sql.1, rust.1, "{slug} total, {who}");
+                assert_eq!(strip(sql.0), strip(rust.0), "{slug} rows, {who}");
+            }
+        }
+    }
+
+    // The rule itself, on the SQL side.
+    let slugs = |v: &ExploreViewer, r: &[ReadableScope]| {
+        let (pg, v, r) = (&pg, v.clone(), r.to_vec());
+        async move { pg.visible_orgs(&v, &r, None, 100, 0).await.unwrap().0 }
+    };
+    let anon = &viewers[0].1;
+    assert_eq!(
+        slugs(anon, &[]).await,
+        ["pub-org", "sealed-org"],
+        "anonymous: only orgs with a public package; never a private one"
+    );
+    assert_eq!(slugs(anon, &sealed).await, ["pub-org"], "a seal hides it");
+    assert_eq!(
+        slugs(&viewers[1].1, &[]).await,
+        ["int-org", "pub-org", "sealed-org"]
+    );
+    assert_eq!(
+        slugs(&viewers[2].1, &[]).await,
+        ["empty-org", "int-org", "pub-org", "sealed-org"],
+        "a member sees an org with no namespace"
+    );
+    assert!(slugs(&viewers[3].1, &[])
+        .await
+        .contains(&"team-org".to_owned()));
+    assert!(slugs(&viewers[4].1, &[])
+        .await
+        .contains(&"space-org".to_owned()));
+    assert_eq!(slugs(&viewers[5].1, &[]).await.len(), seeds.len(), "admin");
+    // One slug: the page check; a hidden org is simply absent.
+    let (one, total) = pg
+        .visible_orgs(anon, &[], Some("priv-org"), 1, 0)
+        .await
+        .unwrap();
+    assert!(one.is_empty() && total == 0, "priv-org hidden");
+    // Paging: by slug, the total unaffected.
+    let (page, total) = pg.visible_orgs(anon, &[], None, 1, 1).await.unwrap();
+    assert_eq!((page, total), (vec!["sealed-org".to_owned()], 2));
+    // The newest version, one row per package; the anonymous caller does not
+    // see the `team` package of an org it may otherwise see.
+    let (rows, total) = pg
+        .org_packages("pub-org", None, anon, &[], 100, 0)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(
+        (rows[0].name.as_str(), rows[0].latest.as_str()),
+        ("pub/a", "1.1.0")
+    );
+    let (_, total) = pg
+        .org_packages("pub-org", Some("other"), anon, &[], 100, 0)
+        .await
+        .unwrap();
+    assert_eq!(total, 0, "the registry filter");
+
+    // §4.5's Packages columns: one count per org in one statement, every
+    // published package (private included), the same as the Rust twin; an org
+    // with none is absent.
+    let all: Vec<String> = seeds.iter().map(|(s, ..)| (*s).to_owned()).collect();
+    let mut sql = pg.org_package_counts(&all).await.unwrap();
+    let mut rust = mem.org_package_counts(&all).await.unwrap();
+    sql.sort();
+    rust.sort();
+    assert_eq!(sql, rust);
+    assert!(sql.contains(&("pub-org".to_owned(), 2)), "{sql:?}");
+    assert!(sql.contains(&("priv-org".to_owned(), 1)), "{sql:?}");
+    assert!(!sql.iter().any(|(s, _)| s == "empty-org"));
+
+    drop((pg, pg_orgs, pg_local));
+    drop_database(&url, pool, &db).await;
+}
+
+/// RFC 0015-bis §13: the owner rows left under an organisation's namespaces,
+/// counted in one statement per call with the one matcher, the same as the
+/// in-memory twin: `acmex/c` is not under `acme`, a package is counted once
+/// however many rows it has, and two registries are two packages.
+#[tokio::test]
+async fn owned_under_sql_agrees_with_the_in_memory_twin() {
+    use batlehub_adapters::db::PgOwnershipStore;
+    use batlehub_adapters::in_memory::InMemoryOwnershipStore;
+    use batlehub_core::entities::OrgNamespace;
+    use batlehub_core::ports::{OwnerEntry, OwnershipPort};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "owned").await;
+    run_076(&pool).await;
+    let pg = PgOwnershipStore::new(pool.clone());
+    let mem = InMemoryOwnershipStore::new();
+    let row = |who: &str| OwnerEntry {
+        principal_type: "user".into(),
+        principal_id: who.into(),
+        role: "maintainer".into(),
+        granted_by: None,
+    };
+    for store in [&pg as &dyn OwnershipPort, &*mem] {
+        for (reg, name, who) in [
+            ("r1", "acme/a", "oidc:a"),
+            ("r1", "acme/b", "oidc:a"),
+            ("r1", "acme/b", "oidc:b"),
+            ("r1", "acme", "oidc:a"),
+            ("r1", "acmex/c", "oidc:a"),
+            ("r2", "acme/a", "oidc:a"),
+            ("r1", "zz/q", "oidc:a"),
+        ] {
+            store.add_owner(reg, name, row(who)).await.expect("owner");
+        }
+    }
+    let ns = |slug: &str, reg: &str, prefix: &str| OrgNamespace {
+        slug: slug.into(),
+        registry: reg.into(),
+        prefix: prefix.into(),
+        separator: '/',
+    };
+    let namespaces = [
+        ns("acme", "r1", "acme"),
+        ns("acme", "r2", "acme"),
+        ns("other", "r1", "nobody"),
+    ];
+    let mut sql = pg.owned_under(&namespaces).await.unwrap().unwrap();
+    let mut rust = mem.owned_under(&namespaces).await.unwrap().unwrap();
+    sql.sort();
+    rust.sort();
+    assert_eq!(sql, rust);
+    assert_eq!(sql, [("acme".to_owned(), 4)]);
+    assert_eq!(pg.owned_under(&[]).await.unwrap().unwrap(), []);
+    drop(pg);
+    drop_database(&url, pool, &db).await;
+}
+
+/// RFC 0015-bis §4.4/§4.5: the groups personal access tokens carry, read in
+/// two bounded statements — any token for "seen", by the provider-less,
+/// space-less name; live tokens only for "keeps access", by principal.
+#[tokio::test]
+async fn token_groups_are_read_by_name_and_by_live_principal() {
+    use batlehub_adapters::db::packages::PoolOptions;
+    use batlehub_adapters::db::PgPackageRepository;
+    use batlehub_core::entities::Role;
+    use batlehub_core::ports::{NewUserToken, TokenOwner, UserTokenRepository};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "tokgroups").await;
+    run_076(&pool).await;
+    let base = url.rsplit_once('/').map_or(url.as_str(), |(b, _)| b);
+    let repo = PgPackageRepository::new(
+        &format!("{base}/{db}"),
+        PoolOptions {
+            max_connections: 2,
+            min_connections: 1,
+            acquire_timeout_secs: 10,
+        },
+    )
+    .await
+    .expect("connect");
+    let mint = |user: &'static str, name: &'static str, groups: Vec<String>, days: i64| {
+        let repo = &repo;
+        async move {
+            let owner = TokenOwner::new("oidc", user);
+            repo.create_token(NewUserToken {
+                id: uuid::Uuid::new_v4(),
+                owner: &owner,
+                name,
+                token_hash: &format!("hash-{user}-{name}"),
+                role: Role::User,
+                expires_at: chrono::Utc::now() + chrono::Duration::days(days),
+                groups: &groups,
+            })
+            .await
+            .expect("mint")
+        }
+    };
+    mint(
+        "carol",
+        "ci",
+        vec!["oidc:Acme Dev".into(), "oidc:other".into()],
+        30,
+    )
+    .await;
+    let dead = mint("dan", "old", vec!["oidc:legacy".into()], 30).await;
+    repo.revoke(dead.id, &TokenOwner::new("oidc", "dan"))
+        .await
+        .expect("revoke");
+    let mut seen = repo
+        .groups_on_tokens(&["AcmeDev".into(), "legacy".into(), "nobody".into()])
+        .await
+        .unwrap()
+        .unwrap();
+    seen.sort();
+    assert_eq!(
+        seen,
+        ["oidc:Acme Dev", "oidc:legacy"],
+        "a revoked token still saw it"
+    );
+    let mut live = repo
+        .live_token_groups(&["oidc:carol".into(), "oidc:dan".into()])
+        .await
+        .unwrap()
+        .unwrap();
+    live.sort();
+    assert_eq!(
+        live,
+        [
+            ("oidc:carol".to_owned(), "oidc:Acme Dev".to_owned()),
+            ("oidc:carol".to_owned(), "oidc:other".to_owned()),
+        ],
+        "dan's only token is revoked"
+    );
+    // §4.3: a token owner is a user this instance knows, whatever the token's state.
+    let known = |p: &'static str, u: &'static str| {
+        let repo = &repo;
+        async move { repo.token_owner_seen(&TokenOwner::new(p, u)).await.unwrap() }
+    };
+    assert!(known("oidc", "carol").await);
+    assert!(known("oidc", "dan").await, "a revoked token still counts");
+    assert!(
+        !known("gh", "carol").await,
+        "the provider is part of the owner"
+    );
+    assert!(!known("oidc", "car").await, "no prefix match");
+    assert!(!known("oidc", "%").await, "no pattern");
+    // §4.4: the owner lookup, by principal or bare id prefix; `%` is literal.
+    let mut found = repo.token_owners_matching("Ca", 50).await.unwrap();
+    found.sort();
+    assert_eq!(found, ["oidc:carol"]);
+    assert_eq!(
+        repo.token_owners_matching("oidc:d", 50).await.unwrap(),
+        ["oidc:dan"]
+    );
+    assert!(repo
+        .token_owners_matching("%", 50)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        repo.token_owners_matching("oidc", 1).await.unwrap().len(),
+        1,
+        "bounded"
+    );
+    drop(repo);
+    drop_database(&url, pool, &db).await;
+}

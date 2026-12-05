@@ -45,6 +45,7 @@ use crate::collect_routes;
         (name = "user",             description = "Caller-scoped reads — quota, downloads and advisories for whoever holds the token, never for anyone else"),
         (name = "security",         description = "Supply-chain verdicts (RFC 0018) — what a held or warned version is held for, when it lifts, and a rescan request; what `batlehub why` and `batlehub wait` read"),
         (name = "explore",          description = "Package explorer — browse and search across registries"),
+        (name = "orgs",           description = "Organisations (RFC 0015-bis) — a namespace with owners and members: pages, membership, attached namespaces, hand-over"),
         (name = "back-office",    description = "Admin management (requires Admin role)"),
         (name = "notifications",  description = "Inbound webhook receiver — accepts events from external systems"),
         (name = "proxy/maven",    description = "Maven repository — proxy and local hosting under `maven2/`, artifact upload"),

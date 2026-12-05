@@ -542,6 +542,47 @@ impl Readable {
         })
     }
 
+    /// Add the attached organisations' role grants this subject holds `read` through
+    /// (RFC 0015-bis §5.1). A no-op on [`Readable::Everything`]: a role grant only widens.
+    ///
+    /// The entry sits where the organisation's node sits on the resolution path, so
+    /// a seal at or below its prefix cuts it here exactly as `resolve` does.
+    pub fn with_org_grants(
+        mut self,
+        orgs: &crate::services::org_grants::OrgSnapshot,
+        grants: &crate::entities::RegistryGrants,
+        read: Action,
+        subject: &Subject,
+    ) -> Readable {
+        let (Readable::Scoped(scope), Some(registry)) = (&mut self, grants.registry_name()) else {
+            return self;
+        };
+        for org in orgs.for_registry(registry) {
+            let off = grants
+                .namespaces
+                .iter()
+                .any(|(p, n)| n.org_grants_off && *p == org.ns.prefix);
+            if off
+                || !crate::entities::resolve(std::slice::from_ref(&org.node), subject).holds(read)
+            {
+                continue;
+            }
+            let slot = crate::services::org_grants::org_slot(
+                scope.namespaces.iter().map(|n| n.prefix.as_str()),
+                &org.ns.prefix,
+            );
+            scope.namespaces.insert(
+                slot,
+                NamespaceRead {
+                    prefix: org.ns.prefix.clone(),
+                    grants_read: true,
+                    sealed: false,
+                },
+            );
+        }
+        self
+    }
+
     /// Whether the package-tier query is worth making.
     ///
     /// `false` on the fast path, and that is the property phase 0b's number

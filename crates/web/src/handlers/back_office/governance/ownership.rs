@@ -64,7 +64,7 @@ fn default_role() -> String {
     ),
     responses(
         (status = 200, description = "Owner list", body = Vec<OwnerEntryDto>),
-        (status = 403, description = "`owners:read` required"),
+        (status = 403, description = "`owners:read` at the package required"),
         (status = 503, description = "Ownership not configured"),
     ),
     security(("bearer_token" = [])),
@@ -77,10 +77,12 @@ pub async fn list_package_owners(
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
 ) -> Result<impl Responder, AppError> {
     let (registry, name) = path.into_inner();
-    crate::handlers::back_office::require_verb(
+    // RFC 0015-bis §4.4: at the package's resource, where an org owner holds it.
+    crate::handlers::back_office::require_verb_at_package(
         &identity,
         batlehub_core::entities::Action::OwnersRead,
-        Some(&registry),
+        &registry,
+        &name,
         &hot,
     )
     .await?;
@@ -123,8 +125,8 @@ pub(crate) async fn scope_owner_principal(
     request_body = AddOwnerRequest,
     responses(
         (status = 204, description = "Owner added"),
-        (status = 403, description = "`owners:write` required"),
-        (status = 409, description = "Already an owner"),
+        (status = 403, description = "`owners:write` at the package required"),
+        (status = 409, description = "Already an owner, or the package lies under an organisation"),
         (status = 503, description = "Ownership not configured"),
     ),
     security(("bearer_token" = [])),
@@ -139,14 +141,26 @@ pub async fn add_package_owner(
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
 ) -> Result<impl Responder, AppError> {
     let (registry, name) = path.into_inner();
-    crate::handlers::back_office::require_verb(
+    // RFC 0015-bis §4.4: at the package's resource, where an org owner holds it.
+    crate::handlers::back_office::require_verb_at_package(
         &identity,
         batlehub_core::entities::Action::OwnersWrite,
-        Some(&registry),
+        &registry,
+        &name,
         &hot,
     )
     .await?;
     let ownership = require_ownership(&local_svc)?;
+    // RFC 0015-bis §4.2: under an attached namespace the organisation is the
+    // owner; a new owner row would be a second authority beside it.
+    if let Some(ns) =
+        batlehub_core::services::organisation::attached_namespace(&hot, &registry, &name).await?
+    {
+        return Err(AppError::conflict(format!(
+            "'{name}' is owned by organisation '{}'; manage its members at /orgs/{}",
+            ns.slug, ns.slug
+        )));
+    }
     let principal_id =
         scope_owner_principal(&hot, &body.principal_type, &body.principal_id).await?;
     ownership
@@ -193,7 +207,7 @@ pub async fn add_package_owner(
     ),
     responses(
         (status = 204, description = "Owner removed"),
-        (status = 403, description = "`owners:write` required"),
+        (status = 403, description = "`owners:write` at the package required"),
         (status = 503, description = "Ownership not configured"),
     ),
     security(("bearer_token" = [])),
@@ -209,10 +223,12 @@ pub async fn remove_package_owner(
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
 ) -> Result<impl Responder, AppError> {
     let (registry, name, principal_type, principal_id) = path.into_inner();
-    crate::handlers::back_office::require_verb(
+    // RFC 0015-bis §4.4: at the package's resource, where an org owner holds it.
+    crate::handlers::back_office::require_verb_at_package(
         &identity,
         batlehub_core::entities::Action::OwnersWrite,
-        Some(&registry),
+        &registry,
+        &name,
         &hot,
     )
     .await?;

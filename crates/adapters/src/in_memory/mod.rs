@@ -39,6 +39,7 @@ pub use cluster::InMemoryClusterState;
 pub use forge::{InMemoryRateLimitBudget, InMemoryRefResolutionRepository};
 pub use governance::beta_channel::InMemoryBetaChannelStore;
 pub use governance::grants::InMemoryGrantRepository;
+pub use governance::organisation::InMemoryOrganisationStore;
 pub use governance::ownership::InMemoryOwnershipStore;
 pub use governance::policy::InMemoryPolicyRepository;
 pub use governance::signing_keys::InMemorySigningKeyStore;

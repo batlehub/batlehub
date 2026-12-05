@@ -77,7 +77,19 @@ async fn authorize_lifecycle(
 ) -> Result<Arm, AppError> {
     let denied = match crate::handlers::back_office::require_verb(identity, action, None, hot).await
     {
-        Ok(()) => return Ok(Arm::Admin),
+        // RFC 0015-bis §4.2: only an admin skips the service. An instance-tier
+        // holder of the verb is not an admin, and the backend call below checks
+        // neither the namespace gate nor ownership.
+        Ok(()) if identity.0.is_admin() => return Ok(Arm::Admin),
+        Ok(()) => {
+            if items.len() > OWNER_BULK_MAX {
+                return Err(AppError::bad_request(format!(
+                    "a bulk request takes at most {OWNER_BULK_MAX} items, got {}",
+                    items.len()
+                )));
+            }
+            return Ok(Arm::Owner);
+        }
         Err(e) => e,
     };
     let kind = hot

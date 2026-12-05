@@ -49,6 +49,22 @@ pub enum AccessAction {
     ClaimNamespace,
     /// A previously claimed team namespace was released.
     ReleaseNamespace,
+    /// An organisation was created (RFC 0015-bis §10.1).
+    OrgCreated,
+    /// An organisation was deleted.
+    OrgDeleted,
+    /// An organisation's name, description or slug was edited.
+    OrgEdited,
+    /// A member was added or its role changed (`detail` carries before/after).
+    OrgMemberSet,
+    /// A member was removed or left.
+    OrgMemberRemoved,
+    /// An organisation took ownership of a namespace.
+    OrgNamespaceAttached,
+    /// An organisation gave a namespace up.
+    OrgNamespaceDetached,
+    /// An organisation's default visibility was set, or applied to existing packages.
+    OrgVisibilityDefaultSet,
     /// A user's publish/download quota usage was reset by an admin.
     ResetQuota,
     /// A registry's aged-out tombstone detail was stripped (RFC 0016 §4.5).
@@ -206,6 +222,14 @@ impl AccessAction {
         Self::RemoveBetaMember,
         Self::ClaimNamespace,
         Self::ReleaseNamespace,
+        Self::OrgCreated,
+        Self::OrgDeleted,
+        Self::OrgEdited,
+        Self::OrgMemberSet,
+        Self::OrgMemberRemoved,
+        Self::OrgNamespaceAttached,
+        Self::OrgNamespaceDetached,
+        Self::OrgVisibilityDefaultSet,
         Self::ResetQuota,
         Self::GrantWrite,
         Self::GrantRevoke,
@@ -263,6 +287,14 @@ impl AccessAction {
             Self::RemoveBetaMember => "remove_beta_member",
             Self::ClaimNamespace => "claim_namespace",
             Self::ReleaseNamespace => "release_namespace",
+            Self::OrgCreated => "org_created",
+            Self::OrgDeleted => "org_deleted",
+            Self::OrgEdited => "org_edited",
+            Self::OrgMemberSet => "org_member_set",
+            Self::OrgMemberRemoved => "org_member_removed",
+            Self::OrgNamespaceAttached => "org_namespace_attached",
+            Self::OrgNamespaceDetached => "org_namespace_detached",
+            Self::OrgVisibilityDefaultSet => "org_visibility_default_set",
             Self::ResetQuota => "reset_quota",
             Self::GrantWrite => "grant_write",
             Self::GrantRevoke => "grant_revoke",
@@ -316,6 +348,14 @@ impl AccessAction {
             | Self::RemoveBetaMember
             | Self::ClaimNamespace
             | Self::ReleaseNamespace
+            | Self::OrgCreated
+            | Self::OrgDeleted
+            | Self::OrgEdited
+            | Self::OrgMemberSet
+            | Self::OrgMemberRemoved
+            | Self::OrgNamespaceAttached
+            | Self::OrgNamespaceDetached
+            | Self::OrgVisibilityDefaultSet
             | Self::GdprErase
             | Self::GdprExport => "iam",
             Self::BlockIp
@@ -758,7 +798,7 @@ mod tests {
     fn all_lists_every_variant() {
         assert_eq!(
             AccessAction::ALL.len(),
-            46,
+            54,
             "a new AccessAction variant must be added to ALL (and this count bumped), \
              or ?action= cannot name it"
         );

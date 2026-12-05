@@ -1603,6 +1603,10 @@ pub async fn finish_test_app(
         Arc::clone(&advisory_repo),
         local_svc.hot.clone(),
     ));
+    // RFC 0015-bis: a fixture whose hot config carries an organisation store
+    // gets the service production registers beside it, so the deprecated claim
+    // routes take the organisation path instead of answering `500`.
+    let org_svc = org_service_for(&local_svc, &admin_svc, &token_repo).await;
     let (app, _) = App::new()
         .into_utoipa_app()
         .configure(configure_test_app(
@@ -1681,6 +1685,10 @@ pub async fn finish_test_app(
             batlehub_web::ExposureConfig::default(),
         ))
         .app_data(actix_web::web::Data::new(registry_views.clone()));
+    let app = match org_svc {
+        Some(org_svc) => app.app_data(actix_web::web::Data::new(org_svc)),
+        None => app,
+    };
 
     init_service(
         app.wrap(
@@ -1729,6 +1737,10 @@ pub async fn finish_test_app_with_extra<E: 'static>(
         Arc::clone(&advisory_repo),
         local_svc.hot.clone(),
     ));
+    // RFC 0015-bis: a fixture whose hot config carries an organisation store
+    // gets the service production registers beside it, so the deprecated claim
+    // routes take the organisation path instead of answering `500`.
+    let org_svc = org_service_for(&local_svc, &admin_svc, &token_repo).await;
     let (app, _) = App::new()
         .into_utoipa_app()
         .configure(configure_test_app(
@@ -1789,6 +1801,10 @@ pub async fn finish_test_app_with_extra<E: 'static>(
         ))
         .app_data(actix_web::web::Data::new(registry_views))
         .app_data(actix_web::web::Data::new(extra));
+    let app = match org_svc {
+        Some(org_svc) => app.app_data(actix_web::web::Data::new(org_svc)),
+        None => app,
+    };
 
     init_service(
         app.wrap(
@@ -1798,6 +1814,27 @@ pub async fn finish_test_app_with_extra<E: 'static>(
     )
     .await
 }
+/// The organisation service `main.rs` builds, from a fixture's own handles:
+/// `None` unless the hot config carries an organisation store (RFC 0015-bis).
+pub async fn org_service_for(
+    local_svc: &Arc<LocalRegistryService>,
+    admin_svc: &Arc<AdminService>,
+    token_repo: &Arc<dyn UserTokenRepository>,
+) -> Option<Arc<batlehub_core::services::organisation::OrgService>> {
+    let store = local_svc.hot.read().await.org_store.clone()?;
+    let mut svc =
+        batlehub_core::services::organisation::OrgService::new(store, local_svc.hot.clone())
+            .with_audit(Arc::clone(&admin_svc.repo))
+            .with_tokens(Arc::clone(token_repo));
+    if let Some(o) = &local_svc.ownership {
+        svc = svc.with_ownership(Arc::clone(o));
+    }
+    if let Some(p) = &local_svc.team_namespace {
+        svc = svc.with_packages(Arc::clone(p));
+    }
+    Some(Arc::new(svc))
+}
+
 pub async fn make_app(
     repo: Arc<InMemoryRepo>,
 ) -> impl actix_web::dev::Service<

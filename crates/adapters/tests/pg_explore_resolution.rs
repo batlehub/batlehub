@@ -173,6 +173,7 @@ impl Fixture {
                     is_admin: true,
                     is_authenticated: true,
                     groups: vec![],
+                    user: None,
                 },
             })
             .await

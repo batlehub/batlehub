@@ -13,6 +13,7 @@ pub mod health;
 pub mod instance_security;
 pub mod notification;
 pub mod ops;
+pub mod orgs;
 pub mod packages;
 pub mod registries;
 pub mod retention;
@@ -22,7 +23,10 @@ pub mod stats_history;
 pub mod tombstones;
 pub mod visibility;
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use actix_web::web;
 
 use crate::{error::AppError, extractors::AuthIdentity};
 use batlehub_core::entities::Role;
@@ -91,6 +95,28 @@ pub(crate) async fn require_verb_or_namespace_member(
         return Ok(());
     }
     require_authenticated(identity)?;
+    // RFC 0015-bis: membership is the organisation's, any role.
+    if let Some(orgs) = batlehub_core::services::organisation::org_store(hot).await {
+        let ns = batlehub_core::services::organisation::attached_namespace(hot, registry, package)
+            .await
+            .map_err(AppError::from)?;
+        return match ns {
+            Some(ns) => {
+                let members = orgs.members(&ns.slug).await.map_err(AppError::from)?;
+                if batlehub_core::entities::roles_of(&members, &identity.0).is_some() {
+                    Ok(())
+                } else {
+                    Err(AppError::forbidden(format!(
+                        "'{}' belongs to an organisation you are not a member of",
+                        ns.prefix
+                    )))
+                }
+            }
+            None => Err(AppError::forbidden(format!(
+                "this endpoint requires the '{action}' permission"
+            ))),
+        };
+    }
     match store
         .find_namespace(registry, package)
         .await
@@ -105,6 +131,89 @@ pub(crate) async fn require_verb_or_namespace_member(
             "this endpoint requires the '{action}' permission"
         ))),
     }
+}
+
+/// `action` at the package's own resource (RFC 0015-bis §4.4): the whole
+/// resolution path, organisation role nodes and stored package grants included,
+/// so an org owner (who holds `owners:write` at namespace tier) passes and a
+/// registry-tier grant still does. A registry with no hierarchy falls back to
+/// [`require_verb`], which fails closed.
+pub(crate) async fn require_verb_at_package(
+    identity: &AuthIdentity,
+    action: batlehub_core::entities::Action,
+    registry: &str,
+    package: &str,
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+) -> Result<(), AppError> {
+    let grants = hot.read().await.grants.get(registry).cloned();
+    let Some(grants) = grants else {
+        return require_verb(identity, action, Some(registry), hot).await;
+    };
+    let path = batlehub_core::services::authz::resolution_path_for_coordinate(
+        hot,
+        &grants,
+        &batlehub_core::entities::PackageId::new(registry, package, ""),
+    )
+    .await
+    .map_err(AppError::from)?;
+    let subject = batlehub_core::entities::Subject::Identity(identity.0.clone());
+    if batlehub_core::entities::resolve(&path, &subject).holds(action) {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(format!(
+            "this endpoint requires the '{action}' permission on '{package}'"
+        )))
+    }
+}
+
+/// RFC 9745: `Deprecation` is a structured-field Date, `@<unix seconds>`. This
+/// is 2026-12-04T00:00:00Z, the date of RFC 0015-bis, from which these routes
+/// are deprecated (a past date means "already deprecated"). No `Sunset`: the
+/// RFC names the removal as "the next minor", not a date.
+pub(crate) const NAMESPACE_ROUTES_DEPRECATED: &str = "@1796342400";
+
+/// RFC 0015-bis §13: the namespace-claim routes answer for one more minor.
+pub(crate) fn deprecated() -> actix_web::middleware::DefaultHeaders {
+    actix_web::middleware::DefaultHeaders::new()
+        .add(("Deprecation", NAMESPACE_ROUTES_DEPRECATED))
+        .add(("Link", "</api/v1/orgs>; rel=\"successor-version\""))
+}
+
+/// RFC 0015-bis: the organisation service, when this deployment runs
+/// organisations (`hot.org_store`). The deprecated claim routes then write the
+/// org tables, the ones the write gate reads; a deployment without one keeps
+/// the old claim store. A store with no service registered is a wiring fault,
+/// answered `500` rather than a write the gate would never read.
+pub(crate) async fn org_service(
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    svc: Option<&web::Data<Arc<batlehub_core::services::organisation::OrgService>>>,
+) -> Result<Option<Arc<batlehub_core::services::organisation::OrgService>>, AppError> {
+    if batlehub_core::services::organisation::org_store(hot)
+        .await
+        .is_none()
+    {
+        return Ok(None);
+    }
+    svc.map(|s| Some(Arc::clone(s.get_ref())))
+        .ok_or_else(|| AppError::internal("organisation store without its service"))
+}
+
+/// What the core needs to know about a registry to attach a namespace on it.
+pub(crate) fn registry_facts(
+    registry: &str,
+    map: &crate::RegistryMap,
+    modes: &crate::RegistryModeMap,
+) -> Result<batlehub_core::services::organisation::RegistryFacts, AppError> {
+    let kind = map
+        .type_of(registry)
+        .ok_or_else(|| AppError::not_found(format!("unknown registry '{registry}'")))?;
+    Ok(batlehub_core::services::organisation::RegistryFacts {
+        kind,
+        local_mode: !matches!(
+            modes.get(registry),
+            batlehub_config::schema::RegistryMode::Proxy
+        ),
+    })
 }
 
 /// Reject anonymous callers, without requiring any control verb. Shared by handlers that only need "authenticated at all" —

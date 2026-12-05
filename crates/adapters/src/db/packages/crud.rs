@@ -549,6 +549,6 @@ fn viewer_params(
 ) -> (bool, bool, Vec<String>) {
     match viewer {
         None => (true, true, vec![]),
-        Some(v) => (v.is_admin, v.is_authenticated, v.normalised_groups()),
+        Some(v) => (v.is_admin, v.is_authenticated, v.member_subjects()),
     }
 }

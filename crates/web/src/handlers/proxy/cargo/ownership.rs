@@ -48,6 +48,11 @@ pub async fn cargo_owners(
 
     require_readable_crate(&local_svc, &registry, &name, &identity).await?;
 
+    // RFC 0015-bis §4.2: under an organisation, its owners and maintainers.
+    if let Some(users) = org_owners(&local_svc, &registry, &name).await? {
+        return Ok(HttpResponse::Ok().json(CargoOwnersResponse { users }));
+    }
+
     if let Some(ref ownership) = local_svc.ownership {
         let entries = ownership
             .list_owners(&registry, &name)
@@ -85,6 +90,34 @@ pub async fn cargo_owners(
             name: publisher,
         }],
     }))
+}
+
+/// The writing members of the organisation owning `name`'s namespace, if one does.
+async fn org_owners(
+    local_svc: &LocalRegistryService,
+    registry: &str,
+    name: &str,
+) -> Result<Option<Vec<CargoOwner>>, AppError> {
+    use batlehub_core::services::organisation::{attached_namespace, org_store};
+    let Some(ns) = attached_namespace(&local_svc.hot, registry, name).await? else {
+        return Ok(None);
+    };
+    let Some(store) = org_store(&local_svc.hot).await else {
+        return Ok(None);
+    };
+    let users = store
+        .members(&ns.slug)
+        .await?
+        .into_iter()
+        .filter(|m| m.role.is_writing())
+        .enumerate()
+        .map(|(i, m)| CargoOwner {
+            id: i + 1,
+            login: m.subject,
+            name: format!("{} of {}", m.role, ns.slug),
+        })
+        .collect();
+    Ok(Some(users))
 }
 
 // ── Ownership management (RFC 0009 §7.6) ──────────────────────────────────────
@@ -174,6 +207,18 @@ async fn require_owner_mutation(
 
     require_readable_crate(local_svc, registry, name, identity).await?;
 
+    // RFC 0015-bis §4.2 [R26]: ownership under an attached namespace is the
+    // organisation's. The caller reads the crate, so it may see the org's page.
+    if let Some(ns) =
+        batlehub_core::services::organisation::attached_namespace(&local_svc.hot, registry, name)
+            .await?
+    {
+        return Err(AppError::conflict(format!(
+            "'{name}' belongs to organisation '{}'; its owners manage members at /orgs/{}",
+            ns.slug, ns.slug
+        )));
+    }
+
     let owners = ownership
         .list_owners(registry, name)
         .await
@@ -215,6 +260,7 @@ async fn require_owner_mutation(
         (status = 200, description = "Owners added", body = CargoOwnersChanged),
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Not an owner of this crate, or the crate has no owners"),
+        (status = 409, description = "The crate lies under an organisation's namespace"),
         (status = 404, description = "Unknown registry, not a local registry, or ownership not enabled"),
     ),
     security(("bearer_token" = [])),
@@ -282,6 +328,7 @@ pub async fn cargo_add_owners(
         (status = 200, description = "Owners removed", body = CargoOwnersChanged),
         (status = 401, description = "Unauthenticated"),
         (status = 403, description = "Not an owner of this crate, or the crate has no owners"),
+        (status = 409, description = "The crate lies under an organisation's namespace"),
         (status = 404, description = "Unknown registry, not a local registry, or ownership not enabled"),
         (status = 409, description = "Removing this owner would leave the crate unowned"),
     ),

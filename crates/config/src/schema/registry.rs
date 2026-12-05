@@ -109,6 +109,11 @@ pub struct NamespaceConfig {
     /// RFC 0015 §4.7 — put this namespace's grants in shadow.
     #[serde(default)]
     pub grants_shadow: Option<GrantsShadowConfig>,
+    /// RFC 0015-bis §4.1 — whether the role grants of an organisation that owns
+    /// this prefix apply here. Absent means `true`; `false` keeps the node's
+    /// authority entirely in TOML (the operator's off switch short of a seal).
+    #[serde(default)]
+    pub org_grants: Option<bool>,
 }
 
 // ── Registry mode ─────────────────────────────────────────────────────────────
