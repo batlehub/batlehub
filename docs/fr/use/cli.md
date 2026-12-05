@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: b26c8389415556a0
+sourceHash: 49409b8103b6a6de
 ---
 
 # batlehub-cli
@@ -1381,8 +1381,9 @@ batlehub-cli org packages <slug> [--registry <registry>]
 batlehub-cli org handover <slug>             # retire les propriétaires de paquets restés sous ses préfixes
 ```
 
-Un sujet s'écrit `user:<provider>:<id>` (une personne qui s'est déjà connectée
-ici) ou `group:<provider>:<name>`. Créer demande `orgs:create`, rattacher un
+Un sujet s'écrit `user:<provider>:<id>` (une personne que ce serveur connaît :
+elle s'est connectée, possède un jeton d'accès personnel, ou un jeton statique
+la déclare) ou `group:<provider>:<name>`. Créer demande `orgs:create`, rattacher un
 préfixe demande `namespaces:claim` sur le registre ; les deux sont réservés aux
 administrateurs tant qu'aucun grant ne les ouvre. Un refus sort en erreur avec
 le message du serveur, par exemple
