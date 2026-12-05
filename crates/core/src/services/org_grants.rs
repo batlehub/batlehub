@@ -182,7 +182,10 @@ mod tests {
         assert_eq!(slug("@acme/ui/button"), Some("ui"));
         assert_eq!(slug("@acme/core"), Some("acme"));
         assert_eq!(slug("@acmex/core"), None);
-        assert_eq!(snap.find_namespace("pypi", "@acme/core").map(|n| &n.slug), None);
+        assert_eq!(
+            snap.find_namespace("pypi", "@acme/core").map(|n| &n.slug),
+            None
+        );
         assert!(snap.is_empty(), "no member, no role grant");
     }
 
