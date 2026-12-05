@@ -23,6 +23,8 @@ pub struct OrgNode {
 #[derive(Debug, Default)]
 pub struct OrgSnapshot {
     by_registry: HashMap<String, Vec<OrgNode>>,
+    /// Every attached namespace, members or not: for display only, never a gate.
+    namespaces: HashMap<String, Vec<OrgNamespace>>,
 }
 
 impl OrgSnapshot {
@@ -39,7 +41,12 @@ impl OrgSnapshot {
             );
         }
         let mut by_registry: HashMap<String, Vec<OrgNode>> = HashMap::new();
+        let mut namespaces: HashMap<String, Vec<OrgNamespace>> = HashMap::new();
         for ns in &dump.namespaces {
+            namespaces
+                .entry(ns.registry.clone())
+                .or_default()
+                .push(ns.clone());
             // An organisation with no members grants nothing: `None` inherits,
             // whereas an empty `Some` would be read as a seal.
             let Some(map) = roles
@@ -58,7 +65,21 @@ impl OrgSnapshot {
                     node,
                 });
         }
-        OrgSnapshot { by_registry }
+        OrgSnapshot {
+            by_registry,
+            namespaces,
+        }
+    }
+
+    /// The attached namespace covering `package`, longest prefix first, as
+    /// `find_namespace` answers it. As fresh as the last rebuild on this replica,
+    /// so a write gate must ask the store instead.
+    pub fn find_namespace(&self, registry: &str, package: &str) -> Option<&OrgNamespace> {
+        self.namespaces
+            .get(registry)?
+            .iter()
+            .filter(|ns| ns.covers(package))
+            .max_by_key(|ns| ns.prefix.len())
     }
 
     pub fn for_registry(&self, registry: &str) -> &[OrgNode] {
@@ -142,6 +163,28 @@ pub fn org_node_for<'a>(
 mod tests {
     use super::*;
     use crate::entities::{Action, Identity, OrgMember, OrgRole, Role, Subject};
+
+    #[test]
+    fn find_namespace_takes_the_longest_prefix_and_keeps_memberless_orgs() {
+        let ns = |slug: &str, prefix: &str| OrgNamespace {
+            slug: slug.into(),
+            registry: "npm".into(),
+            prefix: prefix.into(),
+            separator: '/',
+        };
+        let dump = OrgDump {
+            orgs: vec![],
+            members: vec![],
+            namespaces: vec![ns("acme", "@acme"), ns("ui", "@acme/ui")],
+        };
+        let snap = OrgSnapshot::build(&dump);
+        let slug = |pkg: &str| snap.find_namespace("npm", pkg).map(|n| n.slug.as_str());
+        assert_eq!(slug("@acme/ui/button"), Some("ui"));
+        assert_eq!(slug("@acme/core"), Some("acme"));
+        assert_eq!(slug("@acmex/core"), None);
+        assert_eq!(snap.find_namespace("pypi", "@acme/core").map(|n| &n.slug), None);
+        assert!(snap.is_empty(), "no member, no role grant");
+    }
 
     /// RFC 0015-bis §6.3: a role grant reaches the group member it was built
     /// from with the same space rule as `OrgMember::matches`; a plain RFC 0015

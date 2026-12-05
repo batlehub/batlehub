@@ -74,7 +74,7 @@ pub async fn attached_namespace(
 
 /// RFC 0015-bis §4.2 *Writes are exclusive to the organisation*: the successor of
 /// `check_namespace_membership`. Runs after the resolver passed the verb and only
-/// ever refuses. `Ok(true)` means the package lies under an attached namespace.
+/// ever refuses. `Ok(Some(ns))` is the attached namespace the package lies under.
 ///
 /// A store error or a slow store is a `Database` error (`503`): never a pass.
 pub async fn org_write_gate(
@@ -82,20 +82,20 @@ pub async fn org_write_gate(
     registry: &str,
     package: &str,
     identity: &Identity,
-) -> Result<bool, CoreError> {
+) -> Result<Option<OrgNamespace>, CoreError> {
     let Some(store) = org_store(hot).await else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(ns) = timed(store.find_namespace(registry, package)).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     if identity.is_admin() {
-        return Ok(true);
+        return Ok(Some(ns));
     }
     let members = timed(store.members(&ns.slug)).await?;
     let role = roles_of(&members, identity);
     if role.is_some_and(OrgRole::is_writing) {
-        return Ok(true);
+        return Ok(Some(ns));
     }
     // The release bot the estate wrote down explicitly: a TOML grant on the
     // namespace node itself, or a package or version grant of the RFC 0017 editor.
@@ -103,7 +103,7 @@ pub async fn org_write_gate(
     let subject = crate::entities::Subject::Identity(identity.clone());
     let held = crate::entities::resolve(&path, &subject);
     if MUTATION_VERBS.iter().any(|v| held.holds(*v)) {
-        return Ok(true);
+        return Ok(Some(ns));
     }
     metrics::counter!(
         "batlehub_org_write_refusals_total",
@@ -615,17 +615,22 @@ impl OrgService {
 
     /// RFC 0015-bis §4.5 *Package page header*: the organisation owning
     /// `package`, only when the caller may see its page — the rule of
-    /// `GET /api/v1/orgs/{slug}`, so the header is never an oracle (T8).
+    /// `GET /api/v1/orgs/{slug}`, so the header is never an oracle (T8). The
+    /// namespace comes from the snapshot: a link may lag a rebuild, a gate may not.
     pub async fn owning_org(
         &self,
         caller: &Identity,
         registry: &str,
         package: &str,
     ) -> Result<Option<Organisation>, CoreError> {
-        let Some(ns) = timed(self.store.find_namespace(registry, package)).await? else {
+        let snapshot = self.hot.read().await.org_grants.snapshot();
+        let Some(slug) = snapshot
+            .find_namespace(registry, package)
+            .map(|ns| ns.slug.clone())
+        else {
             return Ok(None);
         };
-        Ok(self.page(caller, &ns.slug).await?.map(|(org, _)| org))
+        Ok(self.page(caller, &slug).await?.map(|(org, _)| org))
     }
 
     pub async fn summary(

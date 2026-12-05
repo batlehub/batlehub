@@ -694,6 +694,19 @@ impl LocalRegistryService {
         package: &str,
         identity: &Identity,
     ) -> Result<(), CoreError> {
+        self.namespace_gate(registry, package, identity)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::check_namespace_membership`], returning the attached namespace the
+    /// org write gate found, so a publish does not look it up again.
+    pub(super) async fn namespace_gate(
+        &self,
+        registry: &str,
+        package: &str,
+        identity: &Identity,
+    ) -> Result<Option<crate::entities::organisation::OrgNamespace>, CoreError> {
         // RFC 0015-bis §6.1: with an organisation store the gate is the org write
         // gate, at the same call sites and whatever the verb.
         if crate::services::organisation::org_store(&self.hot)
@@ -703,14 +716,13 @@ impl LocalRegistryService {
             return crate::services::organisation::org_write_gate(
                 &self.hot, registry, package, identity,
             )
-            .await
-            .map(|_| ());
+            .await;
         }
         if identity.is_admin() {
-            return Ok(());
+            return Ok(None);
         }
         let Some(ref ns_port) = self.team_namespace else {
-            return Ok(());
+            return Ok(None);
         };
         if let Some(ns) = ns_port.find_namespace(registry, package).await? {
             if !ns.has_member(identity) {
@@ -721,7 +733,7 @@ impl LocalRegistryService {
                 )));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) async fn remove_pending(&self, registry: &str, name: &str, version: &str) {

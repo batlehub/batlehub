@@ -264,18 +264,26 @@ impl LocalRegistryService {
         req: &PublishPolicyRequest<'_>,
         publisher: &Identity,
     ) -> Result<(QuotaCheck, bool), CoreError> {
-        let (quota, is_new, _) = self.enforce_publish_policy_resolved(req, publisher).await?;
+        let (quota, is_new, _, _) = self.enforce_publish_policy_resolved(req, publisher).await?;
         Ok((quota, is_new))
     }
 
-    /// [`Self::enforce_publish_policy`], and the policy it resolved — which
-    /// [`Self::publish`] needs again for the visibility default, and would
-    /// otherwise read from the `policy` table a second time.
+    /// [`Self::enforce_publish_policy`], and the policy and attached namespace it
+    /// resolved — which [`Self::publish`] needs again for the visibility default
+    /// and the first owner, and would otherwise read a second time.
     async fn enforce_publish_policy_resolved(
         &self,
         req: &PublishPolicyRequest<'_>,
         publisher: &Identity,
-    ) -> Result<(QuotaCheck, bool, crate::entities::ResolvedPolicy), CoreError> {
+    ) -> Result<
+        (
+            QuotaCheck,
+            bool,
+            crate::entities::ResolvedPolicy,
+            Option<crate::entities::organisation::OrgNamespace>,
+        ),
+        CoreError,
+    > {
         // Reject names/versions that could escape the storage root via path
         // traversal once interpolated into the storage key. Runs unconditionally,
         // independent of the optional versioning policy below.
@@ -395,7 +403,8 @@ impl LocalRegistryService {
         }
 
         // Namespace enforcement.
-        self.check_namespace_membership(req.registry, req.name, publisher)
+        let org_ns = self
+            .namespace_gate(req.registry, req.name, publisher)
             .await?;
 
         // Ownership check.
@@ -431,7 +440,7 @@ impl LocalRegistryService {
             QuotaCheck::default()
         };
 
-        Ok((quota_check, is_new_package, resolved))
+        Ok((quota_check, is_new_package, resolved, org_ns))
     }
 
     /// The versioning policy to enforce, when a tier deeper than the registry
@@ -682,7 +691,7 @@ impl LocalRegistryService {
     /// after the publish (useful for setting `X-Quota-*` response headers).
     /// Returns a zeroed `QuotaCheck` when no quota is configured.
     pub async fn publish(&self, req: PublishRequest) -> Result<QuotaCheck, CoreError> {
-        let (quota_check, is_new_package, resolved) = self
+        let (quota_check, is_new_package, resolved, org_ns) = self
             .enforce_publish_policy_resolved(
                 &PublishPolicyRequest {
                     registry: &req.registry,
@@ -746,7 +755,7 @@ impl LocalRegistryService {
             };
             // RFC 0015-bis §4.2: under an attached namespace the effective default
             // is the narrower of the operator's value and the organisation's.
-            match self.org_default_visibility(&req.registry, &req.name).await {
+            match self.org_default_visibility(org_ns.as_ref()).await {
                 Ok(Some(org)) => base.max(org),
                 Ok(None) => base,
                 Err(e) => {
@@ -811,9 +820,14 @@ impl LocalRegistryService {
         // Step 4: on first publish, register the publisher as the package admin.
         // Last, and only once the publish is fully committed, so it is never
         // orphaned by a later rollback.
-        self.register_initial_owner(is_new_package, &req.registry, &req.name, &req.publisher)
-            .instrument(stage("publish_owner"))
-            .await;
+        self.register_initial_owner(
+            is_new_package && org_ns.is_none(),
+            &req.registry,
+            &req.name,
+            &req.publisher,
+        )
+        .instrument(stage("publish_owner"))
+        .await;
 
         Ok(quota_check)
     }
@@ -932,15 +946,12 @@ impl LocalRegistryService {
         Ok(())
     }
 
-    /// The default visibility of the organisation owning `name`'s namespace, if any.
+    /// The default visibility of the organisation owning the namespace the gate found.
     async fn org_default_visibility(
         &self,
-        registry: &str,
-        name: &str,
+        ns: Option<&crate::entities::organisation::OrgNamespace>,
     ) -> Result<Option<Visibility>, CoreError> {
-        let Some(ns) =
-            crate::services::organisation::attached_namespace(&self.hot, registry, name).await?
-        else {
+        let Some(ns) = ns else {
             return Ok(None);
         };
         let Some(store) = crate::services::organisation::org_store(&self.hot).await else {
@@ -1013,20 +1024,6 @@ impl LocalRegistryService {
         let Some(uid) = publisher.user_principal() else {
             return;
         };
-        // RFC 0015-bis: no owner row is ever written under an attached namespace.
-        // A lookup failure writes one: an unowned package outside any org would be
-        // claimed by the next publisher, while a row under an org (the gate just
-        // accepted this publisher, so a member) is removed by the hand-over.
-        match crate::services::organisation::attached_namespace(&self.hot, registry, name).await {
-            Ok(Some(_)) => return,
-            Ok(None) => {}
-            Err(err) => tracing::warn!(
-                registry,
-                package = name,
-                "attached-namespace lookup failed; writing the owner row anyway: {err}"
-            ),
-        }
-
         if let Some(ref ownership) = self.ownership {
             match ownership.initialize_owner(registry, name, &uid).await {
                 Ok(()) => {
