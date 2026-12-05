@@ -3,6 +3,7 @@ pub mod artifact;
 pub mod auth;
 pub mod authz;
 pub mod journeys;
+pub mod org;
 pub mod owner;
 pub mod package;
 pub mod publish;

@@ -186,6 +186,7 @@ async fn run(cli: Cli, format: Format) -> Result<()> {
         Command::Owner { cmd } => owner::run(cmd, &client, json).await?,
         Command::Visibility { cmd } => groups::run(Group::Visibility(cmd), &client, json).await?,
         Command::Grant { cmd } => groups::run(Group::Grant(cmd), &client, json).await?,
+        Command::Org { cmd } => cli::org::run(cmd, &client).await?,
         Command::Namespace { cmd } => groups::run(Group::Namespace(cmd), &client, json).await?,
         Command::User { cmd } => groups::run(Group::User(cmd), &client, json).await?,
         Command::Quota { cmd } => groups::run(Group::Quota(cmd), &client, json).await?,
