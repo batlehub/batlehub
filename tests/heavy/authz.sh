@@ -1137,6 +1137,24 @@ PY
   grep -q "auth.plain-static-token" "$HEAVY_WORK/server.log" \
     || heavy_fail "the startup log carries no auth.plain-static-token warning (obs. 9)"
 
+  # The organisation verbs (RFC 0015-bis §4.1). The denied user is made a
+  # member first, so its attach reaches the registry-tier gate instead of T8's
+  # 404 for an organisation it cannot see. `phase_orgs` drives both with the CLI.
+  local org="authz-org-$HEAVY_RUN" code
+  authz_denied orgs:create "$WHO_DENIED founds an organisation" \
+    POST "$T_DENIED" "/api/v1/orgs" -H "$HDR_JSON" --data "{\"slug\":\"$org-x\"}"
+  authz_allowed orgs:create "the administrator founds one" \
+    POST "$T_ADMIN" "/api/v1/orgs" -H "$HDR_JSON" --data "{\"slug\":\"$org\"}"
+  code="$(authz_status PUT "$T_ADMIN" "/api/v1/orgs/$org/members/user%3Astatic-token%3Aauthz-denied" \
+    -H "$HDR_JSON" --data '{"role":"member"}')"
+  [[ "$code" == 2?? ]] || heavy_fail "adding $WHO_DENIED to $org answered $code"
+  authz_denied namespaces:claim "$WHO_DENIED, a member, attaches a prefix" \
+    POST "$T_DENIED" "/api/v1/orgs/$org/namespaces" \
+    -H "$HDR_JSON" --data "{\"registry\":\"$NPM\",\"prefix\":\"@authzorg\"}"
+  authz_allowed namespaces:claim "the administrator attaches it" \
+    POST "$T_ADMIN" "/api/v1/orgs/$org/namespaces" \
+    -H "$HDR_JSON" --data "{\"registry\":\"$NPM\",\"prefix\":\"@authzorg\"}"
+
   # ── 14. The ecosystem verbs ────────────────────────────────────────────────
   #
   # All three shipped **unreachable**: no §10 rule produces a verb no legacy
