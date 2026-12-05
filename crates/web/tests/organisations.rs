@@ -1,13 +1,3 @@
-//! RFC 0015-bis — organisations: the write gate, the rules of §4.2/§4.3, the
-//! deprecated claim surfaces that now write organisations, and one refusal per
-//! §7.1 threat whose surface exists.
-//!
-//! The rules are driven through `OrgService` itself — the one place they live —
-//! and every write path (publish, the lifecycle verbs, bulk, the claim routes,
-//! `ovsx create-namespace`, `cargo owner`, package visibility) over HTTP. The
-//! `/api/v1/orgs*` routes have their own section at the end: the §4.4 matrix and
-//! the threats whose refusal is an HTTP answer (T2, T8).
-
 mod common;
 #[allow(unused_imports)]
 use common::*;
@@ -106,9 +96,6 @@ fn org_auth_providers() -> Vec<Arc<dyn AuthProvider>> {
     )]
 }
 
-/// The registry tier: every user reads; `publish` adds publish, yank and
-/// delete for every user (the union the write gate exists to narrow); alice and
-/// mallory hold `namespaces:claim`; admins hold everything.
 fn registry_grants(name: &str, kind: RegistryKind, publish: bool) -> RegistryGrants {
     let mut user = vec![
         Action::ReleasesRead,
@@ -117,7 +104,6 @@ fn registry_grants(name: &str, kind: RegistryKind, publish: bool) -> RegistryGra
         Action::CatalogueBrowse,
     ];
     if kind == RegistryKind::Openvsx {
-        // It implies `namespaces:claim`, so only where `ovsx` needs it.
         user.push(Action::OpenvsxNamespaceClaim);
     }
     if publish {
@@ -149,9 +135,6 @@ fn registry_grants(name: &str, kind: RegistryKind, publish: bool) -> RegistryGra
     }
 }
 
-/// A token store that records only what §4.4 reads: `(principal, group,
-/// live)` — the groups personal access tokens carry, and whether the token is
-/// still unrevoked and unexpired.
 #[derive(Default)]
 struct TokenGroups(std::sync::Mutex<Vec<(String, String, bool)>>);
 
@@ -265,7 +248,6 @@ struct Fx {
     hot: HotConfigLock,
 }
 
-/// What a test may put between the service and the ownership store.
 type Wrap = Box<
     dyn FnOnce(Arc<dyn OwnershipPort>, Arc<InMemoryOrganisationStore>) -> Arc<dyn OwnershipPort>,
 >;
@@ -316,7 +298,6 @@ async fn fixture_on(
     let tokens = Arc::new(TokenGroups::default());
     let token_repo = Arc::clone(&tokens) as Arc<dyn batlehub_core::ports::UserTokenRepository>;
     let org = match audit {
-        // A service with its own audit store, for the lookup-failure test.
         Some(a) => {
             let svc = OrgService::new(store.clone() as Arc<dyn OrganisationPort>, hot.clone())
                 .with_audit(a)
@@ -371,7 +352,6 @@ async fn fixture(publish: bool) -> (impl TestService, Fx) {
     .await
 }
 
-/// Make `users` known to this instance, as a sign-in would.
 async fn seen(repo: &Arc<dyn PackageRepository>, users: &[&str]) {
     for u in users {
         repo.record_access(event(&format!("static-token:{u}"), chrono::Utc::now()))
@@ -397,9 +377,6 @@ fn event(user: &str, at: chrono::DateTime<chrono::Utc>) -> AccessEvent {
     }
 }
 
-/// Organisation `acme`: alice owner, `group::acme-dev` maintainer, carol
-/// member, created by the admin (who leaves, so alice is the only owner), and
-/// `acme` attached on `REG` by alice.
 async fn acme(fx: &Fx) {
     seen(&fx.repo, &["alice", "carol"]).await;
     fx.org
@@ -457,11 +434,6 @@ async fn owner_rows(fx: &Fx, name: &str) -> Vec<OwnerEntry> {
     fx.ownership.list_owners(REG, name).await.expect("owners")
 }
 
-// ── The write gate (§4.2 *Writes are exclusive*, T1) ────────────────────────
-
-/// T1: a registry-tier `releases:publish` held by every user does not reach an
-/// attached prefix. The maintainer's 200 is the positive control: the 403 is
-/// the gate's, not a broken publish.
 #[actix_web::test]
 async fn non_member_with_registry_publish_refused_under_org() {
     let (app, fx) = fixture(true).await;
@@ -480,8 +452,6 @@ async fn non_member_with_registry_publish_refused_under_org() {
     );
 }
 
-/// The release bot the estate wrote down: a TOML grant on the namespace node
-/// itself lets a non-member through (§4.2, third bullet).
 #[actix_web::test]
 async fn toml_grant_on_the_node_lets_a_non_member_publish() {
     let mut grants = registry_grants(REG, RegistryKind::Cargo, false);
@@ -509,8 +479,6 @@ async fn admin_publishes_under_any_org() {
     assert_eq!(publish(&app, ADMIN_TOKEN, "acme/admin", "1.0.0").await, 200);
 }
 
-/// Motivation 1: a second maintainer publishes the next version of a package
-/// the first one created, and no package owner row is written under the org.
 #[actix_web::test]
 async fn second_maintainer_publishes_after_first() {
     let (app, fx) = fixture(false).await;
@@ -523,7 +491,6 @@ async fn second_maintainer_publishes_after_first() {
     );
 }
 
-/// T14: the gate runs at every mutation, whatever the verb.
 #[actix_web::test]
 async fn non_member_lifecycle_verbs_refused_under_org() {
     let (app, fx) = fixture(true).await;
@@ -540,7 +507,6 @@ async fn non_member_lifecycle_verbs_refused_under_org() {
     gate(denied(
         fx.local.delete_version(REG, "acme/ui", "1.0.0", &m).await,
     ));
-    // The member role reads and cannot yank, though the union gives it the verb.
     gate(denied(
         fx.local.yank(REG, "acme/ui", "1.0.0", &carol()).await,
     ));
@@ -550,7 +516,6 @@ async fn non_member_lifecycle_verbs_refused_under_org() {
         .expect("a maintainer yanks");
 }
 
-/// T14, retention pin.
 #[actix_web::test]
 async fn non_member_retention_pin_refused() {
     let (app, fx) = fixture(true).await;
@@ -564,14 +529,11 @@ async fn non_member_retention_pin_refused() {
     assert!(e.contains("belongs to an organisation"), "{e}");
 }
 
-/// T14, the bulk endpoint: an instance-tier holder of `releases:yank` is not
-/// an admin, goes item by item through the service, and meets the gate.
 #[actix_web::test]
 async fn bulk_yank_instance_grant_refused_under_org() {
     let (app, fx) = fixture(true).await;
     acme(&fx).await;
     assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
-    // Mallory's own package, so ownership does not refuse the control.
     assert_eq!(publish(&app, MALLORY, "outside", "1.0.0").await, 200);
     fx.hot.write().await.instance = Some(Arc::new(
         batlehub_core::services::authz::translate::instance_node(Some(&GrantMap::new().grant(
@@ -608,9 +570,6 @@ async fn bulk_yank_instance_grant_refused_under_org() {
     );
 }
 
-// ── Roles, members, last owner (§4.2, §4.3) ─────────────────────────────────
-
-/// T2: only an owner writes membership; a maintainer cannot add or raise.
 #[actix_web::test]
 async fn maintainer_cannot_add_member() {
     let (_app, fx) = fixture(false).await;
@@ -672,7 +631,6 @@ async fn owner_adds_and_removes_members_and_a_member_may_leave() {
         .map(|m| m.subject)
         .collect();
     assert_eq!(left, ["user:static-token:alice", "group::acme-dev"]);
-    // Bob is not "the member himself" of the group row.
     denied(
         fx.org
             .remove_member(&bob(), &net(), "acme", "group::acme-dev")
@@ -737,7 +695,6 @@ async fn last_owner_cannot_leave_or_be_demoted() {
     );
 }
 
-/// T13: an administrator is not bound by the last-owner rule.
 #[actix_web::test]
 async fn admin_bypasses_last_owner_rule() {
     let (_app, fx) = fixture(false).await;
@@ -748,8 +705,6 @@ async fn admin_bypasses_last_owner_rule() {
         .expect("an admin may leave an org ownerless");
 }
 
-// ── Attaching and detaching (§4.2 rules 1–6) ────────────────────────────────
-
 #[actix_web::test]
 async fn attach_rule_1_non_owner_refused() {
     let (_app, fx) = fixture(false).await;
@@ -759,7 +714,6 @@ async fn attach_rule_1_non_owner_refused() {
             .attach(&bob(), &net(), "acme", REG, "acme-two", cargo())
             .await,
     );
-    // Hidden from a non-member, so the same 404 as an unknown slug.
     assert!(matches!(
         fx.org
             .attach(&mallory(), &net(), "acme", REG, "acme-two", cargo())
@@ -805,8 +759,6 @@ async fn attach_rule_3_proxy_registry_refused() {
     );
 }
 
-/// Rule 4 and T8: an overlap is refused, and the refusal names the other
-/// organisation only to a caller who may see it.
 #[actix_web::test]
 async fn overlap_409_omits_hidden_name() {
     let (_app, fx) = fixture(false).await;
@@ -858,7 +810,6 @@ async fn overlap_409_omits_hidden_name() {
             .is_ok(),
         "overlap is on segment boundaries"
     );
-    // Positive control: a caller who sees the page gets the name.
     let m = conflict(
         fx.org
             .attach(&admin(), &net(), "beta", REG, "acme/x", cargo())
@@ -867,8 +818,6 @@ async fn overlap_409_omits_hidden_name() {
     assert!(m.contains("acme-corp"), "{m}");
 }
 
-/// T5: attaching over a package someone outside the org owns is the admin's
-/// decision.
 #[actix_web::test]
 async fn attach_over_foreign_owned_package_refused() {
     let (app, fx) = fixture(true).await;
@@ -903,7 +852,6 @@ async fn attach_over_foreign_owned_package_refused() {
     assert!(owner_rows(&fx, "acme/x").await.is_empty());
 }
 
-/// T7: a sealed node cannot be attached.
 #[actix_web::test]
 async fn attach_sealed_refused() {
     let mut grants = registry_grants(REG, RegistryKind::Cargo, false);
@@ -935,9 +883,6 @@ async fn attach_sealed_refused() {
     assert!(m.contains("sealed"), "{m}");
 }
 
-/// T7: a seal suppresses the role grants of an organisation that already owns
-/// the node. Without the seal the maintainer's publish comes from its role
-/// alone (users hold no registry publish here): the positive control.
 #[actix_web::test]
 async fn seal_suppresses_role_grants() {
     let (app, fx) = fixture(false).await;
@@ -956,7 +901,6 @@ async fn seal_suppresses_role_grants() {
     assert_eq!(publish(&app, BOB, "acme/ui", "1.0.1").await, 403);
 }
 
-/// T6: an owner cannot leave packages publishable by the whole registry.
 #[actix_web::test]
 async fn owner_cannot_detach_with_packages() {
     let (app, fx) = fixture(false).await;
@@ -971,8 +915,6 @@ async fn owner_cannot_detach_with_packages() {
     assert!(fx.store.all_namespaces(REG).await.unwrap().is_empty());
 }
 
-/// T15: attaching removes the owner rows under the prefix and the package
-/// grants `OwnershipGrants` projected from them.
 #[actix_web::test]
 async fn attach_removes_owner_rows_and_grants() {
     let (app, fx) = fixture(true).await;
@@ -1013,10 +955,6 @@ async fn attach_removes_owner_rows_and_grants() {
         .is_empty());
 }
 
-// ── Visibility (§4.2) ────────────────────────────────────────────────────────
-
-/// The org default is written onto a package at its first publish, narrowed by
-/// the TOML floor.
 #[actix_web::test]
 async fn org_default_visibility_applies_at_first_publish() {
     let (app, fx) = fixture(false).await;
@@ -1044,7 +982,6 @@ async fn org_default_visibility_applies_at_first_publish() {
     );
 }
 
-/// T4: an owner cannot pick a default wider than the operator's floor.
 #[actix_web::test]
 async fn owner_cannot_widen_past_floor() {
     let (_app, fx) = fixture(false).await;
@@ -1078,14 +1015,11 @@ async fn owner_cannot_widen_past_floor() {
         .expect("narrower is fine");
 }
 
-/// `team` visibility under an org: members read, a non-member does not.
 #[actix_web::test]
 async fn team_visible_package_hidden_from_non_member() {
     let (app, fx) = fixture(false).await;
     acme(&fx).await;
     assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
-    // The in-memory fixture keeps the read-side visibility apart from the
-    // version rows (Postgres reads one column); the admin route writes it here.
     fx.ns
         .set_visibility(REG, "acme/ui", Visibility::Team)
         .await
@@ -1103,8 +1037,6 @@ async fn team_visible_package_hidden_from_non_member() {
     assert!(read(mallory()).await.is_err(), "a non-member does not");
 }
 
-// ── Who sees the organisation (§4.2, T8) ─────────────────────────────────────
-
 #[actix_web::test]
 async fn hidden_org_404_parity() {
     let (_app, fx) = fixture(false).await;
@@ -1119,7 +1051,6 @@ async fn hidden_org_404_parity() {
     );
 }
 
-/// A reader of one public package sees the page, not the people.
 #[actix_web::test]
 async fn members_list_member_only() {
     let (app, fx) = fixture(false).await;
@@ -1133,7 +1064,6 @@ async fn members_list_member_only() {
     assert_eq!(fx.org.members(&carol(), "acme").await.unwrap().len(), 3);
 }
 
-/// An organisation with no namespace opens for its owner (§4.2).
 #[actix_web::test]
 async fn empty_org_opens_for_its_owner() {
     let (_app, fx) = fixture(false).await;
@@ -1155,8 +1085,6 @@ async fn empty_org_opens_for_its_owner() {
     assert!(fx.org.visible(&alice(), "fresh").await.is_ok());
     assert!(fx.org.visible(&mallory(), "fresh").await.is_err());
 }
-
-// ── Creation (T12) and the audit trail (T11) ─────────────────────────────────
 
 #[actix_web::test]
 async fn orgs_create_closed_by_default() {
@@ -1195,7 +1123,6 @@ async fn deleted_slug_is_never_reused() {
     conflict(fx.org.create(&admin(), &net(), "gone", None, "").await);
 }
 
-/// T11: every org write leaves an audit event.
 #[actix_web::test]
 async fn every_org_write_audited() {
     let (_app, fx) = fixture(false).await;
@@ -1233,10 +1160,6 @@ async fn every_org_write_audited() {
     }
 }
 
-// ── Finding 1: the deprecated claim surfaces write organisations ─────────────
-
-/// The old admin claim route now attaches through `OrgService`: the claim it
-/// makes is one the write gate reads, so it protects the prefix.
 #[actix_web::test]
 async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
     let (app, fx) = fixture(true).await;
@@ -1265,7 +1188,6 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
     assert_eq!(publish(&app, MALLORY, "acme/x", "1.0.0").await, 403);
     assert_eq!(publish(&app, BOB, "acme/x", "1.0.0").await, 200);
 
-    // The old list answers from the organisations, in the old shape.
     let req = TestRequest::get()
         .uri(&format!("/api/v1/admin/registries/{REG}/namespaces"))
         .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
@@ -1274,7 +1196,6 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
     assert_eq!(body[0]["prefix"], "acme");
     assert_eq!(body[0]["group_id"], "acme-dev");
 
-    // A second claim for the same group reuses its organisation.
     let req = TestRequest::post()
         .uri(&format!("/api/v1/admin/registries/{REG}/namespaces"))
         .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
@@ -1283,7 +1204,6 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
     assert_eq!(call_service(&app, req).await.status(), 204);
     assert_eq!(fx.store.list_orgs().await.unwrap().len(), 1);
 
-    // A duplicate is still a 409.
     let req = TestRequest::post()
         .uri(&format!("/api/v1/admin/registries/{REG}/namespaces"))
         .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
@@ -1292,7 +1212,6 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
     assert_eq!(call_service(&app, req).await.status(), 409);
 }
 
-/// The old release route detaches, under the detach rule.
 #[actix_web::test]
 async fn release_route_under_orgs_detaches() {
     let (app, fx) = fixture(false).await;
@@ -1325,8 +1244,6 @@ async fn ovsx_create<S: TestService>(app: &S, token: &str, name: &str, group: &s
     call_service(app, req).await.status().as_u16()
 }
 
-/// §15 decision 18: the old verb stands in for both new ones; the caller owns
-/// the new organisation and the call's group maintains it.
 #[actix_web::test]
 async fn ovsx_create_namespace_writes_an_org() {
     let (app, fx) = vsx_fixture().await;
@@ -1348,8 +1265,6 @@ async fn ovsx_create_namespace_writes_an_org() {
     }));
 }
 
-/// T16: `ovsx create-namespace` on someone else's organisation is the same 404
-/// as an unknown one, and attaches nothing.
 #[actix_web::test]
 async fn ovsx_create_namespace_on_foreign_org_404() {
     let (app, fx) = vsx_fixture().await;
@@ -1378,9 +1293,6 @@ async fn ovsx_create_namespace_on_foreign_org_404() {
     assert_eq!(fx.store.all_namespaces(VSX).await.unwrap().len(), 1);
 }
 
-// ── Finding 4: attach against a concurrent publish ───────────────────────────
-
-/// Delegates to the real ownership port, with one hook.
 struct Hooked {
     inner: Arc<dyn OwnershipPort>,
     orgs: Arc<InMemoryOrganisationStore>,
@@ -1390,14 +1302,9 @@ struct Hooked {
 
 #[derive(Clone, Copy)]
 enum Hook {
-    /// The first `list_owners` of `acme/x` answers from before a publish that
-    /// lands right after it: the attach's pre-check misses that publish.
     PublishAfterPreCheck,
-    /// `initialize_owner` runs just after an attach of `acme` committed.
     AttachBeforeOwnerWrite,
-    /// Every removal fails.
     RemovalFails,
-    /// The organisation store goes down right after the owner row is written.
     OrgLookupDownAfterOwnerWrite,
 }
 
@@ -1485,13 +1392,9 @@ async fn acme_unattached(fx: &Fx) {
         .unwrap();
 }
 
-/// A non-member's owner row written between the attach's check and its commit
-/// is found after the commit: the attach is refused and taken back, so the row
-/// never stands under the organisation.
 #[actix_web::test]
 async fn attach_refuses_an_owner_row_written_mid_attach() {
     let (app, fx) = hooked_fixture(Hook::PublishAfterPreCheck).await;
-    // An unowned package: published, then its owner row dropped.
     assert_eq!(publish(&app, ALICE, "acme/x", "1.0.0").await, 200);
     fx.ownership
         .remove_owner(REG, "acme/x", "user", "static-token:alice")
@@ -1515,9 +1418,6 @@ async fn attach_refuses_an_owner_row_written_mid_attach() {
     );
 }
 
-/// The publish's half: an owner row written just after an attach committed is
-/// taken back by the publish itself, so the attach's post-commit check and the
-/// publish cannot both miss each other.
 #[actix_web::test]
 async fn owner_row_taken_back_when_an_attach_lands_mid_publish() {
     let (app, fx) = hooked_fixture(Hook::AttachBeforeOwnerWrite).await;
@@ -1535,8 +1435,6 @@ async fn owner_row_taken_back_when_an_attach_lands_mid_publish() {
     );
 }
 
-/// A store error on the publish's second look is not a namespace: the owner row
-/// stays, so the package does not fall unowned for the next publisher to claim.
 #[actix_web::test]
 async fn owner_row_kept_when_the_org_lookup_fails_after_the_write() {
     let (app, fx) = hooked_fixture(Hook::OrgLookupDownAfterOwnerWrite).await;
@@ -1555,11 +1453,6 @@ async fn owner_row_kept_when_the_org_lookup_fails_after_the_write() {
     assert_eq!(owner_rows(&fx, "lone/x").await.len(), 1);
 }
 
-/// The first look's error, after the gate passed, writes the owner row rather
-/// than leaving the package unowned for the next publisher's
-/// `claim_if_unowned`. The store fails from the `n`-th lookup on; the smallest
-/// `n` whose publish still succeeds is the one where the first failure is
-/// `register_initial_owner`'s own look (every earlier one is a `503`).
 #[actix_web::test]
 async fn owner_row_written_when_the_org_lookup_fails_before_the_write() {
     for n in 0..20 {
@@ -1586,9 +1479,6 @@ async fn owner_row_written_when_the_org_lookup_fails_before_the_write() {
     panic!("no publish succeeded");
 }
 
-/// An attach that committed is reported as one, even when its owner rows could
-/// not be removed; the rows left behind are a migrated claim's, for the
-/// hand-over to finish.
 #[actix_web::test]
 async fn attach_stands_when_owner_rows_cannot_be_removed() {
     let (app, fx) = hooked_fixture(Hook::RemovalFails).await;
@@ -1619,10 +1509,6 @@ async fn attach_stands_when_owner_rows_cannot_be_removed() {
     );
 }
 
-// ── Finding 5: naming a user ─────────────────────────────────────────────────
-
-/// A user is found by an exact lookup, however many other subjects contain
-/// its name and are more recent.
 #[actix_web::test]
 async fn member_add_finds_a_user_beyond_fifty_recent_subjects() {
     let (_app, fx) = fixture(false).await;
@@ -1650,9 +1536,6 @@ async fn member_add_finds_a_user_beyond_fifty_recent_subjects() {
         .expect("dan signed in, if long ago");
 }
 
-/// A user a static token of the config declares is known without ever having
-/// written an event (a static-token caller never signs in); a name no source
-/// knows is still refused, and the owner lookup finds the declared one.
 #[actix_web::test]
 async fn a_static_token_user_is_known_without_an_event() {
     let (_app, fx) = fixture(false).await;
@@ -1697,8 +1580,6 @@ async fn a_static_token_user_is_known_without_an_event() {
     assert_eq!(found, vec!["user:static-token:zoey".to_owned()]);
 }
 
-/// A user who owns a personal access token, even a revoked one, is known, and
-/// the owner lookup finds them.
 #[actix_web::test]
 async fn a_token_owner_is_known_without_an_event() {
     let (_app, fx) = fixture(false).await;
@@ -1716,8 +1597,6 @@ async fn a_token_owner_is_known_without_an_event() {
     assert_eq!(found, vec!["user:oidc:frank".to_owned()]);
 }
 
-/// An access log that cannot answer is an error (`503`), never "no user by
-/// that name".
 #[actix_web::test]
 async fn member_add_reports_a_store_error_as_an_error() {
     let (_app, fx) = fixture_on(
@@ -1759,7 +1638,6 @@ async fn member_add_reports_a_store_error_as_an_error() {
     assert!(matches!(r, Err(CoreError::Database(_))), "{r:?}");
 }
 
-/// An access log whose every query fails.
 struct DownLog;
 
 #[async_trait]
@@ -1813,9 +1691,6 @@ fn down() -> CoreError {
     CoreError::Database("access log down".into())
 }
 
-// ── The `/api/v1/orgs*` routes (§4.4) ────────────────────────────────────────
-
-/// `(status, JSON body or Null, the Deprecation header)`.
 async fn http<S: TestService>(
     app: &S,
     method: actix_web::http::Method,
@@ -1855,10 +1730,6 @@ async fn st<S: TestService>(
 use actix_web::http::Method;
 use serde_json::json;
 
-/// Every §4.4 route, for owner (alice), maintainer (bob, through `acme-dev`),
-/// member (carol), outsider (mallory), anonymous and admin. A hidden
-/// organisation is the unknown slug's `404` to the outsider; a write is refused
-/// to anonymous before anything is looked up.
 #[actix_web::test]
 async fn org_routes_matrix() {
     let (app, fx) = fixture(false).await;
@@ -1872,7 +1743,6 @@ async fn org_routes_matrix() {
         Some(ADMIN_TOKEN),
     );
     let o = "/api/v1/orgs/acme";
-    // reads of the page
     for uri in [
         o.to_owned(),
         format!("{o}/namespaces"),
@@ -1917,7 +1787,6 @@ async fn org_routes_matrix() {
     let (_, list, _) = http(&app, Method::GET, "/api/v1/orgs", c, None).await;
     assert_eq!(list["items"][0]["slug"], "acme");
     assert_eq!(list["items"][0]["role"], "member");
-    // owner-only writes and the owner lookup
     let subjects = format!("{o}/subjects?q=eri");
     for (who, want) in [
         (a, 200),
@@ -2027,7 +1896,6 @@ async fn org_routes_matrix() {
             "delete {who:?}"
         );
     }
-    // creation, /me/orgs, the admin list
     let create = |slug: &str| Some(json!({ "slug": slug }));
     assert_eq!(
         st(&app, Method::POST, "/api/v1/orgs", m, create("m")).await,
@@ -2055,7 +1923,6 @@ async fn org_routes_matrix() {
     let (s, all, _) = http(&app, Method::GET, "/api/v1/admin/orgs", adm, None).await;
     assert_eq!(s, 200);
     assert_eq!(all.as_array().map(Vec::len), Some(2));
-    // A deleted org's slug answers 404 and is never reissued.
     assert_eq!(
         st(&app, Method::DELETE, "/api/v1/orgs/platform", adm, None).await,
         204
@@ -2070,7 +1937,6 @@ async fn org_routes_matrix() {
     );
 }
 
-/// The page shape §4.5's `org show` prints from.
 #[actix_web::test]
 async fn org_page_carries_counts_for_members_only() {
     let (app, fx) = fixture(false).await;
@@ -2095,8 +1961,6 @@ async fn org_page_carries_counts_for_members_only() {
     );
 }
 
-/// T8 over HTTP: a hidden organisation and an unknown slug answer the same
-/// status and the same body, on the page and on a write.
 #[actix_web::test]
 async fn hidden_org_404_parity_http() {
     let (app, fx) = fixture(false).await;
@@ -2136,8 +2000,6 @@ async fn hidden_org_404_parity_http() {
     }
 }
 
-/// T8 over HTTP: the overlap `409` names the other organisation only to a
-/// caller who can see it.
 #[actix_web::test]
 async fn overlap_409_omits_hidden_name_http() {
     let (app, fx) = fixture(false).await;
@@ -2175,8 +2037,6 @@ async fn overlap_409_omits_hidden_name_http() {
     );
 }
 
-/// T8: the members list is for members; a reader of a public package sees the
-/// page and not the people.
 #[actix_web::test]
 async fn members_list_member_only_http() {
     let (app, fx) = fixture(false).await;
@@ -2193,8 +2053,6 @@ async fn members_list_member_only_http() {
     assert_eq!(members.as_array().map(Vec::len), Some(3));
 }
 
-/// T2 over HTTP: a maintainer neither adds a member nor raises its own role;
-/// the owner's `204` is the positive control.
 #[actix_web::test]
 async fn maintainer_cannot_add_member_http() {
     let (app, fx) = fixture(false).await;
@@ -2259,7 +2117,6 @@ async fn maintainer_cannot_add_member_http() {
     );
 }
 
-/// §4.5's error text, as the CLI prints it.
 #[actix_web::test]
 async fn last_owner_refusal_reads_like_the_mock() {
     let (app, fx) = fixture(false).await;
@@ -2284,8 +2141,6 @@ fn visibility_uri(name: &str) -> String {
     format!("/api/v1/admin/registries/{REG}/packages/{name}/visibility")
 }
 
-/// T4: an org owner may override a package's visibility, but not wider than
-/// the operator's TOML value there; an admin may.
 #[actix_web::test]
 async fn owner_override_capped() {
     let (app, fx) = fixture(false).await;
@@ -2334,8 +2189,6 @@ async fn owner_override_capped() {
     );
 }
 
-/// The gate is `owners:write` at the package: an org owner holds it there, a
-/// maintainer and a member do not, and `team` needs an attached namespace.
 #[actix_web::test]
 async fn package_visibility_gate_is_the_package_resource() {
     let (app, fx) = fixture(true).await;
@@ -2355,7 +2208,6 @@ async fn package_visibility_gate_is_the_package_resource() {
         st(&app, Method::PUT, &uri, Some(ALICE), put("internal")).await,
         204
     );
-    // Any member still reads it, through the organisation.
     assert_eq!(st(&app, Method::GET, &uri, Some(CAROL), None).await, 200);
     assert_eq!(st(&app, Method::GET, &uri, Some(MALLORY), None).await, 403);
     assert_eq!(publish(&app, ALICE, "lone", "1.0.0").await, 200);
@@ -2373,13 +2225,10 @@ async fn package_visibility_gate_is_the_package_resource() {
     );
 }
 
-/// T15: a former package owner kept nothing after the attach, and a member
-/// removed from the organisation changes no visibility.
 #[actix_web::test]
 async fn removed_member_cannot_change_visibility() {
     let (app, fx) = fixture(true).await;
     seen(&fx.repo, &["alice", "carol"]).await;
-    // carol published first, outside any organisation: an owner row and its grant.
     assert_eq!(publish(&app, CAROL, "acme/x", "1.0.0").await, 200);
     let uri = visibility_uri("acme/x");
     let put = |v: &str| Some(json!({ "visibility": v }));
@@ -2420,14 +2269,11 @@ async fn removed_member_cannot_change_visibility() {
     );
 }
 
-/// T15 / [R26]: `cargo owner` answers from the organisation and refuses
-/// `--add`/`--remove` with `409`, even to a package owner a migration left behind.
 #[actix_web::test]
 async fn cargo_owner_add_refused_under_org() {
     let (app, fx) = fixture(false).await;
     acme(&fx).await;
     assert_eq!(publish(&app, BOB, "acme", "1.0.0").await, 200);
-    // A migrated claim's owner row, before the hand-over.
     fx.ownership
         .initialize_owner(REG, "acme", "static-token:alice")
         .await
@@ -2452,8 +2298,6 @@ async fn cargo_owner_add_refused_under_org() {
     assert_eq!(logins, ["user:static-token:alice", "group::acme-dev"]);
 }
 
-/// The admin owner endpoints: the gate is the package's, and no owner row is
-/// added under an organisation.
 #[actix_web::test]
 async fn package_owner_endpoints_gate_at_the_package() {
     let (app, fx) = fixture(false).await;
@@ -2480,7 +2324,6 @@ async fn package_owner_endpoints_gate_at_the_package() {
     assert!(owner_rows(&fx, "acme/x").await.is_empty());
 }
 
-/// §13: the old namespace routes answer, with a `Deprecation` header.
 #[actix_web::test]
 async fn old_namespace_routes_carry_deprecation() {
     let (app, fx) = fixture(false).await;
@@ -2494,7 +2337,6 @@ async fn old_namespace_routes_carry_deprecation() {
     )
     .await;
     assert_eq!(s, 200);
-    // RFC 9745: a structured-field Date, `@` and the unix seconds of 2026-12-04.
     assert_eq!(dep.as_deref(), Some("@1796342400"));
     assert_eq!(claims[0]["prefix"], "acme");
     let (_, _, dep) = http(
@@ -2506,16 +2348,11 @@ async fn old_namespace_routes_carry_deprecation() {
     )
     .await;
     assert_eq!(dep.as_deref(), Some("@1796342400"), "on a refusal too");
-    // The packages listing goes through the organisation, any role.
     let pk = format!("/api/v1/me/namespaces/{REG}/acme/packages");
     assert_eq!(st(&app, Method::GET, &pk, Some(CAROL), None).await, 200);
     assert_eq!(st(&app, Method::GET, &pk, Some(MALLORY), None).await, 403);
 }
 
-// ── The org list: visibility and paging (§4.2, §7.5) ─────────────────────────
-
-/// An org `slug` owning `slug` on `REG`, its only member the admin, with one
-/// package `slug/x` of `vis`.
 async fn org_with_package<S: TestService>(app: &S, fx: &Fx, slug: &str, vis: Visibility) {
     fx.org
         .create(&admin(), &net(), slug, None, "")
@@ -2556,13 +2393,11 @@ async fn anonymous_org_list_shows_only_orgs_with_a_public_package() {
     assert_eq!(slugs(&member), ["acme", "inner", "open"]);
     let (_, all, _) = http(&app, Method::GET, "/api/v1/orgs", Some(ADMIN_TOKEN), None).await;
     assert_eq!(all["total"], 5, "an admin sees every org");
-    // A hidden org is absent from the list and 404 on its page, as unknown.
     for slug in ["hidden", "secret"] {
         let uri = format!("/api/v1/orgs/{slug}");
         assert_eq!(st(&app, Method::GET, &uri, None, None).await, 404, "{slug}");
         assert_eq!(st(&app, Method::GET, &uri, Some(MALLORY), None).await, 404);
     }
-    // The page's packages are filtered the same way.
     assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
     assert_eq!(publish(&app, BOB, "acme/core", "1.0.0").await, 200);
     fx.ns
@@ -2624,9 +2459,6 @@ async fn org_list_pages_are_bounded() {
     assert_eq!(get("").await["per_page"], 50, "the default");
 }
 
-// ── What the console draws from (§4.5): counts, markers, the operator ────────
-
-/// `subject → member row` from `GET …/members`.
 async fn member_rows<S: TestService>(
     app: &S,
     token: &str,
@@ -2647,9 +2479,6 @@ async fn member_rows<S: TestService>(
         .collect()
 }
 
-/// §4.4 "not seen yet": a group member is `seen: false` until a personal access
-/// token has carried it — the one place groups are recorded — and a user row
-/// carries no `seen` at all.
 #[actix_web::test]
 async fn group_member_is_not_seen_until_a_token_carries_it() {
     let (app, fx) = fixture(false).await;
@@ -2657,8 +2486,6 @@ async fn group_member_is_not_seen_until_a_token_carries_it() {
     let rows = member_rows(&app, CAROL).await;
     assert_eq!(rows["group::acme-dev"]["seen"], false);
     assert!(rows["user:static-token:alice"].get("seen").is_none());
-    // A token of another provider spelling the same name, spaced, is the same
-    // group by the membership rule (spaces ignored, `group::` = no provider).
     fx.tokens.record("static-token:bob", "acme-dev", false);
     let rows = member_rows(&app, CAROL).await;
     assert_eq!(
@@ -2667,9 +2494,6 @@ async fn group_member_is_not_seen_until_a_token_carries_it() {
     );
 }
 
-/// §4.5 *Remove carol*: an owner learns which of the org's group members a live
-/// token of the user carries; a member does not, and an expired or revoked
-/// token keeps nobody in.
 #[actix_web::test]
 async fn removing_a_user_names_the_groups_that_keep_it() {
     let (app, fx) = fixture(false).await;
@@ -2693,7 +2517,6 @@ async fn removing_a_user_names_the_groups_that_keep_it() {
         admin_view["user:static-token:carol"]["via_groups"],
         json!(["group::acme-dev"])
     );
-    // A member reads the table, not who else is in which group.
     let member = member_rows(&app, CAROL).await;
     assert!(
         member["user:static-token:carol"]
@@ -2703,9 +2526,6 @@ async fn removing_a_user_names_the_groups_that_keep_it() {
     );
 }
 
-/// The operator's TOML at an attached namespace: floor, seal, `org_grants`,
-/// gate overrides. Members and admins see it on the page, the namespace list
-/// and the admin list; a reader of a package sees none of it (T8).
 #[actix_web::test]
 async fn namespace_operator_facts_for_members_and_admins_only() {
     use batlehub_core::entities::{PolicyNode, RegistryPolicyTiers, RuleOverride};
@@ -2756,7 +2576,6 @@ async fn namespace_operator_facts_for_members_and_admins_only() {
     )
     .await;
     assert_eq!(all[0]["namespaces"][0]["operator"], expected);
-    // mallory reads acme/ui (internal, signed in), so the page opens — bare.
     let (s, page, _) = http(&app, Method::GET, "/api/v1/orgs/acme", Some(MALLORY), None).await;
     assert_eq!(s, 200);
     assert!(page["namespaces"][0].get("operator").is_none(), "{page}");
@@ -2769,7 +2588,6 @@ async fn namespace_operator_facts_for_members_and_admins_only() {
     )
     .await;
     assert!(list[0].get("operator").is_none(), "{list}");
-    // A seal at the node is the other marker.
     {
         let mut h = fx.hot.write().await;
         let mut g = registry_grants(REG, RegistryKind::Cargo, false);
@@ -2784,10 +2602,6 @@ async fn namespace_operator_facts_for_members_and_admins_only() {
     assert_eq!(page["namespaces"][0]["operator"]["org_grants_off"], false);
 }
 
-/// §4.5 *Package page header*: the package detail names its organisation only
-/// to a caller who may see the org's page. A name under a hidden org's prefix
-/// answers the page (nothing is published there) without the org — remove the
-/// page check from `owning_org` and this names `acme` to mallory.
 #[actix_web::test]
 async fn package_detail_names_its_org_only_to_who_may_see_it() {
     let (app, fx) = fixture(false).await;
@@ -2804,7 +2618,6 @@ async fn package_detail_names_its_org_only_to_who_may_see_it() {
         body.get("organisation").is_none(),
         "nor to anonymous: {body}"
     );
-    // The service answer, the same rule without the page around it.
     assert!(fx
         .org
         .owning_org(&mallory(), REG, "acme")
@@ -2816,11 +2629,9 @@ async fn package_detail_names_its_org_only_to_who_may_see_it() {
         body["organisation"],
         json!({ "slug": "acme", "name": "Acme" })
     );
-    // A public package under it opens the page to mallory, and the header with it.
     assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
     let (_, body, _) = http(&app, Method::GET, &uri, Some(MALLORY), None).await;
     assert_eq!(body["organisation"]["slug"], "acme");
-    // A package under no organisation names none.
     let (_, body, _) = http(
         &app,
         Method::GET,
@@ -2832,10 +2643,6 @@ async fn package_detail_names_its_org_only_to_who_may_see_it() {
     assert!(body.get("organisation").is_none(), "{body}");
 }
 
-/// §4.5 Packages columns and the hand-over worklist: `/me/orgs` counts every
-/// package of the caller's orgs (a member sees them all), the admin list the
-/// same plus the owner rows left; the page gives the worklist to an owner and
-/// an admin, not to a member.
 #[actix_web::test]
 async fn package_counts_and_owner_rows_left() {
     let (app, fx) = fixture(false).await;
@@ -2869,7 +2676,6 @@ async fn package_counts_and_owner_rows_left() {
         ),
         (json!(2), json!(0))
     );
-    // A row the migration left behind (the attach removed the others).
     fx.ownership
         .add_owner(
             REG,

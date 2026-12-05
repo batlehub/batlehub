@@ -1603,9 +1603,6 @@ pub async fn finish_test_app(
         Arc::clone(&advisory_repo),
         local_svc.hot.clone(),
     ));
-    // RFC 0015-bis: a fixture whose hot config carries an organisation store
-    // gets the service production registers beside it, so the deprecated claim
-    // routes take the organisation path instead of answering `500`.
     let org_svc = org_service_for(&local_svc, &admin_svc, &token_repo).await;
     let (app, _) = App::new()
         .into_utoipa_app()
@@ -1737,9 +1734,6 @@ pub async fn finish_test_app_with_extra<E: 'static>(
         Arc::clone(&advisory_repo),
         local_svc.hot.clone(),
     ));
-    // RFC 0015-bis: a fixture whose hot config carries an organisation store
-    // gets the service production registers beside it, so the deprecated claim
-    // routes take the organisation path instead of answering `500`.
     let org_svc = org_service_for(&local_svc, &admin_svc, &token_repo).await;
     let (app, _) = App::new()
         .into_utoipa_app()
@@ -1814,8 +1808,6 @@ pub async fn finish_test_app_with_extra<E: 'static>(
     )
     .await
 }
-/// The organisation service `main.rs` builds, from a fixture's own handles:
-/// `None` unless the hot config carries an organisation store (RFC 0015-bis).
 pub async fn org_service_for(
     local_svc: &Arc<LocalRegistryService>,
     admin_svc: &Arc<AdminService>,
