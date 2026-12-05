@@ -241,6 +241,29 @@ async fn stored_nodes(
     Ok(nodes)
 }
 
+/// The nodes a write under an attached namespace may rest on besides the
+/// organisation (RFC 0015-bis §4.2): the TOML namespace nodes covering `package`
+/// and the stored package tier. Not the registry or instance tier, and not the
+/// organisation's own role node.
+pub async fn explicit_write_path(
+    hot: &HotConfigLock,
+    registry: &str,
+    package: &str,
+) -> Result<Vec<crate::entities::Node>, CoreError> {
+    let grants = hot.read().await.grants.get(registry).cloned();
+    let Some(grants) = grants else {
+        return Ok(Vec::new());
+    };
+    let mut path: Vec<crate::entities::Node> = grants
+        .namespaces
+        .iter()
+        .filter(|(p, _)| crate::entities::namespace_matches(grants.kind, p, package))
+        .map(|(_, n)| n.clone())
+        .collect();
+    path.extend(stored_nodes(hot, &PackageId::new(registry, package, "")).await?);
+    Ok(path)
+}
+
 /// [`authorize_grants`], for the proxy path.
 ///
 /// `ProxyService::handle` and `resolve_metadata` do not go through the three
@@ -440,7 +463,8 @@ pub async fn resolution_path(
     package: &str,
 ) -> Vec<crate::entities::Node> {
     let mut path = instance_prefix(hot).await;
-    path.extend(grants.path_for(package));
+    let orgs = hot.read().await.org_grants.snapshot();
+    path.extend(grants.path_with_orgs(&orgs, package));
     path
 }
 
@@ -703,9 +727,13 @@ pub async fn config_tier_holds(
     coords: &[PackageId],
     actions: &[Action],
 ) -> Vec<Vec<bool>> {
-    let (instance, grants) = {
+    let (instance, grants, orgs) = {
         let hot = hot.read().await;
-        (hot.instance.clone(), hot.grants.clone())
+        (
+            hot.instance.clone(),
+            hot.grants.clone(),
+            hot.org_grants.snapshot(),
+        )
     };
     let subject = crate::entities::Subject::Identity(identity.clone());
     let prefix: Vec<crate::entities::Node> = instance.iter().map(|n| (**n).clone()).collect();
@@ -723,7 +751,7 @@ pub async fn config_tier_holds(
             };
             let path = |name: &str| {
                 let mut p = prefix.clone();
-                p.extend(registry.path_for(name));
+                p.extend(registry.path_with_orgs(&orgs, name));
                 p
             };
             if registry.namespaces.is_empty() {

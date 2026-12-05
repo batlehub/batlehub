@@ -71,7 +71,7 @@ pub use chain::{
     anonymous_holds, authorize_control, authorize_grants_public, authorize_listing, authorize_name,
     authorize_read, authorize_read_against, authorize_read_against_coded, authorize_unheld_read,
     authorize_unheld_read_coded, authorize_unpinned, browsable_registries, config_tier_holds,
-    effective_verbs, evaluate_chain, evaluate_chain_all, exempt_gates_in,
+    effective_verbs, evaluate_chain, evaluate_chain_all, exempt_gates_in, explicit_write_path,
     holds_anywhere_in_registry, installable_registries, judge_name_in, policy_in, resolution_path,
     resolution_path_for_coordinate, synthetic_metadata, EffectiveVerbs, RegistryAccess,
 };
@@ -314,10 +314,21 @@ impl Authorizer {
                 }
             }
             Visibility::Team => {
-                crate::services::local_registry::check_team_visibility(
-                    &**ns_port, registry, package, identity,
-                )
-                .await
+                let orgs = self.hot.read().await.org_store.clone();
+                match orgs {
+                    Some(store) => {
+                        crate::services::organisation::check_team_visibility_orgs(
+                            &*store, registry, package, identity,
+                        )
+                        .await
+                    }
+                    None => {
+                        crate::services::local_registry::check_team_visibility(
+                            &**ns_port, registry, package, identity,
+                        )
+                        .await
+                    }
+                }
             }
             // RFC 0015 §4.5: inherited read grants do not apply — only grants
             // written on this node or below. The audience is therefore nobody

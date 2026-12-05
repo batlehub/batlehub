@@ -1934,6 +1934,40 @@ fn an_empty_static_token_is_refused_at_load() {
     assert!(err.contains("auth[0].tokens[0].value is empty"), "{err}");
 }
 
+/// RFC 0015-bis §4.3: the principals static tokens declare, as the identity
+/// carries them, sorted and once each; a token without `user_id` declares none.
+#[test]
+fn static_token_principals_are_the_declared_user_ids() {
+    let cfg = parse_config(
+        r#"
+        [[auth]]
+        type = "token"
+
+        [[auth.tokens]]
+        value = "a"
+        role = "user"
+        user_id = "zoey"
+
+        [[auth.tokens]]
+        value = "b"
+        role = "admin"
+
+        [[auth.tokens]]
+        value = "c"
+        role = "admin"
+        user_id = "alice"
+
+        [[auth.tokens]]
+        value = "d"
+        role = "user"
+        user_id = "zoey""#,
+    );
+    assert_eq!(
+        cfg.static_token_principals(),
+        ["static-token:alice", "static-token:zoey"]
+    );
+}
+
 // ── Signed download URLs (RFC 0012 §4.1) ──────────────────────────────────────
 
 /// 32 ASCII bytes — the minimum a signing secret may be.

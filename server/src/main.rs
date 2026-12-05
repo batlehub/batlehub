@@ -610,6 +610,7 @@ struct BackgroundTasks<'a> {
     config: &'a batlehub_config::schema::AppConfig,
     replica: &'a str,
     cluster_state: Option<Arc<dyn batlehub_core::ports::ClusterStatePort>>,
+    org_svc: &'a Arc<batlehub_core::services::organisation::OrgService>,
     admin_svc: &'a Arc<AdminService>,
     reload_svc: &'a Arc<ConfigReloadService>,
     hot_reload_enabled: bool,
@@ -649,6 +650,7 @@ async fn start_background_tasks(p: BackgroundTasks<'_>) -> Result<BackgroundHand
         config,
         replica,
         cluster_state,
+        org_svc,
         admin_svc,
         reload_svc,
         hot_reload_enabled,
@@ -678,7 +680,11 @@ async fn start_background_tasks(p: BackgroundTasks<'_>) -> Result<BackgroundHand
     // disagree (`config.replica-drift`). The pod name under Kubernetes.
     if let Some(cluster) = cluster_state {
         reload_svc.share_with(cluster, replica.to_owned());
-        watcher::spawn_cluster_sync(Arc::clone(admin_svc), Arc::clone(reload_svc));
+        watcher::spawn_cluster_sync(
+            Arc::clone(admin_svc),
+            Arc::clone(reload_svc),
+            Arc::clone(org_svc),
+        );
     }
 
     if hot_reload_enabled {
@@ -828,6 +834,20 @@ async fn main() -> Result<()> {
     );
     repo.run_migrations().await.context("running migrations")?;
     scope_bare_user_principals(&repo.pool(), &config).await;
+    let galaxy: Vec<String> = config
+        .registries
+        .iter()
+        .filter(|r| r.registry_type == batlehub_core::entities::RegistryKind::Galaxy)
+        .map(|r| r.name.clone())
+        .collect();
+    if let Err(e) = batlehub_adapters::db::governance::team_namespace::fix_dotted_separators(
+        &repo.pool(),
+        &galaxy,
+    )
+    .await
+    {
+        tracing::warn!(error = %e, "repairing Galaxy claim separators failed");
+    }
     // The per-download reads are cached only while this listener is connected
     // (migration 066's triggers keep every replica's copy coherent).
     // `read_cache = false`: never live, so every read goes to the database.
@@ -886,6 +906,8 @@ async fn main() -> Result<()> {
         ownership_store,
         signing_key_store,
         team_namespace_store,
+        org_store,
+        org_grants,
         policy_repo,
         sbom_repo,
         forge_stores,
@@ -948,6 +970,8 @@ async fn main() -> Result<()> {
         security_stores.clone(),
         air_gap_stores.clone(),
         settled_text_config,
+        Arc::clone(&org_store),
+        Arc::clone(&org_grants),
     );
     // Startup state comes from the reload builder itself, so the two paths
     // cannot drift: whatever a reload would build is what the process boots on.
@@ -986,6 +1010,24 @@ async fn main() -> Result<()> {
     if let Some(ref cluster) = cluster_state {
         admin_svc.explore_cache.share_with(Arc::clone(cluster));
     }
+    // RFC 0015-bis §5.2: the organisations' role grants. A replica that cannot
+    // build the snapshot refuses to start, as it does for a failed migration.
+    let mut org_svc = batlehub_core::services::organisation::OrgService::new(
+        Arc::clone(&org_store),
+        Arc::clone(&hot),
+    )
+    .with_ownership(Arc::clone(&ownership_store))
+    .with_packages(Arc::clone(&team_namespace_store))
+    .with_audit(repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>)
+    .with_tokens(repo.clone() as Arc<dyn batlehub_core::ports::UserTokenRepository>);
+    if let Some(ref cluster) = cluster_state {
+        org_svc = org_svc.with_cluster(Arc::clone(cluster));
+    }
+    let org_svc = Arc::new(org_svc);
+    org_svc
+        .rebuild()
+        .await
+        .context("building the organisation grants snapshot")?;
 
     let sbom_svc = stores::build_sbom_service(repo.pool())?;
     let mut readme_svc = batlehub_core::services::ReadmeService::new(Arc::new(
@@ -1052,7 +1094,7 @@ async fn main() -> Result<()> {
         storage: storage.clone(),
         hot: Arc::clone(&hot),
         quota: Some(Arc::clone(&quota_svc)),
-        ownership: Some(ownership_store),
+        ownership: Some(Arc::clone(&ownership_store)),
         team_namespace: Some(Arc::clone(&team_namespace_store)),
         sbom: Some(Arc::clone(&sbom_svc)),
         readme: Some(Arc::clone(&readme_svc)),
@@ -1135,6 +1177,7 @@ async fn main() -> Result<()> {
     } = start_background_tasks(BackgroundTasks {
         config: &config,
         cluster_state,
+        org_svc: &org_svc,
         admin_svc: &admin_svc,
         reload_svc: &reload_svc,
         hot_reload_enabled,
@@ -1248,6 +1291,7 @@ async fn main() -> Result<()> {
         user_block_repo,
         beta_channel_store,
         team_namespace_store,
+        org_svc: Arc::clone(&org_svc),
         policy_repo,
         bundle_history: air_gap_stores.bundle_history.clone().expect("built above"),
         advisory_repo: Arc::clone(&advisory_repo),

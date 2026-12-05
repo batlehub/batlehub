@@ -3,6 +3,7 @@ import { client } from "@/client/client.gen";
 import { me, oidcRefresh } from "@/client/sdk.gen";
 import type { MeResponse } from "@/client/types.gen";
 import { scopeExploreCacheTo } from "./useExploreCache";
+import { ADMIN_ONLY } from "@/config/adminSections";
 
 const ACCESS_TOKEN_KEY = "batlehub_access_token";
 const REFRESH_TOKEN_KEY = "batlehub_refresh_token";
@@ -214,6 +215,7 @@ const isAuthenticated = computed(() => !!token.value && identity.value?.role !==
 function can(verb: string, registry?: string): boolean {
   const id = identity.value;
   if (!id) return false;
+  if (verb === ADMIN_ONLY) return id.role === "admin";
   const held = (registry !== undefined && id.registries[registry]) || id.verbs;
   return held.includes(verb);
 }

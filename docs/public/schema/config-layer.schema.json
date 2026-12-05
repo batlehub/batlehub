@@ -1279,6 +1279,10 @@
           "description": "The namespace prefix, in the ecosystem's own spelling.",
           "type": "string"
         },
+        "org_grants": {
+          "description": "RFC 0015-bis §4.1 — whether the role grants of an organisation that owns\nthis prefix apply here. Absent means `true`; `false` keeps the node's\nauthority entirely in TOML (the operator's off switch short of a seal).",
+          "type": "boolean"
+        },
         "prerelease_visibility": {
           "$ref": "#/$defs/Visibility",
           "description": "A different default visibility for **pre-releases** published here\n(RFC 0015 §4.5), replacing `[registries.beta_channel]`.\n\n`beta_channel` existed because \"pre-releases are for members only\" could\nnot be said any other way. As a conditional visibility default it is one\nline at the tier that owns the packages, it composes with everything else\nby §4.1's rules, and a version-tier `visibility` overrides it for the one\nbuild you want to show someone."

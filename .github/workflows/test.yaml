@@ -1296,6 +1296,10 @@ jobs:
           # archive are both read as the client's identity. Hermetic: the run
           # publishes its own chart and pulls it back (RFC 0029).
           - target: helm
+          # RFC 0015-bis §6.P: organisations through npm, mvn and the CLI.
+          # Hermetic: two local registries; Maven's plugins come from the
+          # warm cache like the `maven` target's.
+          - target: orgs
     services:
       postgres:
         image: postgres:17-alpine
@@ -1336,7 +1340,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
 
       - name: Set up Node (npm / Open VSX)
-        if: matrix.target == 'npm' || matrix.target == 'openvsx' || matrix.target == 'audit'
+        if: matrix.target == 'npm' || matrix.target == 'openvsx' || matrix.target == 'audit' || matrix.target == 'orgs'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1378,7 +1382,7 @@ jobs:
         # after the versions it holds (`mvn-warm-3.7.0-3.1.4`,
         # `composer-2.8.12.phar`), so a bump misses the lookup and fetches
         # afresh rather than reusing the wrong bytes.
-        if: matrix.target == 'conda' || matrix.target == 'composer' || matrix.target == 'maven'
+        if: matrix.target == 'conda' || matrix.target == 'composer' || matrix.target == 'maven' || matrix.target == 'orgs'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/batlehub-heavy

@@ -258,4 +258,41 @@ impl OwnershipPort for PgOwnershipStore {
             .map(|r| (r.get("registry"), r.get("package_name")))
             .collect())
     }
+
+    /// One statement over the namespaces passed in, with `find_namespace`'s
+    /// matcher (`UNDER_ORG_NAMESPACE` in `team_namespace.rs`).
+    async fn owned_under(
+        &self,
+        namespaces: &[batlehub_core::entities::OrgNamespace],
+    ) -> Result<Option<Vec<(String, u64)>>, CoreError> {
+        if namespaces.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let col = |f: fn(&batlehub_core::entities::OrgNamespace) -> String| -> Vec<String> {
+            namespaces.iter().map(f).collect()
+        };
+        let rows = sqlx::query(
+            "SELECT ons.org_slug, COUNT(DISTINCT (po.registry, po.package_name)) AS n \
+             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) \
+                  AS ons(org_slug, registry, prefix, separator) \
+             JOIN package_owners po ON po.registry = ons.registry \
+              AND (po.package_name = ons.prefix \
+                   OR (LENGTH(po.package_name) > LENGTH(ons.prefix) \
+                       AND SUBSTRING(po.package_name, 1, LENGTH(ons.prefix) + 1) \
+                           = ons.prefix || ons.separator)) \
+             GROUP BY ons.org_slug",
+        )
+        .bind(col(|n| n.slug.clone()))
+        .bind(col(|n| n.registry.clone()))
+        .bind(col(|n| n.prefix.clone()))
+        .bind(col(|n| n.separator.to_string()))
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        Ok(Some(
+            rows.iter()
+                .map(|r| (r.get("org_slug"), r.get::<i64, _>("n") as u64))
+                .collect(),
+        ))
+    }
 }

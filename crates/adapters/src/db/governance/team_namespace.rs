@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
 use batlehub_core::{
-    entities::{NamespacePackage, TeamNamespace, Visibility},
+    entities::{
+        ExploreViewer, NamespacePackage, OrgPackage, ReadableScope, TeamNamespace, Visibility,
+    },
     error::CoreError,
     ports::TeamNamespacePort,
 };
@@ -13,6 +15,36 @@ use batlehub_core::{
 pub struct PgTeamNamespaceStore {
     pool: PgPool,
     read_caches: std::sync::Arc<crate::db::read_cache::ReadCaches>,
+}
+
+/// RFC 0015-bis phase 1: claims on Galaxy registries made while Galaxy fell to
+/// the `/` default keep matching only the exact name. The registry kind is
+/// config, not a column, so no migration can tell a Galaxy row from another:
+/// the server repairs them at startup, by registry name, after the migrations.
+///
+/// Both tables, because migration 076 copies `team_namespaces.separator` into
+/// `org_namespaces` before this ever runs, and `org_namespaces` is the one the
+/// write gate reads. Idempotent: a second run matches no `/` row on a Galaxy
+/// registry, and every attach there writes `.` (`namespace_separator`).
+pub async fn fix_dotted_separators(pool: &PgPool, registries: &[String]) -> Result<u64, CoreError> {
+    if registries.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = pool.begin().await.db_err()?;
+    let mut fixed = 0;
+    for sql in [
+        "UPDATE team_namespaces SET separator = '.' WHERE registry = ANY($1) AND separator = '/'",
+        "UPDATE org_namespaces SET separator = '.' WHERE registry = ANY($1) AND separator = '/'",
+    ] {
+        fixed += sqlx::query(sql)
+            .bind(registries)
+            .execute(&mut *tx)
+            .await
+            .db_err()?
+            .rows_affected();
+    }
+    tx.commit().await.db_err()?;
+    Ok(fixed)
 }
 
 /// The claim's separator column, as a `char`.
@@ -26,6 +58,52 @@ fn separator_of(r: &sqlx::postgres::PgRow) -> char {
         .ok()
         .and_then(|s| s.chars().next())
         .unwrap_or('/')
+}
+
+/// `local_packages lp` rows under `org_namespaces ons`: `find_namespace`'s
+/// matcher (§5.3), SUBSTRING so a `%` or `_` in a prefix stays literal.
+const UNDER_ORG_NAMESPACE: &str = "lp.registry = ons.registry \
+     AND (lp.name = ons.prefix \
+          OR (LENGTH(lp.name) > LENGTH(ons.prefix) \
+              AND SUBSTRING(lp.name, 1, LENGTH(ons.prefix) + 1) = ons.prefix || ons.separator))";
+
+/// RFC 0015-bis §4.2/§7.5: the organisations the viewer may see. `$1` admin,
+/// `$2` authenticated, `$3` member subjects, `$4` readable scopes, `$5` one
+/// slug or `NULL`. The package arm is the explore listing's gate, the same
+/// functions, so an organisation is visible exactly when explore would list
+/// one of its packages to this viewer (and `private` never opens it).
+fn visible_orgs_from() -> String {
+    let member = crate::db::governance::organisation::member_subject_key_sql("om.subject");
+    let visibility = crate::db::packages::local_visibility_predicate_at("$1", "$2", "$3");
+    let readable = crate::db::packages::readable_predicate("$4", "lp.registry", "lp.name");
+    format!(
+        "FROM organisations o \
+         WHERE ($5::text IS NULL OR o.slug = $5) \
+           AND ($1::boolean \
+                OR EXISTS (SELECT 1 FROM org_members om \
+                           WHERE om.org_slug = o.slug AND {member} = ANY($3::text[])) \
+                OR EXISTS (SELECT 1 FROM org_namespaces ons \
+                           JOIN local_packages lp ON {UNDER_ORG_NAMESPACE} \
+                           WHERE ons.org_slug = o.slug AND lp.status = 'published' \
+                           {visibility} {readable}))"
+    )
+}
+
+/// One row per package under `$1`'s namespaces, its newest visible version,
+/// through the same gate (`$3`–`$5` viewer, `$6` readable); `$2` a registry or `NULL`.
+fn org_packages_cte() -> String {
+    let visibility = crate::db::packages::local_visibility_predicate_at("$3", "$4", "$5");
+    let readable = crate::db::packages::readable_predicate("$6", "lp.registry", "lp.name");
+    format!(
+        "WITH pkgs AS ( \
+           SELECT DISTINCT ON (lp.registry, lp.name) \
+                  lp.registry, lp.name, lp.version, lp.visibility, lp.published_at \
+           FROM org_namespaces ons JOIN local_packages lp ON {UNDER_ORG_NAMESPACE} \
+           WHERE ons.org_slug = $1 AND lp.status = 'published' \
+             AND ($2::text IS NULL OR lp.registry = $2) \
+             {visibility} {readable} \
+           ORDER BY lp.registry, lp.name, lp.published_at DESC)"
+    )
 }
 
 impl PgTeamNamespaceStore {
@@ -296,7 +374,8 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
                AND status = 'published' \
                AND (name = $2 \
                     OR (LENGTH(name) > LENGTH($2) \
-                        AND SUBSTRING(name, 1, LENGTH($2) + 1) = $2 || '/')) \
+                        AND SUBSTRING(name, 1, LENGTH($2) + 1)  = $2 || COALESCE((SELECT separator FROM org_namespaces WHERE registry = $1 AND prefix = $2), \
+                                               (SELECT separator FROM team_namespaces WHERE registry = $1 AND prefix = $2), '/'))) \
              ORDER BY name, version \
              LIMIT $3 OFFSET $4",
         )
@@ -337,7 +416,8 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
                AND status = 'published' \
                AND (name = $2 \
                     OR (LENGTH(name) > LENGTH($2) \
-                        AND SUBSTRING(name, 1, LENGTH($2) + 1) = $2 || '/'))",
+                        AND SUBSTRING(name, 1, LENGTH($2) + 1)  = $2 || COALESCE((SELECT separator FROM org_namespaces WHERE registry = $1 AND prefix = $2), \
+                                               (SELECT separator FROM team_namespaces WHERE registry = $1 AND prefix = $2), '/')))",
         )
         .bind(registry)
         .bind(prefix)
@@ -347,5 +427,125 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
 
         let count: i64 = row.try_get("total").unwrap_or(0);
         Ok(count as u64)
+    }
+
+    async fn visible_orgs(
+        &self,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        only: Option<&str>,
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<String>, u64), CoreError> {
+        let from = visible_orgs_from();
+        let subjects = viewer.member_subjects();
+        let readable = crate::db::packages::prepare_readable_param(readable);
+        let page_sql = format!("SELECT o.slug {from} ORDER BY o.slug LIMIT $6 OFFSET $7");
+        // Safe: built from constant fragments only; every value is bound.
+        let slugs: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(page_sql))
+            .bind(viewer.is_admin)
+            .bind(viewer.is_authenticated)
+            .bind(&subjects)
+            .bind(&readable)
+            .bind(only)
+            .bind(limit as i64)
+            .bind(offset as i64)
+            .fetch_all(&self.pool)
+            .await
+            .db_err()?;
+        let count_sql = format!("SELECT COUNT(*) {from}");
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+            .bind(viewer.is_admin)
+            .bind(viewer.is_authenticated)
+            .bind(&subjects)
+            .bind(&readable)
+            .bind(only)
+            .fetch_one(&self.pool)
+            .await
+            .db_err()?;
+        Ok((slugs, total as u64))
+    }
+
+    async fn org_packages(
+        &self,
+        slug: &str,
+        registry: Option<&str>,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<OrgPackage>, u64), CoreError> {
+        let cte = org_packages_cte();
+        let subjects = viewer.member_subjects();
+        let readable = crate::db::packages::prepare_readable_param(readable);
+        let count_sql = format!("{cte} SELECT COUNT(*) FROM pkgs");
+        // Safe: built from constant fragments only; every value is bound.
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+            .bind(slug)
+            .bind(registry)
+            .bind(viewer.is_admin)
+            .bind(viewer.is_authenticated)
+            .bind(&subjects)
+            .bind(&readable)
+            .fetch_one(&self.pool)
+            .await
+            .db_err()?;
+        if limit == 0 {
+            return Ok((Vec::new(), total as u64));
+        }
+        let page_sql = format!(
+            "{cte} SELECT registry, name, version, visibility, published_at FROM pkgs \
+             ORDER BY registry, name LIMIT $7 OFFSET $8"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(page_sql))
+            .bind(slug)
+            .bind(registry)
+            .bind(viewer.is_admin)
+            .bind(viewer.is_authenticated)
+            .bind(&subjects)
+            .bind(&readable)
+            .bind(limit as i64)
+            .bind(offset as i64)
+            .fetch_all(&self.pool)
+            .await
+            .db_err()?;
+        let items = rows
+            .into_iter()
+            .map(|r| {
+                let vis: String = r.get("visibility");
+                Ok(OrgPackage {
+                    registry: r.get("registry"),
+                    name: r.get("name"),
+                    latest: r.get("version"),
+                    visibility: Visibility::from_str(&vis).map_err(|e| {
+                        CoreError::Database(format!("invalid visibility in db: {e}"))
+                    })?,
+                    updated: r.get("published_at"),
+                })
+            })
+            .collect::<Result<Vec<_>, CoreError>>()?;
+        Ok((items, total as u64))
+    }
+
+    async fn org_package_counts(&self, slugs: &[String]) -> Result<Vec<(String, u64)>, CoreError> {
+        if slugs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT ons.org_slug, COUNT(DISTINCT (lp.registry, lp.name)) AS n \
+             FROM org_namespaces ons JOIN local_packages lp ON {UNDER_ORG_NAMESPACE} \
+             WHERE ons.org_slug = ANY($1) AND lp.status = 'published' \
+             GROUP BY ons.org_slug"
+        );
+        // Safe: built from constant fragments only; every value is bound.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(slugs)
+            .fetch_all(&self.pool)
+            .await
+            .db_err()?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("org_slug"), r.get::<i64, _>("n") as u64))
+            .collect())
     }
 }

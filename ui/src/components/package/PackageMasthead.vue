@@ -102,6 +102,16 @@ function linkLabel(url: string): string {
         <span class="font-mono text-foreground">{{ data.name }}</span>
         <span class="px-2" aria-hidden="true">·</span>
         <span class="text-foreground">{{ data.registry }}</span>
+        <!-- RFC 0015-bis §4.5: sent only when the caller may see the org's page. -->
+        <template v-if="data.organisation">
+          <span class="px-2" aria-hidden="true">·</span>
+          {{ t("packageDetailPage.organisation") }}
+          <RouterLink
+            :to="`/orgs/${encodeURIComponent(data.organisation.slug)}`"
+            class="text-foreground hover:underline underline-offset-[3px]"
+            >{{ data.organisation.name }}<span aria-hidden="true"> ›</span></RouterLink
+          >
+        </template>
         <span class="px-2" aria-hidden="true">·</span>
         {{ t("packageDetailPage.knownVersions", unfilteredTotal) }}
         <!-- Membership is stated only when it is true, and it is stated as

@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 TOP = (
-    "profile registry package owner visibility grant namespace publish download why check me "
+    "profile registry package owner visibility grant namespace org publish download why check me "
     "wait verdict audit authz auth setup mise proxy vsx policy exemption upstream user quota "
     "ip-block server cache import retention banner exposure bundle air-gap flag gdpr sbom "
     "notification java tui completion admin version owners verdicts config security"

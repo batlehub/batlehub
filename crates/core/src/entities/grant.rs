@@ -279,6 +279,9 @@ pub struct GrantMap {
     /// does not depend on the order — that is [`resolve`]'s whole point — but a
     /// diffable dump does.
     entries: Vec<(SubjectMatcher, Vec<Action>)>,
+    /// An organisation's role grants (RFC 0015-bis §5.2): subjects match as
+    /// org members do ([`super::is_org_member`]), group spaces ignored.
+    org_members: bool,
 }
 
 impl GrantMap {
@@ -307,6 +310,12 @@ impl GrantMap {
         self
     }
 
+    /// This map, matching its subjects as organisation members.
+    pub fn as_org_members(mut self) -> Self {
+        self.org_members = true;
+        self
+    }
+
     /// A seal: written, and empty.
     pub fn sealed() -> Self {
         Self::default()
@@ -325,7 +334,13 @@ impl GrantMap {
     fn for_subject(&self, subject: &Subject) -> Vec<(Action, SubjectMatcher)> {
         self.entries
             .iter()
-            .filter(|(m, _)| m.matches(subject))
+            .filter(|(m, _)| {
+                if self.org_members {
+                    super::is_org_member(&m.as_string(), subject.identity())
+                } else {
+                    m.matches(subject)
+                }
+            })
             .flat_map(|(m, actions)| actions.iter().map(move |a| (*a, m.clone())))
             .collect()
     }
@@ -355,6 +370,9 @@ pub struct Node {
     /// same reasoning that keeps sealing out of that table (§4.3), applied to
     /// the mode that fails open rather than the one that fails closed.
     pub dry_run: Option<DryRun>,
+    /// RFC 0015-bis §4.1: `org_grants = false` on this namespace block — an
+    /// organisation owning the prefix contributes no role grants here.
+    pub org_grants_off: bool,
 }
 
 impl Node {
@@ -364,7 +382,14 @@ impl Node {
             label: label.into(),
             grants,
             dry_run: None,
+            org_grants_off: false,
         }
+    }
+
+    /// This node, with an attached organisation's role grants switched off.
+    pub fn with_org_grants_off(mut self, off: bool) -> Self {
+        self.org_grants_off = off;
+        self
     }
 
     /// This node, in shadow until `until`.
@@ -421,6 +446,9 @@ impl GrantSet {
 
     pub fn holds(&self, action: Action) -> bool {
         self.actions.contains(&action)
+            // RFC 0015-bis §6.1: the OpenVSX verb stays parseable and implies the generic one.
+            || (action == Action::NamespacesClaim
+                && self.actions.contains(&Action::OpenvsxNamespaceClaim))
     }
 
     pub fn actions(&self) -> impl Iterator<Item = Action> + '_ {
@@ -650,6 +678,35 @@ impl RegistryGrants {
     ///
     /// The package and version tiers are not appended here: they come from the
     /// `policy` table, which the config file cannot enumerate (§4.1).
+    /// The registry's name, from its node's label.
+    pub fn registry_name(&self) -> Option<&str> {
+        self.registry.label.strip_prefix("registry:")
+    }
+
+    /// [`Self::path_for`] with the attached organisation's role node inserted
+    /// where its prefix sits among the TOML namespaces (RFC 0015-bis §5.1).
+    pub fn path_with_orgs(
+        &self,
+        orgs: &crate::services::org_grants::OrgSnapshot,
+        package: &str,
+    ) -> Vec<Node> {
+        let mut path = self.path_for(package);
+        let Some(registry) = self.registry_name() else {
+            return path;
+        };
+        if let Some(hit) = crate::services::org_grants::org_node_for(orgs, registry, self, package)
+        {
+            let prefixes = self
+                .namespaces
+                .iter()
+                .filter(|(p, _)| namespace_matches(self.kind, p, package))
+                .map(|(p, _)| p.as_str());
+            let slot = crate::services::org_grants::org_slot(prefixes, &hit.ns.prefix);
+            path.insert(1 + slot, hit.node.clone());
+        }
+        path
+    }
+
     pub fn path_for(&self, package: &str) -> Vec<Node> {
         let mut path = vec![self.registry.clone()];
         for (prefix, node) in &self.namespaces {
@@ -732,8 +789,12 @@ impl DryRun {
 /// character or the listing becomes more permissive than the download gate.
 pub fn namespace_separator(kind: RegistryKind) -> char {
     match kind {
-        // Extension ids are `publisher.name`; NuGet ids are dotted too.
-        RegistryKind::Openvsx | RegistryKind::VscodeMarketplace | RegistryKind::Nuget => '.',
+        // Extension ids are `publisher.name`; NuGet ids and Galaxy collections
+        // (`namespace.name`) are dotted too.
+        RegistryKind::Openvsx
+        | RegistryKind::VscodeMarketplace
+        | RegistryKind::Nuget
+        | RegistryKind::Galaxy => '.',
         // Maven coordinates are `groupId:artifactId`.
         RegistryKind::Maven => ':',
         // SDKMAN has no namespace tier of its own — candidates are flat — but
@@ -908,6 +969,22 @@ pub fn snapshot_pat_groups(
 mod tests {
     use super::*;
     use crate::entities::Identity;
+
+    /// RFC 0015-bis phase 1: Galaxy collections are `namespace.name` [R13].
+    #[test]
+    fn galaxy_namespaces_are_dotted() {
+        assert_eq!(namespace_separator(RegistryKind::Galaxy), '.');
+        assert!(namespace_matches(
+            RegistryKind::Galaxy,
+            "acme",
+            "acme.tools"
+        ));
+        assert!(!namespace_matches(
+            RegistryKind::Galaxy,
+            "acme",
+            "acme/tools"
+        ));
+    }
 
     fn subject(role: Role, user: Option<&str>, groups: &[&str]) -> Subject {
         Subject::Identity(Identity {

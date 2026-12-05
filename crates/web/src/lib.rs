@@ -179,6 +179,12 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
                 upstream::{get_upstream_status, list_disappeared, recheck_upstream},
                 warming::{get_warming_status, warm_registry},
             },
+            orgs::{
+                admin_list_orgs, apply_org_visibility, attach_org_namespace, create_org,
+                delete_org, detach_org_namespace, edit_org, get_org, handover_org,
+                list_org_members, list_org_namespaces, list_org_packages, list_orgs,
+                lookup_org_subjects, my_orgs, remove_org_member, set_org_member,
+            },
             packages::{
                 block_package, bulk_block_packages, bulk_delete_packages, bulk_unblock_packages,
                 delete_package, invalidate_package, list_packages as admin_list_packages,
@@ -562,7 +568,25 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
                                     // Team namespace user-facing
     cfg.service(my_namespaces);
     cfg.service(my_namespace_packages); // wildcard {prefix:.*}
-                                        // Bulk operations admin
+                                        // RFC 0015-bis §4.4 — organisations
+    cfg.service(list_orgs);
+    cfg.service(create_org);
+    cfg.service(get_org);
+    cfg.service(edit_org);
+    cfg.service(delete_org);
+    cfg.service(list_org_members);
+    cfg.service(lookup_org_subjects);
+    cfg.service(set_org_member);
+    cfg.service(remove_org_member);
+    cfg.service(list_org_namespaces);
+    cfg.service(attach_org_namespace);
+    cfg.service(detach_org_namespace); // wildcard {prefix:.*}
+    cfg.service(list_org_packages);
+    cfg.service(handover_org);
+    cfg.service(apply_org_visibility);
+    cfg.service(my_orgs);
+    cfg.service(admin_list_orgs);
+    // Bulk operations admin
     cfg.service(bulk_yank_handler);
     cfg.service(bulk_unyank);
     cfg.service(bulk_delete);

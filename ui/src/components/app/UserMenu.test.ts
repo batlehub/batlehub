@@ -76,7 +76,7 @@ describe("UserMenu", () => {
 
   it("still lists every account surface", () => {
     expect(hrefs()).toEqual(
-      expect.arrayContaining(["/me/profile", "/me/tokens", "/me/namespace", "/me/cli"]),
+      expect.arrayContaining(["/me/profile", "/me/tokens", "/me/orgs", "/me/cli"]),
     );
   });
 });

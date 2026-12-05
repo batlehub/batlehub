@@ -98,6 +98,14 @@ own:
 | `tombstones:read` | read tombstones, and compact their detail |
 | `packages:read` | the administrative package list |
 
+Two govern **organisations** ([RFC 0015-bis](/rfc/0015-bis-organisations)), and
+both are closed by default: an administrator holds them, anyone else by a grant.
+
+| Verb | What it authorises |
+| --- | --- |
+| `orgs:create` | create an organisation, at the instance tier; the creator becomes its first owner |
+| `namespaces:claim` | attach a prefix to an organisation you own, per registry; `openvsx:namespace:claim` implies it |
+
 Five are **ecosystem-scoped** and only grantable on the registry types that
 define them:
 
@@ -110,7 +118,7 @@ define them:
 | `npm:dist-tags:write` | `npm` | *reserved* — dist-tags are derived here, so nothing requests it ([RFC 0015](/rfc/0015-grants-on-the-resource-hierarchy) §4.2 has the argument) |
 
 ::: tip The list above is the whole vocabulary
-All 41 verbs, checked against the enum by a test rather than maintained by hand
+All 43 verbs, checked against the enum by a test rather than maintained by hand
 — an earlier version of this table listed three verbs that did not exist, and
 copying one into a config file failed the server at startup.
 :::

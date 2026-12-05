@@ -277,4 +277,76 @@ print("secops:", secops["links"], secops["panels"], "| user:", user["links"], "|
 PY
 heavy_log "SECURITY-CONSOLE-OK (secops sees Security and its three panels, and is turned from the configuration page to its audit log; a user sees neither; the palette lists no more than the guard opens, and an unsaved config edit asks before it is lost)"
 
+# ── RFC 0015-bis §6.P: the organisation pages ───────────────────────────────
+#
+# ci-user founds `acme` (with `@acme` attached on a local registry, default
+# visibility `team`, one package published under it) and `fresh` (nothing
+# attached). Then, in the browser: every API call `/orgs/acme`, `/orgs/fresh`
+# and `/me/orgs` make for their owner answers 2xx, `/orgs/fresh` opens on its
+# empty state rather than an error, `/admin/access/organisations` does the
+# same for the administrator (it is an admin page), and `/orgs/acme` is the
+# 404 page for ci-mallory — the same page as an unknown slug.
+heavy_mark "console-orgs"
+ORG_REG="npm-orgs-$HEAVY_RUN"
+org_api() {  # <expected> <token> <method> <path> [json] — through the tap
+  local want="$1" token="$2" method="$3" path="$4" data="${5:-}" got
+  got="$(curl -s -o "$HEAVY_WORK/org-api.json" -w '%{http_code}' -X "$method" \
+    -H "Authorization: Bearer $token" ${data:+-H "Content-Type: application/json" -d "$data"} \
+    "$CONSOLE$path")"
+  [[ "$got" == "$want" ]] || { cat "$HEAVY_WORK/org-api.json" >&2; heavy_fail "$method $path answered $got, expected $want"; }
+}
+org_api 201 "$USER_TOKEN" POST /api/v1/orgs '{"slug":"acme"}'
+org_api 201 "$USER_TOKEN" POST /api/v1/orgs/acme/namespaces "{\"registry\":\"$ORG_REG\",\"prefix\":\"@acme\"}"
+org_api 200 "$USER_TOKEN" PATCH /api/v1/orgs/acme '{"default_visibility":"team"}'
+org_api 201 "$USER_TOKEN" POST /api/v1/orgs '{"slug":"fresh"}'
+python3 - >"$HEAVY_WORK/org-publish.json" <<'PY'
+import base64, io, json, tarfile
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w:gz") as t:
+    body = b'{"name":"@acme/widget","version":"1.0.0"}'
+    info = tarfile.TarInfo("package/package.json"); info.size = len(body)
+    t.addfile(info, io.BytesIO(body))
+data = buf.getvalue()
+print(json.dumps({"name": "@acme/widget", "versions": {"1.0.0": {"name": "@acme/widget", "version": "1.0.0", "dist": {"shasum": "0" * 40}}},
+                  "_attachments": {"widget-1.0.0.tgz": {"content_type": "application/octet-stream",
+                                   "data": base64.b64encode(data).decode(), "length": len(data)}}}))
+PY
+code="$(curl -s -o "$HEAVY_WORK/org-publish.out" -w '%{http_code}' -X PUT -H "Authorization: Bearer $USER_TOKEN" \
+  -H "Content-Type: application/json" --data-binary @"$HEAVY_WORK/org-publish.json" "$CONSOLE/proxy/$ORG_REG/@acme%2fwidget")"
+[[ "$code" == 200 ]] || { cat "$HEAVY_WORK/org-publish.out" >&2; heavy_fail "publishing @acme/widget answered $code"; }
+org_api 404 "heavy-mallory-token" GET /api/v1/orgs/acme
+
+for who in user admin mallory; do
+  case "$who" in
+    user) token="$USER_TOKEN"; paths="/orgs/acme,/orgs/fresh,/me/orgs" ;;
+    admin) token="$ADMIN_TOKEN"; paths="/admin/access/organisations" ;;
+    mallory) token="heavy-mallory-token"; paths="/orgs/acme,/orgs/no-such-org" ;;
+  esac
+  if node tests/heavy/console_orgs.mjs --base "$CONSOLE" --token "$token" --paths "$paths" \
+    "${BROWSER_ARGS[@]}" >"$HEAVY_WORK/orgs-$who.jsonl" 2>"$HEAVY_WORK/orgs-$who.err"; then RC=0; else RC=$?; fi
+  [[ $RC -eq 0 ]] || { cat "$HEAVY_WORK/orgs-$who.jsonl" "$HEAVY_WORK/orgs-$who.err" >&2; heavy_fail "the organisation driver failed for $who (exit $RC)"; }
+  cat "$HEAVY_WORK/orgs-$who.jsonl"
+done
+python3 - "$HEAVY_WORK/orgs-user.jsonl" "$HEAVY_WORK/orgs-admin.jsonl" "$HEAVY_WORK/orgs-mallory.jsonl" <<'PY' || heavy_fail "the organisation pages did not draw what §6.P says"
+import json, sys
+user, admin, mallory = ({r["path"]: r for r in map(json.loads, open(p).read().splitlines())} for p in sys.argv[1:4])
+for page in list(user.values()) + list(admin.values()):
+    assert page["api"], ("the page asked the API nothing", page["path"])
+    bad = [a for a in page["api"] if not 200 <= a["status"] < 300]
+    assert not bad, (page["path"], bad)
+    assert not page["notFound"], page
+assert any(a["path"] == "/api/v1/orgs/acme" for a in user["/orgs/acme"]["api"]), user["/orgs/acme"]["api"]
+assert any(a["path"] == "/api/v1/me/orgs" for a in user["/me/orgs"]["api"]), user["/me/orgs"]["api"]
+fresh = user["/orgs/fresh"]
+assert fresh["landed"] == "/orgs/fresh" and "fresh" in fresh["text"], fresh
+for path in ("/orgs/acme", "/orgs/no-such-org"):
+    m = mallory[path]
+    assert m["notFound"], m
+    assert {"path": "/api/v1/orgs/" + path.rsplit("/", 1)[1], "status": 404} in m["api"], m["api"]
+assert mallory["/orgs/acme"]["text"] == mallory["/orgs/no-such-org"]["text"].replace("no-such-org", "acme"), \
+    (mallory["/orgs/acme"]["text"], mallory["/orgs/no-such-org"]["text"])
+print("owner pages:", {p: len(r["api"]) for p, r in user.items()}, "| admin:", len(admin["/admin/access/organisations"]["api"]), "| mallory: 404 page")
+PY
+heavy_log "CONSOLE-ORGS-OK (the owner's three pages and the admin list call only 2xx APIs; an org with no namespace opens; /orgs/acme is the 404 page for a non-member)"
+
 heavy_done CONSOLE-FETCH-HEAVY-OK

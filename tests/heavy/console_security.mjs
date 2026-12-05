@@ -147,7 +147,7 @@ try {
       "/admin/security/access-check": "/admin/access/authorization",
       "/admin/security/authorization": "/admin/access/authorization",
       "/admin/security/blocks": "/admin/instance-security/blocks",
-      "/admin/namespaces/team-namespaces": "/admin/access/team-namespaces",
+      "/admin/namespaces/team-namespaces": "/admin/access/organisations",
       "/admin/namespaces/beta-channel": "/admin/access/beta-channel",
       "/admin/operations/config-reload": "/admin/system/configuration",
       "/admin/operations/banner": "/admin/system/banner",

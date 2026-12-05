@@ -39,11 +39,11 @@
   },
   "account": {
     "cli": "CLI",
-    "description": "Votre profil, vos tokens, votre namespace et le CLI.",
-    "namespace": "Namespace",
+    "description": "Votre profil, vos jetons, vos organisations et la CLI.",
     "profile": "Profil",
     "title": "Mon compte",
-    "tokens": "Tokens"
+    "tokens": "Tokens",
+    "orgs": "Organisations"
   },
   "adminAccessCheck": {
     "packageName": "Nom du paquet",
@@ -365,7 +365,6 @@
     "releaseImports": "Imports de releases",
     "sbomExport": "Export SBOM",
     "subscriptions": "Abonnements aux notifications",
-    "teamNamespaces": "Namespaces d'équipe",
     "upstream": "Disparition amont",
     "warming": "Préchauffage",
     "registriesSection": "Registres",
@@ -373,7 +372,8 @@
     "access": "Accès",
     "system": "Système",
     "instanceSecurity": "Sécurité de l'instance",
-    "instanceSecuritySummary": "Synthèse"
+    "instanceSecuritySummary": "Synthèse",
+    "organisations": "Organisations"
   },
   "adminFindings": {
     "anySeverity": "Toute sévérité",
@@ -512,26 +512,6 @@
     "spdxBlurb": "{name} — norme ISO/IEC largement utilisée pour la conformité et le suivi des licences. À privilégier pour la revue juridique et les processus conformes à OpenChain.",
     "flagsLink": "Ce que les sources de signalement disent de ces versions → Sécurité › Signalements",
     "pageDescription": "Un SBOM pour toute l'organisation, fusionné à partir de ce que cette instance a servi sur une période."
-  },
-  "adminTeamNamespaces": {
-    "assignPackageNamePrefixesTo": "Attribuer des préfixes de nom de paquet aux groupes du fournisseur d'authentification pour contrôler qui peut y publier.",
-    "claimNamespace": "Revendiquer le namespace",
-    "claimNoun": "revendication de namespace",
-    "claimedBy": "Revendiqué par",
-    "claiming": "Revendication…",
-    "groupId": "ID du groupe",
-    "mustMatchTheGroup": "Doit correspondre au nom du groupe dans les claims de votre fournisseur.",
-    "namespaceClaims": "Namespaces revendiqués",
-    "noNamespaceClaimsForThis": "Aucune revendication de namespace pour ce registre.",
-    "optionalYourUserId": "Facultatif — votre ID utilisateur",
-    "packagesStartingWith": "Les paquets dont le nom est égal à {prefix} ou commence par ce préfixe seront restreints.",
-    "prefix": "Préfixe",
-    "release": "Libérer",
-    "releaseExplanation": "Le préfixe {prefix} ne sera plus réservé au groupe {group}. Tout utilisateur authentifié pourra publier des paquets sous ce préfixe.",
-    "restrictPublishingIn": "Restreindre la publication sous un préfixe dans {registry} à un groupe précis.",
-    "selectARegistry": "Choisir un registre…",
-    "selectARegistryToView": "Choisissez un registre pour voir les revendications.",
-    "teamNamespaces": "Namespaces d'équipe"
   },
   "adminUpstream": {
     "allRegistries": "Tous les registres",
@@ -780,7 +760,6 @@
     "refreshing": "Actualisation…",
     "registry": "Registre",
     "registryLabel": "Registre :",
-    "release": "Release",
     "remove": "Retirer",
     "reset": "Réinitialiser",
     "result": "Résultat",
@@ -901,13 +880,13 @@
     "aCacheAndRegistry": "Un cache et un registre pour les paquets que vos builds téléchargent.",
     "browsePackages": "Parcourir les paquets",
     "configurationGuide": "Guide de configuration",
-    "myNamespace": "Mon namespace",
     "openConfig": "Ouvrir la configuration",
     "pointAToolAt": "Configurer un outil pour cette instance",
     "publishableCount": "{count} accepte les publications | {count} acceptent les publications",
     "registriesCouldNotLoad": "La liste des registres n'a pas pu être chargée.",
     "registryCount": "{count} registre | {count} registres",
-    "youAre": "vous : {role}"
+    "youAre": "vous : {role}",
+    "myOrgs": "Mes organisations"
   },
   "locale": {
     "en": "English",
@@ -946,19 +925,6 @@
     "title": "Références mouvantes",
     "wasAt": "(était {sha})"
   },
-  "myNamespace": {
-    "browseNamespace": "Parcourir les paquets de {ns}",
-    "chooseANamespaceTo": "Choisissez un espace de noms pour parcourir ses paquets.",
-    "myNamespaces": "Mes namespaces",
-    "publishANewPackage": "Publier un nouveau paquet dans l'un de vos registres.",
-    "publishedVersionsUnderTheSelected": "Versions publiées sous le namespace sélectionné.",
-    "selectANamespaceRowAbove": "Sélectionnez une ligne ci-dessus pour parcourir ses paquets.",
-    "teamNamespace": "Namespace d'équipe",
-    "uploadPackage": "Envoyer un paquet",
-    "viewAndManageThePackages": "Voir et gérer les paquets et namespaces détenus par vos groupes.",
-    "youAreNotA": "Vous n'êtes membre d'aucun groupe. Contactez votre administrateur pour être ajouté à un namespace d'équipe.",
-    "yourGroups": "Vos groupes"
-  },
   "myProfile": {
     "authProvider": "Fournisseur d'authentification",
     "dynamicGroups": "Groupes dynamiques attribués par votre fournisseur d'identité. Les groupes préfixés par un fournisseur (par ex. {example}) sont limités à ce fournisseur ; les valeurs sans préfixe ont été associées directement à un rôle.",
@@ -968,18 +934,6 @@
     "tokensNeedOidc": "Les tokens personnels se créent depuis une session d'authentification unique. Vous êtes connecté avec un token délivré par votre administrateur : demandez-lui-en un autre, ou connectez-vous par authentification unique.",
     "userId": "Identifiant utilisateur",
     "yourCurrentSessionInformation": "Informations sur votre session actuelle."
-  },
-  "namespace": {
-    "noClaimsBody": "Aucun de vos groupes ne possède de préfixe de nom de paquet sur cette instance. Un administrateur les attribue depuis Team Namespaces.",
-    "noClaimsTitle": "Aucun namespace attribué",
-    "noPackagesBody": "Les paquets apparaissent dès que quelqu'un publie sous ce préfixe de namespace.",
-    "noPackagesTitle": "Rien n'est encore publié ici"
-  },
-  "namespacePackagesTable": {
-    "editVisibility": "Modifier la visibilité",
-    "packageVisibility": "Visibilité du paquet",
-    "publishedBy": "Publié par",
-    "yanked": "(yanked)"
   },
   "namespaceUpload": {
     "cliInstructions": "Instructions CLI",
@@ -1126,7 +1080,8 @@
       "security": "Sécurité",
       "admin": "Administration"
     },
-    "securitySummary": "État d'analyse et verdict"
+    "securitySummary": "État d'analyse et verdict",
+    "organisation": "Organisation :"
   },
   "packageEventsTable": {
     "noEventsRecordedYet": "Aucun événement enregistré.",
@@ -1376,11 +1331,11 @@
   },
   "userMenu": {
     "downloadCli": "Télécharger le CLI",
-    "myNamespace": "Mon namespace",
     "myProfile": "Mon profil",
     "myTokens": "Mes tokens",
     "signIn": "Se connecter",
-    "signOut": "Se déconnecter"
+    "signOut": "Se déconnecter",
+    "myOrgs": "Mes organisations"
   },
   "verdictPanel": {
     "title": "Verdict de chaîne d'approvisionnement pour {version}",
@@ -1430,12 +1385,14 @@
   "visibility": {
     "internal": "Interne — utilisateurs authentifiés uniquement",
     "public": "Public — téléchargeable par tous",
-    "team": "Équipe — membres du groupe du namespace uniquement"
+    "team": "Organisation — membres de l'organisation propriétaire",
+    "private": "Privé — seules les autorisations écrites sur ce paquet"
   },
   "visibilityShort": {
     "internal": "Interne",
     "public": "Public",
-    "team": "Équipe"
+    "team": "Organisation",
+    "private": "Privé"
   },
   "adminBanner": {
     "description": "Un message affiché en haut de chaque page, pour tous les visiteurs — fenêtres de maintenance et incidents."
@@ -1892,5 +1849,138 @@
   },
   "configWarnings": {
     "howToFix": "Détails et correctif"
+  },
+  "org": {
+    "loading": "Chargement de l'organisation…",
+    "couldNotLoad": "Impossible de charger l'organisation {slug}",
+    "noun": "organisation",
+    "notFound": {
+      "title": "Organisation introuvable",
+      "body": "Aucune organisation à cette adresse, ou vous ne pouvez pas la voir."
+    },
+    "tabs": {
+      "label": "Sections de l'organisation",
+      "packages": "Paquets",
+      "members": "Membres",
+      "namespaces": "Namespaces",
+      "settings": "Paramètres"
+    },
+    "packages": {
+      "all": "Tous",
+      "upload": "Téléverser",
+      "empty": "Rien n'est encore publié sous les namespaces de cette organisation.",
+      "package": "Paquet",
+      "latest": "Dernière",
+      "updated": "Mis à jour"
+    },
+    "empty": {
+      "title": "Aucun namespace pour l'instant.",
+      "body": "Rattachez un préfixe sur un registre pour que cette organisation puisse publier.",
+      "attach": "Rattacher un namespace"
+    },
+    "attach": {
+      "description": "L'organisation possède ce qui est publié sous ce préfixe.",
+      "noRegistry": "Aucun registre local ou hybride n'est configuré ; un registre proxy ne peut pas être rattaché.",
+      "submit": "Rattacher",
+      "attaching": "Rattachement…"
+    },
+    "members": {
+      "add": "Ajouter un membre",
+      "member": "Membre",
+      "kind": "Type",
+      "role": "Rôle",
+      "kindUser": "utilisateur",
+      "kindGroup": "groupe",
+      "roleOf": "Rôle de {member}",
+      "remove": "Retirer",
+      "removeTitle": "Retirer {member}",
+      "removeBody": "{member} perd l'accès que donne cette adhésion. L'accès par un groupe membre ou par une autorisation de la configuration demeure.",
+      "notSeen": "pas encore vu",
+      "notSeenHint": "Aucun jeton d'accès créé ici n'a encore porté ce groupe, et une connexion n'enregistre aucun groupe : vérifiez l'orthographe auprès de votre fournisseur d'identité.",
+      "keepsAccess": "{member} est aussi membre via {groups} et conserve cet accès.",
+      "removeAnyway": "Retirer quand même"
+    },
+    "addMember": {
+      "title": "Ajouter un membre",
+      "user": "Utilisateur",
+      "group": "Groupe",
+      "who": "Qui",
+      "userPlaceholder": "Trois caractères ou plus",
+      "groupPlaceholder": "fournisseur:nom-du-groupe",
+      "submit": "Ajouter",
+      "adding": "Ajout…"
+    },
+    "roles": {
+      "owner": "Propriétaire",
+      "maintainer": "Mainteneur",
+      "member": "Membre",
+      "ownerHint": "peut publier, supprimer, et gérer les membres, les namespaces et les paramètres",
+      "maintainerHint": "peut publier et retirer",
+      "memberHint": "peut lire les paquets de l'organisation"
+    },
+    "namespaces": {
+      "setup": "Configuration",
+      "showSnippet": "Voir l'extrait",
+      "detach": "Détacher",
+      "detachOne": "Détacher {ns}",
+      "noun": "namespace",
+      "detachConsequence": "Les paquets sous {prefix} restent ; les rôles de l'organisation cessent de s'y appliquer et les autorisations de la configuration décident qui peut publier.",
+      "status": "État",
+      "ok": "ok",
+      "sealed": "scellé par l'opérateur",
+      "rolesOff": "rôles désactivés par l'opérateur"
+    },
+    "settings": {
+      "name": "Nom",
+      "description": "Description",
+      "defaultVisibility": "Visibilité par défaut des nouveaux paquets",
+      "notSet": "Non définie — la visibilité par défaut du registre s'applique",
+      "floorNote": "L'opérateur peut autoriser moins ici ; un choix plus large est refusé et la réponse indique la limite.",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "saved": "Enregistré.",
+      "apply": "Appliquer aux paquets existants",
+      "applyBody": "Chaque paquet sous les namespaces de cette organisation prend la visibilité par défaut enregistrée, dans la limite fixée par l'opérateur.",
+      "applied": "{count} paquet mis à jour. | {count} paquets mis à jour.",
+      "delete": "Supprimer l'organisation",
+      "detachFirst": "Détachez d'abord chaque namespace",
+      "deleteConsequence": "L'organisation, ses membres et sa page sont supprimés. Son identifiant ne pourra jamais être réutilisé.",
+      "floorDisabled": "désactivé — l'opérateur autorise au plus {floor} ici",
+      "config": "Dans la configuration (lecture seule)",
+      "configFloor": "plancher {floor}",
+      "configRules": "règles : {rules}",
+      "notSealed": "non scellé"
+    },
+    "create": {
+      "title": "Créer une organisation",
+      "slug": "Identifiant",
+      "slugHint": "Lettres minuscules, chiffres et tirets. C'est l'adresse de la page, et il n'est jamais réutilisé.",
+      "submit": "Créer",
+      "creating": "Création…"
+    }
+  },
+  "myOrgs": {
+    "title": "Mes organisations",
+    "organisation": "Organisation",
+    "create": "Créer une organisation",
+    "emptyTitle": "Vous n'êtes membre d'aucune organisation pour l'instant.",
+    "emptyBody": "Un propriétaire d'une organisation peut vous ajouter ; demandez à votre responsable d'équipe."
+  },
+  "adminOrgs": {
+    "title": "Organisations",
+    "description": "Toutes les organisations de cette instance. Une organisation sans propriétaire ne peut être gérée que par un administrateur.",
+    "create": "Créer",
+    "ownerless": "{n} organisation n'a pas de propriétaire — issue d'une revendication de namespace. | {n} organisations n'ont pas de propriétaire — issues de revendications de namespace.",
+    "empty": "Aucune organisation.",
+    "slug": "Identifiant",
+    "owners": "Propriétaires",
+    "created": "Créée",
+    "migrated": "migrée",
+    "addOwner": "Ajouter un propriétaire",
+    "handover": "Confier à l'organisation",
+    "handoverTitle": "Confier les paquets à {slug}",
+    "handoverBody": "Retire les propriétaires de paquets restés sous les namespaces de cette organisation ; ses rôles décident ensuite qui peut publier.",
+    "handedOver": "{count} paquet confié à {slug}. | {count} paquets confiés à {slug}.",
+    "keepOwners": "{n} paquet garde ses propriétaires | {n} paquets gardent leurs propriétaires"
   }
 }

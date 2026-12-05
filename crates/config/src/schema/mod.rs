@@ -2228,6 +2228,27 @@ impl AppConfig {
         out
     }
 
+    /// `static-token:<user_id>` for every static token that sets a `user_id`: the
+    /// principals the static-token provider can vouch for. A static-token caller
+    /// writes no sign-in event, so this is how the organisations' member check
+    /// knows them (RFC 0015-bis §4.3).
+    pub fn static_token_principals(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .auth
+            .iter()
+            .filter_map(|a| match a {
+                AuthConfig::Token(t) => Some(&t.tokens),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|e| e.user_id.as_deref())
+            .map(|id| format!("{STATIC_TOKEN_PROVIDER}:{id}"))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Every `user:` grant key of the file, mutably: instance, registry and
     /// namespace tiers.
     fn grant_maps_mut(&mut self) -> Vec<&mut std::collections::HashMap<String, Vec<String>>> {

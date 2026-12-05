@@ -219,6 +219,7 @@ impl From<CoreError> for AppError {
             CoreError::QuotaExceeded(msg) => Self::with_status(StatusCode::TOO_MANY_REQUESTS, msg),
             CoreError::InvalidVersion(msg) => Self::unprocessable(msg),
             CoreError::InvalidInput(msg) => Self::bad_request(msg),
+            CoreError::Unprocessable(msg) => Self::unprocessable(msg),
             CoreError::Registry(msg) => Self::with_status(StatusCode::BAD_GATEWAY, msg),
             // Upstream served bytes that fail their advertised checksum (or
             // provided none when one is required) → 502, never the bad artifact.

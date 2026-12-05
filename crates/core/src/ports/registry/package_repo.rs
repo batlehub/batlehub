@@ -294,6 +294,16 @@ pub trait PackageRepository: Send + Sync {
         Ok(vec![])
     }
 
+    /// Whether the access log has seen exactly `user_id` (RFC 0015-bis §15
+    /// decision 17: an organisation refuses a `user:` member nobody has seen).
+    ///
+    /// An exact lookup, not [`Self::distinct_event_subjects`]' capped substring
+    /// search, so a busy instance cannot push a real user out of the answer.
+    async fn event_subject_seen(&self, user_id: &str) -> Result<bool, CoreError> {
+        let _ = user_id;
+        Ok(false)
+    }
+
     /// Explorer: collapsed list of packages (one entry per name) from both proxied and local sources.
     async fn explore_packages(
         &self,

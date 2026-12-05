@@ -765,6 +765,7 @@ fn build_hot_bundle(
             .collect(),
         grant_repo: grant_repo.clone(),
         user_providers: cfg.user_id_providers(),
+        static_token_principals: cfg.static_token_principals(),
         policy_repo: policy_repo.clone(),
         signing_keys: signing_keys.clone(),
         ref_resolutions: forge_stores.ref_resolutions.clone(),
@@ -859,6 +860,7 @@ fn build_hot_bundle(
         max_artifact_size_bytes: cfg.limits.max_artifact_size_bytes,
         versions_per_page: cfg.limits.versions_per_page,
         packages_per_page: cfg.limits.packages_per_page,
+        ..Default::default()
     };
 
     let upstream_map = UpstreamMap::from(upstream_map)
@@ -1145,6 +1147,8 @@ pub(super) fn make_hot_builder(
     security_stores: SecurityStores,
     air_gap_stores: AirGapStores,
     text_config: SettledTextConfig,
+    org_store: Arc<dyn batlehub_core::ports::OrganisationPort>,
+    org_grants: Arc<batlehub_core::services::org_grants::OrgGrants>,
 ) -> batlehub_web::services::HotConfigBuilder {
     Arc::new(move |cfg: &AppConfig| {
         // Before anything is built: a reload carrying a text search
@@ -1165,6 +1169,10 @@ pub(super) fn make_hot_builder(
             &air_gap_stores,
         )?;
         built.text_config_owed = cfg.search.text_config != text_config.in_force();
+        // RFC 0015-bis §6.1: the store and the snapshot handle are carried across
+        // reloads, so a reload can never overwrite a newer membership.
+        built.hot.org_store = Some(Arc::clone(&org_store));
+        built.hot.org_grants = Arc::clone(&org_grants);
         Ok(built)
     })
 }
@@ -1816,6 +1824,8 @@ scanners = ["osv"]
             },
             AirGapStores::default(),
             settled("english", &["english"]),
+            batlehub_adapters::in_memory::InMemoryOrganisationStore::new(),
+            batlehub_core::services::org_grants::OrgGrants::new(),
         );
         let build = |toml: &str| {
             let cfg =
@@ -1896,6 +1906,8 @@ path = "./tmp"
             },
             AirGapStores::default(),
             settled("english", &["english"]),
+            batlehub_adapters::in_memory::InMemoryOrganisationStore::new(),
+            batlehub_core::services::org_grants::OrgGrants::new(),
         );
         let reloaded = builder(&batlehub_config::load_from_str(base).unwrap()).unwrap();
         assert_eq!(

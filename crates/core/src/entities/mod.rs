@@ -10,6 +10,7 @@ pub mod identity;
 pub mod links;
 pub mod local_package;
 pub mod notification;
+pub mod organisation;
 pub mod package;
 pub mod permission;
 pub mod policy;
@@ -60,6 +61,11 @@ pub use local_package::{
 };
 pub use notification::{
     InboundWebhookEvent, NotificationEvent, NotificationEventType, NotificationSubscription,
+};
+pub use organisation::{
+    group_member_subject, group_name_key, is_org_member, member_subject_candidates,
+    member_subject_key, parse_member_subject, roles_of, slug_with_suffix, slugify, validate_slug,
+    OrgMember, OrgNamespace, OrgPackage, OrgRole, OrgRow, Organisation,
 };
 pub use package::{
     CoordinateRole, PackageFilter, PackageId, PackageMetadata, PackageStatus, PackageSummary,

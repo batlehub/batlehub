@@ -633,6 +633,58 @@ run_client() {
   heavy_log "$label: exit $CLIENT_RC after ${CLIENT_SECS}s"
 }
 
+# ── 1b. RFC 0015-bis §6.P case 13: an organisation, disconnected ───────────
+#
+# The admin creates `acme` on this side, attaches `@acme` on a local registry
+# and makes bob a maintainer; bob publishes `@acme/offline` with npm and a
+# cold-cache `npm install` of it succeeds — both clients under egress denial,
+# and nothing in the transcript or in the miss log reaches an upstream.
+heavy_mark "orgs-offline"
+ORG_REG="npm-orgs-$HEAVY_RUN"
+org_call() {  # <expected> <token> <method> <path> [json]
+  local want="$1" token="$2" method="$3" path="$4" data="${5:-}" got
+  got="$(curl -s -o "$HEAVY_WORK/org-call.json" -w '%{http_code}' -X "$method" \
+    -H "Authorization: Bearer $token" ${data:+-H "Content-Type: application/json" -d "$data"} \
+    "$HEAVY_TAP_BASE$path")"
+  [[ "$got" == "$want" ]] || { cat "$HEAVY_WORK/org-call.json" >&2; heavy_fail "case 13: $method $path answered $got, expected $want"; }
+}
+org_call 201 "$ADMIN_TOKEN" POST /api/v1/orgs '{"slug":"acme"}'
+org_call 201 "$ADMIN_TOKEN" POST /api/v1/orgs/acme/namespaces "{\"registry\":\"$ORG_REG\",\"prefix\":\"@acme\"}"
+org_call 204 "$ADMIN_TOKEN" PUT /api/v1/orgs/acme/members/user:static-token:bob '{"role":"maintainer"}'
+ORG_NPMRC="$HEAVY_WORK/npmrc-orgs"
+printf 'registry=%s\n//127.0.0.1:%s/proxy/%s/:_authToken=heavy-bob-token\nupdate-notifier=false\nfund=false\naudit=false\n' \
+  "$HEAVY_TAP_BASE/proxy/$ORG_REG/" "$HEAVY_TAP_PORT" "$ORG_REG" >"$ORG_NPMRC"
+mkdir -p "$HEAVY_WORK/orgs-offline-pkg"
+printf '{ "name": "@acme/offline", "version": "1.0.0", "license": "MIT", "main": "index.js" }\n' \
+  >"$HEAVY_WORK/orgs-offline-pkg/package.json"
+echo "module.exports = 'offline';" >"$HEAVY_WORK/orgs-offline-pkg/index.js"
+run_client "npm publish @acme/offline (bob)" "$HEAVY_WORK/orgs-publish.txt" \
+  env NPM_CONFIG_USERCONFIG="$ORG_NPMRC" NPM_CONFIG_CACHE="$HEAVY_WORK/orgs-cache-pub" \
+  bash -c "cd '$HEAVY_WORK/orgs-offline-pkg' && npm publish --access public"
+[[ $CLIENT_RC -eq 0 ]] || { cat "$HEAVY_WORK/orgs-publish.txt" >&2; heavy_fail "case 13: bob's npm publish failed"; }
+heavy_wire_after "orgs-offline" "PUT /proxy/$ORG_REG/@acme%2foffline -> 200" "case 13: no PUT -> 200 for the publish"
+run_client "npm install @acme/offline (bob)" "$HEAVY_WORK/orgs-install.txt" \
+  env NPM_CONFIG_USERCONFIG="$ORG_NPMRC" NPM_CONFIG_CACHE="$HEAVY_WORK/orgs-cache-install" \
+  npm install --prefix "$HEAVY_WORK/orgs-consumer" --no-save "@acme/offline@1.0.0"
+[[ $CLIENT_RC -eq 0 ]] || { cat "$HEAVY_WORK/orgs-install.txt" >&2; heavy_fail "case 13: npm install of @acme/offline failed"; }
+[[ -f "$HEAVY_WORK/orgs-consumer/node_modules/@acme/offline/index.js" ]] || heavy_fail "case 13: the install left no files"
+heavy_wire_re_after "orgs-offline" "^GET /proxy/$ORG_REG/@acme%2[fF]offline/1[.]0[.]0/tarball -> 200" \
+  "case 13: no tarball -> 200"
+# Every request of the case went to this instance's own org API or its local
+# registry; and the server recorded no miss for the registry, i.e. it asked no
+# upstream for anything.
+stray="$(awk '/^### orgs-offline$/{s=1;next} s && /^[A-Z]+ /' "$HEAVY_LOG" \
+  | grep -vE "^[A-Z]+ (/api/v1/orgs|/proxy/$ORG_REG/)" || true)"
+[[ -z "$stray" ]] || heavy_fail "case 13: a request outside the org API and the local registry: $stray"
+curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" "$AG_BASE/api/v1/admin/air-gap/missing?registry=$ORG_REG&per_page=100" \
+  -o "$HEAVY_WORK/orgs-missing.json" || heavy_fail "case 13: the miss log did not answer"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["total"] == 0, d' "$HEAVY_WORK/orgs-missing.json" \
+  || { cat "$HEAVY_WORK/orgs-missing.json" >&2; heavy_fail "case 13: the instance recorded a miss for the org's registry"; }
+org_call 200 "$ADMIN_TOKEN" GET /api/v1/orgs/acme/packages
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert [i["name"] for i in d["items"]] == ["@acme/offline"], d' \
+  "$HEAVY_WORK/org-call.json" || { cat "$HEAVY_WORK/org-call.json" >&2; heavy_fail "case 13: the org does not list @acme/offline"; }
+heavy_log "AIRGAP-ORGS-OK (§6.P case 13: org created, attached, published to and installed from with no route off the host)"
+
 # ── 2. npm: a version string resolves through the packument ─────────────────
 
 heavy_mark "npm-fresh"

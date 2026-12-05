@@ -371,6 +371,9 @@ export const router = createRouter({
       component: () => import("@/pages/PackageDetailPage.vue"),
     },
     { path: "/setup", component: () => import("@/pages/SetupGuide.vue") },
+    // RFC 0015-bis §4.5: open to anyone who may see the organisation; the
+    // server answers an unknown and a hidden one with the same 404.
+    { path: "/orgs/:slug", component: () => import("@/pages/OrgPage.vue") },
 
     // ── Account hub ────────────────────────────────────────────────────────
     // Four former top-level routes, reachable only from a dropdown, gathered
@@ -387,7 +390,7 @@ export const router = createRouter({
           component: () => import("@/pages/TokensPage.vue"),
           meta: { requiresOidcAuth: true },
         },
-        { path: "namespace", component: () => import("@/pages/MyNamespace.vue") },
+        { path: "orgs", component: () => import("@/pages/MyOrgs.vue") },
         { path: "cli", component: () => import("@/pages/CliDownload.vue") },
       ],
     },
@@ -472,8 +475,8 @@ export const router = createRouter({
           component: () => import("@/pages/AdminAuthorization.vue"),
         },
         {
-          path: "access/team-namespaces",
-          component: () => import("@/pages/AdminTeamNamespaces.vue"),
+          path: "access/organisations",
+          component: () => import("@/pages/AdminOrganisations.vue"),
         },
         { path: "access/beta-channel", component: () => import("@/pages/AdminBetaChannel.vue") },
 

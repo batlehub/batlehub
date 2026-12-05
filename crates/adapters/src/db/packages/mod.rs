@@ -32,7 +32,7 @@ pub mod health;
 /// its name is a granted package, else when the last rule matching it says so,
 /// else the scope's default. `starts_with`, not `LIKE`, so a `%` or `_` in a
 /// namespace prefix is literal, as in `namespace_matches`.
-pub(super) fn readable_predicate(param: &str, registry: &str, name: &str) -> String {
+pub(crate) fn readable_predicate(param: &str, registry: &str, name: &str) -> String {
     format!(
         r#"AND ({param}::jsonb IS NULL OR NOT EXISTS (
                 SELECT 1 FROM jsonb_array_elements({param}::jsonb) AS rs(s)
@@ -53,7 +53,7 @@ pub(super) fn readable_predicate(param: &str, registry: &str, name: &str) -> Str
 }
 
 /// `readable` as the `jsonb` [`readable_predicate`] reads, `None` when empty.
-pub(super) fn prepare_readable_param(
+pub(crate) fn prepare_readable_param(
     readable: &[batlehub_core::entities::ReadableScope],
 ) -> Option<serde_json::Value> {
     (!readable.is_empty()).then(|| serde_json::to_value(readable).unwrap_or_default())
@@ -117,7 +117,7 @@ pub(super) fn local_visibility_predicate() -> String {
 /// |--------------|------------------------------------|----------------------------|
 /// | `public`     | always allowed                     | `true`                     |
 /// | `internal`   | `has_role_at_least(User)`          | viewer is authenticated    |
-/// | `team`       | `check_team_visibility`            | longest-prefix claim match |
+/// | `team`       | `check_team_visibility`            | longest-prefix org namespace, a member |
 /// | `private`    | grants on the package node         | never (admins only)        |
 ///
 /// Admins bypass everything, as they do in `check_visibility`.
@@ -140,9 +140,11 @@ pub(super) fn local_visibility_predicate() -> String {
 /// not. See RFC 0015 §6.3.
 ///
 /// `admin` is a bool placeholder, `authed` a bool, `groups` the viewer's
-/// space-stripped group ids (`text[]`); positions vary because the aggregate
-/// queries bind fewer parameters than the listing ones.
-pub(super) fn local_visibility_predicate_at(admin: &str, authed: &str, groups: &str) -> String {
+/// `member_subject_candidates` (`text[]`), compared to each member subject in
+/// `member_subject_key` form; positions vary because the aggregate queries
+/// bind fewer parameters than the listing ones.
+pub(crate) fn local_visibility_predicate_at(admin: &str, authed: &str, groups: &str) -> String {
+    let om_subject = crate::db::governance::organisation::member_subject_key_sql("om.subject");
     format!(
         r#"
             AND (
@@ -156,8 +158,8 @@ pub(super) fn local_visibility_predicate_at(admin: &str, authed: &str, groups: &
                     lp.visibility = 'team'
                     AND EXISTS (
                         SELECT 1 FROM (
-                            SELECT tn.group_id
-                            FROM team_namespaces tn
+                            SELECT tn.org_slug
+                            FROM org_namespaces tn
                             WHERE tn.registry = lp.registry
                               AND (lp.name = tn.prefix
                                    OR (LENGTH(lp.name) > LENGTH(tn.prefix)
@@ -166,7 +168,11 @@ pub(super) fn local_visibility_predicate_at(admin: &str, authed: &str, groups: &
                             ORDER BY LENGTH(tn.prefix) DESC
                             LIMIT 1
                         ) claim
-                        WHERE REPLACE(claim.group_id, ' ', '') = ANY({groups}::text[])
+                        WHERE EXISTS (
+                            SELECT 1 FROM org_members om
+                            WHERE om.org_slug = claim.org_slug
+                              AND {om_subject} = ANY({groups}::text[])
+                        )
                     )
                 )
             )"#
@@ -368,7 +374,11 @@ impl PgPackageRepository {
     }
 
     pub async fn run_migrations(&self) -> Result<(), CoreError> {
-        embedded_migrator()
+        // RFC 0015-bis §13: a binary one migration behind the database starts,
+        // which is what makes rolling back a release possible.
+        let mut migrator = embedded_migrator();
+        migrator.set_ignore_missing(true);
+        migrator
             .run(&self.pool)
             .await
             .map_err(|e| CoreError::Database(format!("migration failed: {e}")))?;
@@ -530,6 +540,10 @@ impl PackageRepository for PgPackageRepository {
         limit: u64,
     ) -> Result<Vec<String>, CoreError> {
         explore::distinct_event_subjects_impl(&self.pool, contains, limit).await
+    }
+
+    async fn event_subject_seen(&self, user_id: &str) -> Result<bool, CoreError> {
+        explore::event_subject_seen_impl(&self.pool, user_id).await
     }
 
     async fn explore_packages(

@@ -10,13 +10,19 @@ import { ref, watch, type Ref } from "vue";
  */
 type ReadonlyRef<T> = Readonly<Ref<T>>;
 
-import { explorePackageDetail, explorePackages, listSubjects } from "@/client/sdk.gen";
+import {
+  explorePackageDetail,
+  explorePackages,
+  listSubjects,
+  lookupOrgSubjects,
+} from "@/client/sdk.gen";
 import type {
   ExplorePackageDetailResponse,
   ExplorePackageListResponse,
   SubjectsResponse,
 } from "@/client/types.gen";
 import type { ComboboxOption } from "@/components/ui/combobox";
+import { displaySubject } from "@/config/orgRoles";
 
 /**
  * The suggestion sources behind RFC 0004-bis §6.2's field sweep.
@@ -241,6 +247,27 @@ export function useSubjectSuggestions(query: ReadonlyRef<string>) {
     // One character is enough: subjects are few, and the prefix an operator
     // types (`a`) is often shorter than the stored form (`oidc:alice`).
     { minLength: 1 },
+  );
+
+  return { options: items, loading };
+}
+
+/**
+ * `user:` subjects an organisation owner may add (RFC 0015-bis §4.4): the
+ * owner-gated lookup, not the admin-only directory, and only from three
+ * characters, which is the server's own floor.
+ */
+export function useOrgSubjectSuggestions(slug: ReadonlyRef<string>, query: ReadonlyRef<string>) {
+  const { items, loading } = suggest<ComboboxOption>(
+    query,
+    async (q) => {
+      const { data } = await lookupOrgSubjects({ path: { slug: slug.value }, query: { q } });
+      return ((data as string[] | undefined) ?? []).map((s) => ({
+        value: s,
+        label: displaySubject(s),
+      }));
+    },
+    { minLength: 3 },
   );
 
   return { options: items, loading };

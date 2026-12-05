@@ -291,7 +291,7 @@ describe("router navigation guards (integration)", () => {
     ["/admin/security/users", "/admin/instance-security/blocks"],
     ["/admin/security/ip-blocks", "/admin/instance-security/blocks"],
     ["/admin/access-check", "/admin/access/authorization"],
-    ["/admin/team-namespaces", "/admin/access/team-namespaces"],
+    ["/admin/team-namespaces", "/admin/access/organisations"],
     ["/admin/beta-channel", "/admin/access/beta-channel"],
     ["/admin/config-reload", "/admin/system/configuration"],
     ["/admin/warming", "/admin/registries/warming"],
@@ -316,7 +316,7 @@ describe("router navigation guards (integration)", () => {
     ["/admin/access", "/admin/access/authorization"],
     ["/admin/system", "/admin/system/health"],
     // Retired section roots (RFC 0046 phase 3) still land in their section.
-    ["/admin/namespaces", "/admin/access/team-namespaces"],
+    ["/admin/namespaces", "/admin/access/organisations"],
     ["/admin/operations", "/admin/registries/upstream"],
     ["/admin/observability", "/admin/system/health"],
   ])("redirects the section base path %s to its first tab %s", async (basePath, firstTab) => {
@@ -441,7 +441,8 @@ describe("router navigation guards (integration)", () => {
       "/tools/url-mapper",
       "/me/profile",
       "/me/tokens",
-      "/me/namespace",
+      "/me/orgs",
+      "/orgs/acme",
       "/me/cli",
       "/admin/dashboard",
       "/admin/registries",
@@ -464,7 +465,7 @@ describe("router navigation guards (integration)", () => {
       "/security/coverage",
       "/security/coverage/npm",
       "/security/scanners",
-      "/admin/access/team-namespaces",
+      "/admin/access/organisations",
       "/admin/access/beta-channel",
       "/admin/system/configuration",
       "/admin/system/banner",
@@ -507,7 +508,8 @@ describe("information architecture", () => {
   describe("legacy paths keep resolving", () => {
     const ACCOUNT: [string, string][] = [
       ["/profile", "/me/profile"],
-      ["/my-namespace", "/me/namespace"],
+      ["/my-namespace", "/me/orgs"],
+      ["/me/namespace", "/me/orgs"],
       ["/cli", "/me/cli"],
     ];
 
@@ -523,7 +525,8 @@ describe("information architecture", () => {
       ["/admin/security/users", "/admin/instance-security/blocks"],
       ["/admin/security/ip-blocks", "/admin/instance-security/blocks"],
       ["/admin/access-check", "/admin/access/authorization"],
-      ["/admin/team-namespaces", "/admin/access/team-namespaces"],
+      ["/admin/team-namespaces", "/admin/access/organisations"],
+      ["/admin/access/team-namespaces", "/admin/access/organisations"],
       ["/admin/beta-channel", "/admin/access/beta-channel"],
       ["/admin/config-reload", "/admin/system/configuration"],
       ["/admin/warming", "/admin/registries/warming"],
@@ -601,7 +604,7 @@ describe("information architecture", () => {
 
     /** RFC 0046 phase 3: the four retired section roots still land in their section. */
     it.each([
-      ["/admin/namespaces", "/admin/access/team-namespaces"],
+      ["/admin/namespaces", "/admin/access/organisations"],
       ["/admin/operations", "/admin/registries/upstream"],
       ["/admin/observability", "/admin/system/health"],
       ["/admin/notifications", "/admin/system/notifications"],
@@ -631,7 +634,7 @@ describe("information architecture", () => {
     /** Moving a route must not weaken what protected it. */
     it("sends an unauthenticated visitor from an account tab to /login", async () => {
       await setAuth(ANON, "");
-      expect(await go("/me/namespace")).toBe("/login");
+      expect(await go("/me/orgs")).toBe("/login");
     });
 
     it("keeps /me/tokens OIDC-only after the move", async () => {

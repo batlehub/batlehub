@@ -549,8 +549,8 @@ impl AuditTrailService {
             AccessResult::Allowed,
             net,
             Some(format!(
-                "subject={pseudonym} rows={audit_rows} tokens={} blocks={}",
-                elsewhere.tokens, elsewhere.blocks
+                "subject={pseudonym} rows={audit_rows} tokens={} blocks={} memberships={}",
+                elsewhere.tokens, elsewhere.blocks, elsewhere.memberships
             )),
         ))
         .await;
@@ -775,9 +775,10 @@ pub fn truncate_ip(ip: &str) -> String {
 fn subject_prefix(action: AccessAction, user_id: &str) -> Option<String> {
     match action {
         AccessAction::GdprExport => Some(format!("subject={user_id}")),
-        AccessAction::GrantWrite | AccessAction::GrantRevoke => {
-            Some(format!("subject=user:{user_id}"))
-        }
+        AccessAction::GrantWrite
+        | AccessAction::GrantRevoke
+        | AccessAction::OrgMemberSet
+        | AccessAction::OrgMemberRemoved => Some(format!("subject=user:{user_id}")),
         _ => None,
     }
 }

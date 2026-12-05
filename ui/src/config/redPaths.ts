@@ -130,9 +130,9 @@ export const RED_PATHS: RedPath[] = [
     id: "RP-12",
     label: "palette.rp.namespace",
     keywords: {
-      en: ["team", "namespace", "owner", "scope"],
-      fr: ["équipe", "namespace", "propriétaire", "portée"],
+      en: ["team", "namespace", "owner", "scope", "organisation"],
+      fr: ["équipe", "namespace", "propriétaire", "portée", "organisation"],
     },
-    to: "/admin/access/team-namespaces",
+    to: "/admin/access/organisations",
   },
 ];

@@ -57,6 +57,9 @@ pub struct ErasedElsewhere {
     pub tokens: u64,
     /// `user_blocks` and `package_statuses.blocked_by` rows renamed.
     pub blocks: u64,
+    /// `org_members` subjects and `organisations.created_by` pseudonymised
+    /// (RFC 0015-bis §9).
+    pub memberships: u64,
 }
 
 #[async_trait]

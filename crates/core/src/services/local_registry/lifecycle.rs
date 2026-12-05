@@ -273,6 +273,48 @@ impl LocalRegistryService {
         ns_port.find_namespace(registry, namespace).await
     }
 
+    /// Whether `namespace` is owned: by an organisation when this deployment runs
+    /// them (RFC 0015-bis, the store the write gate reads), else by a claim.
+    pub async fn namespace_verified(
+        &self,
+        registry: &str,
+        namespace: &str,
+    ) -> Result<bool, CoreError> {
+        if crate::services::organisation::org_store(&self.hot)
+            .await
+            .is_some()
+        {
+            return Ok(crate::services::organisation::attached_namespace(
+                &self.hot, registry, namespace,
+            )
+            .await?
+            .is_some());
+        }
+        Ok(self.namespace_claim(registry, namespace).await?.is_some())
+    }
+
+    /// `openvsx:namespace:claim` at the namespace coordinate: the gate of
+    /// [`Self::claim_openvsx_namespace`], and under organisations the stand-in
+    /// for `orgs:create` and `namespaces:claim` (RFC 0015-bis §15 decision 18).
+    pub async fn authorize_openvsx_namespace_claim(
+        &self,
+        registry: &str,
+        namespace: &str,
+        identity: &Identity,
+    ) -> Result<(), CoreError> {
+        // The coordinate is the namespace itself, which is a package-shaped name
+        // for resolution: a grant written on `[[registries.namespaces]] match =
+        // "digital"` reaches a claim on `digital` and on nothing beside it.
+        self.authorize_write(
+            registry,
+            namespace,
+            "",
+            identity,
+            Action::OpenvsxNamespaceClaim,
+        )
+        .await
+    }
+
     /// Claim an OpenVSX publisher namespace (RFC 0015 §4.2).
     ///
     /// `openvsx:namespace:claim` — the last of §4.2's four ecosystem verbs, and
@@ -303,17 +345,8 @@ impl LocalRegistryService {
         group_id: &str,
         identity: &Identity,
     ) -> Result<(), CoreError> {
-        // The coordinate is the namespace itself, which is a package-shaped name
-        // for resolution: a grant written on `[[registries.namespaces]] match =
-        // "digital"` reaches a claim on `digital` and on nothing beside it.
-        self.authorize_write(
-            registry,
-            namespace,
-            "",
-            identity,
-            Action::OpenvsxNamespaceClaim,
-        )
-        .await?;
+        self.authorize_openvsx_namespace_claim(registry, namespace, identity)
+            .await?;
 
         let Some(ref ns_port) = self.team_namespace else {
             return Err(CoreError::Registry(
@@ -661,11 +694,35 @@ impl LocalRegistryService {
         package: &str,
         identity: &Identity,
     ) -> Result<(), CoreError> {
+        self.namespace_gate(registry, package, identity)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::check_namespace_membership`], returning the attached namespace the
+    /// org write gate found, so a publish does not look it up again.
+    pub(super) async fn namespace_gate(
+        &self,
+        registry: &str,
+        package: &str,
+        identity: &Identity,
+    ) -> Result<Option<crate::entities::organisation::OrgNamespace>, CoreError> {
+        // RFC 0015-bis §6.1: with an organisation store the gate is the org write
+        // gate, at the same call sites and whatever the verb.
+        if crate::services::organisation::org_store(&self.hot)
+            .await
+            .is_some()
+        {
+            return crate::services::organisation::org_write_gate(
+                &self.hot, registry, package, identity,
+            )
+            .await;
+        }
         if identity.is_admin() {
-            return Ok(());
+            return Ok(None);
         }
         let Some(ref ns_port) = self.team_namespace else {
-            return Ok(());
+            return Ok(None);
         };
         if let Some(ns) = ns_port.find_namespace(registry, package).await? {
             if !ns.has_member(identity) {
@@ -676,7 +733,7 @@ impl LocalRegistryService {
                 )));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) async fn remove_pending(&self, registry: &str, name: &str, version: &str) {

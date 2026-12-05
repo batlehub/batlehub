@@ -372,6 +372,15 @@ impl PackageRepository for InMemoryPackageRepository {
         Ok(out)
     }
 
+    async fn event_subject_seen(&self, user_id: &str) -> Result<bool, CoreError> {
+        Ok(self
+            .events
+            .read()
+            .await
+            .iter()
+            .any(|e| e.user_id.as_deref() == Some(user_id)))
+    }
+
     async fn list_own_downloads(
         &self,
         user_id: &str,

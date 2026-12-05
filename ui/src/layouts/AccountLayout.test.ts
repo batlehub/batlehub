@@ -41,6 +41,6 @@ describe("AccountLayout", () => {
     const tabs = tabsOf(mountAccount(false));
     expect(tabs).not.toContain("/me/tokens");
     // The rest of the hub is still there: this hides one tab, not the page.
-    expect(tabs).toEqual(["/me/profile", "/me/namespace", "/me/cli"]);
+    expect(tabs).toEqual(["/me/profile", "/me/orgs", "/me/cli"]);
   });
 });

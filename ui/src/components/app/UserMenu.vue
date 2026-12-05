@@ -87,11 +87,11 @@ function handleLogout() {
         </DropdownMenuItem>
         <DropdownMenuItem as-child>
           <RouterLink
-            to="/me/namespace"
+            to="/me/orgs"
             class="flex items-center gap-2 px-2 py-2 text-sm rounded-sm cursor-pointer hover:bg-accent hover:text-accent-foreground outline-none transition-colors"
           >
             <FolderKey class="h-3.5 w-3.5" />
-            {{ t("userMenu.myNamespace") }}
+            {{ t("userMenu.myOrgs") }}
           </RouterLink>
         </DropdownMenuItem>
         <DropdownMenuItem as-child>

@@ -84,7 +84,7 @@ describe("accountTabs", () => {
   it("hides the tokens tab from a non-OIDC session", () => {
     expect(accountTabs({ isOidc: false }).map((t) => t.to)).toEqual([
       "/me/profile",
-      "/me/namespace",
+      "/me/orgs",
       "/me/cli",
     ]);
   });
