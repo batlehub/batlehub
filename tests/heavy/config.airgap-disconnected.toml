@@ -25,6 +25,13 @@ value = "heavy-admin-token"
 role = "admin"
 user_id = "ci-admin"
 
+# RFC 0015-bis §6.P case 13: a maintainer of the `acme` organisation the suite
+# creates on this side.
+[[auth.tokens]]
+value = "heavy-bob-token"
+role = "user"
+user_id = "bob"
+
 [storage]
 type = "filesystem"
 path = "./tmp/heavy-airgap-disconnected-storage"
@@ -240,3 +247,19 @@ backends = ["github:cli/cli"]
 anonymous = ["releases:read", "releases:list"]
 user = ["releases:read", "releases:list"]
 admin = ["*"]
+
+# RFC 0015-bis §6.P case 13: a local registry for an organisation created on
+# this side. Nothing here has an upstream, so whatever it serves was published
+# here, and the case proves no request left the instance doing it.
+[[registries]]
+type = "npm"
+name = "npm-orgs-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"role:user" = ["releases:read", "releases:list", "source:read", "releases:publish"]

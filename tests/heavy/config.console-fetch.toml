@@ -43,8 +43,16 @@ value = "heavy-secops-token"
 role = "user"
 user_id = "ci-secops"
 
+# RFC 0015-bis §6.P: never a member of `acme`, whose page must be the 404 for her.
+[[auth.tokens]]
+value = "heavy-mallory-token"
+role = "user"
+user_id = "ci-mallory"
+
 [grants]
 "user:ci-secops" = ["quarantine:read", "findings:read", "flags:read", "audit:read"]
+# RFC 0015-bis §6.P: ci-user founds the organisations the console pages show.
+"user:ci-user" = ["orgs:create"]
 
 [storage]
 type = "filesystem"
@@ -95,3 +103,19 @@ admin = ["*"]
 
 [registries.security]
 mode = "block"
+
+# RFC 0015-bis §6.P: the local registry the `acme` organisation attaches `@acme`
+# on. Reads and publish for every signed-in user, so `/orgs/acme` being the
+# 404 page for ci-mallory is the organisation's visibility and nothing else.
+[[registries]]
+type = "npm"
+name = "npm-orgs-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"role:user" = ["releases:read", "releases:list", "source:read", "releases:publish", "namespaces:claim"]

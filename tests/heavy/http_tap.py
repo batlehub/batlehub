@@ -246,7 +246,9 @@ class Tap(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
         return copied
 
-    do_GET = do_POST = do_PUT = do_HEAD = do_DELETE = _proxy
+    # PATCH too: `batlehub-cli org edit` sends one (RFC 0015-bis §6.P case 7),
+    # and http.server answers an unhandled method 501 itself.
+    do_GET = do_POST = do_PUT = do_PATCH = do_HEAD = do_DELETE = _proxy
 
 
 if __name__ == "__main__":

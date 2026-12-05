@@ -1,0 +1,101 @@
+# Server configuration for `tests/heavy/authz.sh orgs` — RFC 0015-bis §6.P,
+# organisations against real clients (npm and mvn) and the CLI.
+#
+# `${DATABASE_URL}` and `${HEAVY_RUN}` are interpolated from the environment;
+# port and storage path come from lib.sh's `PROXY_CACHE__*` overrides.
+#
+# Every caller but the administrator is `role:user`, and the two registries
+# hand `role:user` the reads, `releases:publish` and `namespaces:claim` at
+# registry tier: so every refusal the phase observes is the organisation's
+# (its write gate, its visibility), never a missing grant. The phase reloads
+# this file twice — adding `orgs:create` (case 1) and sealing `@acme` (case 9)
+# — by posting an edited copy, never by editing it.
+
+[server]
+host = "127.0.0.1"
+port = 8089
+trusted_proxies = ["127.0.0.1/32"]
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 8
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-authz-orgs-storage"
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "orgs-admin"
+
+# The organisation's founder and only owner.
+[[auth.tokens]]
+value = "orgs-alice-token"
+role = "user"
+user_id = "alice"
+
+# Added as a maintainer (case 3).
+[[auth.tokens]]
+value = "orgs-bob-token"
+role = "user"
+user_id = "bob"
+
+# Holds `releases:publish` at registry tier and is not a member until case 5.
+[[auth.tokens]]
+value = "orgs-carol-token"
+role = "user"
+user_id = "carol"
+
+# Never a member of `acme`; founds `evil` (case 2).
+[[auth.tokens]]
+value = "orgs-mallory-token"
+role = "user"
+user_id = "mallory"
+
+# The pipeline (P2). A machine principal in all but name: `token:` subjects
+# match nobody yet (`SubjectMatcher::Token`), so the namespace grant below
+# names its static-token user — the subject a release bot has today.
+[[auth.tokens]]
+value = "orgs-release-bot-token"
+role = "user"
+user_id = "release-bot"
+
+[[registries]]
+type = "npm"
+name = "orgs-npm-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"role:user" = ["releases:read", "releases:list", "source:read", "releases:publish", "namespaces:claim"]
+
+# The operator's block on the prefix the organisation will attach: one TOML
+# grant for the release bot (case 6). Case 9 reloads it as `grants = {}`.
+[[registries.namespaces]]
+match = "@acme"
+visibility = "public"
+
+[registries.namespaces.grants]
+"user:release-bot" = ["releases:publish"]
+
+[[registries]]
+type = "maven"
+name = "orgs-mvn-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"role:user" = ["releases:read", "releases:list", "source:read", "releases:publish", "namespaces:claim"]

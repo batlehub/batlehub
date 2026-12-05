@@ -55,6 +55,9 @@
 #               rotation in both directions                      (no client)
 #   allowlist   RFC 0051: the package allowlist, through npm — a listed and an
 #               unlisted local package, and a refusal made before the dial  (npm)
+#   orgs        RFC 0015-bis §6.P cases 1–12: organisations through npm,
+#               mvn and batlehub-cli — create, attach, the org write gate,
+#               default visibility, the seal, detach   (npm, mvn, cli)
 #   audit       RFC 0036 §6.7: the audit stream under `[logging] format =
 #               "json"`, as npm produces it, replayed through the shipped
 #               Sigma rules                                        (npm, uv)
@@ -1314,8 +1317,8 @@ for some other reason, which is a denial that proves nothing"
   # assert it either way. So the namespace arm is made on the packument, which
   # the client really does fetch and which the registry-tier denial really would
   # have refused: the same token that cannot resolve `$PKG` resolves
-  # `$TEAM_PKG`. When the tarball URL is fixed, replace this with the
-  # `npm install` above and the arm gets stronger for free.
+  # `$TEAM_PKG`. The tarball URL was fixed on 2026-12-05 (the `orgs` target's
+  # case 7 met the same 404): this arm can now become an `npm install`.
   heavy_mark "npm-namespace"
   heavy_log "npm view of the namespace-granted scope, as the denied user — must succeed"
   local viewed
@@ -3195,6 +3198,59 @@ EOF
   return $?
 }
 
+# authz_mvn_warm <work> <warm-settings> — Maven's own plugins into <work>/warm,
+# from Central or from the cache a previous run left. Shared by `maven` and
+# `orgs`; the reasons are in the comments inside.
+authz_mvn_warm() {
+  local work="$1" s_warm="$2"
+  local mvn=("${HEAVY_RUNNER[@]}" mvn -Daether.connector.http.preemptiveAuth=true
+    -Daether.transport.http.preemptiveAuth=true)
+  heavy_mark "mvn-warm"
+  local warm_cache="$HEAVY_CACHE/mvn-warm-${AUTHZ_MVN_DEPENDENCY_PLUGIN##*:}-${AUTHZ_MVN_DEPLOY_PLUGIN##*:}"
+  if [[ -d "$warm_cache" ]]; then
+    heavy_log "Reusing the warmed plugin repository ($warm_cache) — Central is not touched"
+    cp -r "$warm_cache" "$work/warm"
+  else
+    heavy_log "Warming the deploy and dependency plugins (from Central, under the arms' repository id)"
+    # One command warms both: running the dependency plugin fetches *it*, and
+    # what it is asked to get is the deploy plugin. `get` rather than
+    # `resolve-plugins`, which is a project goal and dies with "Goal requires a
+    # project to execute but there is no POM in this directory" — there is no
+    # project here and there should not be one.
+    #
+    # Three attempts: a `429` is a burst, not a verdict, and the alternative to
+    # waiting is a red run that says nothing about the boundary under test.
+    # Its own loop rather than `heavy_retry`: a rate limit wants a longer wait
+    # than that helper's 10s/20s, and each attempt has to start from a deleted
+    # repository (below) rather than from the last one's leavings.
+    local attempt
+    for attempt in 1 2 3; do
+      (cd "$work" && "${mvn[@]}" -B -s "$s_warm" -Dmaven.repo.local="$work/warm" \
+        "$AUTHZ_MVN_DEPENDENCY_PLUGIN:get" -Dartifact="$AUTHZ_MVN_DEPLOY_PLUGIN:jar") \
+        >"$work/warm.log" 2>&1 && break
+      if [[ $attempt -eq 3 ]]; then
+        tail -30 "$work/warm.log" >&2
+        heavy_fail "maven: could not warm Maven's own plugins from Central after 3 attempts \
+(a 429 in the log above is Central rate-limiting this source IP, not a fault in this server; \
+the warmed repository is cached at $warm_cache, so a run that got through once does not ask again)"
+      fi
+      heavy_log "Central refused the warm (attempt $attempt/3); retrying in $((attempt * 20))s"
+      sleep $((attempt * 20))
+      # A partial download leaves resolution markers that Maven honours for the
+      # rest of the day, so the next attempt starts from nothing.
+      rm -rf "$work/warm"
+    done
+    # Captured before the seed below deploys the fixture into this tree, so the
+    # cache holds plugins and nothing this suite publishes.
+    local warm_tmp="$warm_cache.tmp"
+    rm -rf "$warm_tmp"
+    cp -r "$work/warm" "$warm_tmp"
+    rm -rf "${warm_tmp:?}/${AUTHZ_MVN_GROUP//.//}"
+    mv "$warm_tmp" "$warm_cache"
+  fi
+  return 0
+}
+
 phase_maven() {
   heavy_runner_for mvn maven@3.9.16 java@temurin-21.0.11+10.0.LTS
   # Preemptive authentication, or this phase measures nothing it means to.
@@ -3244,49 +3300,7 @@ phase_maven() {
   # a different one. The registry *name* carries the run id and changes every
   # run; the mirror id is `authz` in every settings file here, so a tree warmed
   # by one run is accepted by the next.
-  heavy_mark "mvn-warm"
-  local warm_cache="$HEAVY_CACHE/mvn-warm-${AUTHZ_MVN_DEPENDENCY_PLUGIN##*:}-${AUTHZ_MVN_DEPLOY_PLUGIN##*:}"
-  if [[ -d "$warm_cache" ]]; then
-    heavy_log "Reusing the warmed plugin repository ($warm_cache) — Central is not touched"
-    cp -r "$warm_cache" "$work/warm"
-  else
-    heavy_log "Warming the deploy and dependency plugins (from Central, under the arms' repository id)"
-    # One command warms both: running the dependency plugin fetches *it*, and
-    # what it is asked to get is the deploy plugin. `get` rather than
-    # `resolve-plugins`, which is a project goal and dies with "Goal requires a
-    # project to execute but there is no POM in this directory" — there is no
-    # project here and there should not be one.
-    #
-    # Three attempts: a `429` is a burst, not a verdict, and the alternative to
-    # waiting is a red run that says nothing about the boundary under test.
-    # Its own loop rather than `heavy_retry`: a rate limit wants a longer wait
-    # than that helper's 10s/20s, and each attempt has to start from a deleted
-    # repository (below) rather than from the last one's leavings.
-    local attempt
-    for attempt in 1 2 3; do
-      (cd "$work" && "${mvn[@]}" -B -s "$s_warm" -Dmaven.repo.local="$work/warm" \
-        "$AUTHZ_MVN_DEPENDENCY_PLUGIN:get" -Dartifact="$AUTHZ_MVN_DEPLOY_PLUGIN:jar") \
-        >"$work/warm.log" 2>&1 && break
-      if [[ $attempt -eq 3 ]]; then
-        tail -30 "$work/warm.log" >&2
-        heavy_fail "maven: could not warm Maven's own plugins from Central after 3 attempts \
-(a 429 in the log above is Central rate-limiting this source IP, not a fault in this server; \
-the warmed repository is cached at $warm_cache, so a run that got through once does not ask again)"
-      fi
-      heavy_log "Central refused the warm (attempt $attempt/3); retrying in $((attempt * 20))s"
-      sleep $((attempt * 20))
-      # A partial download leaves resolution markers that Maven honours for the
-      # rest of the day, so the next attempt starts from nothing.
-      rm -rf "$work/warm"
-    done
-    # Captured before the seed below deploys the fixture into this tree, so the
-    # cache holds plugins and nothing this suite publishes.
-    local warm_tmp="$warm_cache.tmp"
-    rm -rf "$warm_tmp"
-    cp -r "$work/warm" "$warm_tmp"
-    rm -rf "${warm_tmp:?}/${AUTHZ_MVN_GROUP//.//}"
-    mv "$warm_tmp" "$warm_cache"
-  fi
+  authz_mvn_warm "$work" "$s_warm"
 
   # ── Seed one version, as the administrator ────────────────────────────────
   heavy_mark "mvn-seed"
@@ -4056,6 +4070,14 @@ elif [[ "$TARGET" == live:* ]]; then
   # to the ones the phases carry, which are this instance's.
   heavy_forge_auth_config tests/heavy/config.authz-live.toml
   heavy_start_server "$HEAVY_CONFIG"
+elif [[ "$TARGET" == "orgs" ]]; then
+  # RFC 0015-bis §6.P: its own roster, reloaded twice mid-run from a copy
+  # (`orgs_reload`), so the checked-in file is never edited.
+  HEAVY_AUTHZ_ORGS_BASE="$HEAVY_WORK/config.orgs.base.toml"
+  HEAVY_AUTHZ_ORGS_STAGE="$HEAVY_WORK/config.orgs.stage.toml"
+  cp tests/heavy/config.authz-orgs.toml "$HEAVY_AUTHZ_ORGS_BASE"
+  cp tests/heavy/config.authz-orgs.toml "$HEAVY_WORK/config.orgs.toml"
+  heavy_start_server "$HEAVY_WORK/config.orgs.toml"
 elif [[ "$TARGET" == "audit" ]]; then
   # The same roster with the audit stream on (RFC 0036 §6.7). Appended rather
   # than a second file: everything else about the server must be identical.
@@ -4782,6 +4804,329 @@ phase_allowlist() {
   return 0
 }
 
+# ═════════════════════════════════════════════════════════════════════════════
+# RFC 0015-bis §6.P — organisations, through npm, mvn and batlehub-cli
+# ═════════════════════════════════════════════════════════════════════════════
+#
+# Cases 1–12 of §6.P, in the RFC's order except that case 12 runs right after
+# case 7 (as the RFC asks) and before case 8. Each case is an observation: the
+# command the client ran, the line the tap recorded, and — for a refusal — that
+# the refused bytes were never served or stored. Its own config
+# (`config.authz-orgs.toml`): five `role:user` people and a release bot, two
+# local registries that hand `role:user` every verb the cases use at registry
+# tier, so every refusal is the organisation's.
+
+ORGS_NPM="orgs-npm-$HEAVY_RUN"
+ORGS_MVN="orgs-mvn-$HEAVY_RUN"
+T_ALICE="orgs-alice-token"
+T_BOB="orgs-bob-token"
+T_CAROL="orgs-carol-token"
+T_MALLORY="orgs-mallory-token"
+T_BOT="orgs-release-bot-token"
+# A static token's principal, as a member subject is spelled (§4.4).
+orgs_subject() { printf 'user:static-token:%s' "$1"; }
+
+# orgs_reload <what> <python-edit> — post an edited copy of the running config
+# and apply it, the way `signing_reload` does and for its reasons.
+orgs_reload() {
+  local what="$1" edit="$2" staged created status
+  python3 - "$HEAVY_AUTHZ_ORGS_BASE" "$HEAVY_AUTHZ_ORGS_STAGE" "$edit" <<'PY'
+import sys
+src, dst, edit = sys.argv[1:4]
+s = open(src).read()
+if edit == "orgs-create":
+    s += '\n[grants]\n"role:user" = ["orgs:create"]\n'
+elif edit == "seal":
+    s += '\n[grants]\n"role:user" = ["orgs:create"]\n'
+    line = '"user:release-bot" = ["releases:publish"]\n'
+    assert line in s, "the @acme grant line moved"
+    s = s.replace(line, "")
+else:
+    raise SystemExit(f"unknown edit {edit}")
+open(dst, "w").write(s)
+PY
+  python3 -c 'import json,sys;print(json.dumps({"content":open(sys.argv[1]).read()}))' \
+    "$HEAVY_AUTHZ_ORGS_STAGE" >"$HEAVY_WORK/from-content.json"
+  staged="$(authz_body POST "$T_ADMIN" "/api/v1/admin/config/from-content" \
+    -H "$HDR_JSON" --data-binary @"$HEAVY_WORK/from-content.json")"
+  created="$(python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("pending_created"))
+except Exception: print("unparseable")' <<<"$staged")"
+  [[ "$created" == "True" ]] || heavy_fail "staging '$what' created no pending: $staged"
+  status="$(authz_status POST "$T_ADMIN" "/api/v1/admin/config/pending/apply")"
+  [[ "$status" == 2* ]] || heavy_fail "applying '$what' answered $status"
+  heavy_log "reloaded: $what"
+}
+
+# orgs_must <file> <ere> <why> — the file must match; unlike heavy_client_said.
+orgs_must() { heavy_client_must_say "$@"; }
+
+# orgs_npmrc <token> <suffix> — echoes a userconfig for that token.
+orgs_npmrc() {
+  local token="$1" suffix="$2" file="$HEAVY_WORK/orgs-npmrc-$2"
+  {
+    echo "registry=$HEAVY_TAP_BASE/proxy/$ORGS_NPM/"
+    echo "//127.0.0.1:$HEAVY_TAP_PORT/proxy/$ORGS_NPM/:_authToken=$token"
+  } >"$file"
+  echo "$file"
+}
+
+# orgs_npm_publish <token> <who> <name> <version> — `npm publish` of a fresh
+# package dir; sets ORGS_RC and ORGS_OUT (the client's own output).
+orgs_npm_publish() {
+  local token="$1" who="$2" name="$3" version="$4"
+  local dir="$HEAVY_WORK/orgs-pkg-${name//[@\/]/_}-$version"
+  mkdir -p "$dir"
+  printf '{ "name": "%s", "version": "%s", "license": "MIT", "main": "index.js" }\n' \
+    "$name" "$version" >"$dir/package.json"
+  echo "module.exports = '$name@$version';" >"$dir/index.js"
+  ORGS_OUT="$HEAVY_WORK/orgs-publish-$who-${name//[@\/]/_}-$version.log"
+  ORGS_RC=0
+  (cd "$dir" && NPM_CONFIG_USERCONFIG="$(orgs_npmrc "$token" "$who")" \
+    NPM_CONFIG_CACHE="$HEAVY_WORK/orgs-cache-pub-$who-$version-${name//[@\/]/_}" \
+    npm publish --access public) >"$ORGS_OUT" 2>&1 || ORGS_RC=$?
+}
+
+# orgs_npm_install <token> <who> <spec> <tag> — `npm install` from a cold cache
+# into its own prefix; sets ORGS_RC, ORGS_OUT, ORGS_PREFIX.
+orgs_npm_install() {
+  local token="$1" who="$2" spec="$3" tag="$4"
+  ORGS_PREFIX="$HEAVY_WORK/orgs-consumer-$tag"
+  ORGS_OUT="$HEAVY_WORK/orgs-install-$tag.log"
+  ORGS_RC=0
+  NPM_CONFIG_USERCONFIG="$(orgs_npmrc "$token" "$who")" \
+    NPM_CONFIG_CACHE="$HEAVY_WORK/orgs-cache-install-$tag" \
+    npm install --prefix "$ORGS_PREFIX" --no-save "$spec" >"$ORGS_OUT" 2>&1 || ORGS_RC=$?
+}
+
+orgs_put_line() {  # <name> → the tap's spelling of npm's publish request
+  printf 'PUT /proxy/%s/%s -> ' "$ORGS_NPM" "${1//\//%2f}"
+}
+
+phase_orgs() {
+  heavy_need npm "nodejs (CI: Node 24)"
+  heavy_log "npm $(npm --version), node $(node --version)"
+  export NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false NPM_CONFIG_UPDATE_NOTIFIER=false
+  local acme="acme" code body
+
+  # ── 1. orgs:create decides who founds an organisation ──
+  heavy_mark "orgs-1-refused"
+  heavy_cli "$T_ALICE" org create "$acme"
+  [[ "$HEAVY_CLI_CODE" != 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail \
+    "case 1: org create exited 0 for a caller holding no orgs:create"; }
+  heavy_wire_after "orgs-1-refused" "POST /api/v1/orgs -> 403" \
+    "case 1: the CLI failed but the tap shows no POST /api/v1/orgs -> 403"
+  heavy_log "case 1 refused (exit $HEAVY_CLI_CODE): $(head -c 300 "$HEAVY_CLI_OUT")"
+  orgs_reload "role:user gets orgs:create" orgs-create
+  heavy_mark "orgs-1-allowed"
+  heavy_cli "$T_ALICE" org create "$acme"
+  [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail \
+    "case 1: org create exited $HEAVY_CLI_CODE once orgs:create was reloaded in"; }
+  heavy_wire_after "orgs-1-allowed" "POST /api/v1/orgs -> 201" "case 1: no POST /api/v1/orgs -> 201"
+  heavy_log "ORGS-1-OK"
+
+  # ── 2. attach on two registries; an overlap names nothing it cannot see ──
+  heavy_mark "orgs-2"
+  heavy_cli "$T_ALICE" org namespace attach "$acme" "$ORGS_NPM" "@acme"
+  [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "case 2: attaching @acme failed"; }
+  heavy_cli "$T_ALICE" org namespace attach "$acme" "$ORGS_MVN" "fr.acme"
+  [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "case 2: attaching fr.acme failed"; }
+  [[ "$(heavy_wire_count_after "orgs-2" "^POST /api/v1/orgs/$acme/namespaces -> 201")" == 2 ]] \
+    || heavy_fail "case 2: expected two POST /api/v1/orgs/acme/namespaces -> 201"
+  heavy_cli "$T_MALLORY" org create evil
+  [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "case 2: mallory could not create evil"; }
+  heavy_mark "orgs-2-overlap"
+  code="$(curl -s -o "$HEAVY_WORK/orgs-overlap.json" -w "$CURL_STATUS" -X POST \
+    -H "Authorization: Bearer $T_MALLORY" -H "$HDR_JSON" \
+    -d "{\"registry\":\"$ORGS_NPM\",\"prefix\":\"@acme/tools\"}" \
+    "$HEAVY_TAP_BASE/api/v1/orgs/evil/namespaces")"
+  [[ "$code" == 409 ]] || { cat "$HEAVY_WORK/orgs-overlap.json" >&2; heavy_fail \
+    "case 2: mallory's overlapping attach answered $code, expected 409"; }
+  body="$(sed 's#@acme/tools#PREFIX#g' "$HEAVY_WORK/orgs-overlap.json")"
+  [[ "$body" != *acme* ]] || heavy_fail "case 2: the 409 names the organisation mallory cannot see: $body"
+  heavy_log "case 2 overlap body: $(cat "$HEAVY_WORK/orgs-overlap.json")"
+  heavy_log "ORGS-2-OK"
+
+  # ── 3. a maintainer publishes the next version of a package an owner started ──
+  heavy_mark "orgs-3"
+  heavy_cli "$T_ALICE" org member add "$acme" "$(orgs_subject bob)" --role maintainer
+  [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "case 3: adding bob failed"; }
+  orgs_npm_publish "$T_ALICE" alice "@acme/ui" 1.0.0
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 3: alice's npm publish @acme/ui@1.0.0 failed"; }
+  orgs_npm_publish "$T_BOB" bob "@acme/ui" 1.0.1
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail \
+    "case 3: bob's npm publish @acme/ui@1.0.1 failed — motivation 1 is not met"; }
+  [[ "$(heavy_wire_count_after "orgs-3" "^$(orgs_put_line @acme/ui)200")" == 2 ]] \
+    || heavy_fail "case 3: expected two $(orgs_put_line @acme/ui)200 (the npm publish route answers 200)"
+  heavy_log "ORGS-3-OK"
+
+  # ── 4. a non-member holding releases:publish is refused by the org gate ──
+  heavy_mark "orgs-4"
+  orgs_npm_publish "$T_CAROL" carol "@acme/ui" 1.0.2
+  [[ $ORGS_RC != 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 4: carol's publish succeeded"; }
+  orgs_must "$ORGS_OUT" "E403" "case 4: npm did not report E403"
+  heavy_wire_after "orgs-4" "$(orgs_put_line @acme/ui)403" "case 4: no PUT -> 403 on the tap"
+  # npm 11 reads the packument first; nothing may follow the refused PUT.
+  [[ "$(awk '/^### orgs-4$/{s=1;next} s && /^[A-Z]+ /{l=$0} END{print l}' "$HEAVY_LOG")" == "$(orgs_put_line @acme/ui)403"* ]] \
+    || heavy_fail "case 4: npm made a request after the refused PUT"
+  heavy_log "case 4, npm said: $(grep -m3 -E 'npm error' "$ORGS_OUT" | tr '\n' '|')"
+  code="$(authz_status GET "$T_ADMIN" "/proxy/$ORGS_NPM/@acme%2fui/1.0.2/tarball")"
+  [[ "$code" == 404 ]] || heavy_fail "case 4: the refused 1.0.2 tarball answers $code to the admin — it was stored"
+  heavy_log "ORGS-4-OK"
+
+  # ── 5. membership takes effect on the next request, no reload ──
+  heavy_mark "orgs-5"
+  code="$(authz_status PUT "$T_ALICE" "/api/v1/orgs/$acme/members/$(orgs_subject carol)" \
+    -H "$HDR_JSON" -d '{"role":"maintainer"}')"
+  [[ "$code" == 204 ]] || heavy_fail "case 5: adding carol answered $code"
+  orgs_npm_publish "$T_CAROL" carol "@acme/ui" 1.0.2
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 5: carol's publish after joining failed"; }
+  heavy_wire_after "orgs-5" "$(orgs_put_line @acme/ui)200" "case 5: no PUT -> 200"
+  ! heavy_wire_seen_after "orgs-5" "/api/v1/admin/config/" \
+    || heavy_fail "case 5: a config reload ran between the two requests"
+  heavy_log "ORGS-5-OK"
+
+  # ── 6. a TOML grant on the namespace node passes the gate (P2) ──
+  heavy_mark "orgs-6"
+  orgs_npm_publish "$T_BOT" bot "@acme/cli" 0.1.0
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 6: the release bot's publish failed"; }
+  heavy_wire_after "orgs-6" "$(orgs_put_line @acme/cli)200" "case 6: no PUT -> 200"
+  heavy_log "ORGS-6-OK"
+
+  # ── 7. the org default visibility ──
+  heavy_mark "orgs-7"
+  heavy_cli "$T_ALICE" org edit "$acme" --default-visibility team
+  [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "case 7: setting the default failed"; }
+  orgs_npm_publish "$T_ALICE" alice "@acme/secret" 1.0.0
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 7: publishing @acme/secret failed"; }
+  heavy_mark "orgs-7-mallory"
+  orgs_npm_install "$T_MALLORY" mallory "@acme/secret@1.0.0" mallory-secret
+  [[ $ORGS_RC != 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 7: mallory installed a team package"; }
+  # 403, not the 404 §6.P first wrote: the visibility gate refuses as it has
+  # for `team` since before organisations (`check_visibility`), with a reason
+  # that names no organisation.
+  heavy_wire_after "orgs-7-mallory" "GET /proxy/$ORGS_NPM/@acme%2fsecret -> 403" \
+    "case 7: mallory's packument request was not refused"
+  [[ "$(heavy_wire_count_after "orgs-7-mallory" "tarball|[.]tgz")" == 0 ]] \
+    || heavy_fail "case 7: mallory's install asked for a tarball"
+  [[ ! -d "$ORGS_PREFIX/node_modules/@acme/secret" ]] || heavy_fail "case 7: mallory got the files anyway"
+  heavy_log "case 7, npm said to mallory: $(grep -m2 'npm error' "$ORGS_OUT" | tr '\n' '|')"
+  heavy_mark "orgs-7-carol"
+  orgs_npm_install "$T_CAROL" carol "@acme/secret@1.0.0" carol-secret
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 7: carol (a member) could not install @acme/secret"; }
+  heavy_wire_re_after "orgs-7-carol" "^GET [^ ]*secret[^ ]*(tarball|[.]tgz)[^ ]* -> 200" \
+    "case 7: carol's tarball request was not a 200"
+  [[ -f "$ORGS_PREFIX/node_modules/@acme/secret/index.js" ]] || heavy_fail "case 7: carol's install left no files"
+  heavy_mark "orgs-7-ui-before"
+  orgs_npm_install "$T_MALLORY" mallory "@acme/ui@1.0.2" mallory-ui-before
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail \
+    "case 7: @acme/ui, published before the default changed, is not installable by mallory"; }
+  heavy_mark "orgs-7-apply"
+  code="$(authz_status POST "$T_ALICE" "/api/v1/orgs/$acme/visibility/apply")"
+  [[ "$code" == 200 ]] || heavy_fail "case 7: Apply to existing packages answered $code"
+  orgs_npm_install "$T_MALLORY" mallory "@acme/ui@1.0.2" mallory-ui-after
+  [[ $ORGS_RC != 0 ]] || heavy_fail "case 7: mallory still installs @acme/ui after Apply"
+  heavy_wire_after "orgs-7-apply" "GET /proxy/$ORGS_NPM/@acme%2fui -> 403" \
+    "case 7: mallory's packument request after Apply was not refused"
+  heavy_log "ORGS-7-OK"
+
+  # ── 12. a hidden organisation is an unknown one ──
+  heavy_mark "orgs-12"
+  code="$(curl -s -o "$HEAVY_WORK/orgs-hidden.json" -w "$CURL_STATUS" \
+    -H "Authorization: Bearer $T_MALLORY" "$HEAVY_TAP_BASE/api/v1/orgs/$acme")"
+  [[ "$code" == 404 ]] || { cat "$HEAVY_WORK/orgs-hidden.json" >&2; heavy_fail "case 12: answered $code"; }
+  code="$(curl -s -o "$HEAVY_WORK/orgs-unknown.json" -w "$CURL_STATUS" \
+    -H "Authorization: Bearer $T_MALLORY" "$HEAVY_TAP_BASE/api/v1/orgs/no-such-org")"
+  [[ "$code" == 404 ]] || heavy_fail "case 12: an unknown slug answered $code"
+  cmp -s "$HEAVY_WORK/orgs-hidden.json" "$HEAVY_WORK/orgs-unknown.json" || heavy_fail \
+    "case 12: the hidden and the unknown 404 differ: $(cat "$HEAVY_WORK/orgs-hidden.json") vs $(cat "$HEAVY_WORK/orgs-unknown.json")"
+  heavy_log "ORGS-12-OK ($(cat "$HEAVY_WORK/orgs-hidden.json"))"
+
+  # ── 8. one organisation across two registries ──
+  heavy_runner_for mvn maven@3.9.16 java@temurin-21.0.11+10.0.LTS
+  local mvn=("${HEAVY_RUNNER[@]}" mvn -Daether.connector.http.preemptiveAuth=true
+    -Daether.transport.http.preemptiveAuth=true)
+  local work="$HEAVY_WORK/orgs-mvn"
+  mkdir -p "$work"
+  authz_mvn_settings_warm "$work/settings-warm.xml"
+  authz_mvn_warm "$work" "$work/settings-warm.xml"
+  # The warm settings (plugins from the warmed repository, under the id they
+  # were resolved with — a different mirror URL makes Maven 3.9 re-resolve
+  # them through the registry, which holds none) plus a server entry for the
+  # deploy alone: its own id, so bob's token goes to the deploy URL only.
+  sed 's#</settings>#  <servers><server><id>orgsdeploy</id><username>bob</username><password>'"$T_BOB"'</password></server></servers>\n</settings>#' \
+    "$work/settings-warm.xml" >"$work/settings-bob.xml"
+  echo "orgs heavy fixture" >"$work/payload.txt"
+  (cd "$work" && "${HEAVY_RUNNER[@]}" jar cf lib.jar payload.txt 2>/dev/null) \
+    || (cd "$work" && zip -q lib.jar payload.txt) || heavy_fail "case 8: no jar"
+  heavy_mark "orgs-8"
+  (cd "$work" && "${mvn[@]}" -B -s "$work/settings-bob.xml" -Dmaven.repo.local="$work/warm" \
+    "$AUTHZ_MVN_DEPLOY_PLUGIN:deploy-file" -DrepositoryId=orgsdeploy \
+    -Durl="$HEAVY_TAP_BASE/proxy/$ORGS_MVN/maven2" \
+    -Dfile="$work/lib.jar" -DgroupId=fr.acme -DartifactId=lib -Dversion=1.0.0 \
+    -Dpackaging=jar -DgeneratePom=true) >"$work/deploy.log" 2>&1 \
+    || { tail -40 "$work/deploy.log" >&2; heavy_fail "case 8: bob's mvn deploy failed"; }
+  heavy_wire_re_after "orgs-8" "^PUT /proxy/$ORGS_MVN/maven2/fr/acme/lib/1[.]0[.]0/lib-1[.]0[.]0[.]jar -> 2" \
+    "case 8: no PUT of the jar -> 2xx"
+  authz_body GET "$T_ALICE" "/api/v1/orgs/$acme/packages" >"$HEAVY_WORK/orgs-packages.json"
+  python3 - "$HEAVY_WORK/orgs-packages.json" "$ORGS_NPM" "$ORGS_MVN" <<'PY' \
+    || { cat "$HEAVY_WORK/orgs-packages.json" >&2; heavy_fail "case 8: the org's packages do not span both registries"; }
+import json, sys
+doc, npm, mvn = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+seen = {(i["registry"], i["name"]) for i in doc["items"]}
+assert (npm, "@acme/ui") in seen, seen
+assert any(r == mvn and "fr.acme" in n and "lib" in n for r, n in seen), seen
+print(sorted(seen))
+PY
+  heavy_log "ORGS-8-OK"
+
+  # ── 9. the operator's seal ──
+  orgs_reload "@acme sealed (grants = {})" seal
+  heavy_mark "orgs-9"
+  orgs_npm_publish "$T_BOB" bob "@acme/ui" 1.0.3
+  [[ $ORGS_RC != 0 ]] || heavy_fail "case 9: bob published into a sealed namespace"
+  heavy_wire_after "orgs-9" "$(orgs_put_line @acme/ui)403" "case 9: bob's PUT was not a 403"
+  authz_body GET "$T_ALICE" "/api/v1/orgs/$acme/namespaces" >"$HEAVY_WORK/orgs-ns.json"
+  python3 - "$HEAVY_WORK/orgs-ns.json" "$ORGS_NPM" <<'PY' \
+    || { cat "$HEAVY_WORK/orgs-ns.json" >&2; heavy_fail "case 9: the namespace list does not mark @acme sealed"; }
+import json, sys
+ns = [n for n in json.load(open(sys.argv[1])) if n["registry"] == sys.argv[2] and n["prefix"] == "@acme"]
+assert ns and ns[0]["operator"]["sealed"] is True, ns
+PY
+  code="$(authz_status GET "$T_ADMIN" "/api/v1/admin/registries/$ORGS_NPM/grants?package=%40acme%2Fui")"
+  [[ "$code" == 200 ]] || heavy_fail "case 9: the admin cannot read grants on the sealed node ($code)"
+  heavy_mark "orgs-9-admin"
+  orgs_npm_publish "$T_ADMIN" admin "@acme/ui" 1.0.3
+  [[ $ORGS_RC != 0 ]] || heavy_fail "case 9: the admin published into a sealed namespace"
+  heavy_wire_after "orgs-9-admin" "$(orgs_put_line @acme/ui)403" "case 9: the admin's PUT was not a 403"
+  orgs_reload "seal lifted" orgs-create
+  heavy_log "ORGS-9-OK"
+
+  # ── 10. the last owner cannot leave ──
+  heavy_mark "orgs-10"
+  code="$(authz_status DELETE "$T_ALICE" "/api/v1/orgs/$acme/members/$(orgs_subject alice)")"
+  [[ "$code" == 409 ]] || heavy_fail "case 10: the last owner removing herself answered $code"
+  heavy_log "ORGS-10-OK"
+
+  # ── 11. detaching is the admin's once packages exist, and moves nothing ──
+  heavy_mark "orgs-11"
+  code="$(authz_status DELETE "$T_ALICE" "/api/v1/orgs/$acme/namespaces/$ORGS_NPM/@acme")"
+  [[ "$code" == 409 ]] || heavy_fail "case 11: the owner's detach answered $code, expected 409"
+  code="$(authz_status DELETE "$T_ADMIN" "/api/v1/orgs/$acme/namespaces/$ORGS_NPM/@acme")"
+  [[ "$code" == 204 ]] || heavy_fail "case 11: the admin's detach answered $code, expected 204"
+  code="$(authz_status GET "$T_ADMIN" "/proxy/$ORGS_NPM/@acme%2fui")"
+  [[ "$code" == 200 ]] || heavy_fail "case 11: @acme/ui's packument answers $code after the detach"
+  code="$(authz_status GET "$T_MALLORY" "/proxy/$ORGS_NPM/@acme%2fui")"
+  [[ "$code" == 403 ]] || heavy_fail "case 11: the detach widened @acme/ui to mallory ($code)"
+  heavy_mark "orgs-11-bob"
+  orgs_npm_publish "$T_BOB" bob "@acme/ui" 1.0.5
+  [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 11: bob's publish on the registry grant alone failed"; }
+  heavy_wire_after "orgs-11-bob" "$(orgs_put_line @acme/ui)200" "case 11: bob's PUT was not a 200"
+  heavy_log "ORGS-11-OK"
+
+  heavy_log "ORGS-AUTHZ-OK (§6.P cases 1–12)"
+}
+
 case "$TARGET" in
   matrix)
     phase_matrix
@@ -4808,8 +5153,9 @@ case "$TARGET" in
   galaxy)    phase_galaxy;    heavy_done "AUTHZ-HEAVY-GALAXY-OK" ;;
   helm)      phase_helm;      heavy_done "AUTHZ-HEAVY-HELM-OK" ;;
   allowlist) phase_allowlist; heavy_done "AUTHZ-HEAVY-ALLOWLIST-OK" ;;
+  orgs)      phase_orgs;      heavy_done "AUTHZ-HEAVY-ORGS-OK" ;;
   *)
     heavy_fail "unknown target '$TARGET' — one of: matrix signing reads audit npm pypi nuget \
-composer conda openvsx rubygems terraform maven cargo galaxy helm allowlist, or live:<kind> for one of: ${AUTHZ_LIVE_KINDS[*]}"
+composer conda openvsx rubygems terraform maven cargo galaxy helm allowlist orgs, or live:<kind> for one of: ${AUTHZ_LIVE_KINDS[*]}"
     ;;
 esac
