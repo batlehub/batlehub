@@ -910,6 +910,8 @@ export const CONTROL_VERBS: string[] = [
   "scans:run",
   "tombstones:read",
   "packages:read",
+  "orgs:create",
+  "namespaces:claim",
 ];
 
 /// Every verb the server knows, `Action::ALL` order.
