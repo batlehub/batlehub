@@ -53,7 +53,7 @@ function cancel() {
       <slot name="description">{{ description }}</slot>
     </template>
     <div class="space-y-4">
-      <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+      <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
       <div class="flex justify-end gap-2">
         <Button variant="outline" size="sm" :disabled="loading" @click="cancel">
           {{ cancelText }}

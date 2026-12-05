@@ -3,7 +3,7 @@ import { useI18n } from "vue-i18n";
 import { computed, ref, watch } from "vue";
 import { getPackageVisibility, setPackageVisibility } from "@/client/sdk.gen";
 import type { Visibility } from "@/client/types.gen";
-import { VISIBILITY_OPTIONS } from "@/config/visibility";
+import { VISIBILITY_OPTIONS, visibilityShortLabel } from "@/config/visibility";
 import { useApi, extractMessage } from "@/composables/useApi";
 import { useAuth } from "@/composables/useAuth";
 import { Button } from "@/components/ui/button";
@@ -77,9 +77,9 @@ async function save() {
             :variant="
               selected === 'public' ? 'known' : selected === 'internal' ? 'secondary' : 'outline'
             "
-            class="capitalize text-xs"
+            class="text-xs"
           >
-            {{ visibilityData?.visibility ?? "public" }}
+            {{ t(visibilityShortLabel(visibilityData?.visibility ?? "public")) }}
           </Badge>
           <Label for="package-visibility" class="sr-only">{{
             t("packageVisibility.packageVisibility")

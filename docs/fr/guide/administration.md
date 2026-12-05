@@ -55,7 +55,7 @@ palette *Aller à…* de la console.
 | Un paquet semble périmé | *Système → Santé et cache* → *Rafraîchir l'explorateur* (`/admin/system/health`) | `périmé` |
 | Qui a fait ceci ? | *Système → Journal d'audit* (`/admin/system/audit-log`) | `audit` |
 | Annoncer une maintenance | *Système → Bandeau global* (`/admin/system/banner`) | `bannière` |
-| Une équipe a besoin d'un namespace | *Accès → Namespaces d'équipe* (`/admin/access/team-namespaces`) | `namespace` |
+| Une équipe a besoin d'un namespace | *Accès → Organisations* (`/admin/access/organisations`) | `namespace` |
 
 Deux déclencheurs n'ont pas encore de commande dans la console et relèvent de
 leur propre RFC : **révoquer tous les jetons d'un utilisateur** (seul le

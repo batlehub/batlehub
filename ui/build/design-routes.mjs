@@ -115,7 +115,7 @@ const ADMIN_ROUTES = [
   "/admin/packages/bulk",
   "/admin/packages/sbom",
   "/admin/access/authorization",
-  "/admin/access/team-namespaces",
+  "/admin/access/organisations",
   "/admin/access/beta-channel",
   "/admin/instance-security",
   "/admin/instance-security/blocks",
@@ -152,7 +152,7 @@ const SECURITY_ROUTES = [
 // viewer, so the anonymous pass measures a home page that is missing them —
 // including the one meter in the system, whose whole point is an accessibility
 // contract.
-const USER_ROUTES = ["/", "/me/profile", "/me/tokens", "/me/namespace", "/me/cli"];
+const USER_ROUTES = ["/", "/me/profile", "/me/tokens", "/me/orgs", "/me/cli"];
 
 /**
  * Every route reachable without a session — the list `ui:design:rendered`

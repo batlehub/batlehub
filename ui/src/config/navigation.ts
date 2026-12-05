@@ -60,7 +60,7 @@ export function accountTabs(viewer: { isOidc: boolean }): NavLink[] {
   return [
     { to: "/me/profile", label: "account.profile" },
     ...(viewer.isOidc ? [{ to: "/me/tokens", label: "account.tokens" }] : []),
-    { to: "/me/namespace", label: "account.namespace" },
+    { to: "/me/orgs", label: "account.orgs" },
     { to: "/me/cli", label: "account.cli" },
   ];
 }
@@ -99,7 +99,9 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   // Account surfaces, gathered into one hub.
   "/profile": "/me/profile",
   "/tokens": "/me/tokens",
-  "/my-namespace": "/me/namespace",
+  "/my-namespace": "/me/orgs",
+  // RFC 0015-bis §6.6: the team namespace pages became organisations.
+  "/me/namespace": "/me/orgs",
   "/cli": "/me/cli",
 
   // Diagnostics, demoted out of the primary nav.
@@ -116,7 +118,7 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/admin/security/users": "/admin/instance-security/blocks",
   "/admin/security/ip-blocks": "/admin/instance-security/blocks",
   "/admin/access-check": "/admin/access/authorization#simulate",
-  "/admin/team-namespaces": "/admin/access/team-namespaces",
+  "/admin/team-namespaces": "/admin/access/organisations",
   "/admin/beta-channel": "/admin/access/beta-channel",
   "/admin/config-reload": "/admin/system/configuration",
   "/admin/warming": "/admin/registries/warming",
@@ -141,7 +143,7 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/admin/security/access-check": "/admin/access/authorization#simulate",
   "/admin/security/authorization": "/admin/access/authorization",
   "/admin/security/blocks": "/admin/instance-security/blocks",
-  "/admin/namespaces/team-namespaces": "/admin/access/team-namespaces",
+  "/admin/namespaces/team-namespaces": "/admin/access/organisations",
   "/admin/namespaces/beta-channel": "/admin/access/beta-channel",
   "/admin/operations/config-reload": "/admin/system/configuration",
   "/admin/operations/banner": "/admin/system/banner",
@@ -151,7 +153,7 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/admin/notifications/inbound": "/admin/system/inbound-events",
   "/admin/operations": "/admin/registries/upstream",
   "/admin/observability": "/admin/system/health",
-  "/admin/namespaces": "/admin/access/team-namespaces",
+  "/admin/namespaces": "/admin/access/organisations",
   "/admin/notifications": "/admin/system/notifications",
 
   // RFC 0050 §6.6: Scans and Findings leave the admin for the security space;
@@ -161,6 +163,7 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/admin/security/findings": "/security/findings",
   "/admin/access/blocks": "/admin/instance-security/blocks",
   "/admin/access/check": "/admin/access/authorization#simulate",
+  "/admin/access/team-namespaces": "/admin/access/organisations",
 };
 
 /**
@@ -181,7 +184,6 @@ export const REVERSE_REDIRECTS: Record<string, string> = {
   "/admin/packages/sbom": "/admin/operations/sbom",
   "/admin/access": "/admin/security/access-check",
   "/admin/access/authorization": "/admin/security/authorization",
-  "/admin/access/team-namespaces": "/admin/namespaces/team-namespaces",
   "/admin/access/beta-channel": "/admin/namespaces/beta-channel",
   "/admin/system": "/admin/observability/health",
   "/admin/system/configuration": "/admin/operations/config-reload",

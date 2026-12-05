@@ -33,7 +33,7 @@ console's *Go to…* palette.
 | A package looks stale | *System → Health & cache* → *Refresh explorer* (`/admin/system/health`) | `stale` |
 | Who did this? | *System → Audit log* (`/admin/system/audit-log`) | `audit` |
 | Announce maintenance | *System → Global banner* (`/admin/system/banner`) | `banner` |
-| A team needs a namespace | *Access → Team namespaces* (`/admin/access/team-namespaces`) | `namespace` |
+| A team needs a namespace | *Access → Organisations* (`/admin/access/organisations`) | `namespace` |
 
 Two triggers have no control in the console yet, and are left to their own
 RFCs: **revoking every token of one user** (only blocking the account exists,

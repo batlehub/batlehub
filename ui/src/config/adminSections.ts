@@ -19,6 +19,13 @@ import { FolderKey, LayoutDashboard, Package, Server, Settings, ShieldAlert } fr
  */
 export type PageVerb = string | readonly string[];
 
+/**
+ * Not a verb: the page an endpoint opens to administrators only, whatever
+ * they were granted (`GET /api/v1/admin/orgs` asks `is_admin`). `can()`
+ * answers it from the role `/api/v1/me` reports.
+ */
+export const ADMIN_ONLY = "role:admin";
+
 /** Whether `can` opens a page gated on `verb`. */
 export function canOpen(can: (verb: string) => boolean, verb: PageVerb): boolean {
   return typeof verb === "string" ? can(verb) : verb.some((v) => can(v));
@@ -102,11 +109,8 @@ export const ADMIN_SECTIONS: AdminSection[] = [
       // RFC 0050 §6.7: the access check is Authorization's *Explain* panel now
       // (one simulator, not two), and blocks are Instance security's.
       { to: "/admin/access/authorization", label: "adminNav.authorization", verb: "authz:read" },
-      {
-        to: "/admin/access/team-namespaces",
-        label: "adminNav.teamNamespaces",
-        verb: "owners:read",
-      },
+      // RFC 0015-bis: `GET /api/v1/admin/orgs` is admins-only, so is the page.
+      { to: "/admin/access/organisations", label: "adminNav.organisations", verb: ADMIN_ONLY },
       { to: "/admin/access/beta-channel", label: "adminNav.betaChannel", verb: "owners:read" },
     ],
   },
