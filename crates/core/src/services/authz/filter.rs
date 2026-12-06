@@ -273,6 +273,10 @@ pub struct DocumentAudience<'a> {
     /// Beta-channel membership: a non-member's document has no pre-releases in
     /// it.
     beta_member: bool,
+    /// The organisations owning a namespace here that count this caller as a
+    /// member, sorted: `team` visibility (RFC 0015-bis), which a user subject
+    /// can satisfy, so `groups` alone does not decide it.
+    org_member_of: Vec<String>,
 }
 
 impl<'a> DocumentAudience<'a> {
@@ -283,6 +287,7 @@ impl<'a> DocumentAudience<'a> {
         local_read_grants: &'a [String],
         version_read_grants: &'a [String],
         beta_member: bool,
+        org_member_of: Vec<String>,
     ) -> Self {
         let mut groups: Vec<String> = identity.groups.iter().map(|g| g.replace(' ', "")).collect();
         groups.sort();
@@ -295,6 +300,7 @@ impl<'a> DocumentAudience<'a> {
             local_read_grants,
             version_read_grants,
             beta_member,
+            org_member_of,
         }
     }
 
@@ -321,6 +327,10 @@ impl<'a> DocumentAudience<'a> {
         feed(&mut hasher, "|");
         for node_key in self.version_read_grants {
             feed(&mut hasher, node_key);
+        }
+        feed(&mut hasher, "|");
+        for slug in &self.org_member_of {
+            feed(&mut hasher, slug);
         }
         hasher
             .finalize()
@@ -1278,7 +1288,7 @@ mod document_key_tests {
     ) -> String {
         document_cache_key(
             "reg/versions",
-            &DocumentAudience::new(id, read, list, local, versions, beta),
+            &DocumentAudience::new(id, read, list, local, versions, beta, Vec::new()),
         )
     }
 
@@ -1482,7 +1492,7 @@ mod document_key_tests {
     fn two_documents_do_not_share_a_key() {
         let alice = identity(Role::User, Some("alice"), &[]);
         let all = Readable::Everything;
-        let audience = DocumentAudience::new(&alice, &all, &all, &[], &[], false);
+        let audience = DocumentAudience::new(&alice, &all, &all, &[], &[], false, Vec::new());
         assert_ne!(
             document_cache_key("reg/versions", &audience),
             document_cache_key("reg/names", &audience)

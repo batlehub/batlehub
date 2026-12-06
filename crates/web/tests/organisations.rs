@@ -20,7 +20,8 @@ use batlehub_core::entities::{
 };
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{
-    AuthProvider, OrganisationPort, OwnerEntry, OwnershipPort, PackageRepository, TeamNamespacePort,
+    AuthProvider, GrantRepository, OrganisationPort, OwnerEntry, OwnershipPort, PackageRepository,
+    TeamNamespacePort,
 };
 use batlehub_core::services::hot_config::HotConfigLock;
 use batlehub_core::services::organisation::{OrgService, RegistryFacts};
@@ -470,6 +471,179 @@ async fn toml_grant_on_the_node_lets_a_non_member_publish() {
     acme(&fx).await;
     assert_eq!(publish(&app, MALLORY, "acme/bot", "1.0.0").await, 200);
     assert_eq!(publish(&app, CAROL, "acme/bot", "1.0.1").await, 403);
+}
+
+#[actix_web::test]
+async fn legacy_owner_row_does_not_pass_the_org_gate() {
+    let (app, fx) = fixture(true).await;
+    acme(&fx).await;
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
+    let owners = fx.local.ownership.as_ref().expect("ownership port");
+    for principal in ["static-token:mallory", "static-token:carol"] {
+        owners
+            .add_owner(
+                REG,
+                "acme/ui",
+                OwnerEntry {
+                    principal_type: "user".into(),
+                    principal_id: principal.into(),
+                    role: "maintainer".into(),
+                    granted_by: None,
+                },
+            )
+            .await
+            .expect("legacy owner row");
+    }
+    let projected = fx
+        .grant_repo
+        .grants_on_node(REG, batlehub_core::ports::NodeKind::Package, "acme/ui")
+        .await
+        .expect("grants");
+    assert!(
+        projected.iter().any(
+            |g| g.subject == SubjectMatcher::User("static-token:mallory".into())
+                && g.actions.contains(&Action::ReleasesPublish)
+        ),
+        "{projected:?}"
+    );
+    assert_eq!(publish(&app, MALLORY, "acme/ui", "1.0.1").await, 403);
+    assert_eq!(publish(&app, CAROL, "acme/ui", "1.0.2").await, 403);
+}
+
+#[actix_web::test]
+async fn ancestor_toml_grant_does_not_open_an_attached_namespace() {
+    let mut grants = registry_grants(REG, RegistryKind::Cargo, false);
+    grants.namespaces.push((
+        "corp".into(),
+        Node::new(
+            Tier::Namespace,
+            "namespace:corp",
+            Some(
+                GrantMap::new().grant(SubjectMatcher::Role(Role::User), [Action::ReleasesPublish]),
+            ),
+        ),
+    ));
+    let (app, fx) = fixture_on(REG, "cargo", grants, None, None).await;
+    seen(&fx.repo, &["alice"]).await;
+    fx.org
+        .create(&admin(), &net(), "corp", Some("Corp"), "")
+        .await
+        .expect("admin creates");
+    fx.org
+        .set_member(
+            &admin(),
+            &net(),
+            "corp",
+            "user:static-token:alice",
+            OrgRole::Owner,
+        )
+        .await
+        .expect("alice owns");
+    fx.org
+        .attach(&alice(), &net(), "corp", REG, "corp/pay", cargo())
+        .await
+        .expect("alice attaches corp/pay");
+    assert_eq!(publish(&app, MALLORY, "corp/pay", "1.0.0").await, 403);
+    assert_eq!(publish(&app, MALLORY, "corp/other", "1.0.0").await, 200);
+}
+
+#[actix_web::test]
+async fn toml_grant_of_one_verb_does_not_open_another() {
+    let mut grants = registry_grants(REG, RegistryKind::Cargo, true);
+    grants.namespaces.push((
+        "acme".into(),
+        Node::new(
+            Tier::Namespace,
+            "namespace:acme",
+            Some(GrantMap::new().grant(
+                SubjectMatcher::User("static-token:mallory".into()),
+                [Action::ReleasesYank],
+            )),
+        ),
+    ));
+    let (app, fx) = fixture_on(REG, "cargo", grants, None, None).await;
+    acme(&fx).await;
+    assert_eq!(publish(&app, MALLORY, "acme/bot", "1.0.0").await, 403);
+    assert_eq!(publish(&app, BOB, "acme/bot", "1.0.0").await, 200);
+    if let Err(e) = fx.local.yank(REG, "acme/bot", "1.0.0", &mallory()).await {
+        assert!(!e.to_string().contains("belongs to an organisation"), "{e}");
+    }
+}
+
+#[actix_web::test]
+async fn team_document_is_not_replayed_to_a_non_member() {
+    const GEMS: &str = "local-gems";
+    let (_app, fx) = fixture_on(
+        GEMS,
+        "rubygems",
+        registry_grants(GEMS, RegistryKind::Rubygems, false),
+        None,
+        None,
+    )
+    .await;
+    let documents = batlehub_core::services::document_cache::DocumentCache::new();
+    fx.hot.write().await.document_cache = Some(Arc::clone(&documents));
+    seen(&fx.repo, &["alice", "carol"]).await;
+    fx.org
+        .create(&admin(), &net(), "acme", Some("Acme"), "")
+        .await
+        .expect("admin creates");
+    for (subject, role) in [
+        ("user:static-token:alice", OrgRole::Owner),
+        ("user:static-token:carol", OrgRole::Member),
+    ] {
+        fx.org
+            .set_member(&admin(), &net(), "acme", subject, role)
+            .await
+            .expect(subject);
+    }
+    let gems = RegistryFacts {
+        kind: RegistryKind::Rubygems,
+        local_mode: true,
+    };
+    fx.org
+        .attach(&alice(), &net(), "acme", GEMS, "acme", gems)
+        .await
+        .expect("alice attaches acme");
+    let artifact = bytes::Bytes::from_static(b"gem-bytes");
+    fx.local
+        .publish(batlehub_core::services::local_registry::PublishRequest {
+            registry: GEMS.to_owned(),
+            name: "acme".to_owned(),
+            version: "1.0.0".to_owned(),
+            checksum: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&artifact)),
+            artifact,
+            index_metadata: serde_json::json!({ "name": "acme", "version": "1.0.0" }),
+            unlisted: false,
+            publisher: admin(),
+            signature_bytes: None,
+            signature_type: None,
+        })
+        .await
+        .expect("publish");
+    fx.ns
+        .set_visibility(GEMS, "acme", Visibility::Team)
+        .await
+        .unwrap();
+    let lists_acme = |id: Identity| {
+        let local = Arc::clone(&fx.local);
+        async move {
+            local
+                .get_rubygems_compact_versions(GEMS, &id)
+                .await
+                .expect("versions")
+                .lines()
+                .any(|l| l.starts_with("acme "))
+        }
+    };
+    assert!(lists_acme(carol()).await, "a member sees it");
+    assert!(!lists_acme(mallory()).await, "replayed to a non-member");
+    let before = documents.generation(GEMS).await;
+    fx.org
+        .remove_member(&admin(), &net(), "acme", "user:static-token:carol")
+        .await
+        .expect("carol removed");
+    assert!(documents.generation(GEMS).await > before);
 }
 
 #[actix_web::test]

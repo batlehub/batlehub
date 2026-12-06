@@ -183,6 +183,16 @@ async fn stored_nodes(
     hot: &HotConfigLock,
     package_id: &PackageId,
 ) -> Result<Vec<crate::entities::Node>, CoreError> {
+    stored_nodes_without(hot, package_id, &[]).await
+}
+
+/// [`stored_nodes`], less the ownership projection of the `owners` subjects'
+/// package rows ([`OWNERSHIP_ACTIONS`](crate::services::ownership_grants::OWNERSHIP_ACTIONS)).
+async fn stored_nodes_without(
+    hot: &HotConfigLock,
+    package_id: &PackageId,
+    owners: &[crate::entities::SubjectMatcher],
+) -> Result<Vec<crate::entities::Node>, CoreError> {
     let repo = {
         let hot = hot.read().await;
         hot.grant_repo.clone()
@@ -205,7 +215,14 @@ async fn stored_nodes(
     let mut package = crate::entities::GrantMap::new();
     let mut version_map = crate::entities::GrantMap::new();
     let (mut has_package, mut has_version) = (false, false);
-    for g in stored {
+    for mut g in stored {
+        if g.node_kind == crate::ports::NodeKind::Package && owners.contains(&g.subject) {
+            g.actions
+                .retain(|a| !crate::services::ownership_grants::OWNERSHIP_ACTIONS.contains(a));
+            if g.actions.is_empty() {
+                continue;
+            }
+        }
         match g.node_kind {
             crate::ports::NodeKind::Package => {
                 has_package = true;
@@ -241,26 +258,33 @@ async fn stored_nodes(
     Ok(nodes)
 }
 
-/// The nodes a write under an attached namespace may rest on besides the
-/// organisation (RFC 0015-bis §4.2): the TOML namespace nodes covering `package`
-/// and the stored package tier. Not the registry or instance tier, and not the
-/// organisation's own role node.
+/// The nodes a write under the attached namespace `ns` may rest on besides the
+/// organisation (RFC 0015-bis §4.2): the TOML node written on `ns`'s own prefix,
+/// and the stored package and version tiers less the ownership projection of
+/// `owners` (a legacy owner row is not an explicit grant). Not an ancestor
+/// namespace, the registry or instance tier, nor the organisation's role node.
 pub async fn explicit_write_path(
     hot: &HotConfigLock,
-    registry: &str,
-    package: &str,
+    ns: &crate::entities::OrgNamespace,
+    package_id: &PackageId,
+    owners: &[crate::entities::SubjectMatcher],
 ) -> Result<Vec<crate::entities::Node>, CoreError> {
-    let grants = hot.read().await.grants.get(registry).cloned();
+    let grants = hot
+        .read()
+        .await
+        .grants
+        .get(package_id.registry.as_str())
+        .cloned();
     let Some(grants) = grants else {
         return Ok(Vec::new());
     };
     let mut path: Vec<crate::entities::Node> = grants
         .namespaces
         .iter()
-        .filter(|(p, _)| crate::entities::namespace_matches(grants.kind, p, package))
+        .filter(|(p, _)| *p == ns.prefix)
         .map(|(_, n)| n.clone())
         .collect();
-    path.extend(stored_nodes(hot, &PackageId::new(registry, package, "")).await?);
+    path.extend(stored_nodes_without(hot, package_id, owners).await?);
     Ok(path)
 }
 

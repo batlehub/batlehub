@@ -404,7 +404,13 @@ impl LocalRegistryService {
 
         // Namespace enforcement.
         let org_ns = self
-            .namespace_gate(req.registry, req.name, publisher)
+            .namespace_gate(
+                req.registry,
+                req.name,
+                req.version,
+                publisher,
+                Action::ReleasesPublish,
+            )
             .await?;
 
         // Ownership check.

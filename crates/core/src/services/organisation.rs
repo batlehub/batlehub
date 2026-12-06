@@ -47,15 +47,6 @@ async fn timed<T>(
 
 // ── The write gate, `team` visibility ────────────────────────────────────────
 
-/// The verbs whose holder, named by a TOML grant on the namespace node itself,
-/// may mutate under an attached namespace without being a member.
-const MUTATION_VERBS: &[Action] = &[
-    Action::ReleasesPublish,
-    Action::ReleasesOverwrite,
-    Action::ReleasesYank,
-    Action::ReleasesDelete,
-];
-
 pub async fn org_store(hot: &HotConfigLock) -> Option<Arc<dyn OrganisationPort>> {
     hot.read().await.org_store.clone()
 }
@@ -73,16 +64,18 @@ pub async fn attached_namespace(
 }
 
 /// RFC 0015-bis §4.2 *Writes are exclusive to the organisation*: the successor of
-/// `check_namespace_membership`. Runs after the resolver passed the verb and only
+/// `check_namespace_membership`. Runs after the resolver passed `action` and only
 /// ever refuses. `Ok(Some(ns))` is the attached namespace the package lies under.
 ///
 /// A store error or a slow store is a `Database` error (`503`): never a pass.
 pub async fn org_write_gate(
     hot: &HotConfigLock,
-    registry: &str,
-    package: &str,
+    ownership: Option<&dyn OwnershipPort>,
+    package_id: &PackageId,
     identity: &Identity,
+    action: Action,
 ) -> Result<Option<OrgNamespace>, CoreError> {
+    let (registry, package) = (package_id.registry.as_str(), package_id.name.as_str());
     let Some(store) = org_store(hot).await else {
         return Ok(None);
     };
@@ -97,12 +90,24 @@ pub async fn org_write_gate(
     if role.is_some_and(OrgRole::is_writing) {
         return Ok(Some(ns));
     }
-    // The release bot the estate wrote down explicitly: a TOML grant on the
-    // namespace node itself, or a package or version grant of the RFC 0017 editor.
-    let path = crate::services::authz::explicit_write_path(hot, registry, package).await?;
+    // The release bot the estate wrote down explicitly, for this verb: a TOML
+    // grant on the namespace node itself, or a package or version grant.
+    let owners: Vec<crate::entities::SubjectMatcher> = match ownership {
+        Some(o) => timed(o.list_owners(registry, package))
+            .await?
+            .iter()
+            .filter_map(|e| {
+                crate::services::ownership_grants::subject_for_owner(
+                    &e.principal_type,
+                    &e.principal_id,
+                )
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let path = crate::services::authz::explicit_write_path(hot, &ns, package_id, &owners).await?;
     let subject = crate::entities::Subject::Identity(identity.clone());
-    let held = crate::entities::resolve(&path, &subject);
-    if MUTATION_VERBS.iter().any(|v| held.holds(*v)) {
+    if crate::entities::resolve(&path, &subject).holds(action) {
         return Ok(Some(ns));
     }
     metrics::counter!(
@@ -302,8 +307,22 @@ impl OrgService {
         let dump = self.store.dump().await?;
         let orgs_gauge = dump.orgs.len() as f64;
         let members_gauge = dump.members.len() as f64;
-        let grants = self.hot.read().await.org_grants.clone();
-        grants.replace(OrgSnapshot::build(&dump));
+        let (grants, documents) = {
+            let hot = self.hot.read().await;
+            (hot.org_grants.clone(), hot.document_cache.clone())
+        };
+        let new = OrgSnapshot::build(&dump);
+        // `team` documents are cut per membership: any org change can move one.
+        let mut touched: Vec<String> = grants.snapshot().registries().cloned().collect();
+        touched.extend(new.registries().cloned());
+        grants.replace(new);
+        if let Some(cache) = documents {
+            touched.sort();
+            touched.dedup();
+            for registry in &touched {
+                cache.invalidate_registry(registry).await;
+            }
+        }
         metrics::gauge!("batlehub_orgs").set(orgs_gauge);
         metrics::gauge!("batlehub_org_members").set(members_gauge);
         Ok(())

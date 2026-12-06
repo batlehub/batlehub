@@ -956,6 +956,7 @@ impl LocalRegistryService {
             &local_read_grants,
             &version_read_grants,
             beta_member,
+            orgs.member_of(registry, &subject),
         );
         let key = document_cache_key(&format!("{registry}/{document}"), &audience);
 

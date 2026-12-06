@@ -86,6 +86,27 @@ impl OrgSnapshot {
         self.by_registry.get(registry).map_or(&[], Vec::as_slice)
     }
 
+    /// The organisations with a namespace in `registry` that count `subject` as
+    /// a member, sorted: the `team` audience a whole-registry document is cut for.
+    pub fn member_of(&self, registry: &str, subject: &crate::entities::Subject) -> Vec<String> {
+        let mut slugs: Vec<String> = self
+            .for_registry(registry)
+            .iter()
+            .filter(|o| {
+                !crate::entities::resolve(std::slice::from_ref(&o.node), subject).is_empty()
+            })
+            .map(|o| o.ns.slug.clone())
+            .collect();
+        slugs.sort();
+        slugs.dedup();
+        slugs
+    }
+
+    /// Every registry with an attached namespace.
+    pub fn registries(&self) -> impl Iterator<Item = &String> {
+        self.namespaces.keys()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.by_registry.is_empty()
     }

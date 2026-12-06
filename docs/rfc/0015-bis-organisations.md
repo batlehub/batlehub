@@ -387,10 +387,14 @@ passed the resolver for its verb is allowed only to:
   still has to come from the union, as today: the role's own verbs, or a
   TOML grant at any tier. A migrated group that held `releases:delete` from
   a registry grant keeps it (§15 decision 12);
-- a subject named by a grant written **on that namespace node itself** in
-  TOML, or on the package or version by the RFC 0017 editor — the release
-  bot or machine token the estate wrote down explicitly, which today's claim
-  check refuses and nothing should.
+- a subject named, **for the verb being exercised**, by a grant written **on
+  that namespace node itself** in TOML (the node whose prefix is the attached
+  prefix, not an ancestor's), or on the package or version by the RFC 0017
+  editor — the release bot or machine token the estate wrote down explicitly,
+  which today's claim check refuses and nothing should. A grant of one verb
+  opens that verb only. The ownership projection of a `package_owners` row
+  (`releases:publish`, `owners:read`, `owners:write`) does not count: a legacy
+  owner row kept by §15 decision 13 is not an explicit grant.
 
 A `member` (read role) is refused every mutation. Read verbs are not
 narrowed: they keep the union, cut by visibility (below). Because the gate
@@ -1656,3 +1660,49 @@ API.
 | R30 | `crates/config/src/schema/registry.rs:60` `deny_unknown_fields` on `NamespaceConfig` | `54ce5760` | a new key breaks an older binary's config load (§13) |
 | R31 | `crates/web/src/handlers/back_office/governance/subjects.rs:82` `list_subjects` | `54ce5760` | the identities this instance has seen, and that the lookup is admin-only today (§4.4) |
 
+---
+
+## 18. Revision against the tree (2026-12-06)
+
+A review of PR #465 found five defects in the implementation. Each is fixed in
+the tree with a regression test that fails before the fix; §4.2 is corrected
+in place where the rule was stated too loosely.
+
+- **Owner-row grants opened the write gate.** The explicit path read the
+  stored package tier, which carries the `OwnershipGrants` projection of every
+  `package_owners` row, so a former claim member or an org `member` who kept a
+  legacy owner row published under the organisation. The gate now subtracts
+  the projection's three verbs from the rows of the package's current owners
+  (`explicit_write_path`'s `owners`); the resolver elsewhere still reads them.
+  An operator grant of `releases:publish` written through the editor for a
+  subject who is also an owner shares that row (there is no `source` column)
+  and is not counted either: the gate errs on the refusing side.
+  Test: `legacy_owner_row_does_not_pass_the_org_gate`.
+- **An ancestor's TOML grant opened an attached namespace, and any verb
+  opened every verb.** The path kept every TOML namespace node covering the
+  package and the gate passed on any of four mutation verbs. It now keeps only
+  the node written on the attached prefix and tests the verb the call site is
+  exercising (`check_namespace_membership` and `namespace_gate` carry the
+  `Action` and the version). The version tier is read too, so an RFC 0017
+  version grant counts as §4.2 says. Tests:
+  `ancestor_toml_grant_does_not_open_an_attached_namespace`,
+  `toml_grant_of_one_verb_does_not_open_another`.
+- **The whole-registry document cache replayed `team` packages across users.**
+  `DocumentAudience` keyed on role and groups, while org membership can be a
+  `user:` subject. The digest now carries the sorted slugs of the
+  organisations with a namespace in the registry that count the caller as a
+  member, from the in-memory snapshot (no new statement on the read path),
+  and every snapshot rebuild bumps the document generation of each registry
+  with an attached namespace before or after. Test:
+  `team_document_is_not_replayed_to_a_non_member`.
+- **Cluster sync missed the first `orgs` bump and failed rebuilds.** The
+  `orgs` row only appears on the first bump, so `None → Some(1)` was taken for
+  the startup tick, and the seen generation advanced when the rebuild failed.
+  The loop now tracks "read yet" apart from the value and advances only after
+  a successful rebuild (`orgs_moved`, unit-tested).
+- **Migration 076 aborted on a claim with an empty group.** An all-spaces
+  claim body was stored as group `''`, whose organisation name failed the
+  length check. Such an organisation is now named after its slug and gets no
+  member, since the claim matched nobody: it is ownerless like every migrated
+  organisation, and an admin names an owner. Test:
+  `migration_076_empty_group_becomes_an_ownerless_org`.
