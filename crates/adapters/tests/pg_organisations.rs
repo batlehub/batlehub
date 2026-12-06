@@ -175,6 +175,50 @@ async fn migration_076_slugs_never_collide() {
     drop_database(&url, pool, &db).await;
 }
 
+/// Review finding 5: an all-spaces claim body was stored as group `''`, whose
+/// organisation name failed the length check and aborted the whole move.
+#[tokio::test]
+async fn migration_076_empty_group_becomes_an_ownerless_org() {
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "emptygroup").await;
+    claim(&pool, "npm", "@blank", "", '/').await;
+    claim(&pool, "npm", "@spaces", "   ", '/').await;
+    claim(&pool, "npm", "@acme", "acme", '/').await;
+    run_076(&pool).await;
+
+    let orgs = PgOrganisationStore::new(pool.clone());
+    let dump = orgs.dump().await.unwrap();
+    let blank = dump
+        .namespaces
+        .iter()
+        .find(|n| n.prefix == "@blank")
+        .expect("the empty-group claim moved");
+    let spaces = dump
+        .namespaces
+        .iter()
+        .find(|n| n.prefix == "@spaces")
+        .expect("the all-spaces claim moved");
+    assert_eq!(blank.slug, spaces.slug, "both strip to the same empty key");
+    let org = orgs
+        .list_orgs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|o| o.slug == blank.slug)
+        .expect("the organisation exists");
+    assert_eq!(org.name, org.slug, "named after its slug");
+    assert!(
+        dump.members.iter().all(|(slug, _)| *slug != blank.slug),
+        "a claim that matched nobody has no member: {:?}",
+        dump.members
+    );
+    assert!(dump
+        .members
+        .iter()
+        .any(|(slug, m)| slug == "acme" && m.subject == "group::acme"));
+    drop_database(&url, pool, &db).await;
+}
+
 /// Finding 2: migration 076 copies a Galaxy claim's wrong `/` into
 /// `org_namespaces`; the startup repair, which runs after the migrations,
 /// mends both tables, and a second run changes nothing.

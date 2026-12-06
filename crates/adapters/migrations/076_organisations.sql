@@ -76,8 +76,10 @@ SELECT key, claimed_by,
             ELSE rtrim(left(base, 39 - length(n::text) - 2), '-') || '--' || n END AS slug
 FROM d;
 
+-- An all-spaces claim body was stored as an empty group: its organisation is
+-- named after its slug, and gets no member, since that claim matched nobody.
 INSERT INTO organisations (slug, name, created_by, migrated)
-SELECT slug, left(key, 100), claimed_by, TRUE FROM _org_groups;
+SELECT slug, COALESCE(NULLIF(left(key, 100), ''), slug), claimed_by, TRUE FROM _org_groups;
 
 -- The claim group is a maintainer, spelled exactly as the claim matched it:
 -- `provider:name` when it carries a provider, a bare string otherwise. Every raw
@@ -88,7 +90,8 @@ SELECT DISTINCT og.slug,
             ELSE 'group::' || tn.group_id END,
        'maintainer'
 FROM team_namespaces tn
-JOIN _org_groups og ON og.key = replace(tn.group_id, ' ', '');
+JOIN _org_groups og ON og.key = replace(tn.group_id, ' ', '')
+WHERE og.key <> '';
 
 INSERT INTO org_namespaces (org_slug, registry, prefix, separator)
 SELECT og.slug, tn.registry, tn.prefix, tn.separator
