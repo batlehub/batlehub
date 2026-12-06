@@ -4,9 +4,9 @@
 //! Requires a running PostgreSQL instance. Set `DATABASE_URL` to opt in:
 //!
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_cluster_state
+//!     cargo test -p batlehub-adapters --test it pg_cluster_state::
 
-mod common;
+use crate::common;
 
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::{PgClusterState, PgPackageRepository};

@@ -29,7 +29,7 @@
 //! The asymmetry is the point rather than a weakening: the direction that is
 //! unconditional is the one where a wrong answer is a disclosure.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

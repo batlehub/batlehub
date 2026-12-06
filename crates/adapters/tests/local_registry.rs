@@ -4,7 +4,7 @@
 //!
 //!   task test:pg-local-registry                      # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test local_registry
+//!     cargo test -p batlehub-adapters --test it local_registry::
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

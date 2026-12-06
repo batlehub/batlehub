@@ -6,7 +6,7 @@
 //! version refused with a `403` — is in `apk_proxy.rs`; the two are separate
 //! files because they answer different questions about the same kind.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

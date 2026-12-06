@@ -30,7 +30,7 @@ BatleHub's tests fall into six layers, in increasing order of infrastructure cos
 | **Soak / leak** | `perf/k6/scenarios/10_soak.js`, `tests/heavy/soak.sh` | real Postgres, a mock or served upstream, and constant load for as long as you ask | `task perf:soak`, `task test:soak-heavy` — **manual only** |
 | **Fuzz** | `fuzz/fuzz_targets/*.rs` | nightly toolchain to *run*, none to check | `task fuzz:check`, `task fuzz` |
 | **Editor patch** | `patches/che-code/*.test.ts` | none — Node strips the types itself | `task test:patch` |
-| **API contract** | `crates/web/tests/openapi_contract.rs` | none — walks the generated spec *and* the handler sources | `cargo test -p batlehub-web --test openapi_contract` |
+| **API contract** | `crates/web/tests/openapi_contract.rs` | none — walks the generated spec *and* the handler sources | `cargo test -p batlehub-web --test it openapi_contract::` |
 | **Config schema** | `crates/config/tests/config_schema.rs`, `.tasks/scripts/config_schema_check.sh` | none for the drift test; taplo and helm for the check | `cargo test -p batlehub-config --test config_schema` (regenerate: `task docs:config-schema`), `task docs:config-schema:check` |
 | **Gate scripts** | `.github/scripts/tests/test_*.py` | none — stdlib `unittest`, fixtures recorded from the real scanners | `task test:scripts` (CI: `scripts-test.yaml`) |
 
@@ -54,7 +54,7 @@ cargo test -p batlehub-adapters --lib rbac
 
 # In-process integration only
 cargo test -p batlehub-web --test '*'
-cargo test -p batlehub-cli --test integration
+cargo test -p batlehub-cli --test it integration::
 
 # batlehub-cli (`--bins`, not `--lib`: the crate is binary-only)
 task test:cli                 # unit + subprocess integration
@@ -170,7 +170,11 @@ additionally cover SSRF protection and the shared upstream HTTP client
 Shared app-factory infrastructure (`make_app`, `make_local_svc`,
 `access_config*`, `LocalRegistryAppParts` / `build_local_registry_app`) lives in
 `crates/web/tests/common/mod.rs`; every other file begins with
-`mod common; use common::*;`.
+`use crate::common; use common::*;`. The files are modules of one test
+crate, `crates/web/tests/main.rs` (`autotests = false`, test target `it`), so
+the shared code is compiled and linked once rather than once per file: a new
+file gets its `mod <name>;` line there (`every_test_file_is_a_module` fails
+without it), and `cargo test -p batlehub-web --test it <name>::` runs one file.
 
 Feature areas covered (file → area):
 
@@ -1334,9 +1338,9 @@ stopped.
   - `lint`: `cargo clippy --workspace -- -D warnings` + `cargo fmt --all --check`.
   - `unit`: `cargo llvm-cov --workspace --lib --bins` + `cargo test --workspace --doc`.
   - `integration`: web (`-p batlehub-web --test '*'`), CLI
-    (`-p batlehub-cli --test integration`), examples
+    (`-p batlehub-cli --test it integration::`), examples
     (`-p batlehub-examples --test '*'`), adapters default + Postgres, S3
-    (`--features storage-s3 --test s3_storage`), Redis (`--features cache-redis`).
+    (`--features storage-s3 --test it s3_storage::`), Redis (`--features cache-redis`).
   - `heavy-marketplace`: `bash tests/heavy/marketplace.sh` (headless VS Code —
     the `server-linux-x64-web` build, no Electron — + IntelliJ).
   - `heavy-browser`: `vsx_login.sh`, `vsx_view.sh` and `console_fetch.sh` in

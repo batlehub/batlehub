@@ -8,7 +8,7 @@
 //! Driven through the real `InMemoryLocalRegistry`, the only in-memory backend
 //! that tells a pending row from a published one.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

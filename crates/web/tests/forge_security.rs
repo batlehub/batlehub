@@ -16,7 +16,7 @@
 //! stage: detection compares what the forge says now with what the resolution
 //! table recorded, so it takes two requests either side of a TTL.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

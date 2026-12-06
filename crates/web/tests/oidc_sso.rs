@@ -14,7 +14,7 @@
 //! that the login started in the caller's browser — that is the `oidc_state`
 //! round trip, tested in `ui/src/router/index.test.ts`.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 

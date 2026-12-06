@@ -6,9 +6,9 @@
 //!
 //!   task test:pg-stats-history
 //!   DATABASE_URL=postgresql://postgres:pass@localhost/postgres \
-//!     cargo test -p batlehub-adapters --test pg_stats_history
+//!     cargo test -p batlehub-adapters --test it pg_stats_history::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

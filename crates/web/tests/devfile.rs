@@ -15,7 +15,7 @@
 //! registry-wide document, filtered against a blocked-set snapshot with a
 //! 30-second lifetime, exactly as conda's `repodata.json` is.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

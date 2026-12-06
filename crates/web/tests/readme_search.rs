@@ -10,7 +10,7 @@
 //! imitate stemming — a test here asserting `retry` finds `retrying` would pass
 //! against a double and fail in production, which is exactly backwards.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

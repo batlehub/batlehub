@@ -6,7 +6,7 @@
 //! administrator's listing, the report and its export are all measured
 //! against the same in-memory access log the proxy writes to.
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::sync::Arc;

@@ -4,7 +4,7 @@
 //! "this tool has no attestations" and skips its check, so the route answers
 //! `404` only when GitHub did, for a repository the registry can see.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -5,7 +5,7 @@
 //! The proxy-mode filtering of `repodata.json` lives in
 //! `blocked_versions_hidden_conda.rs`, the index cache in `conda_index_cache.rs`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

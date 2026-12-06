@@ -17,7 +17,7 @@
 //! from `index.tab` is the client's job and a fixture that faked it would prove
 //! nothing about it.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

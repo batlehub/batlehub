@@ -10,7 +10,7 @@
 //! it the Postgres arm is skipped and the in-memory arm still runs, so the file
 //! is never silently green.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

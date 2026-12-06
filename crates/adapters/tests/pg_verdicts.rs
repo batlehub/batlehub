@@ -6,9 +6,9 @@
 //! lease expiring by the database clock, and the findings replaced as a set
 //! under one transaction.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_verdicts
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_verdicts::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

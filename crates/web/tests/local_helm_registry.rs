@@ -14,7 +14,7 @@
 //! `1.1.0` and `2.0.0-beta.1` with absolute upstream URLs, and `ocichart`, a
 //! pointer into an OCI registry. See `tests/common/mod.rs`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

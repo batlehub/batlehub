@@ -1,9 +1,9 @@
 //! The housekeeping sweep deletes past-cutoff rows and nothing else — and never
 //! expired `metadata_cache` rows, which `get_stale` serves.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_housekeeping
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_housekeeping::
 
-mod common;
+use crate::common;
 
 use sqlx::PgPool;
 use uuid::Uuid;

@@ -54,7 +54,7 @@
 //! currently eats the path, so the wrong-handler defect is recorded rather than
 //! merely absent.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

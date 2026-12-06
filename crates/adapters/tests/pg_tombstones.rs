@@ -14,9 +14,9 @@
 //!
 //!   task test:pg-tombstones
 //!   DATABASE_URL=postgresql://postgres:pass@localhost/postgres \
-//!     cargo test -p batlehub-adapters --test pg_tombstones
+//!     cargo test -p batlehub-adapters --test it pg_tombstones::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

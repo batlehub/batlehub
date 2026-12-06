@@ -1,12 +1,12 @@
 //! RFC 0048-bis R10 for a follower, on a real database: a polling follower
 //! survives a failed row read and keeps following the fill.
 //!
-//! Its own test binary: it takes `fill_leases` away from every connection
-//! for a moment. Its stores share no listener, so the follower polls.
+//! Its own database: it takes `fill_leases` away from every connection for a
+//! moment, and every other file of this test crate runs in the same process. Its stores share no listener, so the follower polls.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_fill_leases_poll
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_fill_leases_poll::
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use batlehub_core::ports::{FillLeases, Phase, Taken};
 /// reports the holder's next commit and the end once the table is back.
 #[tokio::test]
 async fn a_polling_follower_survives_a_failed_row_read() {
-    let Some(url) = common::require_db_url() else {
+    let Some((url, db)) = common::fresh_database("fillpoll").await else {
         eprintln!("skipping: DATABASE_URL is not set");
         return;
     };
@@ -81,4 +81,7 @@ async fn a_polling_follower_survives_a_failed_row_read() {
         .unwrap()
         .unwrap();
     assert_eq!(s.phase, Phase::Done);
+
+    drop((follow, holder, follower, pool, repo));
+    common::drop_database(&db).await;
 }

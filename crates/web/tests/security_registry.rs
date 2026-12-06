@@ -9,7 +9,7 @@
 //! says. Everything else — the queue, the verdict store, the gate, the worker
 //! loop — is the real thing over in-memory stores.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -11,7 +11,7 @@
 //! store; the receiver is a `mockito` server, so "delivered" is an HTTP
 //! request observed, not a method called.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

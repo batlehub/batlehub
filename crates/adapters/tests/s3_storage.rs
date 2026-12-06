@@ -8,7 +8,7 @@
 //!   S3_TEST_ENDPOINT=http://127.0.0.1:19000 \
 //!     AWS_ACCESS_KEY_ID=rustfsadmin \
 //!     AWS_SECRET_ACCESS_KEY=rustfsadmin \
-//!     cargo test -p batlehub-adapters --features storage-s3 --test s3_storage
+//!     cargo test -p batlehub-adapters --features storage-s3 --test it s3_storage::
 
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::{config::Builder as S3ConfigBuilder, Client};

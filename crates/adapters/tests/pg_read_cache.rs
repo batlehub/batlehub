@@ -7,9 +7,9 @@
 //! Each test has its own repository and so its own cache set, so they do not
 //! see each other's `live` flag.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_read_cache
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_read_cache::
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 
@@ -201,14 +201,16 @@ async fn a_listener_that_never_hears_its_heartbeat_keeps_the_cache_off() {
     .await
     .expect("connect");
     let caches = repo.read_caches();
-    // Same server and credentials, another database.
-    let (base, _db) = url.rsplit_once('/').expect("a database in DATABASE_URL");
-    let elsewhere = format!("{base}/template1");
+    // Same server and credentials, another database: a throwaway one, since a
+    // session on `template1` makes every `CREATE DATABASE` of the crate fail.
+    let (elsewhere, elsewhere_db) = common::fresh_database("elsewhere")
+        .await
+        .expect("DATABASE_URL is set");
     // Reachable: what keeps the cache off below is delivery, not connectivity.
     sqlx::query("SELECT 1")
-        .execute(&sqlx::PgPool::connect(&elsewhere).await.expect("template1"))
+        .execute(&sqlx::PgPool::connect(&elsewhere).await.expect("elsewhere"))
         .await
-        .expect("template1 answers");
+        .expect("the other database answers");
 
     read_cache::spawn_invalidation_listener(repo.pool(), Some(elsewhere), caches.clone());
     // Past the first heartbeat's 10-second wait, and one retry.
@@ -219,4 +221,5 @@ async fn a_listener_that_never_hears_its_heartbeat_keeps_the_cache_off() {
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    common::drop_database(&elsewhere_db).await;
 }

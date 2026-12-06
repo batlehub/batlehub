@@ -7,7 +7,7 @@
 //! upstream served `1.0.0`. `server/src/name_injection_probe.rs` checks every
 //! kind's client; this checks the request never gets that far.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

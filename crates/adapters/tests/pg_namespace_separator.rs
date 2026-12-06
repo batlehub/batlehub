@@ -15,7 +15,7 @@
 //! Requires a running PostgreSQL instance; set `DATABASE_URL` to opt in. The
 //! `covers` arm runs regardless, so the file is never silently green.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

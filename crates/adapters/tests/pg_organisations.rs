@@ -6,9 +6,9 @@
 //! tested on the data it moves.
 //!
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_organisations
+//!     cargo test -p batlehub-adapters --test it pg_organisations::
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 
@@ -41,10 +41,13 @@ async fn database_at_075(url: &str, tag: &str) -> (PgPool, String) {
         std::process::id(),
         chrono::Utc::now().timestamp_micros()
     );
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-        .execute(&admin)
-        .await
-        .expect("create database");
+    {
+        let _one_at_a_time = common::CREATE_DATABASE.lock().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&admin)
+            .await
+            .expect("create database");
+    }
     let base = url.rsplit_once('/').map_or(url, |(b, _)| b);
     let pool = PgPool::connect(&format!("{base}/{name}"))
         .await

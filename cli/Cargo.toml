@@ -3,6 +3,12 @@ name = "batlehub-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# One test crate instead of one per file: see tests/main.rs.
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [[bin]]
 name = "batlehub-cli"

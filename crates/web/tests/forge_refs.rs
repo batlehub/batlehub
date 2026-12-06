@@ -8,7 +8,7 @@
 //! coordinate as the body, which is what lets a test see that the client was
 //! handed the rewritten, SHA-keyed coordinate rather than the ref.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

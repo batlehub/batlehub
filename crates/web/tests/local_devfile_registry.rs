@@ -12,7 +12,7 @@
 //! - taking a name upstream lists is `devfile:stack:claim`, and an undecidable
 //!   claim refuses (`503`) rather than lets the publish through.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

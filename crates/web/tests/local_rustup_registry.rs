@@ -16,7 +16,7 @@
 //! 2026-09-03, the release before it is 1.98.0 of 2026-08-20, and there are two
 //! nightlies a day apart.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

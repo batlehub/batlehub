@@ -5,9 +5,9 @@
 //! culprit-sql scan after a soak: 2.5 ms and 677 pages to return one row). It
 //! now reads at most one past the cap and says when it stopped.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_access_count_cap
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_access_count_cap::
 
-mod common;
+use crate::common;
 
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::PgPackageRepository;

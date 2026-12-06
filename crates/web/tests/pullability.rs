@@ -3,7 +3,7 @@
 //! asks for the artifact itself — refused ⇔ ⛔/⏳, served ⇔ ✅ — and the
 //! answer writes nothing the download would (T2b).
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

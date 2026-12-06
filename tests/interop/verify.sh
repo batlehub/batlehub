@@ -28,8 +28,8 @@ OUT="$WORK/repos"
 mkdir -p "$OUT"
 
 echo "==> Generating signed repos with the production signing/index code"
-REPO_INTEROP_OUT="$OUT" cargo test -p batlehub-adapters --test repo_interop -- \
-  --ignored --exact generate_signed_repos --nocapture
+REPO_INTEROP_OUT="$OUT" cargo test -p batlehub-adapters --test it -- \
+  --ignored --exact repo_interop::generate_signed_repos --nocapture
 
 # Mount flag: add SELinux relabel (:Z) when the engine is podman on an SELinux host.
 MNT_SUFFIX="ro"

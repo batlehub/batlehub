@@ -19,7 +19,7 @@
 //! The fixture is `FixedRegistry`'s three versions (`1.0.0`, `1.1.0` and the
 //! pre-release `2.0.0-beta.1`), in the v3 shape; see `tests/common/mod.rs`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

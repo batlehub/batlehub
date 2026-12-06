@@ -2,9 +2,9 @@
 //! out of order never move a timestamp back, and the error class follows the
 //! newer error.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_scanner_status
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_scanner_status::
 
-mod common;
+use crate::common;
 
 use chrono::{Duration, Utc};
 use sqlx::PgPool;

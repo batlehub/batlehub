@@ -2,9 +2,9 @@
 //! §5.2): the state counts, a day's refusals by code, NULL never overwriting
 //! a stored number, and pruning.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_security_daily
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_security_daily::
 
-mod common;
+use crate::common;
 
 use chrono::{Duration, Utc};
 use sqlx::PgPool;

@@ -88,8 +88,8 @@ run() {  # <label> <cargo args…>
   if cargo test "$@"; then echo "OK: $*"; else echo "FAILED: $*" >&2; status=1; fi
 }
 run "adapters integration tests (Postgres + default features)" -p batlehub-adapters --test '*'
-run "S3 storage" -p batlehub-adapters --features storage-s3 --test s3_storage
+run "S3 storage" -p batlehub-adapters --features storage-s3 --test it s3_storage::
 for t in redis_cache redis_rate_limit redis_warm_coordinator; do
-  run "Redis: $t" -p batlehub-adapters --features cache-redis --test "$t"
+  run "Redis: $t" -p batlehub-adapters --features cache-redis --test it "$t::"
 done
 [[ $status -eq 0 ]] && log "EXTERNAL-TESTS-OK" || { log "EXTERNAL-TESTS-FAILED"; exit 1; }

@@ -28,9 +28,9 @@
 //!
 //!   task test:pg-retention
 //!   DATABASE_URL=postgresql://user:pass@localhost/db \
-//!     cargo test -p batlehub-adapters --test pg_retention
+//!     cargo test -p batlehub-adapters --test it pg_retention::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

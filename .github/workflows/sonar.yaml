@@ -138,28 +138,28 @@ jobs:
         run: >-
           cargo llvm-cov --no-report --workspace --ignore-filename-regex "${{ env.COVERAGE_EXCLUDE }}"
       - name: Coverage — pg_cache integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test pg_cache
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it pg_cache::
       - name: Coverage — pg_vulnerability integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test pg_vulnerability
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it pg_vulnerability::
       - name: Coverage — local_registry integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test local_registry
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it local_registry::
       - name: Coverage — artifact_meta integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test artifact_meta
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it artifact_meta::
       - name: Coverage — pg_rate_limit integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test pg_rate_limit
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it pg_rate_limit::
       - name: Coverage — storage_router integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test storage_router
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it storage_router::
       - name: Coverage — s3_storage integration tests
         run: >-
-          cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test s3_storage
+          cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it s3_storage::
       - name: Coverage — actions_oidc integration tests
-        run: cargo llvm-cov --no-report -p batlehub-adapters --test actions_oidc
+        run: cargo llvm-cov --no-report -p batlehub-adapters --test it actions_oidc::
       - name: Coverage — redis_cache integration tests
         run: >-
-          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test redis_cache
+          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_cache::
       - name: Coverage — redis_rate_limit integration tests
         run: >-
-          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test redis_rate_limit
+          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_rate_limit::
       - name: Generate LCOV report
         run: >-
           cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "${{ env.COVERAGE_EXCLUDE }}"

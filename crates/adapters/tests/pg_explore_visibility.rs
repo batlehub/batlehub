@@ -12,9 +12,9 @@
 //!
 //!   task test:pg-explore                             # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_explore_visibility
+//!     cargo test -p batlehub-adapters --test it pg_explore_visibility::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

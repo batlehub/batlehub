@@ -27,7 +27,7 @@ tasks:
   test:cli:integration:
     desc: "Run the batlehub-cli integration suite (the built binary, as a subprocess, against an in-memory server)"
     cmds:
-      - cargo test -p batlehub-cli --test integration {{.CLI_ARGS}}
+      - cargo test -p batlehub-cli --test it integration:: {{.CLI_ARGS}}
 
   test:cli:lint:
     desc: "clippy + rustfmt over batlehub-cli, with the same -D warnings gate as CI"
@@ -42,7 +42,7 @@ tasks:
     # The failure output is the report: it names each route, which gate it
     # failed, and whether a known gap now looks fixed.
     cmds:
-      - cargo test -p batlehub-web --test authz_matrix -- --nocapture
+      - cargo test -p batlehub-web --test it authz_matrix:: -- --nocapture
 
 
   # Every `test:pg-*` below is the same dance — start a throwaway Postgres, wait
@@ -279,7 +279,7 @@ tasks:
       - defer: podman rm -f {{.RUSTFS_CONTAINER}} 2>/dev/null || true
       - podman run -d --name {{.RUSTFS_CONTAINER}} -p {{.RUSTFS_PORT}}:9000 -e RUSTFS_ROOT_USER=rustfsadmin -e RUSTFS_ROOT_PASSWORD=rustfsadmin rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
       - until curl -sf http://127.0.0.1:{{.RUSTFS_PORT}}/minio/health/live; do sleep 1; done
-      - cargo test -p batlehub-adapters --features storage-s3 --test s3_storage -- --nocapture
+      - cargo test -p batlehub-adapters --features storage-s3 --test it s3_storage:: -- --nocapture
 
   test:repo-interop:
     desc: Verify real apt + dnf + pacman accept BatleHub's signed Deb/RPM/pacman repos (needs podman or docker)

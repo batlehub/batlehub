@@ -16,7 +16,7 @@
 //! fetched" and "the archive is verified against the document" are the
 //! client's and the cache's jobs, and a fixture would prove neither.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

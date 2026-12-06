@@ -12,7 +12,7 @@
 //! about requests that were **not** made: the negative cache, the `strip`
 //! policy, and the visibility gate.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -8,15 +8,14 @@
 //! Requires a running PostgreSQL instance. Set `DATABASE_URL` to opt in:
 //!
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_audit_lifecycle
+//!     cargo test -p batlehub-adapters --test it pg_audit_lifecycle::
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
-use uuid::Uuid;
 
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::{PgAdvisoryLeader, PgPackageRepository};
@@ -29,22 +28,6 @@ use batlehub_core::services::signature::VsxSigningKey;
 
 const SEED: &str = "9d61b19deffeba00aa3f3b6e3b0fe6a3f3a76b08e2c0a3f3b6e3b0fe6a3f3a76";
 const STEP: i64 = 300;
-
-/// A fresh database next to `DATABASE_URL`'s, and its URL.
-async fn fresh_database() -> Option<(String, String)> {
-    let url = common::require_db_url()?;
-    let name = format!("audit_{}", Uuid::new_v4().simple());
-    let admin = sqlx::PgPool::connect(&url)
-        .await
-        .expect("connect to postgres");
-    // `name` is a UUID this test generated: nothing outside it reaches the SQL.
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-        .execute(&admin)
-        .await
-        .expect("create a database for the test");
-    let base = url.rsplit_once('/').map_or(url.as_str(), |(b, _)| b);
-    Some((format!("{base}/{name}"), name))
-}
 
 fn at(secs: i64) -> DateTime<Utc> {
     let t0 = 1_790_000_100 - 1_790_000_100 % STEP;
@@ -103,7 +86,7 @@ fn admin() -> Identity {
 
 #[tokio::test]
 async fn the_chain_survives_the_lifecycle_and_catches_an_sql_edit() {
-    let Some((url, name)) = fresh_database().await else {
+    let Some((url, name)) = common::fresh_database("audit").await else {
         return;
     };
     let repo = Arc::new(
@@ -272,13 +255,5 @@ async fn the_chain_survives_the_lifecycle_and_catches_an_sql_edit() {
     );
 
     drop(repo);
-    if let Some(url) = common::require_db_url() {
-        if let Ok(admin) = sqlx::PgPool::connect(&url).await {
-            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP DATABASE {name} WITH (FORCE)"
-            )))
-            .execute(&admin)
-            .await;
-        }
-    }
+    common::drop_database(&name).await;
 }

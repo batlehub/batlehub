@@ -4,7 +4,7 @@
 //!
 //!   task test:pg-cache                              # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test storage_router
+//!     cargo test -p batlehub-adapters --test it storage_router::
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

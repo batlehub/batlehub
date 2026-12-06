@@ -7,7 +7,7 @@
 //! the one status mise retries elsewhere, and an air-gapped listing that is a
 //! `404` rather than a recorded miss.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

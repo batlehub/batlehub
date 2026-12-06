@@ -1,15 +1,15 @@
 //! The startup step that scopes legacy `user:<id>` grants and user owners to
-//! their provider. Its own binary: it rewrites rows across every registry, and
-//! `pg_grants.rs`'s tests running beside it would see their subjects change.
+//! their provider. Its own database: it rewrites rows across every registry, and
+//! `pg_grants.rs`'s tests, in the same process, would see their subjects change.
 //!
 //! Skipped when `DATABASE_URL` is unset, like the other `pg_*` suites.
 
-mod common;
+use crate::common;
 
 use batlehub_adapters::db::governance::grants::{scope_bare_user_principals, BareUserPrincipals};
 
-async fn pool() -> Option<sqlx::PgPool> {
-    let url = common::require_db_url()?;
+async fn pool() -> Option<(sqlx::PgPool, String)> {
+    let (url, name) = common::fresh_database("principals").await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect(&url)
@@ -19,7 +19,7 @@ async fn pool() -> Option<sqlx::PgPool> {
         .run(&pool)
         .await
         .expect("migrations");
-    Some(pool)
+    Some((pool, name))
 }
 
 async fn seed(pool: &sqlx::PgPool, reg: &str) {
@@ -82,7 +82,7 @@ async fn subjects(pool: &sqlx::PgPool, reg: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn one_provider_scopes_bare_rows_and_several_leave_them_inert() {
-    let Some(pool) = pool().await else {
+    let Some((pool, db)) = pool().await else {
         eprintln!("DATABASE_URL unset: skipping");
         return;
     };
@@ -137,4 +137,7 @@ async fn one_provider_scopes_bare_rows_and_several_leave_them_inert() {
     let again = scope_bare_user_principals(&pool, &one).await.unwrap();
     assert_eq!(again.scoped, 0);
     let _ = BareUserPrincipals::default();
+
+    drop(pool);
+    common::drop_database(&db).await;
 }

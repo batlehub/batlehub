@@ -9,7 +9,7 @@
 //! The local half — publish, the signed index, the served key, the
 //! block-change hook — is in `local_apk_registry.rs`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

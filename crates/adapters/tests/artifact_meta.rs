@@ -4,7 +4,7 @@
 //!
 //!   task test:pg-cache                              # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test artifact_meta
+//!     cargo test -p batlehub-adapters --test it artifact_meta::
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

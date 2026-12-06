@@ -7,7 +7,7 @@
 //! stores `oidc:alice` is the exact case the audit log answered with a
 //! confident empty table.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

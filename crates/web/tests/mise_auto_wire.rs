@@ -4,7 +4,7 @@
 //! file is where its behaviour is pinned — each outcome, the security rows
 //! (T1–T3, T9–T11), the overlay archive and `/api/v1/mise/auto-wire`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

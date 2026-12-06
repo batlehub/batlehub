@@ -5,7 +5,7 @@
 //! rows (RFC 0004 §10). A test that only checks the caller's own rows are
 //! present passes just as happily against a handler that returns everybody's.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

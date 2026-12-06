@@ -7,7 +7,7 @@
 /// ## Running
 ///
 /// ```
-/// cargo test -p batlehub-cli --test integration
+/// cargo test -p batlehub-cli --test it integration::
 /// ```
 use std::collections::HashMap;
 use std::io::Write as _;

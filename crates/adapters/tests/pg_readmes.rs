@@ -13,9 +13,9 @@
 //!
 //!   task test:pg-readmes
 //!   DATABASE_URL=postgresql://postgres:pass@localhost/postgres \
-//!     cargo test -p batlehub-adapters --test pg_readmes
+//!     cargo test -p batlehub-adapters --test it pg_readmes::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

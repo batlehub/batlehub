@@ -10,7 +10,7 @@
 //! Requires a running PostgreSQL instance; set `DATABASE_URL` to opt in.
 //! Without it every test here is skipped rather than passing vacuously.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
