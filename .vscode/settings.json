@@ -3,5 +3,6 @@
   "sonarlint.connectedMode.project": {
     "connectionId": "batleforc",
     "projectKey": "batleforc_batlehub"
-  }
+  },
+  "rust-analyzer.cargo.targetDir": true
 }
