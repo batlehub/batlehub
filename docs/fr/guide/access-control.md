@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/access-control.md
-sourceHash: e23a7d8f18626254
+sourceHash: be6e59ab7b289ad3
 ---
 
 # Contrôle d'accès
@@ -1116,7 +1116,7 @@ adaptateurs au-dessus des organisations, puis disparaissent :
 | `GET`/`POST /api/v1/admin/registries/{r}/namespaces`, `DELETE …/namespaces/{prefix}` | `/api/v1/orgs/{slug}/namespaces` |
 | `GET /api/v1/me/namespaces`, `GET /api/v1/me/namespaces/{r}/{prefix}/packages` | `/api/v1/me/orgs`, `/api/v1/orgs/{slug}/packages` |
 | `batlehub-cli namespace list`, `claim`, `remove` ; `me namespaces` | `org namespace …` ; `me orgs` |
-| `/my-namespace`, `/me/namespace`, `/admin/access/team-namespaces` | redirigent vers `/me/orgs` et `/admin/access/organisations` |
+| `/my-namespace`, `/me/namespace`, la page d'administration *Team Namespaces* | redirigent vers `/me/orgs` et `/admin/access/organisations` |
 
 Chaque route dépréciée répond avec `Deprecation: @1796342400` (RFC 9745,
 2026-12-04) et `Link: </api/v1/orgs>; rel="successor-version"` ; les commandes

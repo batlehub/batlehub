@@ -1015,7 +1015,7 @@ organisations, then go:
 | `GET`/`POST /api/v1/admin/registries/{r}/namespaces`, `DELETE …/namespaces/{prefix}` | `/api/v1/orgs/{slug}/namespaces` |
 | `GET /api/v1/me/namespaces`, `GET /api/v1/me/namespaces/{r}/{prefix}/packages` | `/api/v1/me/orgs`, `/api/v1/orgs/{slug}/packages` |
 | `batlehub-cli namespace list`, `claim`, `remove`; `me namespaces` | `org namespace …`; `me orgs` |
-| `/my-namespace`, `/me/namespace`, `/admin/access/team-namespaces` | redirects to `/me/orgs` and `/admin/access/organisations` |
+| `/my-namespace`, `/me/namespace`, the admin *Team Namespaces* page | redirects to `/me/orgs` and `/admin/access/organisations` |
 
 Each deprecated route answers with `Deprecation: @1796342400` (RFC 9745,
 2026-12-04) and `Link: </api/v1/orgs>; rel="successor-version"`; the CLI
