@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use crate::entities::{GrantMap, Node, OrgNamespace, RegistryGrants, Tier};
+use crate::entities::{GrantMap, Node, OrgMember, OrgNamespace, RegistryGrants, Tier};
 use crate::ports::governance::OrgDump;
 
 /// One attached namespace and what its organisation's roles grant on it.
@@ -25,12 +25,24 @@ pub struct OrgSnapshot {
     by_registry: HashMap<String, Vec<OrgNode>>,
     /// Every attached namespace, members or not: for display only, never a gate.
     namespaces: HashMap<String, Vec<OrgNamespace>>,
+    /// Every member row by slug, verbs pending or not: the `team` audience.
+    members: HashMap<String, Vec<OrgMember>>,
 }
 
 impl OrgSnapshot {
     pub fn build(dump: &OrgDump) -> Self {
         let mut roles: HashMap<&str, GrantMap> = HashMap::new();
+        let mut members: HashMap<String, Vec<OrgMember>> = HashMap::new();
         for (slug, member) in &dump.members {
+            members
+                .entry(slug.clone())
+                .or_default()
+                .push(member.clone());
+            // A migrated row grants nothing until confirmed: no entry at all, so
+            // an org whose only members are pending inherits, as a claim did.
+            if member.verbs_pending {
+                continue;
+            }
             let Some(matcher) = member.matcher() else {
                 continue;
             };
@@ -68,6 +80,7 @@ impl OrgSnapshot {
         OrgSnapshot {
             by_registry,
             namespaces,
+            members,
         }
     }
 
@@ -88,14 +101,19 @@ impl OrgSnapshot {
 
     /// The organisations with a namespace in `registry` that count `subject` as
     /// a member, sorted: the `team` audience a whole-registry document is cut for.
+    /// Any role, verbs pending or not, as `check_team_visibility_orgs` decides it.
     pub fn member_of(&self, registry: &str, subject: &crate::entities::Subject) -> Vec<String> {
         let mut slugs: Vec<String> = self
-            .for_registry(registry)
-            .iter()
-            .filter(|o| {
-                !crate::entities::resolve(std::slice::from_ref(&o.node), subject).is_empty()
+            .namespaces
+            .get(registry)
+            .into_iter()
+            .flatten()
+            .filter(|ns| {
+                self.members
+                    .get(&ns.slug)
+                    .is_some_and(|rows| rows.iter().any(|m| m.matches(subject.identity())))
             })
-            .map(|o| o.ns.slug.clone())
+            .map(|ns| ns.slug.clone())
             .collect();
         slugs.sort();
         slugs.dedup();
@@ -210,6 +228,52 @@ mod tests {
         assert!(snap.is_empty(), "no member, no role grant");
     }
 
+    /// Review finding 6: a row migration 076 moved from a claim grants none of
+    /// its role's verbs (a claim granted none), and an org whose only members
+    /// are such rows inherits rather than seals; it is still a member for the
+    /// `team` audience. Confirmed, the same row grants the role.
+    #[test]
+    fn a_pending_member_grants_no_verb_but_stays_a_member() {
+        let row = |pending: bool| OrgDump {
+            orgs: vec![],
+            members: vec![(
+                "acme".into(),
+                OrgMember {
+                    subject: "group::acme-devs".into(),
+                    role: OrgRole::Maintainer,
+                    verbs_pending: pending,
+                },
+            )],
+            namespaces: vec![OrgNamespace {
+                slug: "acme".into(),
+                registry: "npm".into(),
+                prefix: "@acme".into(),
+                separator: '/',
+            }],
+        };
+        let dev = Subject::Identity(Identity {
+            user_id: Some("d".into()),
+            role: Role::User,
+            auth_provider: Some("oidc".into()),
+            groups: vec!["acme-devs".into()],
+        });
+
+        let pending = OrgSnapshot::build(&row(true));
+        assert!(
+            pending.for_registry("npm").is_empty(),
+            "no role node at all"
+        );
+        assert_eq!(pending.member_of("npm", &dev), vec!["acme".to_owned()]);
+
+        let confirmed = OrgSnapshot::build(&row(false));
+        let [org] = confirmed.for_registry("npm") else {
+            panic!("one org node");
+        };
+        let held = crate::entities::resolve(std::slice::from_ref(&org.node), &dev);
+        assert!(held.holds(Action::ReleasesPublish) && held.holds(Action::ReleasesYank));
+        assert_eq!(confirmed.member_of("npm", &dev), vec!["acme".to_owned()]);
+    }
+
     /// RFC 0015-bis §6.3: a role grant reaches the group member it was built
     /// from with the same space rule as `OrgMember::matches`; a plain RFC 0015
     /// grant for the same group stays exact.
@@ -222,6 +286,7 @@ mod tests {
                 OrgMember {
                     subject: "group::PlatformTeam".into(),
                     role: OrgRole::Member,
+                    verbs_pending: false,
                 },
             )],
             namespaces: vec![OrgNamespace {

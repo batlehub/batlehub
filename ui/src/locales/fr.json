@@ -1898,7 +1898,11 @@
       "notSeen": "pas encore vu",
       "notSeenHint": "Aucun jeton d'accès créé ici n'a encore porté ce groupe, et une connexion n'enregistre aucun groupe : vérifiez l'orthographe auprès de votre fournisseur d'identité.",
       "keepsAccess": "{member} est aussi membre via {groups} et conserve cet accès.",
-      "removeAnyway": "Retirer quand même"
+      "removeAnyway": "Retirer quand même",
+      "verbsPending": "migré, rôle non confirmé",
+      "verbsPendingHint": "Repris d'une revendication d'espace de noms. Il peut toujours publier là où une autorisation le permet, comme avant, mais son rôle n'accorde rien tant qu'un propriétaire ne l'a pas confirmé.",
+      "confirmRole": "Confirmer le rôle",
+      "confirmRoleOf": "Confirmer le rôle de {member}"
     },
     "addMember": {
       "title": "Ajouter un membre",

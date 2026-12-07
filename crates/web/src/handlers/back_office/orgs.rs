@@ -376,6 +376,10 @@ pub struct OrgMemberDto {
     /// `user` or `group`.
     pub kind: String,
     pub role: String,
+    /// Moved from a namespace claim and not yet confirmed: the role passes the
+    /// write gate but grants none of its verbs until an owner or administrator
+    /// sets it (to any role, the same one included).
+    pub verbs_pending: bool,
     /// A group: whether a personal access token has ever carried it (the only
     /// place this instance records groups; a sign-in records none). `false` is
     /// the Members tab's "not seen yet". Absent for a user, or when unknown.
@@ -395,6 +399,7 @@ impl From<MemberView> for OrgMemberDto {
             kind: if v.member.is_group() { "group" } else { "user" }.to_owned(),
             subject: v.member.subject,
             role: v.member.role.to_string(),
+            verbs_pending: v.member.verbs_pending,
             seen: v.seen,
             via_groups: v.via_groups,
         }

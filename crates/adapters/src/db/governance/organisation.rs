@@ -50,6 +50,7 @@ fn member_of(r: &sqlx::postgres::PgRow) -> Result<OrgMember, CoreError> {
     Ok(OrgMember {
         subject: r.get("subject"),
         role: OrgRole::from_str(&role).map_err(CoreError::Database)?,
+        verbs_pending: r.get("verbs_pending"),
     })
 }
 
@@ -98,13 +99,17 @@ impl OrganisationPort for PgOrganisationStore {
             _ => CoreError::Database(e.to_string()),
         })?;
         if let Some(m) = owner {
-            sqlx::query("INSERT INTO org_members (org_slug, subject, role) VALUES ($1, $2, $3)")
-                .bind(&org.slug)
-                .bind(&m.subject)
-                .bind(m.role.as_str())
-                .execute(&mut *tx)
-                .await
-                .db_err()?;
+            sqlx::query(
+                "INSERT INTO org_members (org_slug, subject, role, verbs_pending) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(&org.slug)
+            .bind(&m.subject)
+            .bind(m.role.as_str())
+            .bind(m.verbs_pending)
+            .execute(&mut *tx)
+            .await
+            .db_err()?;
         }
         tx.commit().await.db_err()?;
         Ok(())
@@ -279,7 +284,8 @@ impl OrganisationPort for PgOrganisationStore {
 
     async fn members(&self, slug: &str) -> Result<Vec<OrgMember>, CoreError> {
         sqlx::query(
-            "SELECT subject, role FROM org_members WHERE org_slug = $1 ORDER BY added_at, subject",
+            "SELECT subject, role, verbs_pending FROM org_members WHERE org_slug = $1 \
+             ORDER BY added_at, subject",
         )
         .bind(slug)
         .fetch_all(&self.pool)
@@ -292,12 +298,15 @@ impl OrganisationPort for PgOrganisationStore {
 
     async fn set_member(&self, slug: &str, member: OrgMember) -> Result<(), CoreError> {
         sqlx::query(
-            "INSERT INTO org_members (org_slug, subject, role) VALUES ($1, $2, $3) \
-             ON CONFLICT (org_slug, subject) DO UPDATE SET role = EXCLUDED.role",
+            "INSERT INTO org_members (org_slug, subject, role, verbs_pending) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (org_slug, subject) \
+             DO UPDATE SET role = EXCLUDED.role, verbs_pending = EXCLUDED.verbs_pending",
         )
         .bind(slug)
         .bind(&member.subject)
         .bind(member.role.as_str())
+        .bind(member.verbs_pending)
         .execute(&self.pool)
         .await
         .map_err(|e| match &e {
@@ -359,7 +368,8 @@ impl OrganisationPort for PgOrganisationStore {
         let n = match role {
             Some(role) => sqlx::query(
                 "INSERT INTO org_members (org_slug, subject, role) VALUES ($1, $2, $3) \
-                 ON CONFLICT (org_slug, subject) DO UPDATE SET role = EXCLUDED.role",
+                 ON CONFLICT (org_slug, subject) \
+                 DO UPDATE SET role = EXCLUDED.role, verbs_pending = FALSE",
             )
             .bind(slug)
             .bind(subject)
@@ -384,7 +394,7 @@ impl OrganisationPort for PgOrganisationStore {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT org_slug, subject, role FROM org_members WHERE {} = ANY($1)",
+            "SELECT org_slug, subject, role, verbs_pending FROM org_members WHERE {} = ANY($1)",
             member_subject_key_sql("subject")
         );
         // Safe: built from a constant column name only.
@@ -511,7 +521,7 @@ impl OrganisationPort for PgOrganisationStore {
 
     async fn dump(&self) -> Result<OrgDump, CoreError> {
         let orgs = self.list_orgs().await?;
-        let members = sqlx::query("SELECT org_slug, subject, role FROM org_members")
+        let members = sqlx::query("SELECT org_slug, subject, role, verbs_pending FROM org_members")
             .fetch_all(&self.pool)
             .await
             .db_err()?

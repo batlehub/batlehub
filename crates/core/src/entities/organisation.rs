@@ -134,6 +134,11 @@ pub struct OrgMember {
     /// `user:<provider>:<id>` or `group:<provider>:<name>`, as stored.
     pub subject: String,
     pub role: OrgRole,
+    /// Moved from a claim by migration 076 and not yet confirmed: the role
+    /// counts for the write gate and for membership, but grants none of its
+    /// verbs, since a claim granted none (§15 decision 15). An owner or an
+    /// admin setting the role, even to the same one, clears it.
+    pub verbs_pending: bool,
 }
 
 impl OrgMember {
@@ -429,6 +434,7 @@ mod tests {
         let member = |s: &str| OrgMember {
             subject: s.into(),
             role: OrgRole::Maintainer,
+            verbs_pending: false,
         };
         let with_groups = |g: &str| Identity {
             user_id: Some("x".into()),
@@ -454,10 +460,12 @@ mod tests {
             OrgMember {
                 subject: "user:oidc:alice".into(),
                 role: OrgRole::Member,
+                verbs_pending: false,
             },
             OrgMember {
                 subject: "group:oidc:eng".into(),
                 role: OrgRole::Owner,
+                verbs_pending: false,
             },
         ];
         let alice = Identity {
@@ -518,6 +526,7 @@ mod tests {
         let member = |s: &str| OrgMember {
             subject: s.into(),
             role: OrgRole::Member,
+            verbs_pending: false,
         };
         for (stored, sent) in [
             ("group::PlatformTeam", "Platform Team"),

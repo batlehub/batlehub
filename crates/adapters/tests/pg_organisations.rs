@@ -11,6 +11,7 @@
 use crate::common;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use sqlx::migrate::Migrator;
 use sqlx::{PgPool, Row};
@@ -18,8 +19,13 @@ use sqlx::{PgPool, Row};
 use batlehub_adapters::db::governance::team_namespace::fix_dotted_separators;
 use batlehub_adapters::db::PgOrganisationStore;
 use batlehub_adapters::migrations::embedded_migrator;
-use batlehub_core::entities::validate_slug;
+use batlehub_core::entities::{
+    resolve, validate_slug, Action, CallerNet, GrantMap, Identity, Node, OrgRole, PackageId,
+    RegistryGrants, RegistryKind, Role, Subject, SubjectMatcher, Tier,
+};
 use batlehub_core::ports::OrganisationPort;
+use batlehub_core::services::hot_config::{new_hot_lock, HotConfig};
+use batlehub_core::services::organisation::{org_write_gate, OrgService};
 
 macro_rules! require_db {
     () => {
@@ -222,6 +228,152 @@ async fn migration_076_empty_group_becomes_an_ownerless_org() {
     drop_database(&url, pool, &db).await;
 }
 
+/// The `npm` grants of an estate whose claim on `@acme` belongs to group
+/// `acme-devs`: users read; `publish_to`, when given, also publishes and yanks.
+fn npm_grants(publish_to: Option<&str>) -> RegistryGrants {
+    let mut map = GrantMap::new().grant(
+        SubjectMatcher::Role(Role::User),
+        [Action::ReleasesRead, Action::ReleasesList],
+    );
+    if let Some(g) = publish_to {
+        map = map.grant(
+            SubjectMatcher::parse(g).expect("parses"),
+            [Action::ReleasesPublish, Action::ReleasesYank],
+        );
+    }
+    RegistryGrants {
+        kind: RegistryKind::Npm,
+        registry: Node::new(Tier::Registry, "registry:npm", Some(map)),
+        namespaces: Vec::new(),
+    }
+}
+
+/// Review finding 6: 076 makes a claim group `maintainer`, whose role verbs
+/// (publish, yank) a claim never granted. The moved row is flagged: it passes
+/// the write gate exactly as the claim's membership check did, publishes only
+/// where a registry grant already let it, and gains its role's verbs only once
+/// an owner or admin sets its role.
+#[tokio::test]
+async fn migration_076_claim_group_gains_no_verbs_until_confirmed() {
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "verbspending").await;
+    claim(&pool, "npm", "@acme", "acme-devs", '/').await;
+    run_076(&pool).await;
+
+    let store = Arc::new(PgOrganisationStore::new(pool.clone()));
+    let [(slug, row)] = store.dump().await.unwrap().members.try_into().unwrap();
+    assert_eq!(
+        (slug.as_str(), row.role),
+        ("acme-devs", OrgRole::Maintainer)
+    );
+    assert!(row.verbs_pending, "the data move flags the claim group");
+
+    let dev = Identity {
+        user_id: Some("dev".into()),
+        role: Role::User,
+        auth_provider: Some("oidc".into()),
+        groups: vec!["acme-devs".into()],
+    };
+    let hot = new_hot_lock(HotConfig {
+        org_store: Some(store.clone() as Arc<dyn OrganisationPort>),
+        ..HotConfig::default()
+    });
+    let svc = OrgService::new(store.clone() as Arc<dyn OrganisationPort>, hot.clone());
+    svc.rebuild().await.unwrap();
+    let pkg = PackageId::new("npm", "@acme/ui", "1.0.0");
+    let held = |grants: &RegistryGrants| {
+        let snap = hot.try_read().expect("unlocked").org_grants.snapshot();
+        resolve(
+            &grants.path_with_orgs(&snap, &pkg.name),
+            &Subject::Identity(dev.clone()),
+        )
+    };
+
+    // Today's estate: the claim fenced `@acme` and granted nothing.
+    let plain = npm_grants(None);
+    let before = held(&plain);
+    assert!(before.holds(Action::ReleasesRead));
+    assert!(
+        !before.holds(Action::ReleasesPublish) && !before.holds(Action::ReleasesYank),
+        "a pending maintainer row grants no role verb"
+    );
+    // A registry grant that gave the group publish keeps working through the gate.
+    let granted = npm_grants(Some("group::acme-devs"));
+    assert!(held(&granted).holds(Action::ReleasesPublish));
+    let ns = org_write_gate(&hot, None, &pkg, &dev, Action::ReleasesPublish)
+        .await
+        .expect("a pending maintainer is still a writing member");
+    assert_eq!(ns.map(|n| n.slug), Some("acme-devs".to_owned()));
+
+    // Confirmation: an admin sets the role (the same one) and the verbs apply.
+    let admin = Identity {
+        role: Role::Admin,
+        ..Identity::anonymous()
+    };
+    svc.set_member(
+        &admin,
+        &CallerNet::default(),
+        "acme-devs",
+        "group::acme-devs",
+        OrgRole::Maintainer,
+    )
+    .await
+    .unwrap();
+    let [(_, row)] = store.dump().await.unwrap().members.try_into().unwrap();
+    assert!(!row.verbs_pending, "set_member clears the flag");
+    let after = held(&plain);
+    assert!(after.holds(Action::ReleasesPublish) && after.holds(Action::ReleasesYank));
+    drop_database(&url, pool, &db).await;
+}
+
+/// Review finding 6, the twins: both stores keep a member's `verbs_pending`
+/// through every read (`members`, `orgs_for_subjects`, `dump`), and a
+/// `set_member` replaces it along with the role.
+#[tokio::test]
+async fn verbs_pending_round_trips_in_both_stores() {
+    use batlehub_adapters::in_memory::InMemoryOrganisationStore;
+    use batlehub_core::entities::{OrgMember, Organisation};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "pendingtwin").await;
+    run_076(&pool).await;
+    let pg: Arc<dyn OrganisationPort> = Arc::new(PgOrganisationStore::new(pool.clone()));
+    let mem: Arc<dyn OrganisationPort> = InMemoryOrganisationStore::new();
+    let row = |pending: bool| OrgMember {
+        subject: "group::acme-devs".into(),
+        role: OrgRole::Maintainer,
+        verbs_pending: pending,
+    };
+    for store in [&pg, &mem] {
+        let org = Organisation {
+            slug: "acme".into(),
+            name: "acme".into(),
+            description: String::new(),
+            default_visibility: None,
+            created_by: None,
+            created_at: chrono::Utc::now(),
+            migrated: true,
+        };
+        store.create_org(org, None).await.unwrap();
+        store.set_member("acme", row(true)).await.unwrap();
+        assert_eq!(store.members("acme").await.unwrap(), vec![row(true)]);
+        assert_eq!(
+            store
+                .orgs_for_subjects(&["group::acme-devs".into()])
+                .await
+                .unwrap(),
+            vec![("acme".to_owned(), row(true))]
+        );
+        assert_eq!(
+            store.dump().await.unwrap().members,
+            vec![("acme".to_owned(), row(true))]
+        );
+        store.set_member("acme", row(false)).await.unwrap();
+        assert_eq!(store.members("acme").await.unwrap(), vec![row(false)]);
+    }
+    drop_database(&url, pool, &db).await;
+}
+
 /// Finding 2: migration 076 copies a Galaxy claim's wrong `/` into
 /// `org_namespaces`; the startup repair, which runs after the migrations,
 /// mends both tables, and a second run changes nothing.
@@ -419,6 +571,7 @@ async fn org_visibility_sql_agrees_with_the_in_memory_twin() {
                         OrgMember {
                             subject: (*subject).to_owned(),
                             role: *role,
+                            verbs_pending: false,
                         },
                     )
                     .await
@@ -891,6 +1044,7 @@ async fn two_owners_removing_each_other_leave_one() {
                     OrgMember {
                         subject: format!("user:oidc:{who}"),
                         role: OrgRole::Owner,
+                        verbs_pending: false,
                     },
                 )
                 .await

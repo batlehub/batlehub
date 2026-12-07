@@ -151,6 +151,7 @@ impl Fixture {
                 OrgMember {
                     subject: batlehub_core::entities::group_member_subject(group_id),
                     role: OrgRole::Maintainer,
+                    verbs_pending: false,
                 },
             )
             .await
@@ -362,6 +363,7 @@ async fn group_member_ignores_spaces_on_both_sides() {
         let rust = OrgMember {
             subject: batlehub_core::entities::group_member_subject(stored),
             role: OrgRole::Maintainer,
+            verbs_pending: false,
         }
         .matches(&Identity {
             user_id: Some("x".into()),

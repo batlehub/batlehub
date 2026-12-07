@@ -211,6 +211,37 @@ describe("OrgMembersTab, what the server knows (RFC 0015-bis §4.4, §4.5)", () 
     expect(dialog().textContent).not.toContain(":platform");
   });
 
+  it("marks a migrated member, and confirms its role with the same role", async () => {
+    setMock.mockReset().mockResolvedValue({ data: undefined });
+    listMock.mockReset().mockResolvedValue({
+      data: [
+        { subject: "group::acme-devs", kind: "group", role: "maintainer", verbs_pending: true },
+        { subject: "user:oidc:carol", kind: "user", role: "member", verbs_pending: false },
+      ],
+    });
+    const wrapper = await mountTab(true);
+    const rows = wrapper.findAll("tbody tr").map((r) => r.text());
+    expect(rows[0]).toContain("migrated, role not yet confirmed");
+    expect(rows[1]).not.toContain("migrated");
+    const confirm = wrapper.findAll("tbody button").filter((b) => b.text() === "Confirm role");
+    expect(confirm).toHaveLength(1);
+    await confirm[0]!.trigger("click");
+    await flushPromises();
+    expect(setMock).toHaveBeenCalledWith({
+      path: { slug: "acme", subject: "group::acme-devs" },
+      body: { role: "maintainer" },
+    });
+  });
+
+  it("shows the marker without a confirm button to a non-owner", async () => {
+    listMock.mockReset().mockResolvedValue({
+      data: [{ subject: "group::acme-devs", kind: "group", role: "maintainer", verbs_pending: true }],
+    });
+    const wrapper = await mountTab(false);
+    expect(wrapper.find("tbody tr").text()).toContain("migrated, role not yet confirmed");
+    expect(button(wrapper.element, "Confirm role")).toBeUndefined();
+  });
+
   it("keeps the plain dialog when no group is known to keep the user in", async () => {
     listMock.mockReset().mockResolvedValue({
       data: [{ subject: "user:oidc:carol", kind: "user", role: "member", via_groups: [] }],

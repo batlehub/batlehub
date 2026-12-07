@@ -1354,7 +1354,8 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
             slug.clone(),
             OrgMember {
                 subject: "group::acme-dev".into(),
-                role: OrgRole::Maintainer
+                role: OrgRole::Maintainer,
+                verbs_pending: false,
             }
         )],
         "ownerless, the group a maintainer: migration 076's shape"
@@ -1384,6 +1385,78 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
         .set_json(serde_json::json!({ "prefix": "acme/sub", "group_id": "other" }))
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 409);
+}
+
+async fn acme_as_migration_076_leaves_a_claim(fx: &Fx) {
+    seen(&fx.repo, &["alice"]).await;
+    fx.org
+        .create(&admin(), &net(), "acme", Some("Acme"), "")
+        .await
+        .expect("admin creates");
+    fx.org
+        .remove_member(&admin(), &net(), "acme", "user:static-token:admin")
+        .await
+        .expect("ownerless, as migrated");
+    fx.store
+        .set_member(
+            "acme",
+            OrgMember {
+                subject: "group::acme-dev".into(),
+                role: OrgRole::Maintainer,
+                verbs_pending: true,
+            },
+        )
+        .await
+        .expect("seed the migrated row");
+    fx.org
+        .attach(&admin(), &net(), "acme", REG, "acme", cargo())
+        .await
+        .expect("attach");
+}
+
+async fn acme_member_list<S: TestService>(app: &S, token: &str) -> serde_json::Value {
+    let req = TestRequest::get()
+        .uri("/api/v1/orgs/acme/members")
+        .insert_header(("Authorization", bearer(token)))
+        .to_request();
+    read_body_json(call_service(app, req).await).await
+}
+
+#[actix_web::test]
+async fn migrated_maintainer_gains_role_verbs_only_once_confirmed() {
+    let (app, fx) = fixture(true).await;
+    acme_as_migration_076_leaves_a_claim(&fx).await;
+    assert_eq!(
+        publish(&app, BOB, "acme/ui", "1.0.0").await,
+        200,
+        "a registry grant still lets the claim group through the org gate"
+    );
+    assert_eq!(publish(&app, MALLORY, "acme/ui", "1.0.1").await, 403);
+
+    let (app, fx) = fixture(false).await;
+    acme_as_migration_076_leaves_a_claim(&fx).await;
+    let rows = acme_member_list(&app, BOB).await;
+    assert_eq!(rows[0]["role"], "maintainer");
+    assert_eq!(rows[0]["verbs_pending"], true);
+    assert_eq!(
+        publish(&app, BOB, "acme/ui", "1.0.0").await,
+        403,
+        "a pending maintainer row grants no publish"
+    );
+
+    let req = TestRequest::put()
+        .uri("/api/v1/orgs/acme/members/group::acme-dev")
+        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+        .set_json(serde_json::json!({ "role": "maintainer" }))
+        .to_request();
+    assert_eq!(
+        call_service(&app, req).await.status(),
+        204,
+        "an admin setting the same role confirms it"
+    );
+    let rows = acme_member_list(&app, BOB).await;
+    assert_eq!(rows[0]["verbs_pending"], false);
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
 }
 
 #[actix_web::test]
@@ -1492,11 +1565,13 @@ async fn ovsx_create_namespace_writes_an_org() {
     let members = fx.store.members("my-pub").await.unwrap();
     assert!(members.contains(&OrgMember {
         subject: "user:static-token:mallory".into(),
-        role: OrgRole::Owner
+        role: OrgRole::Owner,
+        verbs_pending: false,
     }));
     assert!(members.contains(&OrgMember {
         subject: "group:oidc:pub-team".into(),
-        role: OrgRole::Maintainer
+        role: OrgRole::Maintainer,
+        verbs_pending: false,
     }));
 }
 
@@ -1856,6 +1931,7 @@ async fn member_add_reports_a_store_error_as_an_error() {
             Some(OrgMember {
                 subject: "user:static-token:alice".into(),
                 role: OrgRole::Owner,
+                verbs_pending: false,
             }),
         )
         .await

@@ -21,6 +21,9 @@ CREATE TABLE org_members (
     -- group string that carries no provider), as RFC 0015's subject spelling.
     subject   TEXT NOT NULL CHECK (subject LIKE 'user:%' OR subject LIKE 'group:%'),
     role      TEXT NOT NULL CHECK (role IN ('owner', 'maintainer', 'member')),
+    -- moved from a claim and not yet confirmed: the role passes the write gate
+    -- but grants none of its verbs, as the claim granted none (RFC §15 d. 15)
+    verbs_pending BOOLEAN NOT NULL DEFAULT FALSE,
     added_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (org_slug, subject)
 );
@@ -87,11 +90,13 @@ SELECT slug, COALESCE(NULLIF(left(key, 100), ''), slug), claimed_by, TRUE FROM _
 -- The claim group is a maintainer, spelled exactly as the claim matched it:
 -- `provider:name` when it carries a provider, a bare string otherwise. Every raw
 -- spelling is a member, so `Platform Team` and `PlatformTeam` both keep access.
-INSERT INTO org_members (org_slug, subject, role)
+-- Verbs pending: it passes the write gate as the claim did, and publishes only
+-- where a grant already let it, until an owner or admin confirms the role.
+INSERT INTO org_members (org_slug, subject, role, verbs_pending)
 SELECT DISTINCT og.slug,
        CASE WHEN tn.group_id LIKE '%:%' THEN 'group:' || tn.group_id
             ELSE 'group::' || tn.group_id END,
-       'maintainer'
+       'maintainer', TRUE
 FROM team_namespaces tn
 JOIN _org_groups og ON og.key = replace(tn.group_id, ' ', '')
 WHERE og.key <> '';

@@ -30404,7 +30404,8 @@
         "required": [
           "subject",
           "kind",
-          "role"
+          "role",
+          "verbs_pending"
         ],
         "properties": {
           "kind": {
@@ -30424,6 +30425,10 @@
           "subject": {
             "type": "string",
             "description": "`user:<provider>:<id>` or `group:<provider>:<name>`, as stored."
+          },
+          "verbs_pending": {
+            "type": "boolean",
+            "description": "Moved from a namespace claim and not yet confirmed: the role passes the\nwrite gate but grants none of its verbs until an owner or administrator\nsets it (to any role, the same one included)."
           },
           "via_groups": {
             "type": [

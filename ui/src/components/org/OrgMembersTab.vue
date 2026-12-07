@@ -44,8 +44,10 @@ function changed() {
   emit("changed");
 }
 
+// Setting a migrated member's role, even to the one it has, is the confirmation
+// that lets its role grant verbs (§15 decision 15).
 async function setRole(m: OrgMemberDto, role: string) {
-  if (role === m.role) return;
+  if (role === m.role && !m.verbs_pending) return;
   actionError.value = null;
   try {
     const { error: apiErr } = await setOrgMember({
@@ -153,6 +155,22 @@ async function confirmRemove() {
                 @update:model-value="setRole(m, $event)"
               />
               <template v-else>{{ t(orgRoleLabel(m.role)) }}</template>
+              <span
+                v-if="m.verbs_pending"
+                class="ml-2 text-xs text-muted-foreground"
+                :title="t('org.members.verbsPendingHint')"
+                >{{ t("org.members.verbsPending") }}</span
+              >
+              <Button
+                v-if="canManage && m.verbs_pending"
+                variant="outline"
+                size="sm"
+                class="ml-2"
+                :aria-label="t('org.members.confirmRoleOf', { member: display(m) })"
+                @click="setRole(m, m.role)"
+              >
+                {{ t("org.members.confirmRole") }}
+              </Button>
             </TableCell>
             <TableCell v-if="canManage" class="text-right">
               <Button

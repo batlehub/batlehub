@@ -185,7 +185,10 @@ impl OrganisationPort for InMemoryOrganisationStore {
         }
         let rows = s.members.entry(slug.to_owned()).or_default();
         match rows.iter_mut().find(|m| m.subject == member.subject) {
-            Some(m) => m.role = member.role,
+            Some(m) => {
+                m.role = member.role;
+                m.verbs_pending = member.verbs_pending;
+            }
             None => rows.push(member),
         }
         Ok(())
@@ -217,6 +220,7 @@ impl OrganisationPort for InMemoryOrganisationStore {
                     rows.push(OrgMember {
                         subject: subject.to_owned(),
                         role,
+                        verbs_pending: false,
                     });
                     Ok(true)
                 }
@@ -228,7 +232,10 @@ impl OrganisationPort for InMemoryOrganisationStore {
             return Err(CoreError::Conflict("the last owner".into()));
         }
         match role {
-            Some(role) => rows[at].role = role,
+            Some(role) => {
+                rows[at].role = role;
+                rows[at].verbs_pending = false;
+            }
             None => {
                 rows.remove(at);
             }

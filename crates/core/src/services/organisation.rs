@@ -947,6 +947,7 @@ impl OrgService {
         let owner = Self::caller_subject(caller).map(|subject| OrgMember {
             subject,
             role: OrgRole::Owner,
+            verbs_pending: false,
         });
         self.store
             .create_org(org.clone(), owner)
@@ -965,6 +966,7 @@ impl OrgService {
                     OrgMember {
                         subject,
                         role: OrgRole::Maintainer,
+                        verbs_pending: false,
                     },
                 )
                 .await?;
@@ -1262,6 +1264,13 @@ impl OrgService {
             }
         }
         let before = existing.map_or("none".to_owned(), |m| m.role.to_string());
+        // Setting a migrated row's role, even to the same one, is the owner's
+        // confirmation: from here on it grants its verbs.
+        let confirmed = if existing.is_some_and(|m| m.verbs_pending) {
+            " verbs=confirmed"
+        } else {
+            ""
+        };
         if caller.is_admin() {
             self.store
                 .set_member(
@@ -1269,6 +1278,7 @@ impl OrgService {
                     OrgMember {
                         subject: subject.to_owned(),
                         role,
+                        verbs_pending: false,
                     },
                 )
                 .await?;
@@ -1284,7 +1294,7 @@ impl OrgService {
             net,
             AccessAction::OrgMemberSet,
             None,
-            format!("subject={subject} org={slug} before={before} after={role}"),
+            format!("subject={subject} org={slug} before={before} after={role}{confirmed}"),
         )
         .await;
         self.changed().await;
@@ -1761,6 +1771,7 @@ impl OrgService {
                     OrgMember {
                         subject,
                         role: OrgRole::Maintainer,
+                        verbs_pending: false,
                     },
                 )
                 .await?;
@@ -1881,6 +1892,7 @@ impl OrgService {
                         OrgMember {
                             subject: subject.clone(),
                             role: OrgRole::Maintainer,
+                            verbs_pending: false,
                         },
                     )
                     .await?;

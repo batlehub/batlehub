@@ -1898,7 +1898,11 @@
       "notSeen": "not seen yet",
       "notSeenHint": "No access token minted here has carried this group yet, and sign-ins record no groups: check the spelling against your identity provider.",
       "keepsAccess": "{member} is also a member through {groups} and keeps that access.",
-      "removeAnyway": "Remove anyway"
+      "removeAnyway": "Remove anyway",
+      "verbsPending": "migrated, role not yet confirmed",
+      "verbsPendingHint": "Moved from a namespace claim. It can still publish wherever a grant lets it, as before, but its role grants nothing until an owner confirms it.",
+      "confirmRole": "Confirm role",
+      "confirmRoleOf": "Confirm the role of {member}"
     },
     "addMember": {
       "title": "Add a member",
