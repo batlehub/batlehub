@@ -321,6 +321,7 @@ for who in user admin mallory; do
     user) token="$USER_TOKEN"; paths="/orgs/acme,/orgs/fresh,/me/orgs" ;;
     admin) token="$ADMIN_TOKEN"; paths="/admin/access/organisations" ;;
     mallory) token="heavy-mallory-token"; paths="/orgs/acme,/orgs/no-such-org" ;;
+    *) heavy_fail "no organisation pages for caller $who" ;;
   esac
   if node tests/heavy/console_orgs.mjs --base "$CONSOLE" --token "$token" --paths "$paths" \
     "${BROWSER_ARGS[@]}" >"$HEAVY_WORK/orgs-$who.jsonl" 2>"$HEAVY_WORK/orgs-$who.err"; then RC=0; else RC=$?; fi

@@ -4881,7 +4881,8 @@ orgs_must() { heavy_client_must_say "$@"; }
 
 # orgs_npmrc <token> <suffix> — echoes a userconfig for that token.
 orgs_npmrc() {
-  local token="$1" suffix="$2" file="$HEAVY_WORK/orgs-npmrc-$2"
+  local token="$1" suffix="$2"
+  local file="$HEAVY_WORK/orgs-npmrc-$suffix"
   {
     echo "registry=$HEAVY_TAP_BASE/proxy/$ORGS_NPM/"
     echo "//127.0.0.1:$HEAVY_TAP_PORT/proxy/$ORGS_NPM/:_authToken=$token"
@@ -4925,7 +4926,7 @@ phase_orgs() {
   heavy_need npm "nodejs (CI: Node 24)"
   heavy_log "npm $(npm --version), node $(node --version)"
   export NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false NPM_CONFIG_UPDATE_NOTIFIER=false
-  local acme="acme" code body
+  local acme="acme" ui="@acme/ui" code body
 
   # ── 1. orgs:create decides who founds an organisation ──
   heavy_mark "orgs-1-refused"
@@ -4969,23 +4970,23 @@ phase_orgs() {
   heavy_mark "orgs-3"
   heavy_cli "$T_ALICE" org member add "$acme" "$(orgs_subject bob)" --role maintainer
   [[ "$HEAVY_CLI_CODE" == 0 ]] || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "case 3: adding bob failed"; }
-  orgs_npm_publish "$T_ALICE" alice "@acme/ui" 1.0.0
+  orgs_npm_publish "$T_ALICE" alice "$ui" 1.0.0
   [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 3: alice's npm publish @acme/ui@1.0.0 failed"; }
-  orgs_npm_publish "$T_BOB" bob "@acme/ui" 1.0.1
+  orgs_npm_publish "$T_BOB" bob "$ui" 1.0.1
   [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail \
     "case 3: bob's npm publish @acme/ui@1.0.1 failed — motivation 1 is not met"; }
-  [[ "$(heavy_wire_count_after "orgs-3" "^$(orgs_put_line @acme/ui)200")" == 2 ]] \
-    || heavy_fail "case 3: expected two $(orgs_put_line @acme/ui)200 (the npm publish route answers 200)"
+  [[ "$(heavy_wire_count_after "orgs-3" "^$(orgs_put_line "$ui")200")" == 2 ]] \
+    || heavy_fail "case 3: expected two $(orgs_put_line "$ui")200 (the npm publish route answers 200)"
   heavy_log "ORGS-3-OK"
 
   # ── 4. a non-member holding releases:publish is refused by the org gate ──
   heavy_mark "orgs-4"
-  orgs_npm_publish "$T_CAROL" carol "@acme/ui" 1.0.2
+  orgs_npm_publish "$T_CAROL" carol "$ui" 1.0.2
   [[ $ORGS_RC != 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 4: carol's publish succeeded"; }
   orgs_must "$ORGS_OUT" "E403" "case 4: npm did not report E403"
-  heavy_wire_after "orgs-4" "$(orgs_put_line @acme/ui)403" "case 4: no PUT -> 403 on the tap"
+  heavy_wire_after "orgs-4" "$(orgs_put_line "$ui")403" "case 4: no PUT -> 403 on the tap"
   # npm 11 reads the packument first; nothing may follow the refused PUT.
-  [[ "$(awk '/^### orgs-4$/{s=1;next} s && /^[A-Z]+ /{l=$0} END{print l}' "$HEAVY_LOG")" == "$(orgs_put_line @acme/ui)403"* ]] \
+  [[ "$(awk '/^### orgs-4$/{s=1;next} s && /^[A-Z]+ /{l=$0} END{print l}' "$HEAVY_LOG")" == "$(orgs_put_line "$ui")403"* ]] \
     || heavy_fail "case 4: npm made a request after the refused PUT"
   heavy_log "case 4, npm said: $(grep -m3 -E 'npm error' "$ORGS_OUT" | tr '\n' '|')"
   code="$(authz_status GET "$T_ADMIN" "/proxy/$ORGS_NPM/@acme%2fui/1.0.2/tarball")"
@@ -4997,9 +4998,9 @@ phase_orgs() {
   code="$(authz_status PUT "$T_ALICE" "/api/v1/orgs/$acme/members/$(orgs_subject carol)" \
     -H "$HDR_JSON" -d '{"role":"maintainer"}')"
   [[ "$code" == 204 ]] || heavy_fail "case 5: adding carol answered $code"
-  orgs_npm_publish "$T_CAROL" carol "@acme/ui" 1.0.2
+  orgs_npm_publish "$T_CAROL" carol "$ui" 1.0.2
   [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 5: carol's publish after joining failed"; }
-  heavy_wire_after "orgs-5" "$(orgs_put_line @acme/ui)200" "case 5: no PUT -> 200"
+  heavy_wire_after "orgs-5" "$(orgs_put_line "$ui")200" "case 5: no PUT -> 200"
   ! heavy_wire_seen_after "orgs-5" "/api/v1/admin/config/" \
     || heavy_fail "case 5: a config reload ran between the two requests"
   heavy_log "ORGS-5-OK"
@@ -5092,7 +5093,7 @@ phase_orgs() {
 import json, sys
 doc, npm, mvn = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
 seen = {(i["registry"], i["name"]) for i in doc["items"]}
-assert (npm, "@acme/ui") in seen, seen
+assert (npm, "$ui") in seen, seen
 assert any(r == mvn and "fr.acme" in n and "lib" in n for r, n in seen), seen
 print(sorted(seen))
 PY
@@ -5101,9 +5102,9 @@ PY
   # ── 9. the operator's seal ──
   orgs_reload "@acme sealed (grants = {})" seal
   heavy_mark "orgs-9"
-  orgs_npm_publish "$T_BOB" bob "@acme/ui" 1.0.3
+  orgs_npm_publish "$T_BOB" bob "$ui" 1.0.3
   [[ $ORGS_RC != 0 ]] || heavy_fail "case 9: bob published into a sealed namespace"
-  heavy_wire_after "orgs-9" "$(orgs_put_line @acme/ui)403" "case 9: bob's PUT was not a 403"
+  heavy_wire_after "orgs-9" "$(orgs_put_line "$ui")403" "case 9: bob's PUT was not a 403"
   authz_body GET "$T_ALICE" "/api/v1/orgs/$acme/namespaces" >"$HEAVY_WORK/orgs-ns.json"
   python3 - "$HEAVY_WORK/orgs-ns.json" "$ORGS_NPM" <<'PY' \
     || { cat "$HEAVY_WORK/orgs-ns.json" >&2; heavy_fail "case 9: the namespace list does not mark @acme sealed"; }
@@ -5114,9 +5115,9 @@ PY
   code="$(authz_status GET "$T_ADMIN" "/api/v1/admin/registries/$ORGS_NPM/grants?package=%40acme%2Fui")"
   [[ "$code" == 200 ]] || heavy_fail "case 9: the admin cannot read grants on the sealed node ($code)"
   heavy_mark "orgs-9-admin"
-  orgs_npm_publish "$T_ADMIN" admin "@acme/ui" 1.0.3
+  orgs_npm_publish "$T_ADMIN" admin "$ui" 1.0.3
   [[ $ORGS_RC != 0 ]] || heavy_fail "case 9: the admin published into a sealed namespace"
-  heavy_wire_after "orgs-9-admin" "$(orgs_put_line @acme/ui)403" "case 9: the admin's PUT was not a 403"
+  heavy_wire_after "orgs-9-admin" "$(orgs_put_line "$ui")403" "case 9: the admin's PUT was not a 403"
   orgs_reload "seal lifted" orgs-create
   heavy_log "ORGS-9-OK"
 
@@ -5137,9 +5138,9 @@ PY
   code="$(authz_status GET "$T_MALLORY" "/proxy/$ORGS_NPM/@acme%2fui")"
   [[ "$code" == 403 ]] || heavy_fail "case 11: the detach widened @acme/ui to mallory ($code)"
   heavy_mark "orgs-11-bob"
-  orgs_npm_publish "$T_BOB" bob "@acme/ui" 1.0.5
+  orgs_npm_publish "$T_BOB" bob "$ui" 1.0.5
   [[ $ORGS_RC == 0 ]] || { cat "$ORGS_OUT" >&2; heavy_fail "case 11: bob's publish on the registry grant alone failed"; }
-  heavy_wire_after "orgs-11-bob" "$(orgs_put_line @acme/ui)200" "case 11: bob's PUT was not a 200"
+  heavy_wire_after "orgs-11-bob" "$(orgs_put_line "$ui")200" "case 11: bob's PUT was not a 200"
   heavy_log "ORGS-11-OK"
 
   heavy_log "ORGS-AUTHZ-OK (§6.P cases 1–12)"

@@ -77,6 +77,7 @@ set -euo pipefail
 
 # shellcheck source=tests/heavy/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+HTTP_CODE_FMT='%{http_code}'
 
 heavy_init airgap 8110 8119
 heavy_need curl "curl"
@@ -597,7 +598,7 @@ for p in "/proxy/$NPM_REG/$NPM_PKG/$NPM_VERSION/tarball" \
          "/proxy/$MJ_REG/mise-java/dl/${MJ_URL#https://}"; do
   # (the devfile stack is asserted in §7f, where the listing its routes read
   # through exists — both of them resolve the version through the index)
-  code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" "$AG_BASE$p")"
+  code="$(curl -s -o /dev/null -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $ADMIN_TOKEN" "$AG_BASE$p")"
   [[ "$code" == "200" ]] || heavy_fail "the disconnected instance answered $code on $p, which the bundle carried"
 done
 heavy_log "AIRGAP-HELD-OK (all thirteen artifacts 200 on the disconnected instance)"
@@ -643,7 +644,7 @@ heavy_mark "orgs-offline"
 ORG_REG="npm-orgs-$HEAVY_RUN"
 org_call() {  # <expected> <token> <method> <path> [json]
   local want="$1" token="$2" method="$3" path="$4" data="${5:-}" got
-  got="$(curl -s -o "$HEAVY_WORK/org-call.json" -w '%{http_code}' -X "$method" \
+  got="$(curl -s -o "$HEAVY_WORK/org-call.json" -w "$HTTP_CODE_FMT" -X "$method" \
     -H "Authorization: Bearer $token" ${data:+-H "Content-Type: application/json" -d "$data"} \
     "$HEAVY_TAP_BASE$path")"
   [[ "$got" == "$want" ]] || { cat "$HEAVY_WORK/org-call.json" >&2; heavy_fail "case 13: $method $path answered $got, expected $want"; }
@@ -926,7 +927,7 @@ open(path + ".next", "w").write(text.replace("synthesise_listings = false", "syn
 os.replace(path + ".next", path)
 PY
 sleep 2
-RELOAD_CODE="$(curl -sS -o "$HEAVY_WORK/reload.json" -w '%{http_code}' -X POST \
+RELOAD_CODE="$(curl -sS -o "$HEAVY_WORK/reload.json" -w "$HTTP_CODE_FMT" -X POST \
   "$AG_BASE/api/v1/admin/config/reload" -H "Authorization: Bearer $ADMIN_TOKEN")"
 [[ "$RELOAD_CODE" == "200" ]] \
   || { cat "$HEAVY_WORK/reload.json" >&2; heavy_fail "config reload answered $RELOAD_CODE"; }
@@ -934,7 +935,7 @@ RELOAD_CODE="$(curl -sS -o "$HEAVY_WORK/reload.json" -w '%{http_code}' -X POST \
 # and the explicit reload race and the second one to run answers 400.
 code=""
 for _ in $(seq 1 15); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' "$AG_BASE/proxy/$NPM_REG/$NPM_PKG")"
+  code="$(curl -s -o /dev/null -w "$HTTP_CODE_FMT" "$AG_BASE/proxy/$NPM_REG/$NPM_PKG")"
   [[ "$code" == "200" ]] && break
   sleep 1
 done
@@ -1084,7 +1085,7 @@ heavy_log "mise said:"
 sed 's/^/    /' "$HEAVY_WORK/mise-auto-wire.txt" | tail -15
 heavy_wire_re_after "mise-auto-wire" "GET /proxy/$AW_REG/mise-versions/_wire/api[.]github[.]com/repos/$OWNER_REPO/releases/tags/v$TOOL_VERSION -> 200" \
   "the release did not go through the wire"
-AW_CODE="$(curl -sS -o "$HEAVY_WORK/aw-sink.json" -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" \
+AW_CODE="$(curl -sS -o "$HEAVY_WORK/aw-sink.json" -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $ADMIN_TOKEN" \
   "$AG_BASE/proxy/$AW_REG/mise-versions/_wire/unmirrored.example.com/tool.tgz")"
 [[ "$AW_CODE" == 501 ]] || { cat "$HEAVY_WORK/aw-sink.json" >&2; heavy_fail "an unwired host through the wire answered $AW_CODE, not the sink's 501"; }
 curl -sS -H "Authorization: Bearer $ADMIN_TOKEN" \

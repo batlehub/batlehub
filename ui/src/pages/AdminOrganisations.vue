@@ -34,7 +34,7 @@ const { data, loading, error, reload } = useApi<OrgDto[]>(
 const ownerless = computed(() => (data.value ?? []).filter((o) => o.owners === 0).length);
 
 const orgPath = (slug: string, tab?: string) =>
-  `/orgs/${encodeURIComponent(slug)}${tab ? `?tab=${tab}` : ""}`;
+  tab ? `/orgs/${encodeURIComponent(slug)}?tab=${tab}` : `/orgs/${encodeURIComponent(slug)}`;
 
 const createOpen = ref(false);
 
@@ -77,7 +77,7 @@ async function confirmHandover() {
     <Alert v-if="ownerless > 0" data-testid="ownerless-banner">
       {{ t("adminOrgs.ownerless", { n: ownerless }, ownerless) }}
     </Alert>
-    <p v-if="notice" role="status" class="text-sm">{{ notice }}</p>
+    <output v-if="notice" class="block text-sm">{{ notice }}</output>
 
     <AsyncState
       :loading="loading && !data"
