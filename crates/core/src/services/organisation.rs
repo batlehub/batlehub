@@ -361,6 +361,51 @@ impl OrgService {
         Ok(())
     }
 
+    /// Bring every attached prefix to its registry's canonical spelling, as
+    /// [`Self::attach`] stores it. Migration 076 copied the claims as typed and
+    /// cannot do this itself: the registry kind lives in the TOML, not the
+    /// database. Run at startup, before the first [`Self::rebuild`]. A prefix
+    /// whose canonical twin is already attached is put back as it was.
+    pub async fn canonicalise_prefixes(&self) -> Result<(), CoreError> {
+        let kinds: std::collections::HashMap<String, RegistryKind> = self
+            .hot
+            .read()
+            .await
+            .grants
+            .iter()
+            .map(|(r, g)| (r.clone(), g.kind))
+            .collect();
+        for ns in self.store.dump().await?.namespaces {
+            let Some(kind) = kinds.get(&ns.registry) else {
+                continue;
+            };
+            let canonical = kind.canonical_package_name(&ns.prefix).into_owned();
+            if canonical == ns.prefix {
+                continue;
+            }
+            // `false`: another replica starting at the same time moved it first.
+            if !self
+                .store
+                .detach_namespace(&ns.registry, &ns.prefix)
+                .await?
+            {
+                continue;
+            }
+            let renamed = OrgNamespace {
+                prefix: canonical,
+                ..ns.clone()
+            };
+            if let Err(e) = self.store.attach_namespace(renamed).await {
+                tracing::error!(
+                    error = %e, org = %ns.slug, registry = %ns.registry, prefix = %ns.prefix,
+                    "a migrated namespace could not take its canonical spelling; it covers nothing until detached and attached again"
+                );
+                self.store.attach_namespace(ns).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// After every org write: rebuild here, tell the other replicas.
     async fn changed(&self) {
         if let Err(e) = self.rebuild().await {
@@ -623,13 +668,11 @@ impl OrgService {
         };
         let left = match (&self.ownership, owner_rows) {
             (Some(o), true) => {
-                let all: Vec<OrgNamespace> = out
+                let asked: Vec<OrgNamespace> = out
                     .iter()
                     .flat_map(|s| s.namespaces.iter().map(|v| v.ns.clone()))
                     .collect();
-                o.owned_under(&all)
-                    .await?
-                    .map(|v| v.into_iter().collect::<std::collections::HashMap<_, _>>())
+                self.owned_under(o, &asked).await?
             }
             _ => None,
         };
@@ -651,9 +694,32 @@ impl OrgService {
         let Some(o) = &self.ownership else {
             return Ok(None);
         };
-        Ok(o.owned_under(namespaces)
+        Ok(self
+            .owned_under(o, namespaces)
             .await?
-            .map(|v| v.iter().map(|(_, n)| n).sum()))
+            .map(|v| v.values().sum()))
+    }
+
+    /// [`OwnershipPort::owned_under`] for the organisations of `asked`, given
+    /// every namespace of their registries: the longest prefix owns a package,
+    /// so a nested organisation's packages are not counted under the outer one.
+    async fn owned_under(
+        &self,
+        o: &Arc<dyn OwnershipPort>,
+        asked: &[OrgNamespace],
+    ) -> Result<Option<std::collections::HashMap<String, u64>>, CoreError> {
+        let mut registries: Vec<&str> = asked.iter().map(|n| n.registry.as_str()).collect();
+        registries.sort_unstable();
+        registries.dedup();
+        let mut all = Vec::new();
+        for registry in registries {
+            all.extend(self.store.all_namespaces(registry).await?);
+        }
+        Ok(o.owned_under(&all).await?.map(|v| {
+            v.into_iter()
+                .filter(|(slug, _)| asked.iter().any(|n| n.slug == *slug))
+                .collect()
+        }))
     }
 
     /// RFC 0015-bis §4.5 *Package page header*: the organisation owning
@@ -1187,18 +1253,20 @@ impl OrgService {
             // on every replica: a partial apply too.
             self.changed().await;
         }
-        if let Some(e) = failed {
-            return Err(e);
-        }
+        // A partial apply is audited too: `changed` packages did move.
+        let failed_marker = if failed.is_some() { " failed=true" } else { "" };
         self.audit(
             caller,
             net,
             AccessAction::OrgVisibilityDefaultSet,
             None,
-            format!("org={slug} applied={default} packages={changed}"),
+            format!("org={slug} applied={default} packages={changed}{failed_marker}"),
         )
         .await;
-        Ok(changed)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(changed),
+        }
     }
 
     pub async fn delete(
@@ -1455,7 +1523,7 @@ impl OrgService {
         &self,
         ns: &OrgNamespace,
         members: &[OrgMember],
-    ) -> Result<(Vec<String>, Vec<String>), CoreError> {
+    ) -> Result<(Vec<(String, Vec<crate::ports::OwnerEntry>)>, Vec<String>), CoreError> {
         let (Some(port), Some(owners)) = (&self.packages, &self.ownership) else {
             return Ok((Vec::new(), Vec::new()));
         };
@@ -1476,7 +1544,7 @@ impl OrgService {
             }
             with_rows.push(n.clone());
             if rows.iter().any(|o| !Self::owner_is_member(o, members)) {
-                foreign.push(n);
+                foreign.push((n, rows));
             }
         }
         Ok((foreign, with_rows))
@@ -1569,6 +1637,10 @@ impl OrgService {
             )));
         }
         Self::validate_prefix(prefix)?;
+        // The spelling the read paths compare against, as the TOML side's
+        // `canonical_prefix`: `Contoso` on NuGet would otherwise cover nothing.
+        let canonical = facts.kind.canonical_package_name(prefix);
+        let prefix = canonical.as_ref();
         let ns = OrgNamespace {
             slug: slug.to_owned(),
             registry: registry.to_owned(),
@@ -1620,8 +1692,9 @@ impl OrgService {
         // owner row, then looks for an attached namespace and takes the row back
         // if it finds one (`LocalRegistryService::undo_owner_row_under_org`); the
         // attach commits, then looks for owner rows. Each writes before it reads,
-        // so at least one sees the other: a row written between the first check
-        // and the commit cannot survive under the organisation.
+        // so at least one sees the other. When both back out, the publish may
+        // have taken its row back after this read: `restore_owner_rows` puts
+        // back what this read saw, so the package is never left unowned.
         let (foreign, with_rows) = match self.foreign_owned(&ns, &members).await {
             Ok(r) => r,
             Err(e) => {
@@ -1631,6 +1704,7 @@ impl OrgService {
         };
         if !foreign.is_empty() && !caller.is_admin() {
             self.undo_attach(&ns).await;
+            self.restore_owner_rows(&ns.registry, &foreign).await;
             return Err(Self::foreign_conflict(&foreign, prefix));
         }
         // The attach stands even if a removal fails: a row left behind is exactly
@@ -1663,14 +1737,48 @@ impl OrgService {
         Ok(ns)
     }
 
-    fn foreign_conflict(foreign: &[String], prefix: &str) -> CoreError {
+    fn foreign_conflict(
+        foreign: &[(String, Vec<crate::ports::OwnerEntry>)],
+        prefix: &str,
+    ) -> CoreError {
+        let names: Vec<&str> = foreign.iter().map(|(n, _)| n.as_str()).collect();
         CoreError::Conflict(format!(
             "{} is owned by someone outside this organisation; only an administrator can attach {prefix}",
-            foreign.join(", ")
+            names.join(", ")
         ))
     }
 
     /// Take back an attach whose post-commit check failed. Nothing else was written.
+    /// After a refused attach, puts back the owner rows of a package that has
+    /// lost all of them since `foreign_owned` read them: a publish that saw the
+    /// namespace in between took its row back.
+    async fn restore_owner_rows(
+        &self,
+        registry: &str,
+        foreign: &[(String, Vec<crate::ports::OwnerEntry>)],
+    ) {
+        let Some(owners) = &self.ownership else {
+            return;
+        };
+        for (name, rows) in foreign {
+            match owners.list_owners(registry, name).await {
+                Ok(now) if now.is_empty() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    tracing::error!(error = %e, registry, package = %name,
+                        "could not re-read owners after a refused attach");
+                    continue;
+                }
+            }
+            for row in rows {
+                if let Err(e) = owners.add_owner(registry, name, row.clone()).await {
+                    tracing::error!(error = %e, registry, package = %name,
+                        "could not restore an owner row after a refused attach");
+                }
+            }
+        }
+    }
+
     async fn undo_attach(&self, ns: &OrgNamespace) {
         if let Err(e) = self.store.detach_namespace(&ns.registry, &ns.prefix).await {
             tracing::error!(
@@ -1751,20 +1859,70 @@ impl OrgService {
         // Compared without spaces on both sides, as the stores key a group
         // (§6.3): `Platform Team` finds the organisation `PlatformTeam` got.
         let key = member_subject_key(&subject);
-        let existing = self
+        let mut candidates: Vec<String> = self
             .store
             .orgs_for_subjects(std::slice::from_ref(&key))
             .await?
             .into_iter()
             .filter(|(_, m)| member_subject_key(&m.subject) == key && m.role.is_writing())
             .map(|(slug, _)| slug)
-            .min();
-        let slug = match existing {
-            Some(slug) => slug,
-            None => self.create_for_group(caller, net, group, subject).await?,
+            .collect();
+        candidates.sort();
+        // Only a claim-born organisation: one with an owner would hand that
+        // owner rights on the prefix nobody gave them (rule 1 is not checked here).
+        let mut existing = None;
+        for slug in candidates {
+            if self.is_claim_born(&slug).await? {
+                existing = Some(slug);
+                break;
+            }
+        }
+        let Some(slug) = existing else {
+            let slug = self.create_for_group(caller, net, group, subject).await?;
+            let attached = self
+                .attach_checked(caller, net, &slug, registry, prefix, facts)
+                .await;
+            if attached.is_err() {
+                self.drop_unused_claim_org(caller, net, &slug).await;
+            }
+            return attached;
         };
         self.attach_checked(caller, net, &slug, registry, prefix, facts)
             .await
+    }
+
+    /// Born from a claim (`migrated`) and still without an owner: what the
+    /// deprecated claim routes may act on in place of an owner.
+    async fn is_claim_born(&self, slug: &str) -> Result<bool, CoreError> {
+        let migrated = self.store.get_org(slug).await?.is_some_and(|o| o.migrated);
+        Ok(migrated
+            && !self
+                .store
+                .members(slug)
+                .await?
+                .iter()
+                .any(|m| m.role == OrgRole::Owner))
+    }
+
+    /// Remove the organisation a refused claim just created. Its tombstone
+    /// counts against the caller's cap, as every deleted organisation does.
+    async fn drop_unused_claim_org(&self, caller: &Identity, net: &CallerNet, slug: &str) {
+        match self.store.delete_org(slug).await {
+            Ok(()) => {
+                self.audit(
+                    caller,
+                    net,
+                    AccessAction::OrgDeleted,
+                    None,
+                    format!("org={slug} reason=claim refused"),
+                )
+                .await
+            }
+            Err(e) => tracing::error!(
+                error = %e, org = %slug,
+                "a refused claim left its new organisation behind; delete it by hand"
+            ),
+        }
     }
 
     /// An ownerless organisation with `subject` as maintainer, slug derived from
@@ -1777,6 +1935,13 @@ impl OrgService {
         group: &str,
         subject: String,
     ) -> Result<String, CoreError> {
+        if let Some(c) = caller.user_principal() {
+            if self.store.count_created_by(&c).await? >= ORGS_PER_CREATOR_MAX as u64 {
+                return Err(CoreError::Unprocessable(format!(
+                    "you have created {ORGS_PER_CREATOR_MAX} organisations already"
+                )));
+            }
+        }
         let key = group.replace(' ', "");
         let base = slugify(&key, 1);
         for n in 1..=SLUG_ATTEMPTS {
@@ -1808,7 +1973,8 @@ impl OrgService {
                     OrgMember {
                         subject,
                         role: OrgRole::Maintainer,
-                        verbs_pending: false,
+                        // As 076 moves a claim: no verb until an owner confirms (§15 d. 21).
+                        verbs_pending: true,
                     },
                 )
                 .await?;
@@ -1827,9 +1993,10 @@ impl OrgService {
         )))
     }
 
-    /// `DELETE /api/v1/admin/registries/{r}/namespaces/{prefix}`: detach whichever
-    /// organisation holds exactly that prefix, under the detach rule (T6). `Ok`
-    /// when none does, as the old route answered for an unknown claim.
+    /// `DELETE /api/v1/admin/registries/{r}/namespaces/{prefix}`: detach the
+    /// claim-born organisation holding exactly that prefix, under the detach rule
+    /// (T6). `Ok` when none does, as the old route answered for an unknown claim.
+    /// Any other organisation's namespace is its owners' to detach: `409`.
     pub async fn release_for_registry(
         &self,
         caller: &Identity,
@@ -1846,6 +2013,12 @@ impl OrgService {
         else {
             return Ok(());
         };
+        if !self.is_claim_born(&ns.slug).await? {
+            return Err(CoreError::Conflict(format!(
+                "{prefix} belongs to organisation '{slug}'; its owners detach it with DELETE /api/v1/orgs/{slug}/namespaces/{registry}/{prefix}",
+                slug = ns.slug
+            )));
+        }
         self.detach_checked(caller, net, &ns).await
     }
 
@@ -1941,6 +2114,8 @@ impl OrgService {
                     format!("subject={subject} org={slug} before=none after=maintainer"),
                 )
                 .await;
+                // The member stands even if the attach below is refused.
+                self.changed().await;
             }
         } else {
             self.create_unchecked(caller, net, &slug, Some(name), "", Some(group))
@@ -1960,15 +2135,22 @@ impl OrgService {
     ) -> Result<usize, CoreError> {
         self.require_owner(caller, slug).await?;
         let members = self.store.members(slug).await?;
-        let mut removed = 0;
+        // Every namespace is checked before any row goes: a refusal on the
+        // second must not leave the first one half handed over.
+        let mut plan = Vec::new();
         for ns in self.store.namespaces(slug).await? {
             let (foreign, with_rows) = self.foreign_owned(&ns, &members).await?;
             if !foreign.is_empty() && !caller.is_admin() {
+                let names: Vec<&str> = foreign.iter().map(|(n, _)| n.as_str()).collect();
                 return Err(CoreError::Conflict(format!(
                     "{} is owned by someone outside this organisation; only an administrator can hand it over",
-                    foreign.join(", ")
+                    names.join(", ")
                 )));
             }
+            plan.push((ns, with_rows));
+        }
+        let mut removed = 0;
+        for (ns, with_rows) in plan {
             self.drop_owner_rows(
                 caller,
                 net,

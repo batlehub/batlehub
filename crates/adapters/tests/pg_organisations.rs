@@ -933,7 +933,8 @@ async fn nested_orgs_sql_agrees_with_the_in_memory_twin() {
 /// RFC 0015-bis §13: the owner rows left under an organisation's namespaces,
 /// counted in one statement per call with the one matcher, the same as the
 /// in-memory twin: `acmex/c` is not under `acme`, a package is counted once
-/// however many rows it has, and two registries are two packages.
+/// however many rows it has, two registries are two packages, and the nested
+/// `acme/web` (as 076 can leave it) keeps its own: the longest prefix owns.
 #[tokio::test]
 async fn owned_under_sql_agrees_with_the_in_memory_twin() {
     use batlehub_adapters::db::PgOwnershipStore;
@@ -961,6 +962,8 @@ async fn owned_under_sql_agrees_with_the_in_memory_twin() {
             ("r1", "acmex/c", "oidc:a"),
             ("r2", "acme/a", "oidc:a"),
             ("r1", "zz/q", "oidc:a"),
+            ("r1", "acme/web", "oidc:a"),
+            ("r1", "acme/web/x", "oidc:b"),
         ] {
             store.add_owner(reg, name, row(who)).await.expect("owner");
         }
@@ -975,13 +978,14 @@ async fn owned_under_sql_agrees_with_the_in_memory_twin() {
         ns("acme", "r1", "acme"),
         ns("acme", "r2", "acme"),
         ns("other", "r1", "nobody"),
+        ns("web", "r1", "acme/web"),
     ];
     let mut sql = pg.owned_under(&namespaces).await.unwrap().unwrap();
     let mut rust = mem.owned_under(&namespaces).await.unwrap().unwrap();
     sql.sort();
     rust.sort();
     assert_eq!(sql, rust);
-    assert_eq!(sql, [("acme".to_owned(), 4)]);
+    assert_eq!(sql, [("acme".to_owned(), 4), ("web".to_owned(), 2)]);
     assert_eq!(pg.owned_under(&[]).await.unwrap().unwrap(), []);
     drop(pg);
     drop_database(&url, pool, &db).await;
@@ -1279,6 +1283,66 @@ async fn two_owners_removing_each_other_leave_one() {
         assert!(owners >= 1, "{slug} left with no owner: {a:?} {b:?}");
     }
     drop(svc);
+    drop(store);
+    drop_database(&url, pool, &db).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_overlapping_attaches_one_wins() {
+    use batlehub_core::entities::{OrgNamespace, Organisation};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "attachrace").await;
+    run_076(&pool).await;
+    let store = Arc::new(PgOrganisationStore::new(pool.clone()));
+    for slug in ["outer", "inner"] {
+        store
+            .create_org(
+                Organisation {
+                    slug: slug.into(),
+                    name: slug.into(),
+                    description: String::new(),
+                    default_visibility: None,
+                    created_by: None,
+                    created_at: chrono::Utc::now(),
+                    migrated: false,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    for i in 0..20 {
+        let registry = format!("npm{i}");
+        let attach = |slug: &'static str, prefix: &'static str| {
+            let (store, registry) = (Arc::clone(&store), registry.clone());
+            tokio::spawn(async move {
+                store
+                    .attach_namespace(OrgNamespace {
+                        slug: slug.into(),
+                        registry,
+                        prefix: prefix.into(),
+                        separator: '/',
+                    })
+                    .await
+            })
+        };
+        let (a, b) = (attach("outer", "@acme"), attach("inner", "@acme/tools"));
+        let results = [a.await.unwrap(), b.await.unwrap()];
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{registry}: {results:?}"
+        );
+        assert!(
+            results.iter().any(|r| matches!(
+                r,
+                Err(batlehub_core::error::CoreError::Conflict(m)) if m.starts_with("overlaps:")
+            )),
+            "{registry}: {results:?}"
+        );
+        assert_eq!(store.all_namespaces(&registry).await.unwrap().len(), 1);
+    }
     drop(store);
     drop_database(&url, pool, &db).await;
 }

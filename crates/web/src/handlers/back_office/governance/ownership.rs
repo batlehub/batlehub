@@ -233,6 +233,15 @@ pub async fn remove_package_owner(
     )
     .await?;
     let ownership = require_ownership(&local_svc)?;
+    // Under an org, an owner row kept by migration 076 does not count (§4.2).
+    batlehub_core::services::organisation::org_write_gate(
+        &hot,
+        Some(ownership.as_ref()),
+        &PackageId::new(&registry, &name, ""),
+        &identity.0,
+        batlehub_core::entities::Action::OwnersWrite,
+    )
+    .await?;
     let principal_id = scope_owner_principal(&hot, &principal_type, &principal_id).await?;
     ownership
         .remove_owner(&registry, &name, &principal_type, &principal_id)

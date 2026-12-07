@@ -661,10 +661,16 @@ pub async fn detach_org_namespace(
     identity: AuthIdentity,
     hot: web::Data<HotConfigLock>,
     orgs: Svc,
+    map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let svc = svc(&hot, &orgs).await?;
     require_authenticated(&identity)?;
     let (slug, registry, prefix) = path.into_inner();
+    // Attached prefixes are stored canonical: `Contoso` on NuGet is `contoso`.
+    let prefix = match map.type_of(&registry) {
+        Some(kind) => kind.canonical_package_name(&prefix).into_owned(),
+        None => prefix,
+    };
     svc.detach(&identity.0, &identity.1, &slug, &registry, &prefix)
         .await?;
     Ok(HttpResponse::NoContent().finish())

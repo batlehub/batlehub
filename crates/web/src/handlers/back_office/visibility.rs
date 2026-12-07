@@ -101,10 +101,20 @@ pub async fn set_package_visibility(
     store: web::Data<Arc<dyn TeamNamespacePort>>,
     admin_svc: web::Data<Arc<AdminService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    local_svc: Option<web::Data<Arc<batlehub_core::services::LocalRegistryService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, name) = path.into_inner();
     // RFC 0015-bis §4.2: `owners:write` at the package, not "any group member".
     super::require_verb_at_package(&identity, Action::OwnersWrite, &registry, &name, &hot).await?;
+    // Under an org, an owner row kept by migration 076 does not count (§4.2).
+    batlehub_core::services::organisation::org_write_gate(
+        &hot,
+        local_svc.as_ref().and_then(|s| s.ownership.as_deref()),
+        &PackageId::new(&registry, &name, ""),
+        &identity.0,
+        Action::OwnersWrite,
+    )
+    .await?;
     let vis: Visibility = body
         .visibility
         .parse()

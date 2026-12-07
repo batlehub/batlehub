@@ -135,19 +135,26 @@ pub async fn list_registries(
     // from it — a namespace-only grant (`@team/x`) or `releases:read` without
     // `source:read`: listed, `installable: false`, so a coordinate command can
     // resolve it and `setup apply` still writes nothing for it (RFC 0040 §17.1).
+    // Likewise `namespaces:claim` alone: the console's attach dialog lists the
+    // registries an owner may attach a prefix on from here (RFC 0015-bis §4.2).
     let mut via_namespace = std::collections::HashSet::new();
     if let (Some(svc), Some(granted)) = (svc.as_ref(), granted.as_ref()) {
         for (name, a) in granted {
-            if !a.installable
-                && batlehub_core::services::authz::holds_anywhere_in_registry(
-                    &svc.hot,
-                    name,
-                    &identity,
-                    batlehub_core::entities::Action::ReleasesRead,
+            if a.installable {
+                continue;
+            }
+            for action in [
+                batlehub_core::entities::Action::ReleasesRead,
+                batlehub_core::entities::Action::NamespacesClaim,
+            ] {
+                if batlehub_core::services::authz::holds_anywhere_in_registry(
+                    &svc.hot, name, &identity, action,
                 )
                 .await
-            {
-                via_namespace.insert(name.clone());
+                {
+                    via_namespace.insert(name.clone());
+                    break;
+                }
             }
         }
     }

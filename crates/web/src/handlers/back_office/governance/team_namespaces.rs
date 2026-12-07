@@ -222,7 +222,7 @@ pub async fn claim_namespace(
     responses(
         (status = 204, description = "Namespace released (or did not exist)"),
         (status = 403, description = "`owners:write` required"),
-        (status = 409, description = "Packages lie under the prefix (non-admin caller)"),
+        (status = 409, description = "Packages lie under the prefix (non-admin caller), or an organisation not born from a claim holds it"),
     ),
     security(("bearer_token" = [])),
 )]

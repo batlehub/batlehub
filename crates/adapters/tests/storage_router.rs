@@ -23,7 +23,7 @@ fn content_key(data: &[u8]) -> String {
 }
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    crate::common::require_db_url()
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -4001,7 +4001,7 @@
             "description": "`owners:write` required"
           },
           "409": {
-            "description": "Packages lie under the prefix (non-admin caller)"
+            "description": "Packages lie under the prefix (non-admin caller), or an organisation not born from a claim holds it"
           }
         },
         "security": [

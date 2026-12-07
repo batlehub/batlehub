@@ -15,7 +15,7 @@ use batlehub_adapters::db::PgArtifactMetaRepository;
 use batlehub_core::ports::{ArtifactCacheMeta, ArtifactInventory, ArtifactMetaRecord};
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    crate::common::require_db_url()
 }
 
 static TEST_ID: AtomicU64 = AtomicU64::new(0);

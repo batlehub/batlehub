@@ -182,10 +182,11 @@ impl OwnershipPort for InMemoryOwnershipStore {
             if owners.is_empty() {
                 continue;
             }
-            // An org's prefixes never overlap, so a package is under at most one.
+            // The longest prefix owns, as `find_namespace` answers.
             if let Some(ns) = namespaces
                 .iter()
-                .find(|ns| ns.registry == *registry && ns.covers(package))
+                .filter(|ns| ns.registry == *registry && ns.covers(package))
+                .max_by_key(|ns| ns.prefix.len())
             {
                 *out.entry(ns.slug.clone()).or_default() += 1;
             }

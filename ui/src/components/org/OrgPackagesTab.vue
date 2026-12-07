@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { listOrgPackages } from "@/client/sdk.gen";
-import type { OrgDto, OrgPackageListResponse, RegistryInfo } from "@/client/types.gen";
-import { useApi } from "@/composables/useApi";
+import { listOrgPackages, setPackageVisibility } from "@/client/sdk.gen";
+import type {
+  OrgDto,
+  OrgPackageDto,
+  OrgPackageListResponse,
+  RegistryInfo,
+  Visibility,
+} from "@/client/types.gen";
+import { extractMessage, useApi } from "@/composables/useApi";
 import { useAuth } from "@/composables/useAuth";
 import { packagePath } from "@/config/navigation";
-import { visibilityShortLabel } from "@/config/visibility";
+import { VISIBILITY_OPTIONS, visibilityShortLabel } from "@/config/visibility";
 import { formatRelative } from "@/lib/format";
 import { AsyncState } from "@/components/ui/async-state";
 import { Button } from "@/components/ui/button";
@@ -61,6 +67,27 @@ const showUpload = ref(false);
 const orgRegistries = computed(() =>
   props.registries.filter((r) => props.org.namespaces.some((n) => n.registry === r.name)),
 );
+
+// An owner sets each package's visibility here, as the namespace page used to.
+const visibilityOptions = computed(() =>
+  VISIBILITY_OPTIONS.map((o) => ({ value: o.value, label: t(o.shortLabel) })),
+);
+const saveError = ref<{ key: string; message: string } | null>(null);
+const rowKey = (p: OrgPackageDto) => `${p.registry}/${p.name}`;
+
+async function saveVisibility(p: OrgPackageDto, visibility: Visibility) {
+  saveError.value = null;
+  try {
+    const { error: apiErr } = await setPackageVisibility({
+      path: { registry: p.registry, name: p.name },
+      body: { visibility },
+    });
+    if (apiErr) throw new Error((apiErr as { message?: string })?.message ?? t("common.apiError"));
+    p.visibility = visibility;
+  } catch (e) {
+    saveError.value = { key: rowKey(p), message: extractMessage(e) };
+  }
+}
 </script>
 
 <template>
@@ -117,7 +144,7 @@ const orgRegistries = computed(() =>
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow v-for="p in data?.items" :key="`${p.registry}/${p.name}`">
+            <TableRow v-for="p in data?.items" :key="rowKey(p)">
               <TableCell class="font-mono text-sm">
                 <RouterLink
                   :to="packagePath(p.registry, p.name)"
@@ -127,7 +154,25 @@ const orgRegistries = computed(() =>
               </TableCell>
               <TableCell class="font-mono text-xs">{{ p.registry }}</TableCell>
               <TableCell class="font-mono text-xs">{{ p.latest }}</TableCell>
-              <TableCell class="text-sm">{{ t(visibilityShortLabel(p.visibility)) }}</TableCell>
+              <TableCell class="text-sm">
+                <template v-if="canManage">
+                  <Select
+                    :model-value="p.visibility"
+                    :options="visibilityOptions"
+                    :aria-label="`${t('packageVisibility.packageVisibility')}: ${p.name}`"
+                    class="w-36 text-xs"
+                    @update:model-value="saveVisibility(p, $event as Visibility)"
+                  />
+                  <p
+                    v-if="saveError?.key === rowKey(p)"
+                    role="alert"
+                    class="text-xs text-destructive mt-1"
+                  >
+                    {{ saveError.message }}
+                  </p>
+                </template>
+                <template v-else>{{ t(visibilityShortLabel(p.visibility)) }}</template>
+              </TableCell>
               <TableCell class="text-sm text-muted-foreground">{{
                 formatRelative(p.updated)
               }}</TableCell>

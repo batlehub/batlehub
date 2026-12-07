@@ -6615,7 +6615,7 @@ fn org_commands_follow_the_mocks() {
     assert_eq!(
         show,
         format!(
-            "ACME (acme)\nInternal platform libraries.\n\nNAMESPACES  {REGISTRY}/Acme\n\
+            "ACME (acme)\nInternal platform libraries.\n\nNAMESPACES  {REGISTRY}/acme\n\
              MEMBERS     2 (1 owner, 1 maintainer)\nPACKAGES    0\nDEFAULT     —\n"
         )
     );
@@ -6656,6 +6656,52 @@ fn org_commands_follow_the_mocks() {
     ok(&["-y", "org", "delete", "acme"], ALICE_TOKEN);
     let (code, _, _) = cli_exit(&["org", "show", "acme"], &base, ALICE_TOKEN);
     assert_ne!(code, 0, "gone");
+}
+
+#[test]
+fn org_packages_pages_and_says_how_many_are_left() {
+    let mut s = mockito::Server::new();
+    let row =
+        r#"{"registry":"r","name":"acme/x","latest":"1.0.0","visibility":"public","updated":null}"#;
+    s.mock("GET", "/api/v1/orgs/acme/packages")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("per_page".into(), "100".into()),
+        ]))
+        .with_body(format!(
+            r#"{{"items":[{row},{row}],"total":250,"page":1,"per_page":100}}"#
+        ))
+        .create();
+    s.mock("GET", "/api/v1/orgs/acme/packages")
+        .match_query(mockito::Matcher::UrlEncoded("page".into(), "2".into()))
+        .with_body(format!(
+            r#"{{"items":[{row}],"total":201,"page":2,"per_page":100}}"#
+        ))
+        .create();
+    let (code, out, err) = cli_exit(
+        &["org", "packages", "acme", "--page", "1"],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("acme/x"), "{out}");
+    assert!(!out.contains("page 1"), "the hint is not a row: {out}");
+    assert!(err.contains("page 1, 2 of 250"), "{err}");
+    let (code, _, err) = cli_exit(
+        &["org", "packages", "acme", "--page", "2"],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("of 201"), "the last page has no hint: {err}");
+    let (code, out, err) = cli_exit(
+        &["--format", "json", "org", "packages", "acme", "--page", "1"],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"total\": 250"), "{out}");
+    assert!(!err.contains("of 250"), "json carries its own total: {err}");
 }
 
 #[test]

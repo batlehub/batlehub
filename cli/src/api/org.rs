@@ -81,8 +81,13 @@ impl BatleHubClient {
         .await
     }
 
-    pub async fn org_packages(&self, slug: &str, registry: Option<&str>) -> Result<Value> {
-        let mut q = vec![("per_page", "100".to_owned())];
+    pub async fn org_packages(
+        &self,
+        slug: &str,
+        registry: Option<&str>,
+        page: u64,
+    ) -> Result<Value> {
+        let mut q = vec![("page", page.to_string()), ("per_page", "100".to_owned())];
         if let Some(r) = registry {
             q.push(("registry", r.to_owned()));
         }

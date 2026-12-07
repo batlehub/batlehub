@@ -10,46 +10,6 @@ use serde_json::Value;
 
 use batlehub_config::schema::RegistryMode;
 
-/// Build a minimal in-memory .nupkg (ZIP) containing a .nuspec with the given id/version.
-fn make_sample_nupkg(id: &str, version: &str, description: &str) -> Vec<u8> {
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
-    use zip::ZipWriter;
-
-    let nuspec = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
-  <metadata>
-    <id>{id}</id>
-    <version>{version}</version>
-    <description>{description}</description>
-    <authors>TestAuthor</authors>
-    <tags>test</tags>
-  </metadata>
-</package>"#
-    );
-
-    let mut buf = Vec::new();
-    let mut zip = ZipWriter::new(std::io::Cursor::new(&mut buf));
-    let opts = SimpleFileOptions::default();
-    zip.start_file(format!("{id}.nuspec"), opts).unwrap();
-    zip.write_all(nuspec.as_bytes()).unwrap();
-    zip.finish().unwrap();
-    buf
-}
-
-/// Wrap a .nupkg in a `multipart/form-data` body and return `(body_bytes, content_type_header)`.
-fn make_nuget_publish_body(nupkg: &[u8]) -> (Vec<u8>, String) {
-    let boundary = "nugetboundary";
-    let mut body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"package\"; filename=\"package.nupkg\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-    ).into_bytes();
-    body.extend_from_slice(nupkg);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let ct = format!("multipart/form-data; boundary={boundary}");
-    (body, ct)
-}
-
 #[actix_web::test]
 async fn nuget_service_index_returns_valid_json() {
     let app = make_local_nuget_app(RegistryMode::Local).await;

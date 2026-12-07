@@ -1026,6 +1026,10 @@ async fn main() -> Result<()> {
     }
     let org_svc = Arc::new(org_svc);
     org_svc
+        .canonicalise_prefixes()
+        .await
+        .context("canonicalising the organisations' namespace prefixes")?;
+    org_svc
         .rebuild()
         .await
         .context("building the organisation grants snapshot")?;

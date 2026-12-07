@@ -1075,6 +1075,20 @@ impl LocalRegistryService {
                 registry, package = name,
                 "owner row written under a namespace attached meanwhile could not be removed: {err}"
             );
+            return;
+        }
+        // The attach may have seen the row too and backed out (it undoes on a
+        // foreign row): without the namespace, the package needs its owner back.
+        if let Ok(None) =
+            crate::services::organisation::attached_namespace(&self.hot, registry, name).await
+        {
+            if let Err(err) = ownership.initialize_owner(registry, name, uid).await {
+                tracing::error!(
+                    registry,
+                    package = name,
+                    "the attach was taken back and the owner row could not be restored: {err}"
+                );
+            }
         }
     }
 }

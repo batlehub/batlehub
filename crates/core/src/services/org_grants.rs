@@ -95,6 +95,11 @@ impl OrgSnapshot {
             .max_by_key(|ns| ns.prefix.len())
     }
 
+    /// Every attached namespace of `registry`, members or not.
+    pub fn namespaces(&self, registry: &str) -> &[OrgNamespace] {
+        self.namespaces.get(registry).map_or(&[], Vec::as_slice)
+    }
+
     pub fn for_registry(&self, registry: &str) -> &[OrgNode] {
         self.by_registry.get(registry).map_or(&[], Vec::as_slice)
     }
@@ -175,18 +180,20 @@ pub fn org_slot<'a>(toml_prefixes: impl Iterator<Item = &'a str>, org_prefix: &s
 
 /// The organisation nodes that apply to `package`, with the TOML hierarchy's
 /// own `org_grants = false` switch honoured: the longest-prefix organisation
-/// only (attach refuses overlap, so only migration can nest two).
+/// only (attach refuses overlap, so only migration can nest two). That
+/// organisation is chosen among every attached namespace, so a nested one with
+/// no role node yet (members pending) does not hand its packages to the outer one.
 pub fn org_node_for<'a>(
     snapshot: &'a OrgSnapshot,
     registry: &str,
     grants: &RegistryGrants,
     package: &str,
 ) -> Option<&'a OrgNode> {
+    let owner = snapshot.find_namespace(registry, package)?;
     let hit = snapshot
         .for_registry(registry)
         .iter()
-        .filter(|n| n.ns.covers(package))
-        .max_by_key(|n| n.ns.prefix.len())?;
+        .find(|n| n.ns == *owner)?;
     let off = grants
         .namespaces
         .iter()

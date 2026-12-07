@@ -60,6 +60,9 @@ pub enum OrgCmd {
         slug: String,
         #[arg(long)]
         registry: Option<String>,
+        /// Page of 100, from 0
+        #[arg(long, default_value_t = 0)]
+        page: u64,
     },
     /// Remove the package owner rows left under the organisation's prefixes [owner]
     Handover { slug: String },
@@ -168,6 +171,22 @@ fn print_page(v: &Value) {
     }
     println!("PACKAGES    {}", v["package_count"].as_u64().unwrap_or(0));
     println!("DEFAULT     {}", visibility_label(&v["default_visibility"]));
+}
+
+/// "page N, M of TOTAL" when a page of `{ items, total, page, per_page }`
+/// leaves rows after it.
+fn more_pages_hint(v: &Value) -> Option<String> {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let shown = v["items"].as_array().map_or(0, Vec::len) as u64;
+    let seen = n("page") * n("per_page") + shown;
+    (seen < n("total")).then(|| {
+        format!(
+            "page {}, {shown} of {}; next: --page {}",
+            n("page"),
+            n("total"),
+            n("page") + 1
+        )
+    })
 }
 
 const ORG_COLUMNS: &[&str] = &["slug", "name", "role", "owners"];
@@ -291,13 +310,24 @@ pub async fn run(cmd: OrgCmd, client: &BatleHubClient) -> Result<()> {
                 Ok(())
             }
         },
-        OrgCmd::Packages { slug, registry } => {
-            let v = client.org_packages(&slug, registry.as_deref()).await?;
+        OrgCmd::Packages {
+            slug,
+            registry,
+            page,
+        } => {
+            let v = client
+                .org_packages(&slug, registry.as_deref(), page)
+                .await?;
             show(
                 &v,
                 &v["items"],
                 &["name", "registry", "latest", "visibility", "updated"],
-            )
+            )?;
+            // On stderr, so a piped table keeps only its rows.
+            if let Some(hint) = more_pages_hint(&v).filter(|_| !ctx().structured()) {
+                eprintln!("{hint}");
+            }
+            Ok(())
         }
         OrgCmd::Handover { slug } => {
             let v = client.org_handover(&slug).await?;

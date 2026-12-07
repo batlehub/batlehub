@@ -247,6 +247,7 @@ struct Fx {
     local: Arc<LocalRegistryService>,
     repo: Arc<dyn PackageRepository>,
     hot: HotConfigLock,
+    access: batlehub_web::AccessConfigLock,
 }
 
 type Wrap = Box<
@@ -296,6 +297,7 @@ async fn fixture_on(
         readme: cur.readme.clone(),
     });
     let repo = Arc::clone(&parts.admin_svc.repo);
+    let access = Arc::clone(&parts.access_config);
     let tokens = Arc::new(TokenGroups::default());
     let token_repo = Arc::clone(&tokens) as Arc<dyn batlehub_core::ports::UserTokenRepository>;
     let org = match audit {
@@ -338,6 +340,7 @@ async fn fixture_on(
             local,
             repo,
             hot,
+            access,
         },
     )
 }
@@ -565,9 +568,10 @@ async fn toml_grant_of_one_verb_does_not_open_another() {
     acme(&fx).await;
     assert_eq!(publish(&app, MALLORY, "acme/bot", "1.0.0").await, 403);
     assert_eq!(publish(&app, BOB, "acme/bot", "1.0.0").await, 200);
-    if let Err(e) = fx.local.yank(REG, "acme/bot", "1.0.0", &mallory()).await {
-        assert!(!e.to_string().contains("belongs to an organisation"), "{e}");
-    }
+    fx.local
+        .yank(REG, "acme/bot", "1.0.0", &mallory())
+        .await
+        .expect("the granted verb still passes the org gate");
 }
 
 #[actix_web::test]
@@ -701,6 +705,106 @@ async fn non_member_retention_pin_refused() {
             .await,
     );
     assert!(e.contains("belongs to an organisation"), "{e}");
+}
+
+#[actix_web::test]
+async fn non_member_channel_assign_refused() {
+    const JB: &str = "local-jetbrains";
+    let mut grants = registry_grants(JB, RegistryKind::Jetbrains, true);
+    grants.registry = Node::new(
+        Tier::Registry,
+        format!("registry:{JB}"),
+        Some(grants.registry.grants.clone().unwrap_or_default().grant(
+            SubjectMatcher::Role(Role::User),
+            [Action::JetbrainsChannelAssign],
+        )),
+    );
+    let (_app, fx) = fixture_on(JB, "jetbrains", grants, None, None).await;
+    seen(&fx.repo, &["alice"]).await;
+    org_owned_by(&fx, "acme", "user:static-token:alice").await;
+    let jb = RegistryFacts {
+        kind: RegistryKind::Jetbrains,
+        local_mode: true,
+    };
+    fx.org
+        .attach(&alice(), &net(), "acme", JB, "acme", jb)
+        .await
+        .expect("alice attaches acme");
+    let e = denied(
+        fx.local
+            .assign_channel(JB, "acme/ui", "1.0.0", "beta", &mallory())
+            .await,
+    );
+    assert!(e.contains("belongs to an organisation"), "{e}");
+}
+
+fn roles_only_grants() -> RegistryGrants {
+    let map = GrantMap::new()
+        .grant(SubjectMatcher::Role(Role::Admin), Action::ALL.to_vec())
+        .grant(
+            SubjectMatcher::User("static-token:alice".into()),
+            [Action::NamespacesClaim],
+        );
+    RegistryGrants {
+        kind: RegistryKind::Cargo,
+        registry: Node::new(Tier::Registry, format!("registry:{REG}"), Some(map)),
+        namespaces: Vec::new(),
+    }
+}
+
+#[actix_web::test]
+async fn namespaces_claim_alone_lists_the_registry_for_the_attach_dialog() {
+    let (app, fx) = fixture_on(REG, "cargo", roles_only_grants(), None, None).await;
+    fx.access.write().await.user.clear();
+    for (token, want) in [(ALICE, true), (MALLORY, false)] {
+        let (s, body, _) = http(&app, Method::GET, "/api/v1/registries", Some(token), None).await;
+        assert_eq!(s, 200);
+        let listed = body
+            .as_array()
+            .expect("an array")
+            .iter()
+            .any(|r| r["name"] == REG);
+        assert_eq!(listed, want, "{token}: only alice holds namespaces:claim");
+    }
+}
+
+#[actix_web::test]
+async fn org_grants_off_suppresses_role_grants() {
+    let (app, fx) = fixture_on(REG, "cargo", roles_only_grants(), None, None).await;
+    acme(&fx).await;
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
+    fx.ns
+        .set_visibility(REG, "acme/ui", Visibility::Team)
+        .await
+        .unwrap();
+    let read = |id: Identity| {
+        let local = Arc::clone(&fx.local);
+        async move {
+            local
+                .get_artifact(REG, "acme/ui", "1.0.0", Action::ReleasesRead, &id, &net())
+                .await
+                .map(|_| ())
+        }
+    };
+    read(carol())
+        .await
+        .expect("a member reads through her role");
+    let mut off = roles_only_grants();
+    off.namespaces.push((
+        "acme".into(),
+        Node::new(Tier::Namespace, "namespace:acme", None).with_org_grants_off(true),
+    ));
+    fx.hot
+        .write()
+        .await
+        .grants
+        .insert(REG.into(), Arc::new(off));
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.1").await, 403);
+    let refused = read(carol()).await;
+    assert!(
+        matches!(refused, Err(CoreError::AccessDenied(_))),
+        "{refused:?}"
+    );
 }
 
 #[actix_web::test]
@@ -1233,6 +1337,187 @@ async fn org_scans_see_every_package_past_a_thousand_versions() {
     );
 }
 
+struct VisibilityFailsAfter {
+    inner: Arc<InMemoryTeamNamespaceStore>,
+    writes_left: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl TeamNamespacePort for VisibilityFailsAfter {
+    async fn find_namespace(
+        &self,
+        r: &str,
+        p: &str,
+    ) -> Result<Option<batlehub_core::entities::TeamNamespace>, CoreError> {
+        self.inner.find_namespace(r, p).await
+    }
+    async fn list_namespaces(
+        &self,
+        r: &str,
+    ) -> Result<Vec<batlehub_core::entities::TeamNamespace>, CoreError> {
+        self.inner.list_namespaces(r).await
+    }
+    async fn claim_namespace(
+        &self,
+        ns: batlehub_core::entities::TeamNamespace,
+    ) -> Result<(), CoreError> {
+        self.inner.claim_namespace(ns).await
+    }
+    async fn release_namespace(&self, r: &str, p: &str) -> Result<(), CoreError> {
+        self.inner.release_namespace(r, p).await
+    }
+    async fn set_visibility(&self, r: &str, p: &str, v: Visibility) -> Result<(), CoreError> {
+        let left = self.writes_left.load(std::sync::atomic::Ordering::SeqCst);
+        if left == 0 {
+            return Err(CoreError::Database("visibility store down".into()));
+        }
+        self.writes_left
+            .store(left - 1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.set_visibility(r, p, v).await
+    }
+    async fn get_visibility(&self, r: &str, p: &str) -> Result<Visibility, CoreError> {
+        self.inner.get_visibility(r, p).await
+    }
+    async fn list_namespaces_for_groups(
+        &self,
+        g: &[String],
+    ) -> Result<Vec<batlehub_core::entities::TeamNamespace>, CoreError> {
+        self.inner.list_namespaces_for_groups(g).await
+    }
+    async fn list_packages_in_namespace(
+        &self,
+        r: &str,
+        p: &str,
+        limit: u64,
+        offset: u64,
+    ) -> Result<Vec<batlehub_core::entities::NamespacePackage>, CoreError> {
+        self.inner
+            .list_packages_in_namespace(r, p, limit, offset)
+            .await
+    }
+    async fn count_packages_in_namespace(&self, r: &str, p: &str) -> Result<u64, CoreError> {
+        self.inner.count_packages_in_namespace(r, p).await
+    }
+    async fn visible_orgs(
+        &self,
+        viewer: &batlehub_core::entities::ExploreViewer,
+        readable: &[batlehub_core::entities::ReadableScope],
+        only: Option<&str>,
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<String>, u64), CoreError> {
+        self.inner
+            .visible_orgs(viewer, readable, only, limit, offset)
+            .await
+    }
+    async fn org_packages(
+        &self,
+        slug: &str,
+        registry: Option<&str>,
+        viewer: &batlehub_core::entities::ExploreViewer,
+        readable: &[batlehub_core::entities::ReadableScope],
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<batlehub_core::entities::OrgPackage>, u64), CoreError> {
+        self.inner
+            .org_packages(slug, registry, viewer, readable, limit, offset)
+            .await
+    }
+    async fn org_package_counts(&self, slugs: &[String]) -> Result<Vec<(String, u64)>, CoreError> {
+        self.inner.org_package_counts(slugs).await
+    }
+    async fn namespace_packages(
+        &self,
+        ns: &OrgNamespace,
+    ) -> Result<Vec<batlehub_core::entities::OrgPackage>, CoreError> {
+        self.inner.namespace_packages(ns).await
+    }
+}
+
+async fn audit_details(fx: &Fx, action: AccessAction) -> Vec<String> {
+    fx.repo
+        .list_events(EventFilter {
+            actions: vec![action],
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.detail)
+        .collect()
+}
+
+#[actix_web::test]
+async fn partial_default_visibility_apply_is_audited() {
+    let (_app, fx) = fixture(false).await;
+    acme(&fx).await;
+    for p in ["acme/a", "acme/b", "acme/c"] {
+        seed(&fx, p, "1.0.0", 1).await;
+    }
+    fx.org
+        .edit(
+            &alice(),
+            &net(),
+            "acme",
+            None,
+            None,
+            Some(Some(Visibility::Private)),
+        )
+        .await
+        .unwrap();
+    let failing = OrgService::new(
+        fx.store.clone() as Arc<dyn OrganisationPort>,
+        fx.hot.clone(),
+    )
+    .with_audit(Arc::clone(&fx.repo))
+    .with_packages(Arc::new(VisibilityFailsAfter {
+        inner: fx.ns.clone(),
+        writes_left: 1.into(),
+    }) as Arc<dyn TeamNamespacePort>);
+    let r = failing
+        .apply_default_visibility(&alice(), &net(), "acme")
+        .await;
+    assert!(matches!(r, Err(CoreError::Database(_))), "{r:?}");
+    let details = audit_details(&fx, AccessAction::OrgVisibilityDefaultSet).await;
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains("packages=1") && d.contains("failed=true")),
+        "{details:?}"
+    );
+}
+
+#[actix_web::test]
+async fn handover_refusal_leaves_every_namespace_untouched() {
+    let (_app, fx) = fixture(false).await;
+    seen(&fx.repo, &["alice"]).await;
+    seed(&fx, "acme/x", "1.0.0", 1).await;
+    seed(&fx, "zeta/y", "1.0.0", 1).await;
+    org_owned_by(&fx, "acme", "user:static-token:alice").await;
+    for prefix in ["acme", "zeta"] {
+        fx.org
+            .attach(&admin(), &net(), "acme", REG, prefix, cargo())
+            .await
+            .expect("an admin attaches");
+    }
+    fx.ownership
+        .add_owner(REG, "acme/x", owner("alice"))
+        .await
+        .unwrap();
+    fx.ownership
+        .add_owner(REG, "zeta/y", owner("mallory"))
+        .await
+        .unwrap();
+    let m = conflict(fx.org.handover(&alice(), &net(), "acme").await);
+    assert!(m.contains("zeta/y"), "{m}");
+    assert_eq!(
+        owner_rows(&fx, "acme/x").await.len(),
+        1,
+        "the first namespace is not half handed over"
+    );
+}
+
 #[actix_web::test]
 async fn parent_org_leaves_a_nested_org_packages_alone() {
     let (_app, fx) = fixture(false).await;
@@ -1612,10 +1897,54 @@ async fn every_org_write_audited() {
         .await
         .unwrap();
     fx.org
-        .detach(&alice(), &net(), "acme", REG, "acme")
+        .edit(
+            &alice(),
+            &net(),
+            "acme",
+            None,
+            None,
+            Some(Some(Visibility::Private)),
+        )
+        .await
+        .unwrap();
+    fx.store
+        .set_member(
+            "acme",
+            OrgMember {
+                subject: "group::ops".into(),
+                role: OrgRole::Maintainer,
+                verbs_pending: true,
+            },
+        )
+        .await
+        .unwrap();
+    fx.org
+        .set_member(&alice(), &net(), "acme", "group::ops", OrgRole::Maintainer)
+        .await
+        .unwrap();
+    seed(&fx, "acme/x", "1.0.0", 1).await;
+    fx.ownership
+        .add_owner(REG, "acme/x", owner("alice"))
+        .await
+        .unwrap();
+    assert_eq!(fx.org.handover(&alice(), &net(), "acme").await.unwrap(), 1);
+    fx.org
+        .detach(&admin(), &net(), "acme", REG, "acme")
         .await
         .unwrap();
     fx.org.delete(&alice(), &net(), "acme").await.unwrap();
+    let member_sets = audit_details(&fx, AccessAction::OrgMemberSet).await;
+    assert!(
+        member_sets.iter().any(|d| d.contains("verbs=confirmed")),
+        "{member_sets:?}"
+    );
+    let removals = audit_details(&fx, AccessAction::RemoveOwner).await;
+    assert!(
+        removals
+            .iter()
+            .any(|d| d.contains("reason=handed to organisation")),
+        "{removals:?}"
+    );
     let actions: std::collections::BTreeSet<&str> = fx
         .repo
         .list_events(EventFilter {
@@ -1635,6 +1964,8 @@ async fn every_org_write_audited() {
         AccessAction::OrgEdited,
         AccessAction::OrgNamespaceDetached,
         AccessAction::OrgDeleted,
+        AccessAction::OrgVisibilityDefaultSet,
+        AccessAction::RemoveOwner,
     ] {
         assert!(actions.contains(a.as_str()), "{} not audited", a.as_str());
     }
@@ -1661,10 +1992,10 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
             OrgMember {
                 subject: "group::acme-dev".into(),
                 role: OrgRole::Maintainer,
-                verbs_pending: false,
+                verbs_pending: true,
             }
         )],
-        "ownerless, the group a maintainer: migration 076's shape"
+        "ownerless, the group a pending maintainer: migration 076's shape"
     );
     assert_eq!(publish(&app, MALLORY, "acme/x", "1.0.0").await, 403);
     assert_eq!(publish(&app, BOB, "acme/x", "1.0.0").await, 200);
@@ -1691,6 +2022,52 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
         .set_json(serde_json::json!({ "prefix": "acme/sub", "group_id": "other" }))
         .to_request();
     assert_eq!(call_service(&app, req).await.status(), 409);
+    assert_eq!(
+        fx.store.list_orgs().await.unwrap().len(),
+        1,
+        "the refused claim's new organisation is gone"
+    );
+}
+
+#[actix_web::test]
+async fn claim_route_does_not_reuse_an_org_with_an_owner() {
+    let (_app, fx) = fixture(false).await;
+    acme(&fx).await;
+    let ns = fx
+        .org
+        .claim_for_group(&admin(), &net(), REG, "billing", "acme-dev", cargo())
+        .await
+        .expect("claim");
+    assert_ne!(ns.slug, "acme", "alice gains nothing on billing");
+    assert_eq!(fx.store.namespaces("acme").await.unwrap().len(), 1);
+    let again = fx
+        .org
+        .claim_for_group(&admin(), &net(), REG, "billing2", "acme-dev", cargo())
+        .await
+        .expect("claim");
+    assert_eq!(again.slug, ns.slug, "a claim-born org is reused");
+}
+
+#[actix_web::test]
+async fn claim_route_respects_the_creator_cap() {
+    let (_app, fx) = fixture(false).await;
+    for i in 0..20 {
+        let slug = format!("loop{i}");
+        fx.org
+            .create(&admin(), &net(), &slug, None, "")
+            .await
+            .expect("under the cap");
+        fx.org
+            .delete(&admin(), &net(), &slug)
+            .await
+            .expect("delete");
+    }
+    let m = unprocessable(
+        fx.org
+            .claim_for_group(&admin(), &net(), REG, "acme", "acme-dev", cargo())
+            .await,
+    );
+    assert!(m.contains("20 organisations"), "{m}");
 }
 
 async fn acme_as_migration_076_leaves_a_claim(fx: &Fx) {
@@ -1827,15 +2204,149 @@ async fn deleted_orgs_count_against_the_creator_cap() {
 }
 
 #[actix_web::test]
-async fn release_route_under_orgs_detaches() {
+async fn release_route_under_orgs_detaches_only_a_claim_born_org() {
     let (app, fx) = fixture(false).await;
     acme(&fx).await;
-    let req = TestRequest::delete()
-        .uri(&format!("/api/v1/admin/registries/{REG}/namespaces/acme"))
-        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+    let release = |prefix: &str| {
+        TestRequest::delete()
+            .uri(&format!(
+                "/api/v1/admin/registries/{REG}/namespaces/{prefix}"
+            ))
+            .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+            .to_request()
+    };
+    let resp = call_service(&app, release("acme")).await;
+    assert_eq!(resp.status(), 409);
+    let body = String::from_utf8_lossy(&actix_web::test::read_body(resp).await).into_owned();
+    assert!(
+        body.contains("'acme'") && body.contains("/api/v1/orgs/acme/namespaces"),
+        "{body}"
+    );
+    assert_eq!(fx.store.all_namespaces(REG).await.unwrap().len(), 1);
+
+    fx.org
+        .claim_for_group(&admin(), &net(), REG, "billing", "billing-team", cargo())
+        .await
+        .expect("claim");
+    assert_eq!(call_service(&app, release("billing")).await.status(), 204);
+    let left = fx.store.all_namespaces(REG).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].prefix, "acme");
+}
+
+const NUGET: &str = "local-nuget";
+
+fn nuget() -> RegistryFacts {
+    RegistryFacts {
+        kind: RegistryKind::Nuget,
+        local_mode: true,
+    }
+}
+
+async fn nuget_fixture() -> (impl TestService, Fx) {
+    fixture_on(
+        NUGET,
+        "nuget",
+        registry_grants(NUGET, RegistryKind::Nuget, true),
+        None,
+        None,
+    )
+    .await
+}
+
+async fn nuget_push<S: TestService>(app: &S, token: &str, id: &str) -> u16 {
+    let (body, ct) = make_nuget_publish_body(&make_sample_nupkg(id, "1.0.0", "org fixture"));
+    let req = TestRequest::put()
+        .uri(&format!("/proxy/{NUGET}/nuget/api/v2/package"))
+        .insert_header(("Authorization", bearer(token)))
+        .insert_header(("Content-Type", ct))
+        .set_payload(body)
         .to_request();
-    assert_eq!(call_service(&app, req).await.status(), 204);
-    assert!(fx.store.all_namespaces(REG).await.unwrap().is_empty());
+    call_service(app, req).await.status().as_u16()
+}
+
+async fn contoso_with_acme_dev(fx: &Fx) {
+    seen(&fx.repo, &["alice"]).await;
+    org_owned_by(fx, "contoso", "user:static-token:alice").await;
+    fx.org
+        .set_member(
+            &admin(),
+            &net(),
+            "contoso",
+            "group::acme-dev",
+            OrgRole::Maintainer,
+        )
+        .await
+        .expect("maintainer");
+}
+
+#[actix_web::test]
+async fn mixed_case_nuget_prefix_detaches_by_its_typed_spelling() {
+    let (app, fx) = nuget_fixture().await;
+    contoso_with_acme_dev(&fx).await;
+    fx.org
+        .attach(&alice(), &net(), "contoso", NUGET, "Contoso", nuget())
+        .await
+        .expect("attach");
+    let resp = call_service(
+        &app,
+        TestRequest::delete()
+            .uri(&format!("/api/v1/orgs/contoso/namespaces/{NUGET}/Contoso"))
+            .insert_header(("Authorization", bearer(ALICE)))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    assert!(fx.store.all_namespaces(NUGET).await.unwrap().is_empty());
+}
+
+#[actix_web::test]
+async fn mixed_case_nuget_prefix_is_stored_canonical_and_gates_publish() {
+    let (app, fx) = nuget_fixture().await;
+    contoso_with_acme_dev(&fx).await;
+    let ns = fx
+        .org
+        .attach(&alice(), &net(), "contoso", NUGET, "Contoso", nuget())
+        .await
+        .expect("attach");
+    assert_eq!(ns.prefix, "contoso");
+    assert_eq!(nuget_push(&app, MALLORY, "Contoso.Lib").await, 403);
+    assert_eq!(nuget_push(&app, BOB, "Contoso.Lib").await, 201);
+}
+
+#[actix_web::test]
+async fn migrated_mixed_case_prefix_is_canonicalised_at_startup() {
+    let (app, fx) = nuget_fixture().await;
+    contoso_with_acme_dev(&fx).await;
+    org_owned_by(&fx, "twin", "user:static-token:alice").await;
+    for (slug, prefix) in [
+        ("contoso", "Contoso"),
+        ("twin", "Fabrikam"),
+        ("twin", "fabrikam"),
+    ] {
+        fx.store
+            .insert_migrated_namespace(OrgNamespace {
+                slug: slug.into(),
+                registry: NUGET.into(),
+                prefix: prefix.into(),
+                separator: '.',
+            })
+            .await;
+    }
+    fx.org.canonicalise_prefixes().await.expect("canonicalise");
+    fx.org.rebuild().await.expect("rebuild");
+    let mut prefixes: Vec<String> = fx
+        .store
+        .all_namespaces(NUGET)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|n| n.prefix)
+        .collect();
+    prefixes.sort();
+    assert_eq!(prefixes, ["Fabrikam", "contoso", "fabrikam"]);
+    assert_eq!(nuget_push(&app, MALLORY, "Contoso.Lib").await, 403);
+    assert_eq!(nuget_push(&app, BOB, "Contoso.Lib").await, 201);
 }
 
 async fn vsx_fixture() -> (impl TestService, Fx) {
@@ -1909,26 +2420,69 @@ async fn ovsx_create_namespace_on_foreign_org_404() {
     assert_eq!(fx.store.all_namespaces(VSX).await.unwrap().len(), 1);
 }
 
+#[actix_web::test]
+async fn ovsx_create_refused_attach_still_publishes_the_new_maintainer() {
+    use batlehub_core::services::ExploreCache;
+    let (app, fx) = vsx_fixture().await;
+    assert_eq!(ovsx_create(&app, ALICE, "digital", "x").await, 200);
+    let explore = Arc::new(ExploreCache::new());
+    let here = OrgService::new(
+        fx.store.clone() as Arc<dyn OrganisationPort>,
+        fx.hot.clone(),
+    )
+    .with_audit(Arc::clone(&fx.repo))
+    .with_packages(fx.ns.clone() as Arc<dyn TeamNamespacePort>)
+    .with_explore_cache(Arc::clone(&explore));
+    explore
+        .set_packages("k", Vec::new(), 1, vec![VSX.to_owned()])
+        .await;
+    let facts = RegistryFacts {
+        kind: RegistryKind::Openvsx,
+        local_mode: true,
+    };
+    let m = conflict(
+        here.openvsx_create(&alice(), &net(), VSX, "digital", "eng", facts)
+            .await,
+    );
+    assert!(m.contains("digital"), "{m}");
+    assert!(fx
+        .store
+        .members("digital")
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.subject == "group::eng" && m.role == OrgRole::Maintainer));
+    assert!(
+        explore.get_packages("k").await.is_none(),
+        "the member write rebuilt the snapshot"
+    );
+}
+
 struct Hooked {
     inner: Arc<dyn OwnershipPort>,
     orgs: Arc<InMemoryOrganisationStore>,
     hook: Hook,
     fired: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
 enum Hook {
     PublishAfterPreCheck,
     AttachBeforeOwnerWrite,
+    AttachUndoneAfterOwnerRemoval,
     RemovalFails,
     OrgLookupDownAfterOwnerWrite,
+    RowTakenBackAfterAttachRead,
 }
 
 #[async_trait]
 impl OwnershipPort for Hooked {
     async fn initialize_owner(&self, r: &str, p: &str, u: &str) -> Result<(), CoreError> {
-        if matches!(self.hook, Hook::AttachBeforeOwnerWrite)
-            && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+        if matches!(
+            self.hook,
+            Hook::AttachBeforeOwnerWrite | Hook::AttachUndoneAfterOwnerRemoval
+        ) && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             self.orgs
                 .attach_namespace(OrgNamespace {
@@ -1955,10 +2509,27 @@ impl OwnershipPort for Hooked {
         if matches!(self.hook, Hook::RemovalFails) {
             return Err(CoreError::Database("ownership store down".into()));
         }
-        self.inner.remove_owner(r, p, t, id).await
+        self.inner.remove_owner(r, p, t, id).await?;
+        if matches!(self.hook, Hook::AttachUndoneAfterOwnerRemoval) {
+            self.orgs.detach_namespace(REG, "acme").await?;
+        }
+        Ok(())
     }
     async fn list_owners(&self, r: &str, p: &str) -> Result<Vec<OwnerEntry>, CoreError> {
         let before = self.inner.list_owners(r, p).await?;
+        if matches!(self.hook, Hook::RowTakenBackAfterAttachRead) && p == "acme/w" {
+            match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => return Ok(Vec::new()),
+                1 => {
+                    for o in &before {
+                        self.inner
+                            .remove_owner(r, p, &o.principal_type, &o.principal_id)
+                            .await?;
+                    }
+                }
+                _ => {}
+            }
+        }
         if matches!(self.hook, Hook::PublishAfterPreCheck)
             && p == "acme/x"
             && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -1978,6 +2549,7 @@ async fn hooked_fixture(hook: Hook) -> (impl TestService, Fx) {
             orgs,
             hook,
             fired: false.into(),
+            reads: 0.into(),
         }) as Arc<dyn OwnershipPort>
     });
     fixture_on(
@@ -2048,6 +2620,39 @@ async fn owner_row_taken_back_when_an_attach_lands_mid_publish() {
     assert!(
         owner_rows(&fx, "acme/y").await.is_empty(),
         "no owner row survives under the organisation"
+    );
+}
+
+#[actix_web::test]
+async fn owner_row_restored_when_the_racing_attach_backs_out() {
+    let (app, fx) = hooked_fixture(Hook::AttachUndoneAfterOwnerRemoval).await;
+    acme_unattached(&fx).await;
+    assert_eq!(publish(&app, MALLORY, "acme/y", "1.0.0").await, 200);
+    assert!(fx.store.all_namespaces(REG).await.unwrap().is_empty());
+    assert_eq!(
+        owner_rows(&fx, "acme/y").await.len(),
+        1,
+        "neither an organisation nor an owner would leave the package to the next publisher"
+    );
+    assert_eq!(publish(&app, ALICE, "acme/y", "1.0.1").await, 403);
+}
+
+#[actix_web::test]
+async fn refused_attach_restores_the_row_a_racing_publish_took_back() {
+    let (app, fx) = hooked_fixture(Hook::RowTakenBackAfterAttachRead).await;
+    assert_eq!(publish(&app, MALLORY, "acme/w", "1.0.0").await, 200);
+    acme_unattached(&fx).await;
+    let m = conflict(
+        fx.org
+            .attach(&alice(), &net(), "acme", REG, "acme", cargo())
+            .await,
+    );
+    assert!(m.contains("acme/w"), "{m}");
+    assert!(fx.store.all_namespaces(REG).await.unwrap().is_empty());
+    assert_eq!(
+        owner_rows(&fx, "acme/w").await.len(),
+        1,
+        "the attach backed out, so the row the publish took back is restored"
     );
 }
 
@@ -2469,6 +3074,31 @@ async fn org_routes_matrix() {
             st(&app, Method::POST, &format!("{o}/handover"), who, None).await,
             want,
             "handover {who:?}"
+        );
+    }
+    fx.org
+        .edit(
+            &alice(),
+            &net(),
+            "acme",
+            None,
+            None,
+            Some(Some(Visibility::Internal)),
+        )
+        .await
+        .unwrap();
+    for (who, want) in [(b, 403), (m, 404), (None, 403), (a, 200), (adm, 200)] {
+        assert_eq!(
+            st(
+                &app,
+                Method::POST,
+                &format!("{o}/visibility/apply"),
+                who,
+                None
+            )
+            .await,
+            want,
+            "visibility apply {who:?}"
         );
     }
     let attach = |p: &str| Some(json!({ "registry": REG, "prefix": p }));
@@ -2939,6 +3569,102 @@ async fn package_owner_endpoints_gate_at_the_package() {
     );
     assert_eq!(st(&app, Method::POST, &uri, Some(ALICE), add).await, 409);
     assert!(owner_rows(&fx, "acme/x").await.is_empty());
+}
+
+async fn add_legacy_owner_rows(fx: &Fx, name: &str, principals: &[&str]) {
+    let owners = fx.local.ownership.as_ref().expect("ownership port");
+    for principal in principals {
+        owners
+            .add_owner(
+                REG,
+                name,
+                OwnerEntry {
+                    principal_type: "user".into(),
+                    principal_id: (*principal).into(),
+                    role: "owner".into(),
+                    granted_by: None,
+                },
+            )
+            .await
+            .expect("legacy owner row");
+    }
+}
+
+#[actix_web::test]
+async fn legacy_owner_row_cannot_set_visibility_under_org() {
+    let (app, fx) = fixture(true).await;
+    acme(&fx).await;
+    assert_eq!(publish(&app, BOB, "acme/x", "1.0.0").await, 200);
+    add_legacy_owner_rows(&fx, "acme/x", &["static-token:mallory"]).await;
+    let uri = visibility_uri("acme/x");
+    let put = |v: &str| Some(json!({ "visibility": v }));
+    assert_eq!(
+        st(&app, Method::PUT, &uri, Some(MALLORY), put("internal")).await,
+        403
+    );
+    assert_eq!(
+        st(&app, Method::PUT, &uri, Some(ALICE), put("internal")).await,
+        204
+    );
+    assert_eq!(
+        st(&app, Method::PUT, &uri, Some(ADMIN_TOKEN), put("public")).await,
+        204
+    );
+}
+
+#[actix_web::test]
+async fn legacy_owner_row_cannot_remove_owners_under_org() {
+    let (app, fx) = fixture(true).await;
+    acme(&fx).await;
+    assert_eq!(publish(&app, BOB, "acme/x", "1.0.0").await, 200);
+    add_legacy_owner_rows(
+        &fx,
+        "acme/x",
+        &[
+            "static-token:mallory",
+            "static-token:carol",
+            "static-token:erin",
+        ],
+    )
+    .await;
+    let remove = |principal: &str| {
+        format!("/api/v1/admin/registries/{REG}/packages/acme%2Fx/owners/user/{principal}")
+    };
+    assert_eq!(
+        st(
+            &app,
+            Method::DELETE,
+            &remove("static-token:carol"),
+            Some(MALLORY),
+            None
+        )
+        .await,
+        403
+    );
+    assert_eq!(owner_rows(&fx, "acme/x").await.len(), 3);
+    assert_eq!(
+        st(
+            &app,
+            Method::DELETE,
+            &remove("static-token:carol"),
+            Some(ALICE),
+            None
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        st(
+            &app,
+            Method::DELETE,
+            &remove("static-token:erin"),
+            Some(ADMIN_TOKEN),
+            None
+        )
+        .await,
+        204
+    );
+    assert_eq!(owner_rows(&fx, "acme/x").await.len(), 1);
 }
 
 #[actix_web::test]

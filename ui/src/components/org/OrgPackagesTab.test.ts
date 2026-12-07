@@ -1,9 +1,15 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { listMock } = vi.hoisted(() => ({ listMock: vi.fn() }));
+const { listMock, setVisibilityMock } = vi.hoisted(() => ({
+  listMock: vi.fn(),
+  setVisibilityMock: vi.fn(),
+}));
 
-vi.mock("@/client/sdk.gen", () => ({ listOrgPackages: listMock }));
+vi.mock("@/client/sdk.gen", () => ({
+  listOrgPackages: listMock,
+  setPackageVisibility: setVisibilityMock,
+}));
 vi.mock("@/composables/useAuth", async () => {
   const { ref } = await import("vue");
   return { useAuth: () => ({ token: ref("t") }) };
@@ -70,7 +76,33 @@ async function mountTab(
 
 describe("OrgPackagesTab (RFC 0015-bis §4.5)", () => {
   beforeEach(() => {
-    listMock.mockReset().mockResolvedValue({ data: PAGE });
+    listMock.mockReset().mockResolvedValue({ data: structuredClone(PAGE) });
+    setVisibilityMock.mockReset().mockResolvedValue({ data: undefined });
+  });
+
+  it("lets an owner set a package's visibility in its row, a reader only read it", async () => {
+    const reader = await mountTab();
+    expect(reader.findAllComponents(Select)).toHaveLength(1);
+    reader.unmount();
+
+    const owner = await mountTab({ canManage: true });
+    const rowSelects = owner.findAllComponents(Select).slice(1);
+    expect(rowSelects).toHaveLength(2);
+    expect(rowSelects[0]!.props("modelValue")).toBe("team");
+    expect(rowSelects[0]!.props("ariaLabel")).toBe("Package visibility: @acme/ui");
+    rowSelects[0]!.vm.$emit("update:modelValue", "private");
+    await flushPromises();
+    expect(setVisibilityMock).toHaveBeenCalledWith({
+      path: { registry: "npm-local", name: "@acme/ui" },
+      body: { visibility: "private" },
+    });
+    expect(owner.findAllComponents(Select)[1]!.props("modelValue")).toBe("private");
+
+    setVisibilityMock.mockResolvedValue({ error: { message: "wider than the operator allows" } });
+    owner.findAllComponents(Select)[2]!.vm.$emit("update:modelValue", "public");
+    await flushPromises();
+    expect(owner.get('tbody [role="alert"]').text()).toContain("wider than the operator allows");
+    expect(owner.findAllComponents(Select)[2]!.props("modelValue")).toBe("internal");
   });
 
   it("lists one table across registries, `team` shown as Organisation", async () => {

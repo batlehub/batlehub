@@ -15,7 +15,7 @@ use batlehub_adapters::local_registry::PostgresLocalRegistry;
 use batlehub_core::{entities::PublishedPackage, error::CoreError, ports::LocalRegistryBackend};
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    crate::common::require_db_url()
 }
 
 static TEST_ID: AtomicU64 = AtomicU64::new(0);
