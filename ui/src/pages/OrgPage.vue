@@ -67,7 +67,11 @@ watch(
  */
 const caller = computed(() => {
   const id = identity.value;
-  return id ? [id.user_id ?? "", id.role, [...id.groups].sort().join(",")].join("::") : "";
+  return id
+    ? [id.user_id ?? "", id.role, [...id.groups].sort((a, b) => a.localeCompare(b)).join(",")].join(
+        "::",
+      )
+    : "";
 });
 watch(caller, () => void load());
 

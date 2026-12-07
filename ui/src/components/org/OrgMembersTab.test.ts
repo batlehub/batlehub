@@ -235,7 +235,9 @@ describe("OrgMembersTab, what the server knows (RFC 0015-bis §4.4, §4.5)", () 
 
   it("shows the marker without a confirm button to a non-owner", async () => {
     listMock.mockReset().mockResolvedValue({
-      data: [{ subject: "group::acme-devs", kind: "group", role: "maintainer", verbs_pending: true }],
+      data: [
+        { subject: "group::acme-devs", kind: "group", role: "maintainer", verbs_pending: true },
+      ],
     });
     const wrapper = await mountTab(false);
     expect(wrapper.find("tbody tr").text()).toContain("migrated, role not yet confirmed");
