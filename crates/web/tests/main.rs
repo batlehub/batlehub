@@ -1,7 +1,3 @@
-//! The one integration-test crate of batlehub-web (`autotests = false`): every
-//! file of tests/ is a module here, so the shared code is compiled and linked
-//! once instead of once per file. Run one file with `cargo test --test it <file>::`.
-
 mod common;
 
 mod admin_access_check;
@@ -123,7 +119,6 @@ mod vsx_signing;
 mod vuln_findings;
 mod vuln_proxy_endpoints;
 
-/// A file of tests/ missing from the list above is never compiled: fail instead.
 #[test]
 fn every_test_file_is_a_module() {
     let main = include_str!("main.rs");

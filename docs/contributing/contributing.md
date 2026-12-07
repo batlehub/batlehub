@@ -457,11 +457,11 @@ cargo install cargo-llvm-cov
 cargo llvm-cov --no-report --workspace
 
 # Add each integration test that needs separate invocation
-cargo llvm-cov --no-report -p batlehub-adapters --test it actions_oidc::
-cargo llvm-cov --no-report -p batlehub-adapters --test it pg_cache::     # needs DATABASE_URL
-cargo llvm-cov --no-report -p batlehub-adapters --test it local_registry::  # needs DATABASE_URL
-cargo llvm-cov --no-report -p batlehub-adapters --test it storage_router::  # needs DATABASE_URL
-cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it s3_storage::  # needs S3
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- actions_oidc::
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- pg_cache::     # needs DATABASE_URL
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- local_registry::  # needs DATABASE_URL
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- storage_router::  # needs DATABASE_URL
+cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it -- s3_storage::  # needs S3
 
 # Generate the report
 cargo llvm-cov report --html --output-dir coverage/html
