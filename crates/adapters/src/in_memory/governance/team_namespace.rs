@@ -6,7 +6,7 @@ use tokio::sync::RwLock;
 
 use batlehub_core::{
     entities::{
-        member_subject_key, readable_in, ExploreViewer, NamespacePackage, OrgPackage,
+        member_subject_key, readable_in, ExploreViewer, NamespacePackage, OrgNamespace, OrgPackage,
         ReadableScope, TeamNamespace, Visibility,
     },
     error::CoreError,
@@ -354,8 +354,9 @@ impl TeamNamespacePort for InMemoryTeamNamespaceStore {
             if registry.is_some_and(|r| r != ns.registry) {
                 continue;
             }
+            let all = orgs.all_namespaces(&ns.registry).await?;
             for name in backend.list_package_names(&ns.registry).await? {
-                if !ns.covers(&name)
+                if !ns.owns(&name, &all)
                     || !self
                         .package_visible(viewer, readable, &ns.registry, &name)
                         .await?
@@ -403,6 +404,39 @@ impl TeamNamespacePort for InMemoryTeamNamespaceStore {
                 out.push((slug.clone(), n));
             }
         }
+        Ok(out)
+    }
+
+    async fn namespace_packages(&self, ns: &OrgNamespace) -> Result<Vec<OrgPackage>, CoreError> {
+        let Some(backend) = &self.backend else {
+            return Ok(Vec::new());
+        };
+        // No organisation store: nothing nests, as `claim_for` reads it.
+        let all = match &self.orgs {
+            Some(orgs) => orgs.all_namespaces(&ns.registry).await?,
+            None => Vec::new(),
+        };
+        let mut out = Vec::new();
+        for name in backend.list_package_names(&ns.registry).await? {
+            if !ns.owns(&name, &all) {
+                continue;
+            }
+            let newest = backend
+                .get_versions(&ns.registry, &name)
+                .await?
+                .into_iter()
+                .max_by_key(|p| p.published_at);
+            if let Some(p) = newest {
+                out.push(OrgPackage {
+                    registry: ns.registry.clone(),
+                    visibility: self.get_visibility(&ns.registry, &name).await?,
+                    name,
+                    latest: p.version,
+                    updated: p.published_at,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 }

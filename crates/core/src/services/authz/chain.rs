@@ -376,8 +376,9 @@ async fn authorize_grants(
 }
 
 /// Does `subject` hold `action` anywhere a **configured** node of this registry
-/// could grant it — the instance tier, the registry node, or any one of its
-/// namespaces?
+/// could grant it — the instance tier, the registry node, any one of its
+/// namespaces, or an organisation's role node on one (RFC 0015-bis §5.1), as
+/// a download resolves it?
 ///
 /// # Why a second question exists at all
 ///
@@ -418,9 +419,9 @@ pub async fn holds_anywhere_in_registry(
     subject: &Identity,
     action: Action,
 ) -> bool {
-    let grants = {
+    let (grants, orgs) = {
         let hot = hot.read().await;
-        hot.grants.get(registry).cloned()
+        (hot.grants.get(registry).cloned(), hot.org_grants.snapshot())
     };
     // Absent policy constrains nothing — `authorize_grants`' own reading, and
     // for its reason: a deployment that has never written a policy has to
@@ -430,7 +431,8 @@ pub async fn holds_anywhere_in_registry(
     };
     let subject = crate::entities::Subject::Identity(subject.clone());
 
-    let mut registry_path = instance_prefix(hot).await;
+    let instance = instance_prefix(hot).await;
+    let mut registry_path = instance.clone();
     registry_path.push(grants.registry.clone());
     let holds = |path: &[crate::entities::Node]| {
         crate::entities::resolve(path, &subject).holds(action) || active_shadow(path).is_some()
@@ -441,6 +443,17 @@ pub async fn holds_anywhere_in_registry(
     for (_, node) in &grants.namespaces {
         let mut path = registry_path.clone();
         path.push(node.clone());
+        if holds(&path) {
+            return true;
+        }
+    }
+    // An organisation's role grants, on the path a package named after its
+    // prefix resolves over on download (`resolution_path`): its seals, its
+    // `org_grants = false` and its slot among the TOML namespaces. A non-member
+    // matches no role node, so this widens nothing for them.
+    for org in orgs.for_registry(registry) {
+        let mut path = instance.clone();
+        path.extend(grants.path_with_orgs(&orgs, &org.ns.prefix));
         if holds(&path) {
             return true;
         }

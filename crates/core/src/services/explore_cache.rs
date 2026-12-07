@@ -197,8 +197,9 @@ impl ExploreCache {
         *seen = Some(now);
     }
 
-    /// [`Self::invalidate`] without the announcement.
-    async fn invalidate_local(&self, registry: Option<&str>) {
+    /// [`Self::invalidate`] without the announcement: for a caller every
+    /// replica runs anyway (the organisation snapshot rebuild).
+    pub(crate) async fn invalidate_local(&self, registry: Option<&str>) {
         match registry {
             None => {
                 self.packages.write().await.clear();

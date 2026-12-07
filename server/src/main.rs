@@ -1019,7 +1019,8 @@ async fn main() -> Result<()> {
     .with_ownership(Arc::clone(&ownership_store))
     .with_packages(Arc::clone(&team_namespace_store))
     .with_audit(repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>)
-    .with_tokens(repo.clone() as Arc<dyn batlehub_core::ports::UserTokenRepository>);
+    .with_tokens(repo.clone() as Arc<dyn batlehub_core::ports::UserTokenRepository>)
+    .with_explore_cache(Arc::clone(&admin_svc.explore_cache));
     if let Some(ref cluster) = cluster_state {
         org_svc = org_svc.with_cluster(Arc::clone(cluster));
     }

@@ -1817,7 +1817,8 @@ pub async fn org_service_for(
     let mut svc =
         batlehub_core::services::organisation::OrgService::new(store, local_svc.hot.clone())
             .with_audit(Arc::clone(&admin_svc.repo))
-            .with_tokens(Arc::clone(token_repo));
+            .with_tokens(Arc::clone(token_repo))
+            .with_explore_cache(Arc::clone(&admin_svc.explore_cache));
     if let Some(o) = &local_svc.ownership {
         svc = svc.with_ownership(Arc::clone(o));
     }

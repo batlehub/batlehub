@@ -2,7 +2,8 @@ use async_trait::async_trait;
 
 use crate::{
     entities::{
-        ExploreViewer, NamespacePackage, OrgPackage, ReadableScope, TeamNamespace, Visibility,
+        ExploreViewer, NamespacePackage, OrgNamespace, OrgPackage, ReadableScope, TeamNamespace,
+        Visibility,
     },
     error::CoreError,
 };
@@ -101,8 +102,9 @@ pub trait TeamNamespacePort: Send + Sync {
         offset: u64,
     ) -> Result<(Vec<String>, u64), CoreError>;
 
-    /// One page (by registry, name) of the packages under `slug`'s namespaces
-    /// that pass the same gate, with the total. `limit = 0` counts only.
+    /// One page (by registry, name) of the packages `slug`'s namespaces own
+    /// (not under another organisation's longer prefix, which owns them) that
+    /// pass the same gate, with the total. `limit = 0` counts only.
     async fn org_packages(
         &self,
         slug: &str,
@@ -118,4 +120,11 @@ pub trait TeamNamespacePort: Send + Sync {
     /// the count a member or an admin sees, which is every package of the
     /// organisation (§4.2); no caller of it is anyone else.
     async fn org_package_counts(&self, slugs: &[String]) -> Result<Vec<(String, u64)>, CoreError>;
+
+    /// Every published package `ns` owns, one row each with its newest version,
+    /// whether or not `ns` is attached yet: under its prefix and not under a
+    /// longer prefix another organisation owns. Ungated and never paged: the
+    /// attach and hand-over checks and the default-visibility apply decide on
+    /// the whole set.
+    async fn namespace_packages(&self, ns: &OrgNamespace) -> Result<Vec<OrgPackage>, CoreError>;
 }

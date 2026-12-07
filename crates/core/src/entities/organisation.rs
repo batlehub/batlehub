@@ -184,6 +184,20 @@ impl OrgNamespace {
             }
             .covers(&self.prefix)
     }
+
+    /// Whether `package` belongs to this namespace's organisation: covered here
+    /// and by no longer prefix another organisation owns among `all` (the
+    /// registry's namespaces). Only migration nests two (§14); the longest
+    /// prefix owns, as `find_namespace` answers.
+    pub fn owns(&self, package: &str, all: &[OrgNamespace]) -> bool {
+        self.covers(package)
+            && !all.iter().any(|n| {
+                n.slug != self.slug
+                    && n.registry == self.registry
+                    && n.prefix.len() > self.prefix.len()
+                    && n.covers(package)
+            })
+    }
 }
 
 /// The strongest role `identity` holds in `members`, the union of every way it is one.

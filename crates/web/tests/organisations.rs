@@ -1129,6 +1129,312 @@ async fn attach_removes_owner_rows_and_grants() {
         .is_empty());
 }
 
+async fn seed(fx: &Fx, name: &str, version: &str, at: i64) {
+    let pkg = batlehub_core::entities::PublishedPackage {
+        registry: REG.to_owned(),
+        name: name.to_owned(),
+        version: version.to_owned(),
+        checksum: format!("{:064x}", 0u64),
+        yanked: false,
+        deprecated: false,
+        deprecation_message: None,
+        unlisted: false,
+        index_metadata: serde_json::json!({}),
+        published_at: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(at),
+        published_by: None,
+        signature_bytes: None,
+        signature_type: None,
+        visibility: Visibility::Public,
+        retention_keep: false,
+    };
+    fx.local.backend.publish(pkg).await.expect("publish");
+    fx.local
+        .backend
+        .commit_publish(REG, name, version)
+        .await
+        .expect("commit");
+}
+
+fn owner(user: &str) -> OwnerEntry {
+    OwnerEntry {
+        principal_type: "user".into(),
+        principal_id: format!("static-token:{user}"),
+        role: "admin".into(),
+        granted_by: None,
+    }
+}
+
+async fn org_owned_by(fx: &Fx, slug: &str, owner: &str) {
+    fx.org
+        .create(&admin(), &net(), slug, None, "")
+        .await
+        .expect("admin creates");
+    fx.org
+        .set_member(&admin(), &net(), slug, owner, OrgRole::Owner)
+        .await
+        .expect("owner");
+    fx.org
+        .remove_member(&admin(), &net(), slug, "user:static-token:admin")
+        .await
+        .expect("the admin steps out");
+}
+
+#[actix_web::test]
+async fn org_scans_see_every_package_past_a_thousand_versions() {
+    let (_app, fx) = fixture(false).await;
+    seen(&fx.repo, &["alice"]).await;
+    for p in 0..40 {
+        for v in 0..30 {
+            seed(
+                &fx,
+                &format!("acme/p{p:02}"),
+                &format!("1.0.{v}"),
+                p * 100 + v,
+            )
+            .await;
+        }
+    }
+    fx.ownership
+        .add_owner(REG, "acme/p39", owner("mallory"))
+        .await
+        .unwrap();
+    org_owned_by(&fx, "acme", "user:static-token:alice").await;
+    let m = conflict(
+        fx.org
+            .attach(&alice(), &net(), "acme", REG, "acme", cargo())
+            .await,
+    );
+    assert!(m.contains("acme/p39"), "rule 5 saw the last package: {m}");
+    fx.org
+        .attach(&admin(), &net(), "acme", REG, "acme", cargo())
+        .await
+        .expect("an admin decides the takeover");
+    assert!(owner_rows(&fx, "acme/p39").await.is_empty());
+    fx.org
+        .edit(
+            &alice(),
+            &net(),
+            "acme",
+            None,
+            None,
+            Some(Some(Visibility::Private)),
+        )
+        .await
+        .unwrap();
+    let n = fx
+        .org
+        .apply_default_visibility(&alice(), &net(), "acme")
+        .await
+        .unwrap();
+    assert_eq!(n, 40);
+    assert_eq!(
+        fx.ns.get_visibility(REG, "acme/p39").await.unwrap(),
+        Visibility::Private
+    );
+}
+
+#[actix_web::test]
+async fn parent_org_leaves_a_nested_org_packages_alone() {
+    let (_app, fx) = fixture(false).await;
+    seen(&fx.repo, &["alice", "carol"]).await;
+    org_owned_by(&fx, "platform", "user:static-token:alice").await;
+    org_owned_by(&fx, "security", "user:static-token:carol").await;
+    fx.org
+        .attach(&alice(), &net(), "platform", REG, "acme", cargo())
+        .await
+        .expect("attach");
+    fx.store
+        .insert_migrated_namespace(OrgNamespace {
+            slug: "security".into(),
+            registry: REG.into(),
+            prefix: "acme/secret".into(),
+            separator: '/',
+        })
+        .await;
+    seed(&fx, "acme/ui", "1.0.0", 1).await;
+    seed(&fx, "acme/secret/x", "1.0.0", 2).await;
+    fx.ownership
+        .add_owner(REG, "acme/secret/x", owner("mallory"))
+        .await
+        .unwrap();
+
+    let names = |rows: Vec<batlehub_core::entities::OrgPackage>| {
+        rows.into_iter().map(|p| p.name).collect::<Vec<_>>()
+    };
+    let (rows, total) = fx
+        .org
+        .packages(&alice(), "platform", None, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!((names(rows), total), (vec!["acme/ui".to_owned()], 1));
+    let (rows, _) = fx
+        .org
+        .packages(&carol(), "security", None, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(names(rows), ["acme/secret/x"]);
+
+    fx.org
+        .edit(
+            &alice(),
+            &net(),
+            "platform",
+            None,
+            None,
+            Some(Some(Visibility::Private)),
+        )
+        .await
+        .unwrap();
+    let n = fx
+        .org
+        .apply_default_visibility(&alice(), &net(), "platform")
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        fx.ns.get_visibility(REG, "acme/secret/x").await.unwrap(),
+        Visibility::Public,
+        "the child's package keeps its visibility"
+    );
+
+    let removed = fx
+        .org
+        .handover(&alice(), &net(), "platform")
+        .await
+        .expect("the child's foreign owner is not the parent's");
+    assert_eq!(removed, 0);
+    assert_eq!(owner_rows(&fx, "acme/secret/x").await.len(), 1);
+}
+
+#[actix_web::test]
+async fn org_changes_flush_the_explore_cache() {
+    use batlehub_core::services::ExploreCache;
+    let (_app, fx) = fixture(false).await;
+    acme(&fx).await;
+    let explore = Arc::new(ExploreCache::new());
+    let here = OrgService::new(
+        fx.store.clone() as Arc<dyn OrganisationPort>,
+        fx.hot.clone(),
+    )
+    .with_audit(Arc::clone(&fx.repo))
+    .with_packages(fx.ns.clone() as Arc<dyn TeamNamespacePort>)
+    .with_explore_cache(Arc::clone(&explore));
+    let cached = || async {
+        explore
+            .set_packages("k", Vec::new(), 1, vec![REG.to_owned()])
+            .await;
+    };
+    let flushed = || async { explore.get_packages("k").await.is_none() };
+
+    cached().await;
+    here.remove_member(&admin(), &net(), "acme", "user:static-token:carol")
+        .await
+        .expect("carol removed");
+    assert!(flushed().await, "member removal");
+
+    cached().await;
+    here.edit(
+        &alice(),
+        &net(),
+        "acme",
+        None,
+        None,
+        Some(Some(Visibility::Private)),
+    )
+    .await
+    .unwrap();
+    seed(&fx, "acme/ui", "1.0.0", 1).await;
+    here.apply_default_visibility(&alice(), &net(), "acme")
+        .await
+        .unwrap();
+    assert!(flushed().await, "default visibility applied");
+
+    cached().await;
+    fx.org
+        .detach(&admin(), &net(), "acme", REG, "acme")
+        .await
+        .unwrap();
+    assert!(!flushed().await, "another service's write");
+    here.rebuild().await.unwrap();
+    assert!(flushed().await, "the cluster-sync rebuild");
+}
+
+#[actix_web::test]
+async fn org_roles_count_anywhere_in_the_registry() {
+    use batlehub_core::services::authz::holds_anywhere_in_registry;
+    let closed = GrantMap::new()
+        .grant(SubjectMatcher::Role(Role::Admin), Action::ALL.to_vec())
+        .grant(
+            SubjectMatcher::User("static-token:alice".into()),
+            [Action::NamespacesClaim],
+        );
+    let grants = RegistryGrants {
+        kind: RegistryKind::Cargo,
+        registry: Node::new(Tier::Registry, format!("registry:{REG}"), Some(closed)),
+        namespaces: Vec::new(),
+    };
+    let (app, fx) = fixture_on(REG, "cargo", grants, None, None).await;
+    acme(&fx).await;
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
+    let holds = |id: Identity, a: Action| {
+        let hot = fx.hot.clone();
+        async move { holds_anywhere_in_registry(&hot, REG, &id, a).await }
+    };
+    assert!(holds(bob(), Action::ReleasesPublish).await, "a maintainer");
+    assert!(holds(carol(), Action::ReleasesRead).await, "a member");
+    assert!(
+        !holds(carol(), Action::ReleasesPublish).await,
+        "not a member's"
+    );
+    assert!(!holds(mallory(), Action::ReleasesRead).await, "an outsider");
+}
+
+#[actix_web::test]
+async fn sealed_flag_follows_what_the_resolver_cuts() {
+    let (app, fx) = fixture(false).await;
+    seen(&fx.repo, &["alice"]).await;
+    org_owned_by(&fx, "acme-ui", "user:static-token:alice").await;
+    fx.org
+        .set_member(
+            &admin(),
+            &net(),
+            "acme-ui",
+            "group::acme-dev",
+            OrgRole::Maintainer,
+        )
+        .await
+        .unwrap();
+    let ns = fx
+        .org
+        .attach(&alice(), &net(), "acme-ui", REG, "acme/ui", cargo())
+        .await
+        .expect("attach");
+    let seal_at = |prefix: &'static str| {
+        let hot = fx.hot.clone();
+        async move {
+            let mut g = registry_grants(REG, RegistryKind::Cargo, false);
+            g.namespaces.push((
+                prefix.into(),
+                Node::new(
+                    Tier::Namespace,
+                    format!("namespace:{prefix}"),
+                    Some(GrantMap::sealed()),
+                ),
+            ));
+            hot.write().await.grants.insert(REG.into(), Arc::new(g));
+        }
+    };
+    seal_at("acme").await;
+    assert!(!fx.org.operator_facts(&ns).await.sealed, "an ancestor seal");
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.0").await, 200);
+    seal_at("acme/ui").await;
+    assert!(
+        fx.org.operator_facts(&ns).await.sealed,
+        "a seal at the prefix"
+    );
+    assert_eq!(publish(&app, BOB, "acme/ui", "1.0.1").await, 403);
+}
+
 #[actix_web::test]
 async fn org_default_visibility_applies_at_first_publish() {
     let (app, fx) = fixture(false).await;

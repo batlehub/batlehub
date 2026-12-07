@@ -29,8 +29,6 @@ use crate::services::org_grants::OrgSnapshot;
 const STORE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Cluster-sync topic the snapshot rebuild rides (§5.2).
 pub const ORGS_TOPIC: &str = "orgs";
-/// How many package versions one page-visibility, listing or apply pass reads.
-const PACKAGE_SCAN_CAP: u64 = 1000;
 /// How many `<base>--<n>` slugs a claim-born organisation tries before giving up.
 const SLUG_ATTEMPTS: usize = 100;
 
@@ -197,7 +195,8 @@ pub struct OrgSummary {
 pub struct OperatorFacts {
     /// The narrowest default an owner may pick here: the TOML tiers' visibility.
     pub visibility_floor: Visibility,
-    /// `grants = {}` at this prefix or above it: the org's roles grant nothing.
+    /// `grants = {}` at this prefix: the org's roles grant nothing here. A seal
+    /// above it does not cut them (RFC 0015 §4.3: a seal cuts what is above it).
     pub sealed: bool,
     /// `org_grants = false` on this prefix's block.
     pub org_grants_off: bool,
@@ -238,6 +237,26 @@ fn sealed_at(g: &crate::entities::RegistryGrants, ns: &OrgNamespace) -> bool {
     })
 }
 
+/// Whether a seal cuts the organisation's role grants at `ns` itself, as the
+/// resolver places them (`path_with_orgs`): the org node sits before the first
+/// TOML namespace at least as deep (`org_slot`), so only a seal at the prefix
+/// cuts it. A seal above it is cut off by the node, not the other way round;
+/// one deeper cuts only its own subtree.
+fn seal_cuts_roles(g: &crate::entities::RegistryGrants, ns: &OrgNamespace) -> bool {
+    let on_path: Vec<&(String, crate::entities::Node)> = g
+        .namespaces
+        .iter()
+        .filter(|(p, _)| crate::entities::namespace_matches(g.kind, p, &ns.prefix))
+        .collect();
+    let slot =
+        crate::services::org_grants::org_slot(on_path.iter().map(|(p, _)| p.as_str()), &ns.prefix);
+    on_path[slot..].iter().any(|(_, n)| {
+        n.grants
+            .as_ref()
+            .is_some_and(crate::entities::GrantMap::is_sealed)
+    })
+}
+
 /// A gate override as the Settings tab prints it: `release_age min_age_secs=0`.
 fn rule_line(r: &crate::entities::RuleOverride) -> String {
     let mut out = r.gate.clone();
@@ -258,6 +277,8 @@ pub struct OrgService {
     audit: Option<Arc<dyn PackageRepository>>,
     cluster: Option<Arc<dyn ClusterStatePort>>,
     tokens: Option<Arc<dyn UserTokenRepository>>,
+    /// The explore listing's cache, whose `team` rows are cut per membership.
+    explore: Option<Arc<crate::services::ExploreCache>>,
     /// One writer at a time rebuilds the snapshot, so two concurrent writes both
     /// end with the same, current one.
     rebuild: tokio::sync::Mutex<()>,
@@ -273,6 +294,7 @@ impl OrgService {
             audit: None,
             cluster: None,
             tokens: None,
+            explore: None,
             rebuild: tokio::sync::Mutex::new(()),
         }
     }
@@ -296,6 +318,11 @@ impl OrgService {
     /// The personal access tokens' recorded groups (§4.4 "not seen yet").
     pub fn with_tokens(mut self, t: Arc<dyn UserTokenRepository>) -> Self {
         self.tokens = Some(t);
+        self
+    }
+    /// The explore cache [`Self::rebuild`] flushes.
+    pub fn with_explore_cache(mut self, c: Arc<crate::services::ExploreCache>) -> Self {
+        self.explore = Some(c);
         self
     }
 
@@ -322,6 +349,12 @@ impl OrgService {
             for registry in &touched {
                 cache.invalidate_registry(registry).await;
             }
+        }
+        // So are explore's `team` rows, keyed on the viewer and not on the
+        // membership. Here and not in `changed`, so every replica's rebuild on
+        // the `orgs` bump flushes its own: no further announcement needed.
+        if let Some(explore) = &self.explore {
+            explore.invalidate_local(None).await;
         }
         metrics::gauge!("batlehub_orgs").set(orgs_gauge);
         metrics::gauge!("batlehub_org_members").set(members_gauge);
@@ -429,7 +462,8 @@ impl OrgService {
         Ok(self.readable_scopes(caller, Some(registries)).await)
     }
 
-    /// One row per package under the organisation's namespaces.
+    /// Every package the organisation owns, one row each: all of them, never a
+    /// page, since the default-visibility apply reports what it did to the set.
     async fn scan_packages(&self, slug: &str) -> Result<Vec<OrgPackage>, CoreError> {
         let Some(port) = &self.packages else {
             return Ok(Vec::new());
@@ -437,18 +471,8 @@ impl OrgService {
         let mut by_key: std::collections::BTreeMap<(String, String), OrgPackage> =
             Default::default();
         for ns in self.store.namespaces(slug).await? {
-            for v in port
-                .list_packages_in_namespace(&ns.registry, &ns.prefix, PACKAGE_SCAN_CAP, 0)
-                .await?
-            {
-                let key = (ns.registry.clone(), v.name.clone());
-                let row = OrgPackage {
-                    registry: ns.registry.clone(),
-                    name: v.name.clone(),
-                    latest: v.version.clone(),
-                    visibility: v.visibility,
-                    updated: v.published_at,
-                };
+            for row in port.namespace_packages(&ns).await? {
+                let key = (row.registry.clone(), row.name.clone());
                 match by_key.get(&key) {
                     Some(old) if old.updated >= row.updated => {}
                     _ => {
@@ -560,7 +584,7 @@ impl OrgService {
             visibility_floor: tiers.map_or(Visibility::Public, |t| {
                 t.path_for(&ns.prefix).resolve().visibility
             }),
-            sealed: grants.is_some_and(|g| sealed_at(g, ns)),
+            sealed: grants.is_some_and(|g| seal_cuts_roles(g, ns)),
             org_grants_off: grants.is_some_and(|g| {
                 g.namespaces
                     .iter()
@@ -1146,13 +1170,25 @@ impl OrgService {
             return Ok(0);
         };
         let mut changed = 0;
+        let mut failed = None;
         for p in self.scan_packages(slug).await? {
             // Never widen what is already narrower.
             if p.visibility >= default {
                 continue;
             }
-            port.set_visibility(&p.registry, &p.name, default).await?;
+            if let Err(e) = port.set_visibility(&p.registry, &p.name, default).await {
+                failed = Some(e);
+                break;
+            }
             changed += 1;
+        }
+        if changed > 0 {
+            // The cached listings and documents still show the old visibility,
+            // on every replica: a partial apply too.
+            self.changed().await;
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         self.audit(
             caller,
@@ -1412,8 +1448,9 @@ impl OrgService {
             .any(|m| candidates.contains(&member_subject_key(&m.subject)))
     }
 
-    /// `(registry, package, foreign owners)` for every package under `prefix`
-    /// that has an owner row naming someone outside the organisation.
+    /// `(packages with a foreign owner row, packages with any owner row)` among
+    /// every package `ns` owns (under its prefix, not under another
+    /// organisation's longer one).
     async fn foreign_owned(
         &self,
         ns: &OrgNamespace,
@@ -1422,14 +1459,14 @@ impl OrgService {
         let (Some(port), Some(owners)) = (&self.packages, &self.ownership) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let mut names: Vec<String> = port
-            .list_packages_in_namespace(&ns.registry, &ns.prefix, PACKAGE_SCAN_CAP, 0)
+        // Every package `ns` owns, never a page: a package past a cap would
+        // pass rule 5 and keep its foreign owner row.
+        let names: Vec<String> = port
+            .namespace_packages(ns)
             .await?
             .into_iter()
             .map(|p| p.name)
             .collect();
-        names.sort();
-        names.dedup();
         let mut foreign = Vec::new();
         let mut with_rows = Vec::new();
         for n in names {

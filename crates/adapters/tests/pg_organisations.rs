@@ -744,6 +744,192 @@ async fn org_visibility_sql_agrees_with_the_in_memory_twin() {
     drop_database(&url, pool, &db).await;
 }
 
+/// Review finding 8: migration 076 copies nested claims as nested
+/// organisations, and a package belongs to the longest prefix. The SQL
+/// listings, counts, visibility arm and `namespace_packages` leave a nested
+/// organisation's packages out of its parent's, as the in-memory twin does.
+#[tokio::test]
+async fn nested_orgs_sql_agrees_with_the_in_memory_twin() {
+    use std::sync::Arc;
+
+    use batlehub_adapters::db::PgTeamNamespaceStore;
+    use batlehub_adapters::in_memory::{InMemoryOrganisationStore, InMemoryTeamNamespaceStore};
+    use batlehub_adapters::local_registry::{InMemoryLocalRegistry, PostgresLocalRegistry};
+    use batlehub_core::entities::{
+        ExploreViewer, OrgNamespace, Organisation, PublishedPackage, Visibility,
+    };
+    use batlehub_core::ports::{LocalRegistryBackend, TeamNamespacePort};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "nested").await;
+    run_076(&pool).await;
+
+    const REG: &str = "reg";
+    let pg_orgs = PgOrganisationStore::new(pool.clone());
+    let pg_local = PostgresLocalRegistry::new(pool.clone());
+    let pg = PgTeamNamespaceStore::new(pool.clone());
+    let mem_orgs = InMemoryOrganisationStore::new();
+    let mem_local = Arc::new(InMemoryLocalRegistry::new());
+    let mem = InMemoryTeamNamespaceStore::with_backend_and_orgs(
+        mem_local.clone() as Arc<dyn LocalRegistryBackend>,
+        mem_orgs.clone() as Arc<dyn OrganisationPort>,
+    );
+    let ns = |slug: &str, prefix: &str| OrgNamespace {
+        slug: slug.into(),
+        registry: REG.into(),
+        prefix: prefix.into(),
+        separator: '/',
+    };
+    let now = chrono::Utc::now();
+    for slug in ["platform", "security"] {
+        let org = Organisation {
+            slug: slug.to_owned(),
+            name: slug.to_owned(),
+            description: String::new(),
+            default_visibility: None,
+            created_by: None,
+            created_at: now,
+            migrated: true,
+        };
+        for store in [&pg_orgs as &dyn OrganisationPort, &*mem_orgs] {
+            store.create_org(org.clone(), None).await.expect("create");
+        }
+    }
+    for store in [&pg_orgs as &dyn OrganisationPort, &*mem_orgs] {
+        store
+            .attach_namespace(ns("platform", "acme"))
+            .await
+            .expect("attach");
+    }
+    // As migration 076 copies a nested claim: no overlap check.
+    sqlx::query(
+        "INSERT INTO org_namespaces (org_slug, registry, prefix, separator) \
+         VALUES ('security', $1, 'acme/secret', '/')",
+    )
+    .bind(REG)
+    .execute(&pool)
+    .await
+    .expect("nested row");
+    mem_orgs
+        .insert_migrated_namespace(ns("security", "acme/secret"))
+        .await;
+
+    for (name, vis) in [
+        ("acme/ui", Visibility::Private),
+        ("acme/secret", Visibility::Public),
+        ("acme/secret/x", Visibility::Public),
+        ("acmex/y", Visibility::Public),
+    ] {
+        for version in ["1.0.0", "1.1.0"] {
+            let pkg = PublishedPackage {
+                registry: REG.to_owned(),
+                name: name.to_owned(),
+                version: version.to_owned(),
+                checksum: format!("{:064x}", 0u64),
+                yanked: false,
+                deprecated: false,
+                deprecation_message: None,
+                unlisted: false,
+                index_metadata: serde_json::json!({}),
+                published_at: now + chrono::Duration::seconds(i64::from(version == "1.1.0")),
+                published_by: None,
+                signature_bytes: None,
+                signature_type: None,
+                visibility: vis,
+                retention_keep: false,
+            };
+            for backend in [&pg_local as &dyn LocalRegistryBackend, &*mem_local] {
+                backend.publish(pkg.clone()).await.expect("publish");
+                backend
+                    .commit_publish(REG, name, version)
+                    .await
+                    .expect("commit");
+            }
+        }
+        mem.set_visibility(REG, name, vis).await.expect("vis");
+    }
+
+    let admin = ExploreViewer {
+        is_admin: true,
+        ..Default::default()
+    };
+    let anon = ExploreViewer::default();
+    let names = |rows: Vec<batlehub_core::entities::OrgPackage>| {
+        rows.into_iter()
+            .map(|p| (p.name, p.latest, p.visibility))
+            .collect::<Vec<_>>()
+    };
+    for slug in ["platform", "security"] {
+        let sql = pg
+            .org_packages(slug, None, &admin, &[], 100, 0)
+            .await
+            .unwrap();
+        let rust = mem
+            .org_packages(slug, None, &admin, &[], 100, 0)
+            .await
+            .unwrap();
+        assert_eq!(sql.1, rust.1, "{slug} total");
+        assert_eq!(names(sql.0), names(rust.0), "{slug} rows");
+    }
+    let (rows, _) = pg
+        .org_packages("platform", None, &admin, &[], 100, 0)
+        .await
+        .unwrap();
+    assert_eq!(names(rows).len(), 1, "platform owns acme/ui only");
+
+    let all = vec!["platform".to_owned(), "security".to_owned()];
+    let mut sql = pg.org_package_counts(&all).await.unwrap();
+    let mut rust = mem.org_package_counts(&all).await.unwrap();
+    sql.sort();
+    rust.sort();
+    assert_eq!(sql, rust);
+    assert_eq!(
+        sql,
+        [("platform".to_owned(), 1), ("security".to_owned(), 2)]
+    );
+
+    // The only public packages are security's: platform is not visible for them.
+    let sql = pg.visible_orgs(&anon, &[], None, 100, 0).await.unwrap();
+    let rust = mem.visible_orgs(&anon, &[], None, 100, 0).await.unwrap();
+    assert_eq!(sql, rust);
+    assert_eq!(sql.0, ["security"]);
+
+    // `namespace_packages`: attached or not, the longest prefix owns, and one
+    // row per package with its newest version.
+    for n in [
+        ns("platform", "acme"),
+        ns("security", "acme/secret"),
+        ns("newcomer", "acme"),
+    ] {
+        let sql = pg.namespace_packages(&n).await.unwrap();
+        let rust = mem.namespace_packages(&n).await.unwrap();
+        assert_eq!(names(sql.clone()), names(rust), "{n:?}");
+        assert!(sql.iter().all(|p| p.latest == "1.1.0"), "{n:?}");
+    }
+    let only = |rows: Vec<batlehub_core::entities::OrgPackage>| {
+        rows.into_iter().map(|p| p.name).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        only(
+            pg.namespace_packages(&ns("platform", "acme"))
+                .await
+                .unwrap()
+        ),
+        ["acme/ui"]
+    );
+    assert_eq!(
+        only(
+            pg.namespace_packages(&ns("security", "acme/secret"))
+                .await
+                .unwrap()
+        ),
+        ["acme/secret", "acme/secret/x"]
+    );
+
+    drop((pg, pg_orgs, pg_local));
+    drop_database(&url, pool, &db).await;
+}
+
 /// RFC 0015-bis §13: the owner rows left under an organisation's namespaces,
 /// counted in one statement per call with the one matcher, the same as the
 /// in-memory twin: `acmex/c` is not under `acme`, a package is counted once

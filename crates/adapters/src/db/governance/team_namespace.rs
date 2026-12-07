@@ -6,7 +6,8 @@ use sqlx::{PgPool, Row};
 
 use batlehub_core::{
     entities::{
-        ExploreViewer, NamespacePackage, OrgPackage, ReadableScope, TeamNamespace, Visibility,
+        ExploreViewer, NamespacePackage, OrgNamespace, OrgPackage, ReadableScope, TeamNamespace,
+        Visibility,
     },
     error::CoreError,
     ports::TeamNamespacePort,
@@ -60,12 +61,22 @@ fn separator_of(r: &sqlx::postgres::PgRow) -> char {
         .unwrap_or('/')
 }
 
-/// `local_packages lp` rows under `org_namespaces ons`: `find_namespace`'s
-/// matcher (§5.3), SUBSTRING so a `%` or `_` in a prefix stays literal.
+/// `local_packages lp` rows `org_namespaces ons` owns: `find_namespace`'s
+/// matcher (§5.3), SUBSTRING so a `%` or `_` in a prefix stays literal, and not
+/// under a longer prefix another organisation owns (migration 076 copies nested
+/// claims as nested organisations; the longest prefix owns, as there).
+/// `OrgNamespace::owns` is the Rust twin.
 const UNDER_ORG_NAMESPACE: &str = "lp.registry = ons.registry \
      AND (lp.name = ons.prefix \
           OR (LENGTH(lp.name) > LENGTH(ons.prefix) \
-              AND SUBSTRING(lp.name, 1, LENGTH(ons.prefix) + 1) = ons.prefix || ons.separator))";
+              AND SUBSTRING(lp.name, 1, LENGTH(ons.prefix) + 1) = ons.prefix || ons.separator)) \
+     AND NOT EXISTS (SELECT 1 FROM org_namespaces deeper \
+          WHERE deeper.registry = lp.registry AND deeper.org_slug <> ons.org_slug \
+            AND LENGTH(deeper.prefix) > LENGTH(ons.prefix) \
+            AND (lp.name = deeper.prefix \
+                 OR (LENGTH(lp.name) > LENGTH(deeper.prefix) \
+                     AND SUBSTRING(lp.name, 1, LENGTH(deeper.prefix) + 1) \
+                         = deeper.prefix || deeper.separator)))";
 
 /// RFC 0015-bis §4.2/§7.5: the organisations the viewer may see. `$1` admin,
 /// `$2` authenticated, `$3` member subjects, `$4` readable scopes, `$5` one
@@ -547,5 +558,41 @@ impl TeamNamespacePort for PgTeamNamespaceStore {
             .iter()
             .map(|r| (r.get("org_slug"), r.get::<i64, _>("n") as u64))
             .collect())
+    }
+
+    async fn namespace_packages(&self, ns: &OrgNamespace) -> Result<Vec<OrgPackage>, CoreError> {
+        // `ns` as a one-row `ons`, so an attach checks a namespace it has not
+        // written yet with the matcher every listing uses.
+        let sql = format!(
+            "SELECT DISTINCT ON (lp.name) lp.name, lp.version, lp.visibility, lp.published_at \
+             FROM (SELECT $1::text AS org_slug, $2::text AS registry, \
+                          $3::text AS prefix, $4::text AS separator) ons \
+             JOIN local_packages lp ON {UNDER_ORG_NAMESPACE} \
+             WHERE lp.status = 'published' \
+             ORDER BY lp.name, lp.published_at DESC"
+        );
+        // Safe: built from constant fragments only; every value is bound.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&ns.slug)
+            .bind(&ns.registry)
+            .bind(&ns.prefix)
+            .bind(ns.separator.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .db_err()?;
+        rows.into_iter()
+            .map(|r| {
+                let vis: String = r.get("visibility");
+                Ok(OrgPackage {
+                    registry: ns.registry.clone(),
+                    name: r.get("name"),
+                    latest: r.get("version"),
+                    visibility: Visibility::from_str(&vis).map_err(|e| {
+                        CoreError::Database(format!("invalid visibility in db: {e}"))
+                    })?,
+                    updated: r.get("published_at"),
+                })
+            })
+            .collect()
     }
 }

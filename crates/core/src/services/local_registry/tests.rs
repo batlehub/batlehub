@@ -1005,6 +1005,12 @@ impl TeamNamespacePort for MockTeamNamespace {
     async fn org_package_counts(&self, _: &[String]) -> Result<Vec<(String, u64)>, CoreError> {
         Ok(vec![])
     }
+    async fn namespace_packages(
+        &self,
+        _: &crate::entities::OrgNamespace,
+    ) -> Result<Vec<crate::entities::OrgPackage>, CoreError> {
+        Ok(vec![])
+    }
 }
 
 fn svc_with_ns(backend: Arc<InMemBackend>, ns: Arc<dyn TeamNamespacePort>) -> LocalRegistryService {

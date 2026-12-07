@@ -53,6 +53,12 @@ impl InMemoryOrganisationStore {
         self.find_ok_left
             .store(n, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// Tests: a namespace as migration 076 copies a claim, without the overlap
+    /// check an attach makes, so two organisations can nest (§14).
+    pub async fn insert_migrated_namespace(&self, ns: OrgNamespace) {
+        self.state.lock().await.namespaces.push(ns);
+    }
 }
 
 #[async_trait]
