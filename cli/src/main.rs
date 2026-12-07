@@ -88,6 +88,24 @@ async fn run(cli: Cli, format: Format) -> Result<()> {
     let mut cfg = ConfigFile::load()?;
     // `-P`, else the file's `current` (`profile use`), else `default`.
     let profile_name: Option<String> = cfg.selected(cli.profile.as_deref()).map(str::to_owned);
+    // A typo would otherwise run with the default profile's token against
+    // localhost; `auth login` is the one command here that creates a profile.
+    let logging_in = matches!(
+        cli.command,
+        Command::Auth {
+            cmd: cli::auth::AuthCommand::Login { .. }
+        }
+    );
+    if let Some(name) = profile_name.as_deref() {
+        if !logging_in && !cfg.profiles.contains_key(name) {
+            return Err(CliError::new(
+                ExitCode::NotFound,
+                format!("no profile named `{name}`"),
+            )
+            .hint("`batlehub-cli profile list` names them; `profile set` or `auth login` creates one")
+            .into());
+        }
+    }
     {
         let profile = match profile_name.as_deref() {
             Some(n) => cfg.profiles.get(n),

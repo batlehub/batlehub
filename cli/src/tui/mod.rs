@@ -117,13 +117,16 @@ pub async fn run(client: BatleHubClient, profile: Option<String>) -> Result<()> 
     let mut app = App::new(client);
     app.profile = profile;
 
-    // Load initial registry list
-    match app.client.list_registries().await {
-        Ok(registries) => app.registry_list.nav.set_items(registries),
-        Err(e) => app.status_msg = Some(format!("Error loading registries: {e}")),
-    }
-
-    let result = event_loop(&mut terminal, &mut app).await;
+    let load = async {
+        match app.client.list_registries().await {
+            Ok(registries) => app.registry_list.nav.set_items(registries),
+            Err(e) => app.status_msg = Some(format!("Error loading registries: {e}")),
+        }
+    };
+    let result = match unless_quit(load).await {
+        Ok(true) => event_loop(&mut terminal, &mut app).await,
+        other => other.map(|_| ()),
+    };
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -137,6 +140,41 @@ fn is_quit_key(key: &event::KeyEvent) -> bool {
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
+/// Drive `work` (a key's handler, which may wait on the network) while still
+/// reading the keyboard, so q or Ctrl+C quits during a slow request instead of
+/// after its timeout. `false` when the user quit; any other key pressed
+/// meanwhile is dropped.
+async fn unless_quit(work: impl std::future::Future<Output = ()>) -> Result<bool> {
+    unless_quit_from(work, || {
+        Ok(if event::poll(std::time::Duration::ZERO)? {
+            Some(event::read()?)
+        } else {
+            None
+        })
+    })
+    .await
+}
+
+/// [`unless_quit`] over any source of pending events (`None`: none pending).
+async fn unless_quit_from(
+    work: impl std::future::Future<Output = ()>,
+    mut pending: impl FnMut() -> Result<Option<Event>>,
+) -> Result<bool> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            () = &mut work => return Ok(true),
+            () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                while let Some(ev) = pending()? {
+                    if matches!(ev, Event::Key(key) if is_quit_key(&key)) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
@@ -146,10 +184,9 @@ async fn event_loop(
 
         if event::poll(std::time::Duration::from_millis(250))? {
             if let Event::Key(key) = event::read()? {
-                if is_quit_key(&key) {
+                if is_quit_key(&key) || !unless_quit(handle_key(app, key)).await? {
                     break;
                 }
-                handle_key(app, key).await;
             }
         }
 
@@ -708,6 +745,17 @@ mod tests {
     fn make_app() -> App {
         let client = BatleHubClient::new("http://localhost:8080", None).expect("client");
         App::new(client)
+    }
+
+    #[tokio::test]
+    async fn quit_key_interrupts_a_request_that_never_answers() {
+        let mut events = vec![Event::Key(key('q')), Event::Key(key('x'))];
+        let quit = unless_quit_from(std::future::pending(), || Ok(events.pop()))
+            .await
+            .unwrap();
+        assert!(!quit);
+        let done = unless_quit_from(async {}, || Ok(None)).await.unwrap();
+        assert!(done);
     }
 
     #[test]

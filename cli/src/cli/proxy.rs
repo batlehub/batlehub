@@ -128,16 +128,9 @@ async fn serve(args: ServeArgs) -> Result<()> {
 /// to point the editor at this process. The session is in the URL, so the
 /// file is as secret as the URL.
 fn write_state_file(dir: &std::path::Path, url: &str, session: &str, registry: &str) -> Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    // The file is 0600 because the session in it is the secret; the directory
-    // it sits in is restricted for the same reason — a 0755 state dir under
-    // the default umask leaks that a proxy is running and against which
-    // registry. Best-effort, like `contract::restrict_dir`.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
+    // A 0755 state dir leaks that a proxy runs and against which registry;
+    // a `--state-dir` that already exists is the user's and keeps its mode.
+    crate::contract::create_private_dir(dir)?;
     let path = dir.join("gallery-proxy.json");
     let body = serde_json::to_vec_pretty(&serde_json::json!({
         "gallery_url": url,
@@ -146,18 +139,7 @@ fn write_state_file(dir: &std::path::Path, url: &str, session: &str, registry: &
         "registry": registry,
         "pid": std::process::id(),
     }))?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts
-        .open(&path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    std::io::Write::write_all(&mut f, &body)?;
-    Ok(())
+    crate::contract::write_private_file(&path, &body)
 }
 
 #[cfg(test)]
@@ -175,15 +157,10 @@ mod tests {
 
     #[test]
     fn the_state_file_is_private_and_names_the_service_url() {
-        let dir = tempfile::tempdir().unwrap();
-        write_state_file(
-            dir.path(),
-            "http://127.0.0.1:1/s/vsx",
-            "s",
-            "http://h/proxy/vsx",
-        )
-        .unwrap();
-        let path = dir.path().join("gallery-proxy.json");
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        write_state_file(&dir, "http://127.0.0.1:1/s/vsx", "s", "http://h/proxy/vsx").unwrap();
+        let path = dir.join("gallery-proxy.json");
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(v["service_url"], "http://127.0.0.1:1/s/vsx/vscode/gallery");
         assert_eq!(v["session"], "s");
@@ -192,7 +169,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{mode:o}");
-            let dir_mode = std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o700, "{dir_mode:o}");
         }
     }

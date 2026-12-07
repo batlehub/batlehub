@@ -836,3 +836,18 @@ mod schema {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_private_write_through_a_symlink_keeps_the_link() {
+    let dir = tmp();
+    let target = write(&dir, "real.toml", "old");
+    let link = dir.path().join("config.toml");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    super::write_private_file(&link, b"new").expect("write");
+    assert!(std::fs::symlink_metadata(&link)
+        .expect("link")
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read_to_string(&target).expect("target"), "new");
+}

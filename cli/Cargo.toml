@@ -65,6 +65,8 @@ getrandom = "0.4"
 # `.vsix` it serves for the sign-in entry
 actix-web = { workspace = true }
 zip = { workspace = true }
+# `mise export` spools each artifact to an unlinked temp file.
+tempfile = { workspace = true }
 
 # `setup apply`'s root check: the effective uid, safely (already in the tree
 # through crossterm/tempfile)

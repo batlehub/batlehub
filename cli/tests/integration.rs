@@ -1456,6 +1456,33 @@ fn profile_use_selects_the_profile_in_use() {
     assert!(out.contains("* prod"), "{out}");
 }
 
+/// A mistyped profile must not fall back to the default profile's token and
+/// `localhost:8080`: it is refused before any request.
+#[test]
+fn unknown_profile_is_refused_before_any_request() {
+    let config = tempfile::tempdir().unwrap();
+    let cfg = config.path().to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_batlehub-cli"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", cfg)
+            .env("BATLEHUB_PROFILE", "prdo")
+            .env_remove("BATLEHUB_SERVER")
+            .env_remove("BATLEHUB_TOKEN")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = run(&["-P", "default", "profile", "set", "token", "default-secret"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = run(&["registry", "list"]);
+    assert_eq!(code, 5, "{err}");
+    assert!(err.contains("no profile named `prdo`"), "{err}");
+}
+
 /// `raw` has no record separator, so only `auth token` takes it.
 #[test]
 fn format_raw_is_refused_outside_auth_token() {

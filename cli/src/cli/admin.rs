@@ -1083,8 +1083,9 @@ async fn handle_config_admin(
                 // command does not give, and drops the reload after 10 minutes.
                 if resp.pending_created {
                     println!(
-                        "Config staged from {file}: apply it within 10 minutes from the \
-                         console's config reload page or POST /api/v1/admin/config/pending/apply"
+                        "Config staged from {file}: apply it within 10 minutes with \
+                         `batlehub-cli server config apply` or the console's \
+                         System → Configuration page"
                     );
                 } else {
                     println!("{file}: unchanged since the last load, nothing staged");
