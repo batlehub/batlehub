@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use crate::{
-    entities::{OrgMember, OrgNamespace, OrgRow, Organisation},
+    entities::{OrgMember, OrgNamespace, OrgRole, OrgRow, Organisation},
     error::CoreError,
 };
 
@@ -44,6 +44,16 @@ pub trait OrganisationPort: Send + Sync {
     /// Insert or replace one member's role.
     async fn set_member(&self, slug: &str, member: OrgMember) -> Result<(), CoreError>;
     async fn remove_member(&self, slug: &str, subject: &str) -> Result<bool, CoreError>;
+    /// Set `subject`'s role (`Some`) or remove its row (`None`), unless that
+    /// takes the organisation's last owner away: `Conflict` then, decided
+    /// atomically with the change, so two owners removing each other at once
+    /// cannot leave none. `Ok(false)`: no such row to remove.
+    async fn change_member_keeping_owner(
+        &self,
+        slug: &str,
+        subject: &str,
+        role: Option<OrgRole>,
+    ) -> Result<bool, CoreError>;
     /// The organisations whose member list contains any of `subjects`, with the
     /// strongest matching row for each.
     async fn orgs_for_subjects(

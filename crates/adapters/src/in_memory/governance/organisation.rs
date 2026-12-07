@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,8 +15,9 @@ struct State {
     orgs: BTreeMap<String, Organisation>,
     members: BTreeMap<String, Vec<OrgMember>>,
     namespaces: Vec<OrgNamespace>,
-    /// Slugs that were ever used: never reissued (§4.2).
-    tombstones: BTreeSet<String>,
+    /// Slugs that were ever used: never reissued (§4.2). The value is a deleted
+    /// organisation's creator, which the per-creator cap still counts.
+    tombstones: BTreeMap<String, Option<String>>,
 }
 
 /// In-memory [`OrganisationPort`]. One mutex, so an attach's overlap check and
@@ -62,7 +63,7 @@ impl OrganisationPort for InMemoryOrganisationStore {
         owner: Option<OrgMember>,
     ) -> Result<(), CoreError> {
         let mut s = self.state.lock().await;
-        if s.orgs.contains_key(&org.slug) || s.tombstones.contains(&org.slug) {
+        if s.orgs.contains_key(&org.slug) || s.tombstones.contains_key(&org.slug) {
             return Err(CoreError::Conflict("slug taken".into()));
         }
         s.members
@@ -120,7 +121,7 @@ impl OrganisationPort for InMemoryOrganisationStore {
 
     async fn rename_org(&self, old: &str, new: &str) -> Result<(), CoreError> {
         let mut s = self.state.lock().await;
-        if s.orgs.contains_key(new) || s.tombstones.contains(new) {
+        if s.orgs.contains_key(new) || s.tombstones.contains_key(new) {
             return Err(CoreError::Conflict("slug taken".into()));
         }
         let Some(mut org) = s.orgs.remove(old) else {
@@ -135,7 +136,7 @@ impl OrganisationPort for InMemoryOrganisationStore {
         for ns in s.namespaces.iter_mut().filter(|n| n.slug == old) {
             ns.slug = new.to_owned();
         }
-        s.tombstones.insert(old.to_owned());
+        s.tombstones.insert(old.to_owned(), None);
         Ok(())
     }
 
@@ -144,9 +145,9 @@ impl OrganisationPort for InMemoryOrganisationStore {
         if s.namespaces.iter().any(|n| n.slug == slug) {
             return Err(CoreError::Conflict("namespaces are attached".into()));
         }
-        s.orgs.remove(slug);
+        let creator = s.orgs.remove(slug).and_then(|o| o.created_by);
         s.members.remove(slug);
-        s.tombstones.insert(slug.to_owned());
+        s.tombstones.entry(slug.to_owned()).or_insert(creator);
         Ok(())
     }
 
@@ -158,7 +159,12 @@ impl OrganisationPort for InMemoryOrganisationStore {
             .values()
             .filter(|o| o.created_by.as_deref() == Some(user))
             .count();
-        Ok(live as u64)
+        let deleted = s
+            .tombstones
+            .values()
+            .filter(|c| c.as_deref() == Some(user))
+            .count();
+        Ok((live + deleted) as u64)
     }
 
     async fn members(&self, slug: &str) -> Result<Vec<OrgMember>, CoreError> {
@@ -191,6 +197,43 @@ impl OrganisationPort for InMemoryOrganisationStore {
         let before = rows.len();
         rows.retain(|m| m.subject != subject);
         Ok(rows.len() != before)
+    }
+
+    async fn change_member_keeping_owner(
+        &self,
+        slug: &str,
+        subject: &str,
+        role: Option<OrgRole>,
+    ) -> Result<bool, CoreError> {
+        // One lock over the count and the write, as the Postgres store's row lock.
+        let mut s = self.state.lock().await;
+        if !s.orgs.contains_key(slug) {
+            return Err(CoreError::NotFound("organisation not found".into()));
+        }
+        let rows = s.members.entry(slug.to_owned()).or_default();
+        let Some(at) = rows.iter().position(|m| m.subject == subject) else {
+            return match role {
+                Some(role) => {
+                    rows.push(OrgMember {
+                        subject: subject.to_owned(),
+                        role,
+                    });
+                    Ok(true)
+                }
+                None => Ok(false),
+            };
+        };
+        let owners = rows.iter().filter(|m| m.role == OrgRole::Owner).count();
+        if rows[at].role == OrgRole::Owner && role != Some(OrgRole::Owner) && owners == 1 {
+            return Err(CoreError::Conflict("the last owner".into()));
+        }
+        match role {
+            Some(role) => rows[at].role = role,
+            None => {
+                rows.remove(at);
+            }
+        }
+        Ok(true)
     }
 
     async fn orgs_for_subjects(

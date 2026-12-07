@@ -1387,6 +1387,67 @@ async fn claim_route_under_orgs_writes_an_org_and_gates_publish() {
 }
 
 #[actix_web::test]
+async fn claims_for_a_spaced_group_share_one_org() {
+    let (_app, fx) = fixture(false).await;
+    for (prefix, group) in [
+        ("pt", "Platform Team"),
+        ("pt2", "Platform Team"),
+        ("pt3", "PlatformTeam"),
+    ] {
+        let ns = fx
+            .org
+            .claim_for_group(&admin(), &net(), REG, prefix, group, cargo())
+            .await
+            .expect(prefix);
+        assert_eq!(ns.slug, "platformteam", "{group}");
+    }
+    assert_eq!(fx.store.list_orgs().await.unwrap().len(), 1);
+}
+
+#[actix_web::test]
+async fn the_store_keeps_the_last_owner() {
+    let (_app, fx) = fixture(false).await;
+    acme(&fx).await;
+    let alice = "user:static-token:alice";
+    for role in [None, Some(OrgRole::Member)] {
+        assert!(matches!(
+            fx.store
+                .change_member_keeping_owner("acme", alice, role)
+                .await,
+            Err(CoreError::Conflict(_))
+        ));
+    }
+    assert!(fx
+        .store
+        .change_member_keeping_owner("acme", "user:static-token:carol", Some(OrgRole::Owner))
+        .await
+        .unwrap());
+    assert!(fx
+        .store
+        .change_member_keeping_owner("acme", alice, None)
+        .await
+        .unwrap());
+}
+
+#[actix_web::test]
+async fn deleted_orgs_count_against_the_creator_cap() {
+    let (_app, fx) = fixture(false).await;
+    let (who, from) = (admin(), net());
+    for i in 0..20 {
+        let slug = format!("loop{i}");
+        fx.org
+            .create(&who, &from, &slug, None, "")
+            .await
+            .expect("under the cap");
+        fx.org.delete(&who, &from, &slug).await.expect("delete");
+    }
+    assert!(matches!(
+        fx.org.create(&who, &from, "loop20", None, "").await,
+        Err(CoreError::Unprocessable(m)) if m.contains("20 organisations")
+    ));
+}
+
+#[actix_web::test]
 async fn release_route_under_orgs_detaches() {
     let (app, fx) = fixture(false).await;
     acme(&fx).await;

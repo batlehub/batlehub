@@ -257,3 +257,148 @@ async fn the_chain_survives_the_lifecycle_and_catches_an_sql_edit() {
     drop(repo);
     common::drop_database(&name).await;
 }
+
+/// Review finding 9 (RFC 0015-bis §9): erasing `jdoe`, whom one organisation
+/// lists under two providers, used to rename both rows to one pseudonym and
+/// fail on the members' primary key, rolling the token revocation back with
+/// it, on every retry. Now the two collapse into one row with the stronger
+/// role; `user:oidc:corp:jdoe`, someone else whose id ends the same, is left
+/// alone; the org member audit rows, the creator and a deleted organisation's
+/// tombstone are renamed too, and the token is revoked.
+#[tokio::test]
+async fn erasure_collapses_an_id_listed_under_two_providers() {
+    use batlehub_core::ports::{NewUserToken, TokenOwner, UserTokenRepository};
+
+    let Some((url, name)) = common::fresh_database("erase").await else {
+        return;
+    };
+    let repo = Arc::new(
+        PgPackageRepository::new(
+            &url,
+            PoolOptions {
+                max_connections: 4,
+                min_connections: 0,
+                acquire_timeout_secs: 5,
+            },
+        )
+        .await
+        .expect("connect to the test database"),
+    );
+    repo.run_migrations().await.expect("run migrations");
+    let pool = repo.pool();
+    for sql in [
+        "INSERT INTO organisations (slug, name, created_by) VALUES
+             ('acme', 'Acme', 'oidc:jdoe'), ('beta', 'Beta', 'oidc:corp:jdoe')",
+        "INSERT INTO org_members (org_slug, subject, role) VALUES
+             ('acme', 'user:oidc:jdoe', 'member'),
+             ('acme', 'user:ldap:jdoe', 'owner'),
+             ('acme', 'user:oidc:corp:jdoe', 'member'),
+             ('beta', 'user:ldap:jdoe', 'maintainer'),
+             ('beta', 'user:oidc:jdoe2', 'owner')",
+        "INSERT INTO org_slug_tombstones (slug, created_by) VALUES ('gone', 'ldap:jdoe')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.expect(sql);
+    }
+    let owner = TokenOwner::new("oidc", "jdoe");
+    repo.create_token(NewUserToken {
+        id: uuid::Uuid::new_v4(),
+        owner: &owner,
+        name: "ci",
+        token_hash: "hash-jdoe-ci",
+        role: Role::User,
+        expires_at: Utc::now() + chrono::Duration::days(30),
+        groups: &[],
+    })
+    .await
+    .expect("mint");
+    for (action, detail) in [
+        (
+            AccessAction::OrgMemberSet,
+            "subject=user:oidc:jdoe org=acme before=none after=member",
+        ),
+        (
+            AccessAction::OrgMemberRemoved,
+            "subject=user:ldap:jdoe org=acme before=member",
+        ),
+        (
+            AccessAction::OrgMemberSet,
+            "subject=user:oidc:corp:jdoe org=acme before=none after=member",
+        ),
+    ] {
+        let mut e = row(action, "admin", 2 * STEP + 7);
+        e.detail = Some(detail.to_owned());
+        repo.record_access(e).await.unwrap();
+    }
+    repo.flush_access_events().await;
+
+    let svc = service(
+        &repo,
+        AuditPolicy {
+            erasure_key: sealing().erasure_key,
+            ..AuditPolicy::default()
+        },
+        0x0015_e4a5,
+    );
+    let erased = svc
+        .erase("jdoe", false, &admin(), CallerNet::unknown())
+        .await
+        .expect("the erasure completes");
+    let p = &erased.pseudonym;
+    assert_eq!(erased.tokens, 1);
+
+    let members: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT org_slug, subject, role FROM org_members ORDER BY 1, 2")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let want = |o: &str, s: &str, r: &str| (o.to_owned(), s.to_owned(), r.to_owned());
+    let mut expected = vec![
+        want("acme", &format!("user:{p}"), "owner"),
+        want("acme", "user:oidc:corp:jdoe", "member"),
+        want("beta", &format!("user:{p}"), "maintainer"),
+        want("beta", "user:oidc:jdoe2", "owner"),
+    ];
+    expected.sort();
+    assert_eq!(members, expected);
+
+    let creators: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT created_by FROM organisations UNION ALL
+         SELECT created_by FROM org_slug_tombstones ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut want_creators = vec![
+        Some(p.clone()),
+        Some(p.clone()),
+        Some("oidc:corp:jdoe".into()),
+    ];
+    want_creators.sort();
+    assert_eq!(creators, want_creators);
+
+    let (token_user, revoked): (String, bool) =
+        sqlx::query_as("SELECT user_id, revoked_at IS NOT NULL FROM user_tokens")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((token_user.as_str(), revoked), (p.as_str(), true));
+
+    let mut details: Vec<String> = sqlx::query_scalar(
+        "SELECT detail FROM access_events WHERE action IN ('org_member_set', 'org_member_removed')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    details.sort();
+    let mut want_details = vec![
+        format!("subject=user:{p} org=acme before=none after=member"),
+        format!("subject=user:{p} org=acme before=member"),
+        "subject=user:oidc:corp:jdoe org=acme before=none after=member".to_owned(),
+    ];
+    want_details.sort();
+    assert_eq!(details, want_details);
+
+    drop(svc);
+    drop(repo);
+    common::drop_database(&name).await;
+}

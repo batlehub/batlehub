@@ -38,9 +38,12 @@ CREATE TABLE org_namespaces (
 CREATE INDEX idx_org_namespaces_org ON org_namespaces (org_slug);
 
 -- A slug is never reused once deleted or renamed away (the RFC 0016 rule for names).
+-- `created_by` is the deleted organisation's creator, so the per-creator cap
+-- still counts it; NULL for a slug renamed away (the organisation lives on).
 CREATE TABLE org_slug_tombstones (
     slug       TEXT PRIMARY KEY,
-    retired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    retired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_by TEXT
 );
 
 -- ── data move ────────────────────────────────────────────────────────────────

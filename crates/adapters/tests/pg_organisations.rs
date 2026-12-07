@@ -759,3 +759,186 @@ async fn token_groups_are_read_by_name_and_by_live_principal() {
     drop(repo);
     drop_database(&url, pool, &db).await;
 }
+
+fn org_service(pool: &PgPool) -> std::sync::Arc<batlehub_core::services::organisation::OrgService> {
+    use batlehub_core::services::hot_config::HotConfig;
+    std::sync::Arc::new(batlehub_core::services::organisation::OrgService::new(
+        std::sync::Arc::new(PgOrganisationStore::new(pool.clone())),
+        std::sync::Arc::new(tokio::sync::RwLock::new(HotConfig::default())),
+    ))
+}
+
+fn oidc_user(id: &str, role: batlehub_core::entities::Role) -> batlehub_core::entities::Identity {
+    batlehub_core::entities::Identity {
+        user_id: Some(id.to_owned()),
+        role,
+        auth_provider: Some("oidc".to_owned()),
+        groups: vec![],
+    }
+}
+
+/// Review finding 11: a deprecated claim whose group has an inner space looked
+/// its group up with the space kept, against the stores' space-stripped key,
+/// so it never found the organisation migration 076 made and created
+/// `platformteam--2` beside it, then one more per claim.
+#[tokio::test]
+async fn a_spaced_claim_finds_the_migrated_org() {
+    use batlehub_core::entities::{CallerNet, RegistryKind, Role};
+    use batlehub_core::services::organisation::RegistryFacts;
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "spacedclaim").await;
+    claim(&pool, "npm", "@old", "Platform Team", '/').await;
+    run_076(&pool).await;
+    let svc = org_service(&pool);
+    let facts = || RegistryFacts {
+        kind: RegistryKind::Npm,
+        local_mode: true,
+    };
+    for (prefix, group) in [("@new", "Platform Team"), ("@newer", "PlatformTeam")] {
+        let ns = svc
+            .claim_for_group(
+                &oidc_user("admin", Role::Admin),
+                &CallerNet::default(),
+                "npm",
+                prefix,
+                group,
+                facts(),
+            )
+            .await
+            .expect("claim");
+        assert_eq!(ns.slug, "platformteam", "{group}");
+    }
+    let slugs: Vec<String> = PgOrganisationStore::new(pool.clone())
+        .list_orgs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.slug)
+        .collect();
+    assert_eq!(slugs, ["platformteam"]);
+    drop(svc);
+    drop_database(&url, pool, &db).await;
+}
+
+/// Review finding 14: the per-creator cap counted live organisations only, so
+/// a create/delete loop never met it. A deleted organisation still counts, in
+/// both twins; a slug renamed away does not count twice.
+#[tokio::test]
+async fn a_deleted_org_still_counts_against_its_creator() {
+    use batlehub_adapters::in_memory::InMemoryOrganisationStore;
+    use batlehub_core::entities::Organisation;
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "capcount").await;
+    run_076(&pool).await;
+    let pg = PgOrganisationStore::new(pool.clone());
+    let mem = InMemoryOrganisationStore::new();
+    let org = |slug: &str, migrated: bool| Organisation {
+        slug: slug.to_owned(),
+        name: slug.to_owned(),
+        description: String::new(),
+        default_visibility: None,
+        created_by: Some("oidc:u".to_owned()),
+        created_at: chrono::Utc::now(),
+        migrated,
+    };
+    for store in [&pg as &dyn OrganisationPort, &*mem] {
+        store.create_org(org("gone", false), None).await.unwrap();
+        store.create_org(org("old", true), None).await.unwrap();
+        store.delete_org("gone").await.unwrap();
+        store.rename_org("old", "new").await.unwrap();
+        assert_eq!(store.count_created_by("oidc:u").await.unwrap(), 2);
+        assert_eq!(store.count_created_by("oidc:other").await.unwrap(), 0);
+    }
+    drop(pg);
+    drop_database(&url, pool, &db).await;
+}
+
+/// Review finding 18: the last-owner guard read the owners, then wrote. Two
+/// owners removing each other at once both passed it and left none; the store
+/// now decides under the organisation's row lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_owners_removing_each_other_leave_one() {
+    use batlehub_core::entities::{CallerNet, OrgMember, OrgRole, Organisation, Role};
+
+    let url = require_db!();
+    let (pool, db) = database_at_075(&url, "lastowner").await;
+    run_076(&pool).await;
+    let store = PgOrganisationStore::new(pool.clone());
+    let svc = org_service(&pool);
+    for i in 0..20 {
+        let slug = format!("acme{i}");
+        store
+            .create_org(
+                Organisation {
+                    slug: slug.clone(),
+                    name: slug.clone(),
+                    description: String::new(),
+                    default_visibility: None,
+                    created_by: None,
+                    created_at: chrono::Utc::now(),
+                    migrated: false,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        for who in ["alice", "bob"] {
+            store
+                .set_member(
+                    &slug,
+                    OrgMember {
+                        subject: format!("user:oidc:{who}"),
+                        role: OrgRole::Owner,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        // Each removes the other; a demotion races a removal the same way.
+        let remove = |by: &'static str, whom: &'static str| {
+            let (svc, slug) = (svc.clone(), slug.clone());
+            tokio::spawn(async move {
+                svc.remove_member(
+                    &oidc_user(by, Role::User),
+                    &CallerNet::default(),
+                    &slug,
+                    &format!("user:oidc:{whom}"),
+                )
+                .await
+            })
+        };
+        let demote = || {
+            let (svc, slug) = (svc.clone(), slug.clone());
+            tokio::spawn(async move {
+                svc.set_member(
+                    &oidc_user("bob", Role::User),
+                    &CallerNet::default(),
+                    &slug,
+                    "user:oidc:alice",
+                    OrgRole::Member,
+                )
+                .await
+            })
+        };
+        let first = remove("alice", "bob");
+        let second = if i % 2 == 0 {
+            remove("bob", "alice")
+        } else {
+            demote()
+        };
+        let (a, b) = (first.await.unwrap(), second.await.unwrap());
+        let owners = store
+            .members(&slug)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == OrgRole::Owner)
+            .count();
+        assert!(owners >= 1, "{slug} left with no owner: {a:?} {b:?}");
+    }
+    drop(svc);
+    drop(store);
+    drop_database(&url, pool, &db).await;
+}

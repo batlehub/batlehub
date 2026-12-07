@@ -1262,15 +1262,23 @@ impl OrgService {
             }
         }
         let before = existing.map_or("none".to_owned(), |m| m.role.to_string());
-        self.store
-            .set_member(
-                slug,
-                OrgMember {
-                    subject: subject.to_owned(),
-                    role,
-                },
-            )
-            .await?;
+        if caller.is_admin() {
+            self.store
+                .set_member(
+                    slug,
+                    OrgMember {
+                        subject: subject.to_owned(),
+                        role,
+                    },
+                )
+                .await?;
+        } else {
+            // The check above reads; this one decides, atomically with the write.
+            self.store
+                .change_member_keeping_owner(slug, subject, Some(role))
+                .await
+                .map_err(|e| Self::last_owner(e, slug, subject))?;
+        }
         self.audit(
             caller,
             net,
@@ -1310,7 +1318,15 @@ impl OrgService {
                 display_subject(subject)
             )));
         }
-        self.store.remove_member(slug, subject).await?;
+        if caller.is_admin() {
+            self.store.remove_member(slug, subject).await?;
+        } else {
+            // The check above reads; this one decides, atomically with the delete.
+            self.store
+                .change_member_keeping_owner(slug, subject, None)
+                .await
+                .map_err(|e| Self::last_owner(e, slug, subject))?;
+        }
         self.audit(
             caller,
             net,
@@ -1321,6 +1337,18 @@ impl OrgService {
         .await;
         self.changed().await;
         Ok(())
+    }
+
+    /// The store's `Conflict` for a change that would take the last owner away,
+    /// in the words of the check that reads first.
+    fn last_owner(e: CoreError, slug: &str, subject: &str) -> CoreError {
+        match e {
+            CoreError::Conflict(_) => CoreError::Conflict(format!(
+                "{} is the last owner of {slug}; add another owner first",
+                display_subject(subject)
+            )),
+            e => e,
+        }
     }
 
     /// The console's autocomplete: prefix matches of three characters or more, at most ten.
@@ -1673,12 +1701,15 @@ impl OrgService {
     ) -> Result<OrgNamespace, CoreError> {
         let subject = group_member_subject(group);
         parse_member_subject(&subject).map_err(CoreError::Unprocessable)?;
+        // Compared without spaces on both sides, as the stores key a group
+        // (§6.3): `Platform Team` finds the organisation `PlatformTeam` got.
+        let key = member_subject_key(&subject);
         let existing = self
             .store
-            .orgs_for_subjects(std::slice::from_ref(&subject))
+            .orgs_for_subjects(std::slice::from_ref(&key))
             .await?
             .into_iter()
-            .filter(|(_, m)| m.subject == subject && m.role.is_writing())
+            .filter(|(_, m)| member_subject_key(&m.subject) == key && m.role.is_writing())
             .map(|(slug, _)| slug)
             .min();
         let slug = match existing {

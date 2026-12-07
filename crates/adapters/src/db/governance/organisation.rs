@@ -247,7 +247,9 @@ impl OrganisationPort for PgOrganisationStore {
             return Err(CoreError::Conflict("namespaces are attached".into()));
         }
         sqlx::query(
-            "INSERT INTO org_slug_tombstones (slug) VALUES ($1) ON CONFLICT (slug) DO NOTHING",
+            "INSERT INTO org_slug_tombstones (slug, created_by) \
+             VALUES ($1, (SELECT created_by FROM organisations WHERE slug = $1)) \
+             ON CONFLICT (slug) DO NOTHING",
         )
         .bind(slug)
         .execute(&mut *tx)
@@ -263,11 +265,15 @@ impl OrganisationPort for PgOrganisationStore {
     }
 
     async fn count_created_by(&self, user: &str) -> Result<u64, CoreError> {
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM organisations WHERE created_by = $1")
-            .bind(user)
-            .fetch_one(&self.pool)
-            .await
-            .db_err()?;
+        // A deleted organisation still counts: its tombstone keeps the creator.
+        let n: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM organisations WHERE created_by = $1) \
+                  + (SELECT count(*) FROM org_slug_tombstones WHERE created_by = $1)",
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .db_err()?;
         Ok(n as u64)
     }
 
@@ -311,6 +317,62 @@ impl OrganisationPort for PgOrganisationStore {
             .await
             .db_err()?
             .rows_affected();
+        Ok(n > 0)
+    }
+
+    async fn change_member_keeping_owner(
+        &self,
+        slug: &str,
+        subject: &str,
+        role: Option<OrgRole>,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.pool.begin().await.db_err()?;
+        // The organisation's row lock serialises every guarded change to its
+        // members, so the owner count read below is the one the write lands on.
+        // NO KEY UPDATE: an unguarded member insert's foreign-key check is not
+        // held up.
+        let found: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM organisations WHERE slug = $1 FOR NO KEY UPDATE")
+                .bind(slug)
+                .fetch_optional(&mut *tx)
+                .await
+                .db_err()?;
+        if found.is_none() {
+            return Err(CoreError::NotFound("organisation not found".into()));
+        }
+        let (current, other_owners): (Option<String>, i64) = sqlx::query_as(
+            "SELECT (SELECT role FROM org_members WHERE org_slug = $1 AND subject = $2), \
+                    (SELECT count(*) FROM org_members \
+                      WHERE org_slug = $1 AND role = 'owner' AND subject <> $2)",
+        )
+        .bind(slug)
+        .bind(subject)
+        .fetch_one(&mut *tx)
+        .await
+        .db_err()?;
+        if current.as_deref() == Some(OrgRole::Owner.as_str())
+            && role != Some(OrgRole::Owner)
+            && other_owners == 0
+        {
+            return Err(CoreError::Conflict("the last owner".into()));
+        }
+        let n = match role {
+            Some(role) => sqlx::query(
+                "INSERT INTO org_members (org_slug, subject, role) VALUES ($1, $2, $3) \
+                 ON CONFLICT (org_slug, subject) DO UPDATE SET role = EXCLUDED.role",
+            )
+            .bind(slug)
+            .bind(subject)
+            .bind(role.as_str()),
+            None => sqlx::query("DELETE FROM org_members WHERE org_slug = $1 AND subject = $2")
+                .bind(slug)
+                .bind(subject),
+        }
+        .execute(&mut *tx)
+        .await
+        .db_err()?
+        .rows_affected();
+        tx.commit().await.db_err()?;
         Ok(n > 0)
     }
 
