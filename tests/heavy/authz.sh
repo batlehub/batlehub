@@ -5088,12 +5088,12 @@ phase_orgs() {
   heavy_wire_re_after "orgs-8" "^PUT /proxy/$ORGS_MVN/maven2/fr/acme/lib/1[.]0[.]0/lib-1[.]0[.]0[.]jar -> 2" \
     "case 8: no PUT of the jar -> 2xx"
   authz_body GET "$T_ALICE" "/api/v1/orgs/$acme/packages" >"$HEAVY_WORK/orgs-packages.json"
-  python3 - "$HEAVY_WORK/orgs-packages.json" "$ORGS_NPM" "$ORGS_MVN" <<'PY' \
+  python3 - "$HEAVY_WORK/orgs-packages.json" "$ORGS_NPM" "$ORGS_MVN" "$ui" <<'PY' \
     || { cat "$HEAVY_WORK/orgs-packages.json" >&2; heavy_fail "case 8: the org's packages do not span both registries"; }
 import json, sys
-doc, npm, mvn = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+doc, npm, mvn, ui = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3], sys.argv[4]
 seen = {(i["registry"], i["name"]) for i in doc["items"]}
-assert (npm, "$ui") in seen, seen
+assert (npm, ui) in seen, seen
 assert any(r == mvn and "fr.acme" in n and "lib" in n for r, n in seen), seen
 print(sorted(seen))
 PY
