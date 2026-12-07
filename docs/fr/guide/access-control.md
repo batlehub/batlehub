@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/access-control.md
-sourceHash: be6e59ab7b289ad3
+sourceHash: 60f4fe4522593993
 ---
 
 # Contrôle d'accès
@@ -819,12 +819,15 @@ temps glissante. Quand le compte dépasse le seuil configuré, l'IP est bloquée
 automatiquement pour la durée configurée.
 
 Une **violation** est toute réponse dont le code de statut figure dans
-`trigger_on_status` (par défaut 429 et 401). Ce qui signifie :
+`trigger_on_status` (par défaut 401). Les tentatives d'authentification en
+force brute accumulent donc des violations et finissent en blocage automatique.
 
-- des limites de débit atteintes à répétition → les violations s'accumulent →
-  blocage automatique ;
-- des tentatives d'authentification en force brute → les violations
-  s'accumulent → blocage automatique.
+`429` n'est pas compté par défaut, et l'ajouter se décide en sachant qui
+partage une adresse. Derrière un NAT partagé ou une sortie de CI, des centaines
+de runners joignent BatleHub depuis une seule IP : un job qui dépasse sa propre
+limite de débit les bannirait tous pendant `ban_duration_secs`. La limite de
+débit refuse déjà l'appelant qui la dépasse ; ne comptez `429` que si chaque IP
+est un seul client.
 
 Une IP bloquée reçoit `403 Forbidden` avec un en-tête `X-Block-Expires` portant
 l'horodatage Unix de la levée du blocage. Le contrôle a lieu **avant
@@ -845,7 +848,7 @@ enabled               = true
 violation_threshold   = 10       # violations avant blocage automatique
 violation_window_secs = 300      # fenêtre de comptage (5 minutes)
 ban_duration_secs     = 3600     # durée du blocage (1 heure)
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 | Champ | Défaut | Description |
@@ -854,7 +857,7 @@ trigger_on_status     = [429, 401]
 | `violation_threshold` | `10` | Violations dans la fenêtre avant blocage automatique |
 | `violation_window_secs` | `300` | Durée de la fenêtre, en secondes, au plus 2 592 000 (30 jours) |
 | `ban_duration_secs` | `3600` | Durée d'un blocage automatique |
-| `trigger_on_status` | `[429, 401]` | Codes de statut HTTP comptés comme violations |
+| `trigger_on_status` | `[401]` | Codes de statut HTTP comptés comme violations ; lisez ce qui précède avant d'ajouter `429` |
 
 Seul `enabled = true` est obligatoire ; tous les autres champs ont des défauts
 raisonnables.
@@ -955,14 +958,14 @@ enabled               = true
 violation_threshold   = 10
 violation_window_secs = 300
 ban_duration_secs     = 3600
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 Le déroulé :
-1. La limitation de débit bloque les requêtes excessives → le 429 compte comme
-   une violation.
-2. Les échecs d'authentification (401) comptent aussi → les tentatives en force
-   brute bloquent automatiquement l'IP source.
+1. La limitation de débit refuse les requêtes excessives par un 429 ; seul cet
+   appelant est ralenti.
+2. Les échecs d'authentification (401) comptent comme violations → les
+   tentatives en force brute bloquent automatiquement l'IP source.
 3. Les publications bêta ne sont visibles que des utilisateurs ou groupes ajoutés
    par l'API d'administration.
 

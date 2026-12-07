@@ -3243,7 +3243,7 @@ curl -X POST \
           <label
             >Trigger on status codes<input
               v-model="ipBlocking.trigger_on_status"
-              placeholder="429, 401"
+              placeholder="401"
             /><span class="cg-field-hint"
               >Comma-separated HTTP status codes that count as violations.</span
             ></label

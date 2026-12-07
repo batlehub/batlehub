@@ -196,6 +196,7 @@ Configuration admin page renders both.
 | `proxy-trust.deprecated-key-only` | Proxy trust comes from the deprecated `[ip_blocking].trusted_proxies` |
 | `proxy-trust.invalid-deprecated-entry` | An entry of the deprecated `[ip_blocking].trusted_proxies` is not an IP or CIDR range and was dropped |
 | `proxy-trust.shadowed-deprecated-key` | Both keys are set; `[server]` wins and the deprecated list is ignored entirely |
+| `proxy-trust.any-peer` | The list in force holds `0.0.0.0/0` or `::/0`, so any client can forge `X-Forwarded-For` and the forwarded host and scheme |
 | `stats.monitoring-url-http` | A `[stats]` monitoring link uses `http`; the browser follows it in clear text |
 | `subdomain.invalid-dns-label` | `[subdomain_routing]` is on but a registry name cannot be a DNS label, so no wildcard host is derived for it |
 | `vsx-signing.proxy-mode` | `[registries.vsx_signing]` on a registry in `proxy` mode: nothing is published there, so the key signs nothing; the upstream's signature is relayed regardless |

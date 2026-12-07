@@ -707,7 +707,7 @@ export function defaultState() {
   violation_threshold: 10,
   violation_window_secs: 300,
   ban_duration_secs: 3600,
-  trigger_on_status: "429, 401",
+  trigger_on_status: "401",
 },
     vulnerabilityScan: {
   enabled: false,

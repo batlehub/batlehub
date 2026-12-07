@@ -751,10 +751,9 @@ For **Conda**, pre-release detection uses the same version-string heuristic (any
 
 BatleHub counts violation events per IP address within a sliding time window. When the count exceeds the configured threshold, the IP is automatically blocked for the configured duration.
 
-A **violation** is any response whose status code appears in `trigger_on_status` (default: 429 and 401). This means:
+A **violation** is any response whose status code appears in `trigger_on_status` (default: 401). This means auth brute-force attempts accumulate violations and end in an auto-block.
 
-- Repeated rate-limit hits → violations accumulate → auto-block.
-- Auth brute-force attempts → violations accumulate → auto-block.
+`429` is not counted by default, and adding it is a choice to make knowing who shares an address. Behind a shared NAT or a CI egress, hundreds of runners reach BatleHub from one IP: one job going over its own rate limit would ban all of them for `ban_duration_secs`. The rate limit already refuses the caller that is over it; count `429` only when every IP is one client.
 
 A `401` counts only when the request carried a credential no provider accepted. The bare challenge an anonymous request gets on `/proxy/` — the `401` git, NuGet and Maven need before they send the credential they hold — is not a violation, so a CI runner's ordinary fetches never ban its IP.
 
@@ -772,7 +771,7 @@ enabled               = true
 violation_threshold   = 10       # violations before auto-block
 violation_window_secs = 300      # counting window (5 minutes)
 ban_duration_secs     = 3600     # block duration (1 hour)
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 | Field | Default | Description |
@@ -781,7 +780,7 @@ trigger_on_status     = [429, 401]
 | `violation_threshold` | `10` | Violations in the window before auto-block |
 | `violation_window_secs` | `300` | Window duration in seconds, at most 2 592 000 (30 days) |
 | `ban_duration_secs` | `3600` | How long an auto-block lasts |
-| `trigger_on_status` | `[429, 401]` | HTTP status codes that count as violations |
+| `trigger_on_status` | `[401]` | HTTP status codes that count as violations; see above before adding `429` |
 
 Only `enabled = true` is required; all other fields have sensible defaults.
 
@@ -874,12 +873,12 @@ enabled               = true
 violation_threshold   = 10
 violation_window_secs = 300
 ban_duration_secs     = 3600
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 Flow:
-1. Rate limiting blocks excessive requests → 429 counts as a violation.
-2. Auth failures (401) also count → brute-force attempts auto-block the source IP.
+1. Rate limiting refuses excessive requests with 429; that caller alone is slowed down.
+2. Auth failures (401) count as violations → brute-force attempts auto-block the source IP.
 3. Beta releases are visible only to users or groups added via the admin API.
 
 ---

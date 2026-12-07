@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/high-availability.md
-sourceHash: 68764c5c3d74933b
+sourceHash: ad544b988802d363
 ---
 
 # Haute disponibilité
@@ -504,6 +504,17 @@ kubectl patch deployment batlehub \
   --type=json \
   -p='[{"op":"add","path":"/spec/strategy","value":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}}}]'
 ```
+
+La stratégie garde la capacité ; c'est la vidange qui évite de couper un
+téléchargement en cours. Un pod qui s'arrête dort d'abord
+`preStopSleepSeconds` (10 s par défaut), le temps que chaque Service et
+ingress cesse de lui envoyer de nouvelles requêtes, puis reçoit SIGTERM et
+laisse les requêtes en cours finir pendant `[server] shutdown_timeout_secs`
+(60 s par défaut) avant de les couper. Le `terminationGracePeriodSeconds` du
+chart (90 s par défaut) doit rester au-dessus de la somme des deux, sans quoi
+le kubelet tue le pod en pleine vidange. Un téléchargement plus long que la
+vidange est quand même coupé : augmentez `shutdown_timeout_secs` et le délai de
+grâce ensemble si vos clients tirent des artefacts plus longs.
 
 ---
 

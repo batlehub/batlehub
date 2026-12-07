@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/admin-access.md
-sourceHash: e6c3a4398b00f302
+sourceHash: 2339b653452bed13
 ---
 
 # Accès et audit
@@ -162,8 +162,8 @@ registre, et comportement vu de l'utilisateur.
 
 ## Blocage par IP {#ip-blocking}
 
-Bloque automatiquement les IP qui déclenchent trop de violations (limites de
-débit atteintes, échecs d'authentification) dans une fenêtre de temps.
+Bloque automatiquement les IP qui déclenchent trop de violations (échecs
+d'authentification par défaut) dans une fenêtre de temps.
 
 ```toml
 [ip_blocking]
@@ -171,7 +171,7 @@ enabled               = true
 violation_threshold   = 10
 violation_window_secs = 300      # fenêtre de 5 minutes
 ban_duration_secs     = 3600     # blocage d'une heure
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 La gestion manuelle des blocages :

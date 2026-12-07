@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: 7c5cf6b169d9cfb2
+sourceHash: fe8b59be77436016
 ---
 
 # Référence de configuration
@@ -266,6 +266,7 @@ port = 8080             # défaut
 | `trusted_proxies` | chaîne[] | *absent* | Plages CIDR (ou IP nues) des reverse proxys dont les en-têtes `X-Forwarded-*` sont crus |
 | `signed_urls` | table | *absent* | Matériel de signature des URL de téléchargement. Voir [`[server.signed_urls]`](#server-signed-urls) |
 | `api_docs` | table | *absent* → IA désactivée | Ce que la référence d'API `/scalar` a le droit de faire. Voir [`[server.api_docs]`](#server-api-docs) |
+| `shutdown_timeout_secs` | entier | `60` | Secondes qu'un serveur qui s'arrête laisse aux requêtes en cours (un long téléchargement) avant de les couper. Gardez-le sous le délai de grâce du pod moins sa pause `preStop` — voir [Haute disponibilité](/fr/guide/high-availability#rolling-updates) |
 | `roles` | chaîne[] | `["proxy", "worker"]` | Ce que fait ce processus : `proxy` sert les requêtes et met les travaux d'analyse en file, `worker` les défile et les analyse. Le défaut est les deux (un worker embarqué). `batlehub --roles worker` le remplace pour un processus d'analyse seule. Voir [`[registries.security]`](#registries-security) et [`[worker]`](#scanners-and-worker). |
 
 #### CORS
@@ -3030,7 +3031,7 @@ enabled               = true
 violation_threshold   = 10      # violations avant blocage automatique
 violation_window_secs = 300     # fenêtre de comptage, en secondes (5 min)
 ban_duration_secs     = 3600    # durée du blocage de l'IP (1 heure)
-trigger_on_status     = [429, 401]   # codes de réponse HTTP comptés comme violations
+trigger_on_status     = [401]        # codes de réponse HTTP comptés comme violations
 trusted_proxies       = ["10.0.0.1"] # IP dont l'en-tête X-Forwarded-For est cru
 ```
 
@@ -3040,7 +3041,7 @@ trusted_proxies       = ["10.0.0.1"] # IP dont l'en-tête X-Forwarded-For est cr
 | `violation_threshold` | entier | `10` | Nombre de violations avant blocage automatique |
 | `violation_window_secs` | entier | `300` | Longueur de la fenêtre de comptage, au plus 2 592 000 (30 jours, la rétention des compteurs) |
 | `ban_duration_secs` | entier | `3600` | Durée d'un blocage automatique |
-| `trigger_on_status` | entier[] | `[429, 401]` | Les codes de statut comptés comme violations |
+| `trigger_on_status` | entier[] | `[401]` | Les codes de statut comptés comme violations. Ajouter `429` bannit tous les appelants derrière un NAT partagé dès que l'un d'eux dépasse sa limite de débit ([blocage par IP](./access-control.md#ip-how-it-works)) |
 | `trusted_proxies` | chaîne[] | `[]` | Les IP de proxys amont autorisées à poser `X-Forwarded-For` |
 
 **Les backends :** l'état des blocages est stocké dans le même backend que le
@@ -4077,6 +4078,12 @@ client OIDC, tokens d'authentification amont, mots de passe.
 | `${VAR_NAME}` | Remplacé par `$VAR_NAME` au démarrage. Erreur si la variable n'est pas définie. |
 | `$${VAR_NAME}` | Produit la chaîne littérale `${VAR_NAME}` — aucune recherche. |
 | Tout autre `$` | Laissé inchangé. |
+
+La valeur est collée comme contenu de la chaîne, pas comme du TOML. Dans une
+chaîne `"…"` elle est échappée : un mot de passe contenant `"`, `\` ou un saut
+de ligne arrive intact et ne peut pas fermer la chaîne. Une chaîne `'…'` n'a
+pas d'échappement : une valeur y contenant un `'` ou un caractère de contrôle
+autre que la tabulation est refusée au chargement ; citez alors la clé avec `"…"`.
 
 > Si une variable référencée n'est pas définie, BatleHub s'arrête immédiatement
 > avec un message d'erreur clair qui la nomme. Il n'y a ni repli silencieux ni

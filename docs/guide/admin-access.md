@@ -148,7 +148,7 @@ See the [Access Control guide](/guide/access-control#beta-channel) for the full 
 
 ## IP-Based Blocking {#ip-blocking}
 
-Automatically block IPs that trigger too many violations (rate-limit hits, auth failures) within a time window.
+Automatically block IPs that trigger too many violations (auth failures, by default) within a time window.
 
 ```toml
 [ip_blocking]
@@ -156,7 +156,7 @@ enabled               = true
 violation_threshold   = 10
 violation_window_secs = 300      # 5-minute window
 ban_duration_secs     = 3600     # 1-hour block
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 Manage blocks manually:
