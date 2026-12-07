@@ -44,17 +44,17 @@ tasks:
       - until podman exec {{.REDIS_CONTAINER}} redis-cli ping 2>/dev/null | grep -q PONG; do sleep 1; done
       - cargo llvm-cov clean --workspace
       - cargo llvm-cov --no-report --workspace --ignore-filename-regex "{{.COVERAGE_EXCLUDE}}"
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it pg_cache::
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it pg_vulnerability::
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it local_registry::
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it artifact_meta::
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it pg_rate_limit::
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it storage_router::
-      - cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it s3_storage::
-      - cargo llvm-cov --no-report -p batlehub-adapters --test it actions_oidc::
-      - cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_cache::
-      - cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_rate_limit::
-      - cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_warm_coordinator::
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it pg_cache::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it pg_vulnerability::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it local_registry::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it artifact_meta::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it pg_rate_limit::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it storage_router::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it s3_storage::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --test it actions_oidc::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_cache::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_rate_limit::'
+      - 'cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it redis_warm_coordinator::'
 
   coverage:
     desc: Generate an HTML coverage report and an lcov report for SonarQube — starts Postgres, RustFS and Redis to include all integration tests

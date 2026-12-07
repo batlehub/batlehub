@@ -434,7 +434,7 @@ jobs:
       - name: web integration tests
         run: cargo llvm-cov --no-report -p batlehub-web --test '*'
       - name: CLI integration tests (subprocess binary)
-        run: cargo llvm-cov --no-report -p batlehub-cli --test it integration::
+        run: 'cargo llvm-cov --no-report -p batlehub-cli --test it integration::'
       - name: examples integration tests
         run: cargo llvm-cov --no-report -p batlehub-examples --test '*'
       - name: adapters integration tests (Postgres + default features)
