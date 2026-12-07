@@ -191,6 +191,35 @@ fn more_pages_hint(v: &Value) -> Option<String> {
 
 const ORG_COLUMNS: &[&str] = &["slug", "name", "role", "owners"];
 
+/// The PATCH body of `org edit`: only the fields given. `none` clears the
+/// default visibility and `org` is the API's `team`.
+fn edit_body(
+    name: Option<String>,
+    description: Option<String>,
+    default_visibility: Option<String>,
+    rename: Option<String>,
+) -> Value {
+    let mut body = serde_json::Map::new();
+    if let Some(n) = name {
+        body.insert("name".into(), json!(n));
+    }
+    if let Some(d) = description {
+        body.insert("description".into(), json!(d));
+    }
+    if let Some(v) = default_visibility {
+        let v = match v.as_str() {
+            "none" => Value::Null,
+            "org" => json!("team"),
+            _ => json!(v),
+        };
+        body.insert("default_visibility".into(), v);
+    }
+    if let Some(r) = rename {
+        body.insert("slug".into(), json!(r));
+    }
+    Value::Object(body)
+}
+
 pub async fn run(cmd: OrgCmd, client: &BatleHubClient) -> Result<()> {
     match cmd {
         OrgCmd::List { all, page } => {
@@ -230,25 +259,8 @@ pub async fn run(cmd: OrgCmd, client: &BatleHubClient) -> Result<()> {
             default_visibility,
             rename,
         } => {
-            let mut body = serde_json::Map::new();
-            if let Some(n) = name {
-                body.insert("name".into(), json!(n));
-            }
-            if let Some(d) = description {
-                body.insert("description".into(), json!(d));
-            }
-            if let Some(v) = default_visibility {
-                let v = match v.as_str() {
-                    "none" => Value::Null,
-                    "org" => json!("team"),
-                    _ => json!(v),
-                };
-                body.insert("default_visibility".into(), v);
-            }
-            if let Some(r) = rename {
-                body.insert("slug".into(), json!(r));
-            }
-            let v = client.org_edit(&slug, &Value::Object(body)).await?;
+            let body = edit_body(name, description, default_visibility, rename);
+            let v = client.org_edit(&slug, &body).await?;
             if ctx().structured() {
                 return data(&v);
             }
