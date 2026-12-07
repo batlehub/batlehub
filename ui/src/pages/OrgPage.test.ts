@@ -5,7 +5,11 @@ import { createMemoryHistory, createRouter } from "vue-router";
 const { getOrgMock, listRegistriesMock, auth } = vi.hoisted(() => ({
   getOrgMock: vi.fn(),
   listRegistriesMock: vi.fn(),
-  auth: { admin: false },
+  auth: { admin: false } as {
+    admin: boolean;
+    token?: import("vue").Ref<string>;
+    identity?: import("vue").Ref<unknown>;
+  },
 }));
 
 vi.mock("@/client/sdk.gen", () => ({
@@ -15,8 +19,14 @@ vi.mock("@/client/sdk.gen", () => ({
 
 vi.mock("@/composables/useAuth", async () => {
   const { ref, computed } = await import("vue");
+  auth.token = ref("t");
+  auth.identity = ref<unknown>(null);
   return {
-    useAuth: () => ({ token: ref("t"), isAdmin: computed(() => auth.admin) }),
+    useAuth: () => ({
+      token: auth.token,
+      identity: auth.identity,
+      isAdmin: computed(() => auth.admin),
+    }),
   };
 });
 
@@ -36,14 +46,27 @@ const ORG = {
   member_counts: { owners: 2, maintainers: 2, members: 0 },
 };
 
+const ALICE = { user_id: "oidc:alice", role: "user", groups: ["acme-dev"] };
+
+/** A promise the test settles by hand, to order the answers. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
 let active: ReturnType<typeof mount> | null = null;
 afterEach(() => {
   active?.unmount();
   active = null;
 });
 
+let router: ReturnType<typeof createRouter>;
+
 async function mountPage(query = "") {
-  const router = createRouter({
+  // A test that mounts twice would otherwise leave the first page watching the caller.
+  active?.unmount();
+  router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: "/orgs/:slug", component: OrgPage },
@@ -58,7 +81,10 @@ async function mountPage(query = "") {
         OrgPackagesTab: { template: "<div data-testid='packages-tab' />" },
         OrgMembersTab: { template: "<div data-testid='members-tab' />" },
         OrgNamespacesTab: true,
-        OrgSettingsTab: { template: "<div data-testid='settings-tab' />" },
+        OrgSettingsTab: {
+          props: ["org"],
+          template: "<div data-testid='settings-tab'>{{ org.name }}</div>",
+        },
         OrgAttachDialog: true,
       },
     },
@@ -74,6 +100,8 @@ const tabs = (w: ReturnType<typeof mount>) =>
 describe("OrgPage (RFC 0015-bis §4.5)", () => {
   beforeEach(() => {
     auth.admin = false;
+    auth.token!.value = "t";
+    auth.identity!.value = ALICE;
     listRegistriesMock.mockReset().mockResolvedValue({ data: [] });
     getOrgMock.mockReset();
   });
@@ -166,5 +194,47 @@ describe("OrgPage (RFC 0015-bis §4.5)", () => {
     getOrgMock.mockRejectedValue(new Error("boom"));
     const wrapper = await mountPage();
     expect(wrapper.get('[role="alert"]').text()).toContain("boom");
+  });
+
+  it("keeps the page and its open tab across a silent token refresh", async () => {
+    getOrgMock.mockResolvedValue({ data: { ...ORG, role: "owner" }, response: { status: 200 } });
+    const wrapper = await mountPage("?tab=settings");
+    const settings = wrapper.get('[data-testid="settings-tab"]').element;
+    // The refresh: a new token, then `/me` answering again for the same person.
+    auth.token!.value = "t2";
+    auth.identity!.value = { ...ALICE, groups: [...ALICE.groups] };
+    await flushPromises();
+    expect(getOrgMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="settings-tab"]').element).toBe(settings);
+  });
+
+  it("reloads in place, without the loading state, when the caller changes", async () => {
+    getOrgMock.mockResolvedValue({ data: { ...ORG, role: "owner" }, response: { status: 200 } });
+    const wrapper = await mountPage("?tab=settings");
+    const later = deferred<unknown>();
+    getOrgMock.mockReturnValueOnce(later.promise);
+    auth.identity!.value = { ...ALICE, groups: ["acme-dev", "ops"] };
+    await flushPromises();
+    expect(getOrgMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="settings-tab"]').exists()).toBe(true);
+    later.resolve({ data: { ...ORG, name: "Acme", role: "owner" }, response: { status: 200 } });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="settings-tab"]').text()).toBe("Acme");
+  });
+
+  it("drops an answer for a slug the reader has already left", async () => {
+    const slow = deferred<unknown>();
+    getOrgMock.mockReturnValueOnce(slow.promise);
+    getOrgMock.mockResolvedValue({
+      data: { ...ORG, slug: "beta", name: "BETA", role: "owner" },
+      response: { status: 200 },
+    });
+    const wrapper = await mountPage("?tab=settings");
+    await router.push("/orgs/beta?tab=settings");
+    await flushPromises();
+    expect(wrapper.get("h1").text()).toBe("BETA");
+    slow.resolve({ data: { ...ORG, role: "owner" }, response: { status: 200 } });
+    await flushPromises();
+    expect(wrapper.get("h1").text()).toBe("BETA");
   });
 });

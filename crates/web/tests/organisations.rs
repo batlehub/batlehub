@@ -2879,3 +2879,88 @@ async fn package_counts_and_owner_rows_left() {
     let (_, mine, _) = http(&app, Method::GET, "/api/v1/me/orgs", Some(CAROL), None).await;
     assert!(mine[0].get("owner_rows_left").is_none(), "{mine}");
 }
+
+async fn ownerless_migrated_org(fx: &Fx) {
+    fx.store
+        .create_org(
+            batlehub_core::entities::Organisation {
+                slug: "legacy".into(),
+                name: "Legacy".into(),
+                description: String::new(),
+                default_visibility: None,
+                created_by: None,
+                created_at: chrono::Utc::now(),
+                migrated: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+#[actix_web::test]
+async fn rename_with_an_invalid_edit_leaves_the_slug() {
+    let (app, fx) = fixture(false).await;
+    ownerless_migrated_org(&fx).await;
+    let adm = Some(ADMIN_TOKEN);
+    let body = json!({ "slug": "renamed", "name": "" });
+    assert_eq!(
+        st(&app, Method::PATCH, "/api/v1/orgs/legacy", adm, Some(body)).await,
+        422
+    );
+    assert_eq!(
+        st(&app, Method::GET, "/api/v1/orgs/legacy", adm, None).await,
+        200,
+        "the old slug still resolves"
+    );
+    assert_eq!(
+        st(&app, Method::GET, "/api/v1/orgs/renamed", adm, None).await,
+        404
+    );
+    let body = json!({ "slug": "renamed", "name": "Renamed" });
+    let (s, page, _) = http(&app, Method::PATCH, "/api/v1/orgs/legacy", adm, Some(body)).await;
+    assert_eq!(s, 200, "the slug was never tombstoned: {page}");
+    assert_eq!(page["name"], "Renamed");
+}
+
+#[actix_web::test]
+async fn unchanged_default_wider_than_a_later_floor_does_not_block_an_edit() {
+    let (app, fx) = fixture(false).await;
+    acme(&fx).await;
+    fx.org
+        .edit(
+            &alice(),
+            &net(),
+            "acme",
+            None,
+            None,
+            Some(Some(Visibility::Public)),
+        )
+        .await
+        .expect("no floor yet");
+    let mut tiers = batlehub_core::entities::RegistryPolicyTiers::open(RegistryKind::Cargo, REG);
+    tiers.registry.visibility = Some(Visibility::Internal);
+    fx.hot.write().await.policy_tiers = [(REG.to_owned(), Arc::new(tiers))].into();
+    let o = "/api/v1/orgs/acme";
+    for body in [
+        json!({ "description": "only this" }),
+        json!({ "name": "Acme", "description": "as the Settings tab sends it", "default_visibility": "public" }),
+    ] {
+        assert_eq!(
+            st(&app, Method::PATCH, o, Some(ALICE), Some(body.clone())).await,
+            200,
+            "{body}"
+        );
+    }
+    let body = json!({ "default_visibility": "team" });
+    assert_eq!(
+        st(&app, Method::PATCH, o, Some(ALICE), Some(body)).await,
+        200
+    );
+    let body = json!({ "default_visibility": "public" });
+    assert_eq!(
+        st(&app, Method::PATCH, o, Some(ALICE), Some(body)).await,
+        422,
+        "a change still meets the floor"
+    );
+}

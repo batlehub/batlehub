@@ -997,15 +997,30 @@ impl OrgService {
         Ok(floor)
     }
 
-    pub async fn edit(
+    /// Every check `edit` makes, writing nothing: the PATCH handler runs it
+    /// before a rename, so a 422 leaves the slug where it was.
+    pub async fn check_edit(
         &self,
         caller: &Identity,
-        net: &CallerNet,
         slug: &str,
         name: Option<&str>,
         description: Option<&str>,
         default_visibility: Option<Option<Visibility>>,
-    ) -> Result<Organisation, CoreError> {
+    ) -> Result<(), CoreError> {
+        self.prepare_edit(caller, slug, name, description, default_visibility)
+            .await
+            .map(|_| ())
+    }
+
+    /// The edited organisation, and whether its default visibility changed.
+    async fn prepare_edit(
+        &self,
+        caller: &Identity,
+        slug: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        default_visibility: Option<Option<Visibility>>,
+    ) -> Result<(Organisation, bool), CoreError> {
         let mut org = self.require_owner(caller, slug).await?;
         let mut visibility_changed = false;
         if let Some(n) = name {
@@ -1015,7 +1030,9 @@ impl OrgService {
             org.description = d.to_owned();
         }
         validate_text(&org.name, &org.description).map_err(CoreError::Unprocessable)?;
-        if let Some(v) = default_visibility {
+        if let Some(v) = default_visibility.filter(|v| *v != org.default_visibility) {
+            // Only a change meets the floor: an attach under a narrower operator
+            // value must not make every later name or description edit a 422.
             if let Some(v) = v {
                 let floor = self.visibility_floor(slug).await?;
                 if wider_than(v, floor) {
@@ -1024,9 +1041,24 @@ impl OrgService {
                     )));
                 }
             }
-            visibility_changed = org.default_visibility != v;
+            visibility_changed = true;
             org.default_visibility = v;
         }
+        Ok((org, visibility_changed))
+    }
+
+    pub async fn edit(
+        &self,
+        caller: &Identity,
+        net: &CallerNet,
+        slug: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        default_visibility: Option<Option<Visibility>>,
+    ) -> Result<Organisation, CoreError> {
+        let (org, visibility_changed) = self
+            .prepare_edit(caller, slug, name, description, default_visibility)
+            .await?;
         self.store.update_org(&org).await?;
         self.audit(
             caller,

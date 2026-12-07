@@ -19,7 +19,7 @@ import OrgSettingsTab from "@/components/org/OrgSettingsTab.vue";
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
-const { token, isAdmin } = useAuth();
+const { token, identity, isAdmin } = useAuth();
 
 const slug = computed(() => String(route.params.slug ?? ""));
 
@@ -29,22 +29,29 @@ const error = ref<string | null>(null);
 /** §4.2: an unknown and a hidden organisation are the same 404, and the same page. */
 const notFound = ref(false);
 
+/** Which call owns the state, as in `useApi`: an answer for a slug already left is dropped. */
+let seq = 0;
+
 async function load() {
+  const mine = ++seq;
+  const current = () => mine === seq;
   error.value = null;
   try {
     const { data, error: apiErr, response } = await getOrg({ path: { slug: slug.value } });
+    if (!current()) return;
     notFound.value = response?.status === 404;
     if (notFound.value) org.value = null;
     else if (apiErr) error.value = extractMessage(apiErr);
     else org.value = data as OrgDto;
   } catch (e) {
+    if (!current()) return;
     error.value = extractMessage(e);
   } finally {
-    loading.value = false;
+    if (current()) loading.value = false;
   }
 }
 watch(
-  [slug, token],
+  slug,
   () => {
     loading.value = true;
     org.value = null;
@@ -52,6 +59,17 @@ watch(
   },
   { immediate: true },
 );
+/**
+ * The caller, not the token: a silent OIDC refresh (every few minutes) swaps
+ * the token for the same person, and reloading on it replaced `org`, which
+ * resets the Settings form under someone typing. A different caller, or the
+ * same one with other groups, reloads in place.
+ */
+const caller = computed(() => {
+  const id = identity.value;
+  return id ? [id.user_id ?? "", id.role, [...id.groups].sort().join(",")].join("::") : "";
+});
+watch(caller, () => void load());
 
 const { data: registries } = useApi<RegistryInfo[]>(
   () => listRegistries() as Promise<{ data?: unknown; error?: unknown }>,

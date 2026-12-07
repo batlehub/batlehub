@@ -310,11 +310,25 @@ pub async fn edit_org(
     require_authenticated(&identity)?;
     let mut slug = path.into_inner();
     let body = body.into_inner();
+    let edits =
+        body.name.is_some() || body.description.is_some() || body.default_visibility.is_some();
     if let Some(new) = body.slug.as_deref().filter(|n| *n != slug) {
+        // The rename commits on its own: the edit is checked first, so a request
+        // answered 422 leaves the old slug in place and tombstones nothing.
+        if edits {
+            svc.check_edit(
+                &identity.0,
+                &slug,
+                body.name.as_deref(),
+                body.description.as_deref(),
+                body.default_visibility,
+            )
+            .await?;
+        }
         svc.rename(&identity.0, &identity.1, &slug, new).await?;
         slug = new.to_owned();
     }
-    if body.name.is_some() || body.description.is_some() || body.default_visibility.is_some() {
+    if edits {
         svc.edit(
             &identity.0,
             &identity.1,

@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { applyOrgVisibility, deleteOrg, editOrg } from "@/client/sdk.gen";
-import type { OrgCountResponse, OrgDto, Visibility } from "@/client/types.gen";
+import type { EditOrgRequest, OrgCountResponse, OrgDto, Visibility } from "@/client/types.gen";
 import { extractMessage } from "@/composables/useApi";
 import { VISIBILITY_OPTIONS, visibilityShortLabel } from "@/config/visibility";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
@@ -75,14 +75,16 @@ async function save() {
   saving.value = true;
   error.value = notice.value = null;
   try {
-    const { error: apiErr } = await editOrg({
-      path: { slug: props.org.slug },
-      body: {
-        name: name.value.trim(),
-        description: description.value.trim(),
-        default_visibility: visibility.value,
-      },
-    });
+    // Only what changed: the server checks a default visibility against the
+    // operator's floor, and an unchanged one wider than a later floor must not
+    // refuse a name or description edit.
+    const body: EditOrgRequest = {};
+    if (name.value.trim() !== props.org.name) body.name = name.value.trim();
+    if (description.value.trim() !== props.org.description)
+      body.description = description.value.trim();
+    if (visibility.value !== (props.org.default_visibility ?? null))
+      body.default_visibility = visibility.value;
+    const { error: apiErr } = await editOrg({ path: { slug: props.org.slug }, body });
     if (apiErr) {
       error.value = extractMessage(apiErr);
       return;

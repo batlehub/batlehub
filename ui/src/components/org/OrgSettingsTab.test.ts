@@ -77,14 +77,21 @@ describe("OrgSettingsTab (RFC 0015-bis §4.5)", () => {
     await flushPromises();
     expect(editMock).toHaveBeenCalledWith({
       path: { slug: "acme" },
-      body: {
-        name: "Acme Corp",
-        description: "Internal platform libraries.",
-        default_visibility: "team",
-      },
+      body: { name: "Acme Corp", default_visibility: "team" },
     });
     expect(wrapper.text()).toContain("Saved.");
     expect(wrapper.emitted("changed")).toHaveLength(1);
+  });
+
+  it("sends only the fields that changed, so an unchanged default meets no floor", async () => {
+    const wrapper = await mountTab();
+    await wrapper.get("#org-settings-description").setValue("Shared libraries.");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(editMock).toHaveBeenCalledWith({
+      path: { slug: "acme" },
+      body: { description: "Shared libraries." },
+    });
   });
 
   it("announces a default wider than the operator allows", async () => {
@@ -113,7 +120,7 @@ describe("OrgSettingsTab (RFC 0015-bis §4.5)", () => {
     expect(checked.map((l) => l.text())).toEqual(["Not set — the registry's default applies"]);
     await wrapper.get("form").trigger("submit");
     await flushPromises();
-    expect(editMock.mock.calls[0]![0].body.default_visibility).toBeNull();
+    expect(editMock.mock.calls[0]![0].body).not.toHaveProperty("default_visibility");
   });
 
   it("clears a saved default through Not set", async () => {
