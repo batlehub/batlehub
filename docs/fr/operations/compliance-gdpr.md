@@ -1,6 +1,6 @@
 ---
 sourcePath: operations/compliance-gdpr.md
-sourceHash: 4b61b7a581ac96d5
+sourceHash: d187a520eb03caa8
 ---
 
 # RGPD — les contrôles de BatleHub
@@ -65,7 +65,7 @@ ou un mot de passe.
 | Article | Contrôle | Statut | Preuve |
 |---------|----------|--------|--------|
 | 15 – Droit d'accès | Exporte toutes les lignes concernant une personne, y compris les lignes de publication et de propriété que l'effacement conserve ; enregistré comme `gdpr_export` | Implémenté | `batlehub-cli gdpr export --user <id>`, `GET /api/v1/admin/gdpr/export?user_id=<id>` (verbe `audit:read`) |
-| 17 – Droit à l'effacement | Remplace l'identifiant de la personne par `erased:<hmac>` dans `access_events` — comme auteur, et là où une ligne de grant ou d'export écrite par un administrateur la désigne comme sujet —, les lignes de tokens et les lignes de blocage ; les lignes d'une même personne restent liées entre elles et à personne d'autre | Implémenté | `batlehub-cli gdpr erase --user <id>`, `POST /api/v1/admin/gdpr/erase` (verbe `gdpr:erase`), `[audit] erasure_key` |
+| 17 – Droit à l'effacement | Remplace l'identifiant de la personne par `erased:<hmac>` dans `access_events` — comme auteur, et là où une ligne de grant ou d'export écrite par un administrateur la désigne comme sujet —, les lignes de tokens, les lignes de blocage, les lignes d'appartenance aux organisations (une seule ligne pseudonymisée par organisation, avec le rôle le plus fort, quand l'identifiant est membre sous plusieurs fournisseurs) et le créateur d'une organisation ou du slug retiré d'une organisation supprimée ; les lignes d'une même personne restent liées entre elles et à personne d'autre | Implémenté | `batlehub-cli gdpr erase --user <id>`, `POST /api/v1/admin/gdpr/erase` (verbe `gdpr:erase`), `[audit] erasure_key` |
 | 17(3) – Exceptions | Les lignes de publication et de propriété sont conservées au titre de l'intérêt légitime : « qui a publié ceci » doit rester une question à laquelle chaque consommateur du paquet obtient une réponse | Documenté | [RFC 0036 §4.2](/rfc/0036-regulatory-alignment#_4-2-behaviour-rules) |
 | 17 – Effacement face à une décision ouverte | Refusé pour une personne visée par une quarantaine ou un blocage ouvert, sauf forçage | Implémenté | `batlehub-cli gdpr erase --user <id> --ignore-open-decisions` |
 | 17 – Qui peut effacer | `gdpr:erase` est un verbe à part ; `audit:purge` ne l'implique pas | Implémenté | [Contrôle d'accès § verbes](../guide/access-control.md#verbs) |

@@ -988,10 +988,13 @@ migration can produce, since attach refuses overlap — and the existing
   what makes the rollback of phase 2 possible (§13).
 - Phase 2, migration `076_organisations.sql`, one transaction:
   `organisations`, `org_members` (`UNIQUE(org, subject)`), `org_namespaces`
-  (`UNIQUE(registry, prefix)`, a `separator` column), `org_slug_tombstones`.
+  (`UNIQUE(registry, prefix)`, a `separator` column), `org_slug_tombstones`
+  (with the deleted organisation's `created_by`, so §7.5's per-creator cap
+  still counts an organisation its creator deleted).
   Data move: one organisation per distinct space-stripped `group_id` (today's
   matching rule, so `Platform Team` and `PlatformTeam` stay one, and §4.2's
-  member matching keeps that rule), the group as a `maintainer`, **no owner** (§15 decision 15), every claim as an
+  member matching keeps that rule), the group as a `maintainer` whose role
+  verbs are pending (`org_members.verbs_pending`, §15 decision 21), **no owner** (§15 decision 15), every claim as an
   `org_namespaces` row with its stored separator. Slug: lower-case,
   `[^a-z0-9]` runs → `-`, trimmed, cut to 39, `org--<n>` when empty,
   `<base>--<n>` on collision (`n` unique per group). A derived base never
@@ -1014,9 +1017,14 @@ migration can produce, since attach refuses overlap — and the existing
 - `local_packages.visibility` CHECK gains `private` in phase 1's migration
   (below); no row is rewritten, because `team` keeps its spelling (§15
   decision 16).
-- `erase_elsewhere` [R18] pseudonymises `org_members.subject` and
-  `organisations.created_by` for the erased user (§9); the `org.*` audit
-  events are covered by the trail's own pseudonymisation, as every event is.
+- `erase_elsewhere` [R18] pseudonymises `org_members.subject`,
+  `organisations.created_by` and `org_slug_tombstones.created_by` for the
+  erased user (§9), matching the id after the provider and never a suffix
+  (`oidc:corp:jdoe` is someone else). An id that is a member under two
+  providers collapses into one pseudonymised row with the strongest role,
+  and the token revocation commits before the membership rows, so a failure
+  there never rolls it back. The `org.*` audit events are covered by the
+  trail's own pseudonymisation, as every event is.
 - Postgres and in-memory `OrganisationPort` implementations;
   `TeamNamespacePort` removed once the adapters of §4.4 go.
 
@@ -1362,12 +1370,13 @@ stack, and `task security` is unchanged.
 | `org_members.subject` (`user:<id>`) | yes: a user id | Postgres `org_members` | while the membership exists; erased by `gdpr erase` | org members; admins | no |
 | `org_members.subject` (`group:…`) | no (a group name) | Postgres `org_members` | while the membership exists | org members; admins | no |
 | `organisations.created_by` | yes: a user id | Postgres `organisations` | life of the org; erased by `gdpr erase` | admins | no |
+| `org_slug_tombstones.created_by` | yes: a user id | Postgres `org_slug_tombstones` | life of the instance (a slug is never reused); erased by `gdpr erase` | nobody through the API; counted for §7.5's cap | no |
 | org name, description | no, unless an owner types one in | Postgres | life of the org | whoever sees the page | no |
 | audit events `org.*` | yes: actor and subject ids | the audit trail | the trail's retention class | `audit:read` | through the JSON audit stream, as every event |
 
 - Purpose: authorization. No new kind of collection: user ids already live in
   grants, tokens and the audit trail.
-- Erasure: `erase_elsewhere` [R18] gains the two columns above, so `gdpr
+- Erasure: `erase_elsewhere` [R18] gains the three columns above, so `gdpr
   erase` covers them; `docs/operations/compliance-gdpr.md` lists them.
 - No metric label carries a user, group, slug or prefix (§10.1).
 
@@ -1590,12 +1599,13 @@ and no mutation does.
 | 17 | How does an owner name a member? *(last-review panel)* | **A `user:` this instance has never seen is refused (`422`); groups are accepted as written with a "not seen yet" marker; owners get a bounded prefix lookup of three characters or more** (§4.4). |
 | 18 | How does `ovsx create-namespace` map onto organisations? *(last-review panel)* | **The old verb, at the namespace coordinate as today, stands in for both new verbs; the call's group becomes `maintainer`; a foreign organisation answers `404`** (§6.4). Requiring `orgs:create` would break estates that opened `openvsx:namespace:claim` to users. |
 | 19 | A non-member asks for a `team` package: `403` or `404`? *(§6.P case 7, real-client run)* | **`403`, as every visibility refusal answers today.** The body names no organisation, so T8 holds; it does confirm the package exists, which a `404` would hide, but that would change every visibility refusal, not only organisations' — a change for its own RFC if it is wanted. |
+| 21 | A migrated claim group is `maintainer`: does it gain the role's verbs? *(PR #465 review, finding 6)* | **No: it keeps `maintainer` with its verbs pending until an owner or an administrator sets its role, even to the same one.** As `maintainer` the row passes the org write gate, so whoever publishes today through a registry grant still does (decision 12); with its verbs it would also hold `releases:publish` and `releases:yank` where the TOML withheld them, which decisions 13 and 15 rule out. A pending row still counts for the `team` audience; the Members tab marks it and offers the confirmation, audited as `verbs=confirmed`. |
 
 ### Still open
 
 Decisions 6 to 11 were the draft's open questions 1 to 6; decisions 12, 13
 and 15 to 18 were raised by the last-review panel; decision 19 by the
-real-client run (2026-12-05).
+real-client run (2026-12-05); decision 21 by the review of PR #465.
 
 20. **Should a bundle import land in an organisation's registry?** The
     real-client run found that an import writes the proxy cache only, never
