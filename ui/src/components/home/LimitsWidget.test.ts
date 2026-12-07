@@ -8,6 +8,7 @@ const { myQuotaMock, myLimitsMock } = vi.hoisted(() => ({
 vi.mock("@/client/sdk.gen", () => ({ myQuota: myQuotaMock, myLimits: myLimitsMock }));
 
 import LimitsWidget from "./LimitsWidget.vue";
+import { useAuth } from "@/composables/useAuth";
 
 const quotaRow = (over: Record<string, unknown> = {}) => ({
   registry: "npm-local",
@@ -154,5 +155,23 @@ describe("LimitsWidget", () => {
     const wrapper = await mountWidget();
     expect(wrapper.text()).toContain("boom");
     expect(wrapper.find('[role="meter"]').exists()).toBe(false);
+  });
+});
+
+describe("LimitsWidget on a token refresh", () => {
+  it("keeps what it shows on screen while a token refresh reloads it", async () => {
+    myQuotaMock.mockReset().mockResolvedValue({ data: [quotaRow()] });
+    myLimitsMock.mockReset().mockReturnValue(new Promise(() => {}));
+    myLimitsMock.mockResolvedValueOnce({ data: [limitRow()] });
+    const w = await mountWidget();
+    myQuotaMock.mockReturnValue(new Promise(() => {}));
+    const calls = myQuotaMock.mock.calls.length;
+    const shown = w.text();
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(myQuotaMock.mock.calls.length).toBeGreaterThan(calls);
+    expect(w.text()).toBe(shown);
+
+    useAuth().token.value = "";
   });
 });

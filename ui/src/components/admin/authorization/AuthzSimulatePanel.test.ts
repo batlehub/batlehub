@@ -107,6 +107,16 @@ describe("AuthzSimulatePanel (RFC 0050 §17.8)", () => {
    * A1: the simulator used to evaluate registry rules and nothing else, so an
    * admin who blocked `alice` on the next tab was told **allow**.
    */
+  it("says the API did not answer, not the browser's 'Failed to fetch'", async () => {
+    mocks.adminAccessCheck.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPage();
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("The API is not answering");
+    expect(wrapper.text()).not.toContain("Failed to fetch");
+  });
+
   it("names the layer that denied, so the operator knows where to lift it", async () => {
     mocks.adminAccessCheck.mockResolvedValue(
       answer({

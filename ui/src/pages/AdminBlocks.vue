@@ -236,6 +236,8 @@ async function submitBlock() {
     );
     dialogOpen.value = false;
     refresh();
+  } catch (e) {
+    formError.value = extractMessage(e);
   } finally {
     formLoading.value = false;
   }
@@ -276,6 +278,8 @@ async function confirmUnblock() {
     );
     unblockTarget.value = null;
     refresh();
+  } catch (e) {
+    unblockError.value = extractMessage(e);
   } finally {
     unblockLoading.value = false;
   }

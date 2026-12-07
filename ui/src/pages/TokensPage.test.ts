@@ -23,6 +23,7 @@ vi.mock("@/composables/useAuth", () => ({
 }));
 
 import TokensPage from "./TokensPage.vue";
+import { i18n } from "@/i18n";
 import { DestructiveConfirm } from "@/components/ui/destructive-confirm";
 
 /**
@@ -154,6 +155,20 @@ describe("TokensPage revocation", () => {
     expect(dialog.props("open")).toBe(true);
     expect(dialog.props("error")).toContain("not permitted");
   });
+
+  it("says why a revocation that never reached the server failed", async () => {
+    revokeTokenMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPage();
+    await binFor(wrapper, "ci-eu-west").trigger("click");
+    await flushPromises();
+
+    wrapper.findComponent(DestructiveConfirm).vm.$emit("confirm");
+    await flushPromises();
+
+    expect(wrapper.findComponent(DestructiveConfirm).props("error")).toBe(
+      i18n.global.t("common.apiUnreachable"),
+    );
+  });
 });
 
 /**
@@ -242,6 +257,30 @@ describe("TokensPage group snapshot", () => {
    * creator holds, so the two can differ, and what the token *actually*
    * carries is the only one worth showing at the one moment it can be changed.
    */
+  it("keeps the new token on screen until it is dismissed", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = await openDialog();
+      await submit();
+      vi.advanceTimersByTime(10 * 60_000);
+      await flushPromises();
+      expect(wrapper.text()).toContain("bh_pat_secret");
+
+      buttonIn(wrapper.element as ParentNode, "Dismiss").click();
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("bh_pat_secret");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says why a create that never reached the server failed", async () => {
+    createTokenMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await openDialog();
+    await submit();
+    expect(dialog().textContent).toContain("The API is not answering");
+  });
+
   it("reveals what the created token carries", async () => {
     const wrapper = await openDialog();
     await submit();

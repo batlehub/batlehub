@@ -234,6 +234,31 @@ describe("AdminBlocks", () => {
    * it in the same file, got the full contract. The restorative half was
    * confirmed and the destructive half was not.
    */
+  it("says why a block that never reached the server failed", async () => {
+    blockUserMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPage();
+    await openAdder(wrapper, /block account/i, "mallory");
+
+    openConfirm(wrapper).vm.$emit("confirm");
+    await flushPromises();
+    expect(document.body.textContent).toContain("The API is not answering");
+  });
+
+  it("says why lifting a block that never reached the server failed", async () => {
+    unblockUserMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    unblockIpMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPage();
+    await wrapper
+      .findAll("button")
+      .find((b) => /lift/i.test(b.text()))!
+      .trigger("click");
+    await flushPromises();
+
+    openConfirm(wrapper).vm.$emit("confirm");
+    await flushPromises();
+    expect(openConfirm(wrapper).props("error")).toContain("The API is not answering");
+  });
+
   it("routes adding a block through the destructive contract too", async () => {
     const wrapper = await mountPage();
     await openAdder(wrapper, /block account/i, "mallory");

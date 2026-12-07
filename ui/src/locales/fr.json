@@ -476,7 +476,7 @@
     "bulkWithFailures": "{done} {failed} en échec. | {done} {failed} en échec.",
     "deleteConsequence": "Les artefacts et leurs métadonnées sont supprimés définitivement. Un client qui redemande cette coordonnée la récupérera en amont, comme si elle n’était jamais passée ici.",
     "deleteSelected": "Supprimer la sélection",
-    "filterByNameRegistry": "Filtrer par nom, registre ou version…",
+    "filterByNameRegistry": "Filtrer par nom…",
     "filterPackages": "Filtrer les paquets",
     "itemPackage": "paquet",
     "itemPackageRecord": "enregistrement de paquet",
@@ -798,7 +798,8 @@
     "spanHours": "{n} h",
     "spanMinutes": "{n} min",
     "spanSeconds": "{n} s",
-    "example": "ex. {value}"
+    "example": "ex. {value}",
+    "copyFailed": "Copie refusée par le navigateur. Sélectionnez le texte et copiez-le à la main."
   },
   "config": {
     "copyToml": "Copier le TOML",
@@ -912,7 +913,8 @@
     "signInWithOidc": "Se connecter avec OIDC",
     "signInWithProvider": "Se connecter avec {provider}",
     "signInWithToken": "Se connecter avec un token",
-    "signingIn": "Connexion…"
+    "signingIn": "Connexion…",
+    "sessionExpired": "Votre session a expiré. Reconnectez-vous pour reprendre où vous en étiez."
   },
   "movingRefs": {
     "commit": "Commit",
@@ -1294,7 +1296,6 @@
     "customTokenExpiryIn": "Expiration personnalisée du token, en jours",
     "days": "jours",
     "daysShort": "{days} j",
-    "dismissAutoClearsIn": "Masquer (disparaît automatiquement dans 60 s)",
     "groupsAreASnapshot": "Choisis parmi les groupes que vous détenez actuellement. Un token conserve les groupes reçus à sa création — il ne suit pas vos changements d'équipe ; recréez-le si celles-ci évoluent.",
     "noActiveTokensCreate": "Aucun token actif. Créez-en un pour démarrer.",
     "noGroupsShort": "public + interne seulement",
@@ -1395,7 +1396,9 @@
     "private": "Privé"
   },
   "adminBanner": {
-    "description": "Un message affiché en haut de chaque page, pour tous les visiteurs — fenêtres de maintenance et incidents."
+    "description": "Un message affiché en haut de chaque page, pour tous les visiteurs — fenêtres de maintenance et incidents.",
+    "clearTitle": "Retirer la bannière pour tous les visiteurs ?",
+    "clearDescription": "Le message disparaît aussitôt, sur toutes les pages. Pour le remettre, il faudra le ressaisir."
   },
   "displaySettings": {
     "changed": "{setting} : {value}",
@@ -1986,5 +1989,10 @@
     "handoverBody": "Retire les propriétaires de paquets restés sous les namespaces de cette organisation ; ses rôles décident ensuite qui peut publier.",
     "handedOver": "{count} paquet confié à {slug}. | {count} paquets confiés à {slug}.",
     "keepOwners": "{n} paquet garde ses propriétaires | {n} paquets gardent leurs propriétaires"
+  },
+  "notFoundPage": {
+    "title": "Page introuvable",
+    "description": "Rien à cette adresse. Le lien est peut-être mal saisi, ou la page a été déplacée.",
+    "toCatalog": "Aller au catalogue"
   }
 }

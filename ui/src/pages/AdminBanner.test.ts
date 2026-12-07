@@ -13,6 +13,7 @@ vi.mock("@/client/sdk.gen", () => ({
 }));
 
 import AdminBanner from "./AdminBanner.vue";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
 
 /** `useBanner` polls `getBanner`; this is what it finds. */
 function stubBanner(body: unknown) {
@@ -43,6 +44,17 @@ async function mountPage() {
 
 const button = (w: VueWrapper, label: string) =>
   w.findAll("button").find((b) => b.text().trim() === label);
+
+/** Press Clear banner, and confirm it in the dialog that opens. */
+async function clearAndConfirm(w: VueWrapper) {
+  await button(w, "Clear banner")!.trigger("click");
+  await flushPromises();
+  expect(sdk.clearBannerMock, "the click alone must not clear").not.toHaveBeenCalled();
+  const dialog = w.findComponent(ConfirmDialog);
+  expect(dialog.props("open")).toBe(true);
+  dialog.vm.$emit("confirm");
+  await flushPromises();
+}
 
 /** The global banner, moved here from config reload with its behaviour intact. */
 describe("AdminBanner", () => {
@@ -102,11 +114,11 @@ describe("AdminBanner", () => {
     expect(wrapper.text()).toContain("Read-only mode");
     expect(wrapper.text()).toContain("alice");
 
-    await button(wrapper, "Clear banner")!.trigger("click");
-    await flushPromises();
+    await clearAndConfirm(wrapper);
 
     expect(sdk.clearBannerMock).toHaveBeenCalled();
     expect(wrapper.text()).toContain("Banner cleared");
+    expect(wrapper.findComponent(ConfirmDialog).props("open")).toBe(false);
   });
 
   it("reports a failure to clear the banner", async () => {
@@ -114,9 +126,9 @@ describe("AdminBanner", () => {
     sdk.clearBannerMock.mockResolvedValue({ error: { message: "storage unreachable" } });
     const wrapper = await mountPage();
 
-    await button(wrapper, "Clear banner")!.trigger("click");
-    await flushPromises();
+    await clearAndConfirm(wrapper);
 
     expect(wrapper.text()).toContain("storage unreachable");
+    expect(wrapper.findComponent(ConfirmDialog).props("error")).toContain("storage unreachable");
   });
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { extractMessage } from "@/composables/useApi";
 import { computed, onMounted, ref, watch } from "vue";
 import { usePreselectRegistry } from "@/composables/usePreselectRegistry";
 import { useI18n } from "vue-i18n";
@@ -148,7 +149,7 @@ async function load() {
     loadError.value = null;
   } catch (e) {
     result.value = null;
-    loadError.value = (e as Error).message;
+    loadError.value = extractMessage(e);
   } finally {
     loading.value = false;
   }
@@ -264,7 +265,7 @@ async function submitExempt() {
     announcement.value = t("adminFindings.exempted", { coordinate: coord(row) });
     await load();
   } catch (e) {
-    exemptError.value = (e as Error).message;
+    exemptError.value = extractMessage(e);
   } finally {
     exemptBusy.value = false;
   }

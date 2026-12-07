@@ -42,7 +42,7 @@ const scannerState = (s: string) => (s === "ok" ? "ok" : "attention") as "ok" | 
 </script>
 
 <template>
-  <AsyncState :loading="loading" :error="error" :on-retry="reload">
+  <AsyncState :loading="loading && !data" :error="error" :on-retry="reload">
     <section v-if="data" class="space-y-3" data-testid="scanner-health">
       <div class="flex flex-col gap-1 text-sm sm:flex-row sm:gap-3" data-testid="workers">
         <span class="w-24 shrink-0 font-mono text-xs uppercase tracking-wider">{{

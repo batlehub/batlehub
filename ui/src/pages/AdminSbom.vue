@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { extractMessage } from "@/composables/useApi";
 import { useI18n } from "vue-i18n";
 import { ref, computed } from "vue";
 import { useAuthFetch } from "@/composables/useAuthFetch";
@@ -94,7 +95,7 @@ async function exportSbom() {
       `sbom-export-${label}-${ts}.${ext}`,
     );
   } catch (e: unknown) {
-    errorMsg.value = e instanceof Error ? e.message : t("adminSbom.exportFailed");
+    errorMsg.value = e instanceof Error ? extractMessage(e) : t("adminSbom.exportFailed");
   } finally {
     loading.value = false;
   }

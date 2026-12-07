@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Announcer } from "@/components/ui/announcer";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
 
 const { t } = useI18n();
 const { banner } = useBanner();
@@ -29,6 +30,8 @@ const loadingSet = ref(false);
 const loadingClear = ref(false);
 const successMsg = ref<string | null>(null);
 const errorMsg = ref<string | null>(null);
+/** Clearing reaches every visitor at once, so it is confirmed. */
+const confirmClear = ref(false);
 
 async function setBannerAction() {
   if (!bannerMessage.value.trim()) return;
@@ -57,6 +60,7 @@ async function clearBannerAction() {
     const { error: apiErr } = await clearBanner();
     if (apiErr) throw new Error(extractMessage(apiErr));
     successMsg.value = t("adminConfigReload.bannerCleared");
+    confirmClear.value = false;
   } catch (e: unknown) {
     errorMsg.value = extractMessage(e);
   } finally {
@@ -122,7 +126,11 @@ async function clearBannerAction() {
           <Button :disabled="loadingSet || !bannerMessage.trim()" @click="setBannerAction">
             {{ loadingSet ? t("adminConfigReload.setting") : t("adminConfigReload.setBanner") }}
           </Button>
-          <Button variant="outline" :disabled="loadingClear || !banner" @click="clearBannerAction">
+          <Button
+            variant="outline"
+            :disabled="loadingClear || !banner"
+            @click="confirmClear = true"
+          >
             {{
               loadingClear ? t("adminConfigReload.clearing") : t("adminConfigReload.clearBanner")
             }}
@@ -132,5 +140,18 @@ async function clearBannerAction() {
         <Alert v-if="errorMsg" variant="destructive">{{ errorMsg }}</Alert>
       </CardContent>
     </Card>
+
+    <ConfirmDialog
+      :open="confirmClear"
+      :title="t('adminBanner.clearTitle')"
+      :description="t('adminBanner.clearDescription')"
+      :confirm-label="t('adminConfigReload.clearBanner')"
+      :loading-label="t('adminConfigReload.clearing')"
+      :loading="loadingClear"
+      :error="errorMsg"
+      destructive
+      @update:open="(v: boolean) => (confirmClear = v)"
+      @confirm="clearBannerAction"
+    />
   </div>
 </template>

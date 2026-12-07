@@ -189,6 +189,16 @@ describe("DeleteCachedArtifact", () => {
     expect(wrapper.text()).not.toContain("Deleted");
   });
 
+  it("says why a delete that never reached the server failed", async () => {
+    deleteCachedArtifactMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = mountComp();
+    await fillPackage(wrapper);
+    await deleteButton(wrapper).trigger("click");
+    await confirmDialog(wrapper);
+
+    expect(wrapper.text()).toContain("The API is not answering");
+  });
+
   it("shows progress while the delete is in flight and closes the dialog first", async () => {
     let release!: (v: unknown) => void;
     deleteCachedArtifactMock.mockReturnValue(

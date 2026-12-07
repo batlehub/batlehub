@@ -361,14 +361,14 @@ async function purge() {
         </div>
       </CardHeader>
       <!-- The table runs to the card's edges; the state panel keeps a gutter. -->
-      <CardContent :class="loading || error || !events.length ? 'px-6' : 'p-0'">
+      <CardContent :class="(loading && !data) || error || !events.length ? 'px-6' : 'p-0'">
         <!--
           Which question was answered. "No events match these filters" and "this
           instance has recorded nothing" are different facts, and an audit
           surface that conflates them tells an operator the wrong one.
         -->
         <AsyncState
-          :loading="loading"
+          :loading="loading && !data"
           :error="error"
           :empty="!events.length"
           :empty-message="

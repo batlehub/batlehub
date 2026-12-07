@@ -349,6 +349,8 @@ async function bulkBlock() {
       // selection and reloads, so without this the dialog closed on silence.
       actionError.value = refusal(res) ?? t("packageVersionsTable.bulkFailed");
     }
+  } catch (e) {
+    actionError.value = extractMessage(e);
   } finally {
     bulkLoading.value = false;
     // The selection survives a refusal, so the operator can fix the cause and
@@ -378,6 +380,8 @@ async function bulkUnblock() {
     } else {
       actionError.value = refusal(res) ?? t("packageVersionsTable.bulkFailed");
     }
+  } catch (e) {
+    actionError.value = extractMessage(e);
   } finally {
     bulkLoading.value = false;
     if (!actionError.value) clearSelection();

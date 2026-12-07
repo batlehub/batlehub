@@ -43,6 +43,15 @@ describe("CopyButton", () => {
     expect(wrapper.emitted("copied")).toBeTruthy();
   });
 
+  it("says so when the browser refuses the clipboard", async () => {
+    writeText.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+    const wrapper = mount(CopyButton, { props: { text: "hello" } });
+    await wrapper.find("button").trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[role="status"]').text()).toContain("Copy refused by the browser");
+    expect(wrapper.emitted("copied")).toBeFalsy();
+  });
+
   it("supports custom labels", () => {
     const wrapper = mount(CopyButton, {
       props: { text: "hello", label: "Copy URL", copiedLabel: "Done" },

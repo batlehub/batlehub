@@ -181,7 +181,8 @@ function retryLoad() {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async function fetchPending() {
-  loadingPending.value = true;
+  // First load only: the 5 s poll must not blank the panel or announce "Loading".
+  if (!pendingSettled.value) loadingPending.value = true;
   try {
     // The status is read, because 404 is an answer here: nothing is staged.
     const { data, error, response: resp } = await getPendingReload();
@@ -291,7 +292,9 @@ onMounted(() => {
   // for the rest of the session, one leaked timer per visit. Navigating away
   // from this page before four requests settle is not an edge case on a slow
   // instance.
-  pollTimer = setInterval(() => void fetchPending(), 5_000);
+  pollTimer = setInterval(() => {
+    if (!document.hidden) void fetchPending();
+  }, 5_000);
   void Promise.all([fetchPending(), fetchHistory(), loadConfigContent(), fetchWarnings()]);
 });
 onUnmounted(() => {

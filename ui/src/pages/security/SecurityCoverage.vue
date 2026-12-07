@@ -46,7 +46,7 @@ const withScanners = computed(() => rows.value.some((r) => r.scanners != null));
       :description="t('securityCoverage.description')"
     />
     <AsyncState
-      :loading="loading"
+      :loading="loading && !data"
       :error="error"
       :empty="!!data && rows.length === 0"
       :empty-message="t('securityCoverage.empty')"

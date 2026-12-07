@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import { formatDay } from "@/lib/format";
-import { ref, computed, onUnmounted } from "vue";
+import { ref, computed } from "vue";
 import { Key, Plus, Trash2, Copy, Check, AlertCircle, Clock } from "@lucide/vue";
 import { createToken, listTokens, revokeToken as revokeTokenApi } from "@/client/sdk.gen";
 import type { TokenListItem, CreateTokenResponse } from "@/client/types.gen";
-import { useApi } from "@/composables/useApi";
+import { useApi, extractMessage } from "@/composables/useApi";
 import { PageHeader } from "@/components/ui/page-header";
 import { AsyncState } from "@/components/ui/async-state";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -129,8 +129,9 @@ async function submitCreate() {
       newTokenExpiry.value = (data as CreateTokenResponse | undefined)?.expires_at ?? null;
       newTokenGroups.value = (data as CreateTokenResponse | undefined)?.groups ?? [];
       reload();
-      startAutoClear();
     }
+  } catch (e) {
+    createError.value = extractMessage(e);
   } finally {
     creating.value = false;
   }
@@ -138,23 +139,11 @@ async function submitCreate() {
 
 // ── New token reveal ──────────────────────────────────────────────────────────
 
+// Shown until dismissed: it is the only time the token is shown (WCAG 2.2.1).
 const newToken = ref<string | null>(null);
 const newTokenExpiry = ref<string | null>(null);
 /** Echoed back from the server, not from the form: what the token *actually* carries. */
 const newTokenGroups = ref<string[]>([]);
-let autoClearTimer: ReturnType<typeof setTimeout> | null = null;
-
-function startAutoClear() {
-  autoClearTimer = setTimeout(() => {
-    newToken.value = null;
-    newTokenExpiry.value = null;
-    newTokenGroups.value = [];
-  }, 60_000);
-}
-
-onUnmounted(() => {
-  if (autoClearTimer) clearTimeout(autoClearTimer);
-});
 
 function dismissToken() {
   newToken.value = null;
@@ -197,6 +186,8 @@ async function confirmRevoke() {
     announcement.value = t("tokensPage.tokenRevoked", { name: target.name });
     revokeTarget.value = null;
     reload();
+  } catch (e) {
+    revokeError.value = extractMessage(e);
   } finally {
     revoking.value = null;
   }
@@ -268,7 +259,7 @@ const lifetimePresets = [7, 30, 90];
           <template v-else>{{ t("tokensPage.tokenSeesNoGroups") }}</template>
         </p>
         <Button variant="ghost" size="sm" class="h-7 text-xs" @click="dismissToken">{{
-          t("tokensPage.dismissAutoClearsIn")
+          t("common.dismiss")
         }}</Button>
       </div>
     </Alert>

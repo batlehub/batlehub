@@ -6,6 +6,7 @@ vi.mock("@/client/sdk.gen", () => ({ securityCoverage: coverageMock }));
 vi.mock("vue-router", () => ({ RouterLink: { props: ["to"], template: "<a><slot/></a>" } }));
 
 import SecurityCoverage from "./SecurityCoverage.vue";
+import { useAuth } from "@/composables/useAuth";
 
 const row = (over: object) => ({
   registry: "npm-public",
@@ -68,5 +69,20 @@ describe("SecurityCoverage (RFC 0050 §4.5)", () => {
     expect(w.text()).not.toContain("Scanners");
     const named = await mountWith([row({ scanners: [{ name: "osv", required: true }] })]);
     expect(named.text()).toContain("osv (required)");
+  });
+});
+
+describe("SecurityCoverage on a token refresh", () => {
+  it("keeps what it shows on screen while a token refresh reloads it", async () => {
+    coverageMock.mockReset();
+    const w = await mountWith([row({})]);
+    coverageMock.mockReturnValue(new Promise(() => {}));
+    const calls = coverageMock.mock.calls.length;
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(coverageMock.mock.calls.length).toBeGreaterThan(calls);
+    expect(w.text()).not.toContain("Loading…");
+    expect(w.text()).toContain("npm-public");
+    useAuth().token.value = "";
   });
 });

@@ -48,7 +48,7 @@ async function loadExemptions() {
     }
     exemptions.value = res.data ?? [];
   } catch (e: unknown) {
-    exemptionsError.value = e instanceof Error ? e.message : String(e);
+    exemptionsError.value = extractMessage(e);
   }
 }
 

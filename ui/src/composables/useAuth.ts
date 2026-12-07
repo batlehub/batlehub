@@ -125,9 +125,26 @@ async function doRefresh() {
       oidcProvider.value || undefined,
     );
   } catch (e) {
-    // Don't force logout — let the next API call surface the 401.
     console.error("Failed to refresh token:", e);
+    // The server answers an expired token as anonymous, never 401, so nothing
+    // downstream would notice: retry while the token still holds, then sign out.
+    const left = expiresAt.value - Date.now();
+    _refreshTimer =
+      left > 30_000 ? setTimeout(doRefresh, 30_000) : setTimeout(expireSession, Math.max(0, left));
   }
+}
+
+/** Sign out and send the reader to sign in again, back to where they were. */
+async function expireSession() {
+  logout();
+  // Imported here: the router imports this module.
+  const { router } = await import("@/router");
+  const current = router.currentRoute.value;
+  if (current.path === "/login") return;
+  await router.push({
+    path: "/login",
+    query: { redirect: current.fullPath, error: "loginPage.sessionExpired" },
+  });
 }
 
 /**

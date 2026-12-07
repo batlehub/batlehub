@@ -146,6 +146,38 @@ describe("LoginPage (integration)", () => {
     expect(push).toHaveBeenCalledWith("/admin/health");
   });
 
+  it("refuses a ?redirect that leaves the app", async () => {
+    meMock.mockResolvedValue({ data: USER });
+    const { wrapper, push } = await mountLogin({
+      path: "/login",
+      query: { redirect: "//evil.example/x" },
+    });
+    await wrapper.find("#token").setValue("good-token");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(push).toHaveBeenCalledWith("/packages");
+  });
+
+  it("says an expired session is why the reader is signing in again", async () => {
+    const { wrapper } = await mountLogin({
+      path: "/login",
+      query: { error: "loginPage.sessionExpired", redirect: "/admin/health" },
+    });
+    expect(wrapper.text()).toContain("Your session has expired.");
+  });
+
+  it("keeps ?redirect next to the SSO state for the callback", async () => {
+    listOidcProvidersMock.mockResolvedValue({ data: [{ name: "keycloak" }] });
+    const { wrapper } = await mountLogin({ path: "/login", query: { redirect: "/admin/health" } });
+    const href = vi.spyOn(globalThis, "location", "get").mockReturnValue({
+      ...globalThis.location,
+      href: "",
+    } as Location);
+    await wrapper.find("button[type=button]").trigger("click");
+    href.mockRestore();
+    expect(sessionStorage.getItem("oidc_redirect")).toBe("/admin/health");
+  });
+
   it("rejects a token that only grants anonymous access", async () => {
     meMock.mockResolvedValue({ data: ANON });
     const { wrapper } = await mountLogin();

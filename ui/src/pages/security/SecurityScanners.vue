@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { extractMessage } from "@/composables/useApi";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -110,7 +111,7 @@ async function load() {
   try {
     await refresh();
   } catch (e) {
-    loadError.value = (e as Error).message;
+    loadError.value = extractMessage(e);
   } finally {
     loading.value = false;
   }
@@ -148,7 +149,7 @@ async function rescan(row: ScanJobRow) {
     // The row moves from Failures to Queue: re-read both.
     await load();
   } catch (e) {
-    rescanError.value = (e as Error).message;
+    rescanError.value = extractMessage(e);
   } finally {
     rescanning.value[k] = false;
   }

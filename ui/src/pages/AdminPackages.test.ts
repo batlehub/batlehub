@@ -52,9 +52,20 @@ const pkg = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const listing = (items: unknown[]) => ({
-  data: { items, total: items.length, page: 0, per_page: 1000 },
+const listing = (items: unknown[], total = items.length) => ({
+  data: { items, total, page: 0, per_page: 100 },
 });
+
+/** The server's `name` filter: a substring of the package name. */
+const listingByName = (items: ReturnType<typeof pkg>[]) => (opts: { query: { name?: string } }) =>
+  Promise.resolve(listing(items.filter((p) => p.package_id.name.includes(opts.query.name ?? ""))));
+
+/** Type into the name box and wait out its 300 ms debounce. */
+async function typeSearch(w: ReturnType<typeof mount>, v: string) {
+  await w.find('input[type="text"], input:not([type])').setValue(v);
+  await new Promise((r) => setTimeout(r, 350));
+  await flushPromises();
+}
 
 /** radix `Select`, stubbed native so the registry filter can be picked with `setValue`. */
 const SelectStub = {
@@ -255,12 +266,7 @@ describe("AdminPackages", () => {
 
   // ── Filtering ───────────────────────────────────────────────────────────────
 
-  /**
-   * `GET /api/v1/admin/packages` declares `registry` and `blocked_only`; the
-   * page used to send only `per_page: 1000`, so "what is blocked right now" —
-   * half of this page's question — was answerable by the API and unreachable
-   * here, and the header count silently capped at a thousand.
-   */
+  /** The server caps `per_page` at 100; every filter and the page go to it. */
   it("asks the server for the filtered set instead of capping a page", async () => {
     const wrapper = await mountPage();
 
@@ -270,7 +276,7 @@ describe("AdminPackages", () => {
     await flushPromises();
 
     expect(mocks.listPackages).toHaveBeenLastCalledWith({
-      query: { per_page: 1000, registry: "npm", blocked_only: true },
+      query: { page: 0, per_page: 100, registry: "npm", blocked_only: true },
     });
   });
 
@@ -289,35 +295,51 @@ describe("AdminPackages", () => {
     ]);
   });
 
-  it("narrows the loaded rows by name, registry or version", async () => {
-    mocks.listPackages.mockResolvedValue(
-      listing([
-        pkg({ id: "1" }),
-        pkg({
-          id: "2",
-          package_id: { registry: "pypi", name: "requests", version: "2.31.0", artifact: null },
-        }),
-      ]),
-    );
+  it("sends the name search to the server, not over the loaded page", async () => {
     const wrapper = await mountPage();
-    const search = wrapper.find('input[type="text"], input:not([type])');
+    await typeSearch(wrapper, "lodash");
 
-    await search.setValue("requests");
-    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
-
-    await search.setValue("2.31");
-    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
-
-    await search.setValue("PYPI");
-    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
+    expect(mocks.listPackages).toHaveBeenLastCalledWith({
+      query: { page: 0, per_page: 100, name: "lodash" },
+    });
   });
 
   it("tells a filter that matched nothing apart from an empty catalogue", async () => {
+    mocks.listPackages.mockImplementation(listingByName([pkg()]));
     const wrapper = await mountPage();
-    await wrapper.find('input[type="text"], input:not([type])').setValue("nothing-matches-this");
+    await typeSearch(wrapper, "nothing-matches-this");
 
     expect(wrapper.text()).toContain("No packages match your filter.");
     expect(wrapper.text()).toContain("Try clearing the filter.");
+  });
+
+  it("pages through the server's total, and a filter goes back to the first page", async () => {
+    mocks.listPackages.mockResolvedValue(listing([pkg()], 250));
+    const wrapper = await mountPage();
+    expect(wrapper.text()).toContain("Page 1 of 3");
+
+    await barButton(wrapper, /^Next$/).trigger("click");
+    await flushPromises();
+    expect(mocks.listPackages).toHaveBeenLastCalledWith({ query: { page: 1, per_page: 100 } });
+
+    await typeSearch(wrapper, "left");
+    expect(mocks.listPackages).toHaveBeenLastCalledWith({
+      query: { page: 0, per_page: 100, name: "left" },
+    });
+  });
+
+  it("counts the server's total in the header, not the rows on this page", async () => {
+    mocks.listPackages.mockResolvedValue(listing([pkg()], 5000));
+    const wrapper = await mountPage();
+    expect(wrapper.text()).toContain("All packages(5000)");
+  });
+
+  it("keeps the rows on screen while the list reloads", async () => {
+    const wrapper = await mountPage();
+    mocks.listPackages.mockReturnValue(new Promise(() => {}));
+    await barButton(wrapper, /^Refresh$/).trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
   });
 
   // ── One row at a time ───────────────────────────────────────────────────────
@@ -557,6 +579,22 @@ describe("AdminPackages", () => {
     expect(wrapper.text()).not.toContain("Blocked 1 package");
   });
 
+  it.each([/^Block selected$/i, /^Unblock selected$/i])(
+    "says why %s failed when it never reached the server",
+    async (label) => {
+      mocks.bulkBlockPackages.mockRejectedValue(new TypeError("Failed to fetch"));
+      mocks.bulkUnblockPackages.mockRejectedValue(new TypeError("Failed to fetch"));
+      const wrapper = await mountPage();
+
+      await selectAll(wrapper);
+      await barButton(wrapper, label).trigger("click");
+      await flushPromises();
+      if (document.querySelector("#block-reason")) await typeReason("policy violation");
+      await confirmDialog(wrapper);
+      expect(wrapper.text()).toContain("The API is not answering");
+    },
+  );
+
   it("does not send a bulk block without a reason", async () => {
     const wrapper = await mountPage();
 
@@ -763,7 +801,9 @@ describe("AdminPackages row identity", () => {
     document.activeElement?.closest("tr")?.textContent?.match(/zulu|beta|gamma/)?.[0];
 
   async function withRows() {
-    mocks.listPackages.mockResolvedValue(listing([named("zulu"), named("beta"), named("gamma")]));
+    mocks.listPackages.mockImplementation(
+      listingByName([named("zulu"), named("beta"), named("gamma")]),
+    );
     const wrapper = mount(AdminPackages, {
       attachTo: document.body,
       global: { stubs: {} },
@@ -773,8 +813,7 @@ describe("AdminPackages row identity", () => {
   }
 
   /** The filter that drops the first row, shifting the other two up. */
-  const dropFirst = (wrapper: Awaited<ReturnType<typeof withRows>>) =>
-    wrapper.find('input[type="text"], input:not([type])').setValue("a");
+  const dropFirst = (wrapper: Awaited<ReturnType<typeof withRows>>) => typeSearch(wrapper, "a");
 
   it("keeps keyboard focus on the package it was put on", async () => {
     const wrapper = await withRows();

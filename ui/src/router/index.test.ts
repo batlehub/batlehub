@@ -344,6 +344,21 @@ describe("router navigation guards (integration)", () => {
     expect(localStorage.getItem("batlehub_refresh_token")).toBe("refresh-xyz");
   });
 
+  it.each([
+    ["/setup?kind=npm", "/setup?kind=npm"],
+    ["//evil.example/x", "/packages"],
+    ["/\\evil.example", "/packages"],
+  ])("returns an SSO sign-in started for %s to %s", async (redirect, landing) => {
+    await setAuth(ANON, "");
+    const state = generateOidcState(redirect);
+    await go({
+      path: "/login",
+      hash: oidcFragment({ oidc_access_token: "access-xyz", oidc_state: state }),
+    });
+    expect(router.currentRoute.value.fullPath).toBe(landing);
+    expect(sessionStorage.getItem("oidc_redirect")).toBeNull();
+  });
+
   it("rejects an OIDC callback whose state does not match (CSRF) and surfaces an error", async () => {
     await setAuth(ANON, "");
     generateOidcState(); // a different expected state is stored
@@ -571,7 +586,7 @@ describe("information architecture", () => {
       "the old path behind %s (%s) lands on its section-tree page",
       async (newPath, oldPath) => {
         await setAuth(ADMIN, "tok");
-        expect(router.resolve(newPath).matched, newPath).not.toHaveLength(0);
+        expect(router.resolve(newPath).name, newPath).not.toBe("not-found");
         await router.push(`${oldPath}?registry=npm`);
         expect(router.currentRoute.value.path.startsWith(newPath)).toBe(true);
         expect(router.currentRoute.value.query.registry).toBe("npm");
@@ -626,8 +641,15 @@ describe("information architecture", () => {
      * caught it, middle-click and copy-link-address did not.
      */
     it.each(SECTIONS)("%s resolves to a real route, not just a guard", (from) => {
-      expect(router.resolve(from).matched, `${from} has no matching route`).not.toHaveLength(0);
+      expect(router.resolve(from).name, `${from} has no matching route`).not.toBe("not-found");
     });
+  });
+
+  it("shows a page-not-found page for an address no route or redirect knows", async () => {
+    await setAuth(ADMIN, "tok");
+    await go("/no/such/page?x=1");
+    expect(router.currentRoute.value.name).toBe("not-found");
+    expect(router.currentRoute.value.fullPath).toBe("/no/such/page?x=1");
   });
 
   describe("the hubs keep their guards", () => {
