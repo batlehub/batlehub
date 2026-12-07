@@ -887,13 +887,13 @@ url = "https://acct.blob.core.windows.net/c?sv=2022&sig=sas-sig&Key=k3y#frag"
             "sas-sig",
             "k3y",
         ] {
-            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+            assert!(!out.contains(leaked), "{leaked} leaked");
         }
         for kept in [
             "?sslmode=require&password=********",
             "?sv=2022&sig=********&Key=********#frag",
         ] {
-            assert!(out.contains(kept), "{kept} missing:\n{out}");
+            assert!(out.contains(kept), "{kept} missing");
         }
     }
 
