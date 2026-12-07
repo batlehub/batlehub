@@ -1,7 +1,7 @@
 # Default values for batlehub.
 # Override with: helm install batlehub ./helm/batlehub -f my-values.yaml
 
-# -- Proxy replicas. Filesystem storage is effectively single-replica; see `persistence`. Above 1 the chart refuses to render without a shared `config.cache.type` (`postgres` or `redis`).
+# -- Proxy replicas. Above 1 the chart refuses to render without a shared `config.cache.type` (`postgres` or `redis`), and with filesystem storage on a rendered claim that is not `ReadWriteMany`; see `persistence`.
 replicaCount: 1
 
 # -- Proxy image. The worker has its own under `worker.image`.
@@ -116,6 +116,16 @@ ingress:
   #      # wildcard: "*.batlehub.example.com".
   #      - "*.batlehub.example.com"
 
+# -- Seconds the proxy pod sleeps in `preStop` before it is sent SIGTERM, so
+# the endpoint is gone from every Service and ingress before the server stops
+# accepting connections. Uses the kubelet's `sleep` action (Kubernetes 1.30+).
+preStopSleepSeconds: 10
+
+# -- Grace period of the proxy pod. Keep it above `preStopSleepSeconds` plus
+# `config.server.shutdown_timeout_secs` (default 60), the drain the server
+# grants in-flight downloads after SIGTERM.
+terminationGracePeriodSeconds: 90
+
 # -- Resource requests and limits for the proxy container.
 resources:
   requests:
@@ -161,6 +171,9 @@ env: []
 # `<fullname>-admin-token`, keeps it across upgrades and leaves it in place on
 # uninstall. Read it with
 # `kubectl get secret <fullname>-admin-token -o jsonpath='{.data.token}' | base64 -d`.
+# The generated token is read back with `lookup`, which sees nothing when the
+# chart is rendered without a cluster (`helm template`, Argo CD): there every
+# render generates a new token, so a GitOps deployment must set `existingSecret`.
 adminToken:
   existingSecret: ""
   key: token
@@ -428,9 +441,10 @@ writableConfig:
     existingClaim: ""
     # -- Storage class of the rendered claim. Empty uses the cluster default.
     storageClass: ""
-    # -- Access mode of the rendered claim. With `ReadWriteOnce` and more than
-    # one replica, every replica must land on the same node. Replicas sharing
-    # the file follow an editor apply made on any one of them.
+    # -- Access mode of the rendered claim. Above one replica the chart refuses
+    # anything but `ReadWriteMany`: a `ReadWriteOnce` claim strands the pods
+    # of every other node on Multi-Attach. Replicas sharing the file follow an
+    # editor apply made on any one of them.
     accessMode: ReadWriteOnce
     # -- Size of the rendered claim: it holds one TOML file.
     size: 16Mi

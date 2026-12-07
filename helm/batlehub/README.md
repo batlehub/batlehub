@@ -71,7 +71,7 @@ server`, so workers do not count towards it.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| replicaCount | int | `1` | Proxy replicas. Filesystem storage is effectively single-replica; see `persistence`. Above 1 the chart refuses to render without a shared `config.cache.type` (`postgres` or `redis`). |
+| replicaCount | int | `1` | Proxy replicas. Above 1 the chart refuses to render without a shared `config.cache.type` (`postgres` or `redis`), and with filesystem storage on a rendered claim that is not `ReadWriteMany`; see `persistence`. |
 | image | object | `{"pullPolicy":"IfNotPresent","repository":"ghcr.io/batlehub/batlehub","tag":""}` | Proxy image. The worker has its own under `worker.image`. |
 | image.tag | string | `Chart.appVersion` | Overrides the image tag. |
 | imagePullSecrets | list | `[]` | Pull secrets, for images held in a private registry. |
@@ -85,9 +85,11 @@ server`, so workers do not count towards it.
 | ingress | object | `{"annotations":{},"className":"","enabled":false,"extraHosts":[],"host":"batlehub.example.com","tls":[]}` | Ingress for the proxy. |
 | ingress.extraHosts | list | `[]` | Additional hostnames routed to BatleHub, for host-based registry routing. Extends the Ingress only: host routing itself comes from `config.subdomain_routing` or a registry's `hosts`, and those make `config.server.trusted_proxies` mandatory. |
 | ingress.tls | list | `[]` | TLS blocks for the Ingress. The certificate needs a SAN for every extra host, the wildcard included. |
+| preStopSleepSeconds | int | `10` | Seconds the proxy pod sleeps in `preStop` before it is sent SIGTERM, so the endpoint is gone from every Service and ingress before the server stops accepting connections. Uses the kubelet's `sleep` action (Kubernetes 1.30+). |
+| terminationGracePeriodSeconds | int | `90` | Grace period of the proxy pod. Keep it above `preStopSleepSeconds` plus `config.server.shutdown_timeout_secs` (default 60), the drain the server grants in-flight downloads after SIGTERM. |
 | resources | object | `{"limits":{"ephemeral-storage":"1Gi","memory":"512Mi"},"requests":{"cpu":"100m","ephemeral-storage":"256Mi","memory":"128Mi"}}` | Resource requests and limits for the proxy container. |
 | env | list | `[]` | Environment variables injected into the container. Reference them as `${VAR_NAME}` inside `config`; a placeholder with no variable behind it is a startup error naming the variable. |
-| adminToken | object | `{"existingSecret":"","key":"token"}` | Where `BATLEHUB_ADMIN_TOKEN` (the default `config.auth` admin token) comes from. Empty `existingSecret` means the chart generates a random token into `<fullname>-admin-token`, keeps it across upgrades and leaves it in place on uninstall. Read it with `kubectl get secret <fullname>-admin-token -o jsonpath='{.data.token}' | base64 -d`. |
+| adminToken | object | `{"existingSecret":"","key":"token"}` | Where `BATLEHUB_ADMIN_TOKEN` (the default `config.auth` admin token) comes from. Empty `existingSecret` means the chart generates a random token into `<fullname>-admin-token`, keeps it across upgrades and leaves it in place on uninstall. Read it with `kubectl get secret <fullname>-admin-token -o jsonpath='{.data.token}' | base64 -d`. The generated token is read back with `lookup`, which sees nothing when the chart is rendered without a cluster (`helm template`, Argo CD): there every render generates a new token, so a GitOps deployment must set `existingSecret`. |
 | envFrom | list | `[]` | Bulk-import every key of a Secret or ConfigMap as environment variables. |
 | nodeSelector | object | `{}` | Node selector for the proxy pod. |
 | tolerations | list | `[]` | Tolerations for the proxy pod. |
@@ -103,7 +105,7 @@ server`, so workers do not count towards it.
 | writableConfig.seed | string | `"IfNotPresent"` | `IfNotPresent` seeds the file only when the volume holds none: what the server or an operator wrote survives restarts. `Always` overwrites it with the chart's config at every pod start. |
 | writableConfig.persistence.existingClaim | string | `""` | An existing claim to hold the file. Empty renders `<fullname>-writable-config`. |
 | writableConfig.persistence.storageClass | string | `""` | Storage class of the rendered claim. Empty uses the cluster default. |
-| writableConfig.persistence.accessMode | string | `"ReadWriteOnce"` | Access mode of the rendered claim. With `ReadWriteOnce` and more than one replica, every replica must land on the same node. Replicas sharing the file follow an editor apply made on any one of them. |
+| writableConfig.persistence.accessMode | string | `"ReadWriteOnce"` | Access mode of the rendered claim. Above one replica the chart refuses anything but `ReadWriteMany`: a `ReadWriteOnce` claim strands the pods of every other node on Multi-Attach. Replicas sharing the file follow an editor apply made on any one of them. |
 | writableConfig.persistence.size | string | `"16Mi"` | Size of the rendered claim: it holds one TOML file. |
 | writableConfig.initImage | object | `{"pullPolicy":"IfNotPresent","repository":"docker.io/library/busybox","tag":"1.37.0"}` | The seed init container's image. It needs `sh` and `cp`, which the distroless server image does not ship. |
 | podDisruptionBudget | object | `{"enabled":true,"minAvailable":1}` | Disruption budget. Rendered only when `replicaCount` is above 1. |

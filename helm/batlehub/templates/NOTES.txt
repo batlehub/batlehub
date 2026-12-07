@@ -21,3 +21,8 @@ BatleHub has been deployed.
 
 3. The default admin token is generated into a Secret and kept across upgrades:
   kubectl get secret --namespace {{ .Release.Namespace }} {{ include "batlehub.adminTokenSecretName" . }} -o jsonpath='{.data.{{ .Values.adminToken.key }}}' | base64 -d
+{{- if not .Values.adminToken.existingSecret }}
+  The token is read back from the cluster with `lookup`. Rendered without a
+  cluster (`helm template`, Argo CD), every render generates a new one
+  and the pods disagree on it: set `adminToken.existingSecret` there.
+{{- end }}

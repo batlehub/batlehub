@@ -88,6 +88,21 @@ class MergeCoverage(unittest.TestCase):
         self.assertIn("`total` at 60.00%", lines[0])
         self.assertIn("`crates/core/src/a.rs` at 50.00%", lines[1])
 
+    def test_floor_on_a_path_that_is_gone_fails(self):
+        unit = self.write("unit.lcov", lcov({"crates/core/src/a.rs": (9, 10)}))
+        code, _, err = self.run_main("--floor", "crates/core/src/gone.rs=90", "--floor-from", "local", f"local={unit}")
+        self.assertEqual(code, 1)
+        self.assertIn("`crates/core/src/gone.rs` does not exist", err)
+
+    def test_floor_on_a_gone_path_the_head_dropped_is_retired(self):
+        floors = self.write("base.txt", "crates/core/src/gone.rs=90\ntotal=80\n")
+        head = self.write("head.txt", "total=80\n")
+        unit = self.write("unit.lcov", lcov({"crates/core/src/a.rs": (9, 10)}))
+        code, _, err = self.run_main(
+            "--floors-file", str(floors), "--head-floors-file", str(head), "--floor-from", "local", f"local={unit}"
+        )
+        self.assertEqual(code, 0, err)
+
     def test_floors_file_with_comments(self):
         floors = self.write("floors.txt", "# tier 1\ncrates/core/src/a.rs=90  # integrity\n\ntotal=80\n")
         unit = self.write("unit.lcov", lcov({"crates/core/src/a.rs": (95, 100)}))

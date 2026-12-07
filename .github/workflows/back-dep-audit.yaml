@@ -30,6 +30,9 @@ jobs:
           paths: |
             **/Cargo.toml
             **/Cargo.lock
+            deny.toml
+            .cargo/audit.toml
+            patches/**
             .github/workflows/back-dep-audit.yaml
             .github/scripts/required_gate.py
             .github/actions/required-gate/action.yml

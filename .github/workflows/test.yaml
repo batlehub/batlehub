@@ -100,7 +100,7 @@ jobs:
             'docs/rfc/0002-*.md' 'config.example*.toml' 'perf/**' ui/openapi.json \
             'docs/public/schema/**' helm/batlehub/values.schema.json \
             'tests/fixtures/**' 'examples/**' \
-            '**/Cargo.toml' '**/Cargo.lock' .github/workflows/test.yaml \
+            '**/Cargo.toml' '**/Cargo.lock' 'patches/**' '.cargo/**' .github/workflows/test.yaml \
             .github/scripts/merge_coverage.py .github/scripts/required_gate.py \
             .github/coverage-floors.txt 'deploy/siem/**')
           lockfile=$(python3 -I "$gate" changed --event "$EVENT" --base "$BASE" --head "$HEAD" -- \
@@ -1810,6 +1810,7 @@ jobs:
             floors=.github/coverage-floors.txt
           fi
           python3 .github/scripts/merge_coverage.py --output /dev/null --floors-file "$floors" \
+            --head-floors-file .github/coverage-floors.txt \
             unit=coverage-unit.lcov integration=coverage-integration.lcov \
             2>&1 >/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

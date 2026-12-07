@@ -186,6 +186,31 @@ jobs:
             exit 1
           fi
 
+      - name: Several replicas on a ReadWriteOnce claim fail the render
+        run: |
+          render() {
+            helm template batlehub helm/batlehub \
+              --set replicaCount=2 --set config.cache.type=postgres "$@" >/dev/null 2>&1
+          }
+          refused() {
+            if render "$@"; then
+              echo "::error::replicaCount=2 rendered with: $*"
+              exit 1
+            fi
+          }
+          refused
+          refused --set persistence.enabled=false
+          refused --set persistence.accessMode=ReadWriteMany --set writableConfig.enabled=true
+          render --set persistence.accessMode=ReadWriteMany \
+            || { echo "::error::a ReadWriteMany claim was refused"; exit 1; }
+
+      - name: The proxy drains before it is killed
+        run: |
+          grep -q 'terminationGracePeriodSeconds: 90' /tmp/default.yaml \
+            || { echo "::error::no grace period above the drain"; exit 1; }
+          grep -A3 'preStop:' /tmp/default.yaml | grep -q 'seconds: 10' \
+            || { echo "::error::no preStop sleep"; exit 1; }
+
       - name: The writable config is absent by default
         run: |
           if grep -qE 'seed-config|writable-config|/etc/batlehub-seed' /tmp/default.yaml; then
