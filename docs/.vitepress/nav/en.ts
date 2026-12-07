@@ -218,6 +218,7 @@ export const sidebar = {
       items: [
         { text: "Overview", link: "/use/" },
         { text: "Publishing packages", link: "/use/publishing" },
+        { text: "Organisations", link: "/use/organisations" },
         { text: "Command-line client", link: "/use/cli" },
       ],
     },

@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/access-control.md
-sourceHash: cc4f7918eb4925ef
+sourceHash: e23a7d8f18626254
 ---
 
 # Contrôle d'accès
@@ -12,11 +12,12 @@ Deux couches, qui répondent à des questions différentes.
 d'effectuer une action sur une ressource : un vocabulaire de verbes, accordés à
 des sujets, sur une hiérarchie à quatre niveaux. Tout y passe.
 
-**Trois fonctionnalités plus étroites** l'accompagnent, chacune plus ancienne
+**Deux fonctionnalités plus étroites** l'accompagnent, chacune plus ancienne
 que le modèle et chacune faisant encore un travail que le modèle ne fait pas :
-le [filtrage des pre-releases](#beta-channel), le [blocage par IP](#ip-blocking),
-et les
-[namespaces d'équipe et la visibilité par paquet](#team-namespaces).
+le [filtrage des pre-releases](#beta-channel) et le
+[blocage par IP](#ip-blocking). Un namespace peut aussi avoir un propriétaire,
+une [organisation](#organisations), dont les rôles des membres entrent dans le
+modèle comme des autorisations.
 
 ---
 
@@ -270,8 +271,8 @@ La colonne vaut `/` par défaut, ce à quoi toute attribution s'appariait déjà
 rien ne change donc de sens à la mise à jour. Mais un namespace attribué sur un
 écosystème à **point ou à deux-points** (OpenVSX, NuGet, Maven) avant la mise à
 jour ne continue de s'apparier qu'à son nom exact : `digital` couvre `digital` et
-non `digital.exts`. Ré-attribuez-le pour reprendre le bon séparateur. Les
-nouvelles attributions le tiennent du type du registre.
+non `digital.exts`. Détachez-le puis rattachez-le pour reprendre le bon
+séparateur ; un nouveau rattachement le tient du type du registre.
 :::
 
 #### Le scellement {#sealing}
@@ -382,6 +383,11 @@ Les autorisations sont l'une des six choses que porte un niveau. Les autres :
 | `rules` | quels garde-fous jugent l'artefact | le plus profond gagne, **garde-fou par garde-fou** |
 | `retention` | ce qui est conservé ([RFC 0016](/rfc/0016-retention-and-the-permanence-of-a-published-name)) | le plus profond gagne, en bloc |
 
+Un bloc `[[registries.namespaces]]` accepte aussi **`org_grants`**, un booléen
+qui vaut `true` quand il est absent. `false` sur le bloc dont le `match` est le
+préfixe rattaché d'une organisation fait que les rôles de cette organisation
+n'y accordent rien ; voir [Ce que le TOML décide encore](#orgs-floor).
+
 ::: warning `versioning` et `quota` se composent en bloc
 Un bloc plus profond **remplace** entièrement celui de son parent. Un namespace
 qui omet `enforce_semver` l'abandonne plutôt que d'en hériter.
@@ -415,7 +421,7 @@ Quatre valeurs, de la plus large à la plus étroite :
 | --- | --- |
 | `public` | tout le monde, y compris les anonymes |
 | `internal` | tout appelant authentifié |
-| `team` | les membres du groupe propriétaire |
+| `team` | les membres de l'[organisation](#organisations) qui possède le namespace couvrant, affichée *Organisation* dans la console |
 | `private` | **uniquement les autorisations écrites sur ce nœud ou en dessous** — les autorisations héritées ne s'appliquent pas |
 
 `private` est une valeur de niveau paquet et version. Plus haut, elle ne dit rien
@@ -596,7 +602,7 @@ main.
 
 ---
 
-## Les trois fonctionnalités plus étroites {#features}
+## Les deux fonctionnalités plus étroites {#features}
 
 Chacune précède le modèle ci-dessus et chacune fait encore un travail qu'il ne
 fait pas :
@@ -610,11 +616,10 @@ fait pas :
 - **[Blocage par IP](#ip-blocking)** — bloquer les adresses abusives, façon
   fail2ban. Orthogonal au modèle : il juge *d'où vient une requête*, ce qui n'est
   ni un sujet, ni une action, ni une ressource.
-- **[Namespaces d'équipe et visibilité des paquets](#team-namespaces)** —
-  attribuer des préfixes de nom à des groupes du fournisseur d'authentification
-  et régler la visibilité par paquet. L'attribution est ce contre quoi
-  `visibility = "team"` se résout : les deux sont donc les moitiés d'un même
-  mécanisme, pas des alternatives.
+
+Les [organisations](#organisations), qui ont remplacé les attributions de
+namespace d'équipe, n'en font pas partie : leurs rôles sont des autorisations du
+modèle ci-dessus.
 
 ---
 
@@ -963,202 +968,180 @@ Le déroulé :
 
 ---
 
-## Namespaces d'équipe et visibilité des paquets {#team-namespaces}
+## Organisations {#organisations}
 
-### Comment ça marche {#ns-how-it-works}
+Une **organisation** donne un propriétaire à un namespace. Elle possède des
+préfixes sur des registres `local` et `hybrid`, autant qu'elle veut par
+registre, et a des membres — des utilisateurs et des groupes du fournisseur
+d'identité — qui ont chacun un rôle : `member` lit, `maintainer` publie et
+retire (*yank*) en plus, `owner` supprime en plus et dirige l'organisation. Les
+verbes d'un rôle s'appliquent à chaque namespace que possède l'organisation,
+dans la même union que les autorisations du TOML et sous le plancher que le TOML
+conserve. L'usage, depuis la console et la CLI, est décrit dans
+[Organisations](/fr/use/organisations) ; cette section décrit ce que décide
+l'opérateur. La conception est la
+[RFC 0015-bis](/rfc/0015-bis-organisations).
 
-Un **namespace d'équipe** associe un préfixe de nom de paquet à un groupe du
-fournisseur d'authentification. Une fois attribué, seuls les membres de ce groupe
-— et les admins — peuvent publier des paquets dont le nom commence par `prefix`
-ou `prefix/`.
+Les organisations remplacent les **attributions de namespace d'équipe**, qui
+liaient un préfixe à un seul groupe et n'avaient ni membres, ni rôles, ni page.
 
-**Exemple :** attribuer le préfixe `frontend` au groupe `oidc:frontend-team`
-réserve aux membres de ce groupe la publication de `frontend/utils`, de
-`frontend/components` et de tout paquet nommé exactement `frontend`. Publier
-`backend/api` n'en est pas affecté.
+### Ouvrir le libre-service {#orgs-verbs}
 
-Les groupes ne se gèrent pas dans BatleHub. L'appartenance est lue dans le claim
-`groups` que délivre le fournisseur d'authentification configuré (OIDC,
-Kubernetes ou token statique) à chaque requête — aucune synchronisation séparée
-n'est nécessaire.
+Deux verbes le gardent, et seul `role:admin` les détient par défaut — la posture
+fermée, où un administrateur crée chaque organisation :
 
-La **visibilité d'un paquet** gouverne qui peut le _télécharger_, indépendamment
-de qui l'a publié :
+```toml
+[grants]                                 # niveau instance
+"role:user" = ["orgs:create"]            # tout utilisateur connecté peut en créer une
 
-| Visibilité | Qui peut télécharger |
-|------------|-----------------|
-| `public` (défaut) | Tout le monde, y compris les utilisateurs non authentifiés |
-| `internal` | Tout utilisateur authentifié |
-| `team` | Les membres du groupe propriétaire du namespace |
-
-La visibilité porte sur le **paquet** — toutes ses versions partagent le même
-réglage. Une nouvelle version publiée hérite automatiquement de la visibilité
-existante. Les admins passent toujours outre les contrôles de visibilité.
-
-Aucune configuration TOML n'est nécessaire. Les attributions de namespace et la
-visibilité se gèrent entièrement à l'exécution, par l'API d'administration.
-
-### Gérer les attributions de namespace {#ns-claims}
-
-Tous ces endpoints exigent un token de rôle `Admin`.
-
-#### Lister les attributions
-
-```sh
-curl -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces
+[[registries]]
+name = "npm-local"
+mode = "local"
+[registries.grants]
+"role:user" = ["namespaces:claim"]       # …et rattacher des préfixes sur ce registre
 ```
 
-```json
-[
-  { "registry": "internal-npm", "prefix": "frontend", "group_id": "oidc:frontend-team", "claimed_by": "admin" },
-  { "registry": "internal-npm", "prefix": "backend",  "group_id": "oidc:backend-team",  "claimed_by": null }
-]
-```
+`orgs:create` vit au niveau de l'instance ; le créateur devient le premier
+propriétaire. `namespaces:claim` s'accorde par registre et se vérifie en même
+temps que la propriété de l'organisation ; `openvsx:namespace:claim`
+l'implique. Un rattachement est refusé sur un registre proxy (`422`), sur un
+préfixe qui chevauche celui d'une autre organisation aux limites de segment
+(`409`), au-dessus de paquets qu'ont des propriétaires non membres (`409`, sauf
+pour un administrateur) et sur un nœud scellé (`409`). Un détachement revient
+au propriétaire tant que le préfixe ne contient aucun paquet, à un
+administrateur dès qu'il en contient un.
 
-#### Attribuer un namespace
+Les bornes sont fixes : 500 membres et 100 namespaces par organisation, 20
+organisations par créateur, et un slug n'est jamais réutilisé après
+suppression.
 
-```sh
-curl -X POST \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"prefix":"frontend","group_id":"oidc:frontend-team","claimed_by":"admin"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces
-```
+### Ce que le TOML décide encore {#orgs-floor}
 
-| Champ | Obligatoire | Description |
-|-------|----------|-------------|
-| `prefix` | Oui | Le préfixe de nom de paquet (sans barre oblique finale). Peut en contenir : `org/team`. |
-| `group_id` | Oui | Le nom du groupe tel qu'il apparaît dans le claim du fournisseur, par exemple `oidc:frontend-team`. |
-| `claimed_by` | Non | Note en texte libre ; en général l'admin qui a créé l'attribution. |
+Le fichier de configuration reste le plancher. Sur un namespace rattaché :
 
-Renvoie `204 No Content` ; `409 Conflict` si le préfixe est déjà attribué.
+- **Un scellé l'emporte.** `grants = {}` sur un bloc au niveau du préfixe
+  rattaché ou en dessous supprime les autorisations de rôle de l'organisation,
+  comme il supprime toute autorisation héritée. Rattacher un nœud scellé est
+  refusé ; un rechargement qui scelle un nœud que possède déjà une organisation
+  le laisse rattaché, marqué *scellé par l'opérateur* sur son onglet Namespaces
+  et sur la page d'administration.
+- **`org_grants = false`** coupe les rôles sans sceller :
 
-#### Libérer une attribution
+  ```toml
+  [[registries.namespaces]]
+  match      = "@acme"
+  org_grants = false   # true par défaut : les rôles de l'organisation n'accordent rien ici
+  ```
 
-Un préfixe contenant des barres obliques est passé tel quel dans le chemin de
-l'URL :
+  Il se lit sur le bloc dont le `match` est exactement le préfixe rattaché.
+  L'organisation garde sa page et ses membres, le nœud est marqué *rôles
+  désactivés par l'opérateur*, et ce que chacun peut y faire vient du seul
+  TOML.
+- **Les écritures restent à l'organisation dans tous les cas.** Sous un
+  namespace rattaché, une publication, un retrait, une suppression, une
+  dépréciation, un délistage, une affectation de canal ou un épinglage de
+  rétention est refusé, sauf à un administrateur, à un `maintainer` ou un
+  `owner` de l'organisation, ou à un sujet qu'une autorisation TOML nomme
+  **pour ce verbe sur le nœud rattaché lui-même** (ou qu'une autorisation RFC
+  0017 nomme sur le paquet ou la version). Le verbe doit toujours venir de
+  l'union. C'est par ce dernier cas qu'un robot de publication passe, puisqu'un
+  token machine ne peut pas être membre :
 
-```sh
-# Préfixe simple
-curl -X DELETE \
-  -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces/frontend
+  ```toml
+  [[registries.namespaces]]
+  match = "@acme"
+  [registries.namespaces.grants]
+  "user:release-bot" = ["releases:publish"]
+  ```
 
-# Préfixe contenant une barre oblique
-curl -X DELETE \
-  -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces/org/team
-```
+  Une autorisation sur un namespace ancêtre, ou un `releases:publish` au niveau
+  du registre, n'ouvre pas le préfixe, et l'autorisation d'un verbe n'ouvre que
+  ce verbe. Les refus sont comptés par `batlehub_org_write_refusals_total`,
+  étiqueté `reason="role"` ou `reason="not_member"`.
+- **Le plancher de visibilité.** `visibility` sur le bloc du namespace est la
+  valeur par défaut la plus large que l'organisation peut choisir ; une valeur
+  plus large est un `422` qui nomme le plancher, et la valeur effective est la
+  plus étroite des deux. Un non-administrateur ne peut pas non plus régler un
+  paquet plus largement que ce plancher. `team` garde sa valeur stockée et
+  désigne désormais *les membres de l'organisation qui possède le namespace
+  couvrant*, quel que soit leur rôle (la console l'affiche *Organisation*) ;
+  hors de tout namespace rattaché, elle est refusée à l'écriture (`422`).
+- **Les rôles restent petits.** Aucun rôle ne porte `releases:overwrite`,
+  `gates:exempt`, `packages:block` ni un verbe de contrôle ; ceux-là restent
+  des autorisations. Le `owners:write` d'un propriétaire atteint les
+  propriétaires et la visibilité des paquets, désormais gardés au niveau du
+  paquet, jamais les autorisations du namespace lui-même ni l'éditeur
+  d'autorisations de la RFC 0017.
 
-Renvoie `204 No Content` même si l'attribution n'existait pas.
+Les propriétaires de paquet cessent d'exister sous un namespace rattaché : le
+rattachement supprime leurs lignes, chaque suppression étant auditée, et
+`cargo owner --add/--remove` répond `409` avec la page de l'organisation.
 
-### La visibilité d'un paquet {#ns-visibility}
+### La mise à niveau : les attributions deviennent des organisations {#orgs-migration}
 
-#### Lire la visibilité courante
+La migration 076 transforme chaque attribution en organisation :
 
-```sh
-curl -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-```
+- une organisation par groupe distinct (espaces ignorés, comme les comparait la
+  vérification des attributions), marquée **migrée**, **sans propriétaire** ;
+- le groupe comme `maintainer`, ses verbes **en attente**. Il passe toujours la
+  vérification d'écriture exactement comme l'attribution, donc ses membres
+  publient partout où une autorisation le leur permettait déjà et lisent les
+  paquets `team`, mais le rôle ne leur accorde aucun de ses propres verbes tant
+  qu'un propriétaire ou un administrateur ne l'a pas confirmé (audité
+  `verbs=confirmed`). Un groupe qui porte un fournisseur devient
+  `group:<fournisseur>:<nom>` ; un groupe sans fournisseur devient
+  `group::<nom>` ;
+- chaque attribution comme namespace, avec le séparateur sous lequel elle était
+  stockée. Les attributions imbriquées sont copiées telles quelles, et une
+  attribution sur un nœud scellé est migrée avec le marqueur *scellé par
+  l'opérateur* ;
+- les paquets sous une attribution migrée gardent leurs propriétaires de paquet
+  jusqu'à ce que quelqu'un les confie à l'organisation : la mise à niveau ne
+  change les droits de personne.
 
-```json
-{ "visibility": "public" }
-```
+**Administration → Organisations** (`/admin/access/organisations`) sert de
+liste de travail : toutes les organisations, combien n'ont pas de propriétaire,
+les namespaces scellés ou aux rôles désactivés, et deux actions — **Ajouter un
+propriétaire**, et **Confier à l'organisation**, qui supprime les lignes de
+propriétaire de paquet restées sous ses préfixes. Les équivalents en CLI sont
+`batlehub-cli org list --all` et `org handover <slug>`. Un administrateur peut
+renommer une fois le slug d'une organisation migrée, tant qu'elle n'a pas de
+propriétaire.
 
-:::tip Encodage d'URL
-Un nom de paquet contenant des barres obliques doit être encodé en pourcent dans
-l'URL : `/` → `%2F`.
+Les anciennes surfaces répondent encore **une version mineure** comme
+adaptateurs au-dessus des organisations, puis disparaissent :
+
+| Déprécié | Successeur |
+| --- | --- |
+| `GET`/`POST /api/v1/admin/registries/{r}/namespaces`, `DELETE …/namespaces/{prefix}` | `/api/v1/orgs/{slug}/namespaces` |
+| `GET /api/v1/me/namespaces`, `GET /api/v1/me/namespaces/{r}/{prefix}/packages` | `/api/v1/me/orgs`, `/api/v1/orgs/{slug}/packages` |
+| `batlehub-cli namespace list`, `claim`, `remove` ; `me namespaces` | `org namespace …` ; `me orgs` |
+| `/my-namespace`, `/me/namespace`, `/admin/access/team-namespaces` | redirigent vers `/me/orgs` et `/admin/access/organisations` |
+
+Chaque route dépréciée répond avec `Deprecation: @1796342400` (RFC 9745,
+2026-12-04) et `Link: </api/v1/orgs>; rel="successor-version"` ; les commandes
+de la CLI affichent un avertissement. Une attribution envoyée à l'ancienne
+route réutilise l'organisation issue d'une attribution du groupe (migrée,
+toujours sans propriétaire) ou en crée une, avec les verbes de rôle du groupe en
+attente, et rattache le préfixe selon les règles ci-dessus. L'ancien `DELETE` ne
+détache que l'espace de noms d'une telle organisation ; pour toute autre, il
+répond `409` en nommant la route de l'organisation.
+
+::: warning Mise à niveau et retour arrière
+Videz les réplicas de la version précédente avant que la migration 076 ne
+s'exécute : ils continueraient d'écrire des attributions que le nouveau code ne
+lit plus. Les migrations 075 et 076 arrivent dans la même version que le
+changement du migrateur qui tolère les migrations inconnues, donc aucun binaire
+antérieur ne démarre sur la base migrée : **revenir à la 1.11 exige de
+restaurer la base** depuis une sauvegarde prise avant la mise à niveau, et de
+retirer `org_grants` de la configuration.
 :::
 
-#### Régler la visibilité
+### Audit {#orgs-audit}
 
-```sh
-# Équipe uniquement
-curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"visibility":"team"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-
-# Tout utilisateur authentifié
-curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"visibility":"internal"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-
-# Rétablir l'accès public
-curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"visibility":"public"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-```
-
-Valeurs acceptées : `public`, `internal`, `team`. Renvoie `204 No Content` ;
-`404` si le paquet n'a jamais été publié ; `400` sur une valeur inconnue.
-
-#### L'application au téléchargement
-
-Quand une requête arrive pour un paquet dont la visibilité n'est pas publique,
-BatleHub évalue dans cet ordre :
-
-1. **Admin ?** → autoriser.
-2. **`public` ?** → autoriser.
-3. **`internal` ?** → autoriser si l'appelant a au moins le rôle `User`
-   (c'est-à-dire s'il est authentifié).
-4. **`team` ?** → autoriser si les claims de groupe de l'appelant incluent le
-   groupe propriétaire du namespace. Si aucun claim n'est trouvé, refuser tout
-   accès non administrateur.
-
-Le même contrôle s'applique à tous les chemins d'accès : téléchargement
-d'artefact, réponses d'index et de métadonnées, listes de versions. Un
-utilisateur qui ne peut pas télécharger un paquet ne le voit pas non plus dans
-`npm view`, `cargo search`, etc.
-
-### Prise en charge par registre {#ns-registries}
-
-Les namespaces d'équipe et la visibilité s'appliquent à tous les types de
-registre en mode `local` ou `hybrid` :
-
-| Registre | Exemple de préfixe |
-|----------|---------------|
-| npm | `@scope` ou `team/` |
-| Cargo | `my-prefix/` ou un nom de crate exact |
-| Modules Go | `github.com/org/` |
-| RubyGems | `my-gem` |
-| Maven | `com.example.group:` |
-| Modules Terraform | `namespace/module/provider` |
-| Providers Terraform | `namespace/type` |
-| Composer | `vendor/` |
-| OpenVSX / VSIX | `publisher.name` |
-| PyPI | `my-org-` (préfixe de nom de paquet) |
-| Conda | `my-org-` (préfixe de nom de paquet) |
-
-Les préfixes sont appariés par une **règle du préfixe le plus long** : si
-`frontend` et `frontend/ui` sont tous deux attribués, `frontend/ui/button` relève
-de l'attribution `frontend/ui`.
-
-### Le tableau de bord de namespace pour l'utilisateur {#ns-user-dashboard}
-
-Une fois les attributions en place, les utilisateurs gèrent leurs propres paquets
-sans accès administrateur. La page **Namespace d'équipe** (`/my-namespace` dans
-la console) permet aux membres d'un groupe :
-
-- de voir tous les préfixes de namespace que leurs groupes possèdent, sur tous
-  les registres ;
-- de parcourir les versions publiées et de changer leur visibilité sur place ;
-- de téléverser de nouveaux paquets par un formulaire du navigateur (pris en
-  charge pour RubyGems, Composer, OpenVSX, les modules Go, PyPI et Conda), ou de
-  copier les instructions CLI pour les autres types de registre.
-
-::: tip Normalisation des noms de groupe
-Les espaces des noms de groupe sont retirés avant comparaison — `"oidc:my team"`
-et `"oidc:myteam"` sont traités comme le même groupe. Déclarez `group_id` sans
-espaces à la création d'une attribution, pour éviter toute ambiguïté.
-:::
-
-Voir la
-[section du tableau de bord de namespace dans le guide utilisateur](/fr/use/#team-namespace)
-pour les instructions destinées à l'utilisateur final.
+Chaque écriture sur une organisation est un événement d'audit —
+`org_created`, `org_edited`, `org_deleted`, `org_member_set`,
+`org_member_removed`, `org_namespace_attached`, `org_namespace_detached`,
+`org_visibility_default_set` — avec l'appelant et le sujet. `gdpr erase`
+pseudonymise aussi les lignes d'appartenance d'un utilisateur
+([RGPD](/fr/operations/compliance-gdpr)).

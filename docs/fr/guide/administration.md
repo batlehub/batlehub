@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/administration.md
-sourceHash: 06f5f0c9337b34be
+sourceHash: dbd634c651c39d47
 ---
 
 # Administration
@@ -31,7 +31,7 @@ Le guide d'administration est réparti sur quatre pages :
   cache** (éviction, préchauffage, déduplication), la **gestion des paquets**
   (lister, bloquer, bloquer en masse, invalider) et les **règles** par registre
   (garde-fou d'âge de publication, refus de `latest`, publieur de confiance).
-- **[Accès et audit](/fr/guide/admin-access)** — les **namespaces d'équipe et la
+- **[Accès et audit](/fr/guide/admin-access)** — les **organisations et la
   visibilité des paquets**, le **journal d'audit**, le **canal bêta / de
   pre-release** et le **blocage par IP**.
 

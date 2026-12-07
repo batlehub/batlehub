@@ -1314,7 +1314,7 @@ batlehub-cli org namespace list   <slug>
 batlehub-cli org namespace attach <slug> <registry> <prefix>
 batlehub-cli org namespace detach <slug> <registry> <prefix>
 
-batlehub-cli org packages <slug> [--registry <registry>]
+batlehub-cli org packages <slug> [--registry <registry>] [--page <n>]   # 100 a page, from 0; "page N, M of TOTAL" on stderr when more remain
 batlehub-cli org handover <slug>             # remove the package owner rows left under its prefixes
 ```
 

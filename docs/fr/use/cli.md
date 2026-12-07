@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: 49409b8103b6a6de
+sourceHash: b1939e4566d5ae12
 ---
 
 # batlehub-cli
@@ -1377,7 +1377,7 @@ batlehub-cli org namespace list   <slug>
 batlehub-cli org namespace attach <slug> <registry> <prefix>
 batlehub-cli org namespace detach <slug> <registry> <prefix>
 
-batlehub-cli org packages <slug> [--registry <registry>]
+batlehub-cli org packages <slug> [--registry <registry>] [--page <n>]   # 100 par page, depuis 0 ; « page N, M of TOTAL » sur stderr s'il en reste
 batlehub-cli org handover <slug>             # retire les propriétaires de paquets restés sous ses préfixes
 ```
 

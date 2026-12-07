@@ -230,6 +230,7 @@ export const sidebar = {
       items: [
         { text: "Vue d'ensemble", link: "/fr/use/" },
         { text: "Publier des paquets", link: "/fr/use/publishing" },
+        { text: "Organisations", link: "/fr/use/organisations" },
         { text: "Client en ligne de commande", link: "/fr/use/cli" },
       ],
     },

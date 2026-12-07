@@ -976,16 +976,23 @@ migration can produce, since attach refuses overlap — and the existing
 
 ### 6.3 `crates/adapters`
 
-- Phase 1, migration `075_visibility_private_and_galaxy_separator.sql`:
+- Phase 1, migration `075_visibility_private.sql`:
   `local_packages.visibility` CHECK gains `private` [R14], added `NOT VALID`
-  and validated in a second statement so the table is not locked for the
-  scan. Galaxy claims stored with `/` [R29] cannot be told apart in SQL,
+  and validated in a second statement. Both statements run in the
+  migration's one transaction, so the split saves nothing: the `ADD
+  CONSTRAINT` takes an `ACCESS EXCLUSIVE` lock, held to the commit, and the
+  table is closed to reads and writes for the whole `VALIDATE` scan, one row
+  per published version — as long as a plain `ADD CONSTRAINT` would take.
+  (The file's own comment still says otherwise; it is left as it is, because
+  the embedded migrator checksums the SQL text and an edited comment would
+  fail every database that has applied 075.) Galaxy claims stored with `/` [R29] cannot be told apart in SQL,
   because the registry kind is config and not a column: the server repairs
   them at startup, after the migrations, by registry name
   (`fix_dotted_separators`), in `team_namespaces` and in `org_namespaces`
   (which 076 fills from it), idempotently. The same phase sets `set_ignore_missing(true)` on the embedded migrator
-  [R24], so a binary can start on a database one migration ahead of it —
-  what makes the rollback of phase 2 possible (§13).
+  [R24], so a binary can start on a database one migration ahead of it.
+  It ships in the same release as 076, so it helps only rollbacks after
+  that release, not this one (§13).
 - Phase 2, migration `076_organisations.sql`, one transaction:
   `organisations`, `org_members` (`UNIQUE(org, subject)`), `org_namespaces`
   (`UNIQUE(registry, prefix)`, a `separator` column), `org_slug_tombstones`
@@ -1232,7 +1239,8 @@ No registry kind is added, so the closed-world and soak gates are not owed.
 - Proxy-mode handlers — an org never covers a proxy registry (§3).
 - `crates/web/src/handlers/air_gap.rs` import — gated by `system:write` and
   writing storage directly, as today: an import is an operator action, and
-  what it brings under an attached prefix is then governed by the org.
+  what it brings under an attached prefix is **not** governed by the org,
+  because it never reaches `local_packages` (case 14, §15 decision 20).
 
 ---
 
@@ -1492,8 +1500,8 @@ and no mutation does.
 - **Migration.** Config: `visibility = "team"` is unchanged, so no config,
   schema or API value moves; `openvsx:namespace:claim` keeps parsing (implies
   `namespaces:claim`); `CURRENT_CONFIG_VERSION` does not move; the JSON
-  Schema gains `org_grants`. Schema: migration 075, one transaction,
-  reversible within one minor (below).
+  Schema gains `org_grants`. Schema: migrations 075 and 076, one transaction
+  each; undone only by a database restore (below).
 - **API/CLI.** The old namespace routes and commands answer for one minor
   release as adapters, with a `Deprecation` header (RFC 9745,
   `Deprecation: @1796342400`, i.e. 2026-12-04) and a CLI warning, then are
@@ -1502,16 +1510,21 @@ and no mutation does.
 - **Operator prerequisites.** None.
 - **Rolling upgrade.** Old replicas must be drained before 076 runs: they
   would keep writing `team_namespaces` claims the new code no longer reads.
-  The deployment guide says so for this minor.
-- **Rollback.** Phase 1 ships `set_ignore_missing(true)` [R24], so the
-  phase-1 binary starts on a database where 076 is applied and reads the
-  untouched `team_namespaces`; T1's narrowing moves back to the claim check,
-  which is equivalent. Without phase 1 in between, an older binary refuses to
-  start (sqlx's missing-migration check), so the release notes require the
-  phase-1 minor first. A config using `org_grants` must lose that key before
-  a rollback, because `NamespaceConfig` denies unknown fields [R30].
-  Memberships and organisations created after the upgrade are lost on
-  rollback. After `team_namespaces` is dropped, rollback is a restore.
+  The changelog's upgrade notes and the operator guide
+  (`/guide/access-control#orgs-migration`) say so for this minor.
+- **Rollback.** A rollback from this release to 1.11.x **needs a database
+  restore**. The plan was a phase-1 minor carrying 075 and
+  `set_ignore_missing(true)` [R24], whose binary would start on a database
+  where 076 is applied; no such release exists: 075, 076 and
+  `set_ignore_missing` ship together in this one. A 1.11 binary has no
+  `set_ignore_missing`, finds two migrations it does not know, and refuses to
+  start (sqlx's missing-migration check). Rolling back therefore means
+  restoring the database from a backup taken before the upgrade, which loses
+  every organisation, membership and publish made since, and removing
+  `org_grants` from the config, because `NamespaceConfig` denies unknown
+  fields [R30]. From this release on, `set_ignore_missing` lets the next
+  rollback skip the restore while the schema change is additive; once
+  `team_namespaces` is dropped, rollback across that is a restore again.
 - **Feature flag.** None: the default posture is today's, and self-service is
   §4.1's grant.
 
@@ -1553,11 +1566,13 @@ and no mutation does.
 - **Resilience**: two replicas on one database — a membership written on one
   is enforced on writes by the other at once and on role reads within one
   tick; concurrent attaches of `@acme` and `@acme/tools` — exactly one
-  succeeds; rollback — the phase-1 binary starts on a 076 database.
+  succeeds; `set_ignore_missing` — a binary starts on a database one
+  migration ahead of it (for rollbacks after this release; §13).
 - **Authz matrix** (`crates/web/tests/authz_matrix.rs`): the new routes in
   both route inventories.
 - **Migration** (`crates/adapters/tests/pg_organisations.rs`, `task
-  test:pg-*`): claims → orgs, bare group → `group:*:`, no
+  test:pg-*`): claims → orgs, a bare group → `group::<name>` (a
+  `provider:name` group → `group:provider:name`), no
   access lost (each pre-migration allowed call still allowed), erasure covers
   the new columns, slug cases (spaces, provider prefix, DN, non-ASCII, empty,
   collision), nested claims from two groups.
@@ -1588,7 +1603,7 @@ and no mutation does.
 | 6 | Does `maintainer` get `releases:yank`, and `owner` `releases:delete`? | **Yes and yes.** A yank is reversible and a team needs it; a delete is what an npm org owner can do, and RFC 0016's tombstone keeps the coordinate. |
 | 7 | Does `member` get `source:read`? | **Yes.** Reading is the point of membership. The cost is stated: a role is a fixed table, so an estate cannot remove the verb from `member`, only withhold the namespace with `org_grants = false` or a seal. |
 | 8 | A reserved-prefix list in TOML for estates that open self-service? | **Deferred.** The attach rules 4–5 already refuse overlap and the takeover of owned packages; revisit when an estate opens `namespaces:claim` to `role:user` and asks. |
-| 9 | Organisations on an air-gapped estate? | **Supported, and managed on each side.** An organisation is database rows and local IdP subjects, so a disconnected instance creates and runs its own exactly as a connected one does (§6.P cases 13–14). What a bundle does **not** carry is an organisation's definition: the two sides usually have different IdPs and different teams, and importing members across the gap would make the connected side's owners authoritative on an instance they cannot reach. Packages imported under an attached prefix are governed by the local organisation. *Corrected 2026-12-04: the first wording said an air-gapped instance shows no org pages, which was wrong.* |
+| 9 | Organisations on an air-gapped estate? | **Supported, and managed on each side.** An organisation is database rows and local IdP subjects, so a disconnected instance creates and runs its own exactly as a connected one does (§6.P cases 13–14). What a bundle does **not** carry is an organisation's definition: the two sides usually have different IdPs and different teams, and importing members across the gap would make the connected side's owners authoritative on an instance they cannot reach. A bundle import does not bring packages under the organisation either: it writes the proxy cache, never `local_packages` (§6.P case 14, decision 20). *Corrected 2026-12-04: the first wording said an air-gapped instance shows no org pages, which was wrong.* |
 | 10 | Avatar, URL or contact fields on an organisation? | **Description only.** An avatar is an upload surface (SVG sanitising included) and earns its own change; listed in §3's non-goals. |
 | 11 | Is `/orgs/<slug>` readable anonymously on an instance with anonymous read? | **Yes, by the §4.2 rule and no special case:** the page is visible when the caller, anonymous included, can read at least one of its packages. |
 | 14 | How does the organisation's default visibility reach packages? *(raised by the last-review panel)* | **At first publish, as the namespace default does today [R21]; an explicit, capped, audited action rewrites existing packages.** Settled in the text because the code already decides it; no alternative was argued. |
@@ -1621,7 +1636,7 @@ real-client run (2026-12-05); decision 21 by the review of PR #465.
 
 | Phase | Content |
 | --- | --- |
-| 1 | Standalone, lands first, useful alone: migration 075 (`private` in the CHECK, Galaxy separator rows), `namespace_separator(Galaxy)`, `set_ignore_missing(true)` on the migrator, `bulk.rs`'s admin arm admins-only (a live defect), docs routes, CLI tag. Its release is the one a later rollback needs. |
+| 1 | Standalone, lands first, useful alone: migration 075 (`private` in the CHECK, Galaxy separator rows), `namespace_separator(Galaxy)`, `set_ignore_missing(true)` on the migrator, `bulk.rs`'s admin arm admins-only (a live defect), docs routes, CLI tag. Planned as its own release, so that a rollback of phase 2 needed no restore; it shipped together with phase 2 instead, so rolling this release back is a restore (§13). |
 | 2 | Core + adapters: entity, port, migration 076 (data move, `team_namespaces` kept), role nodes in `resolution_path`/`Readable::scope`, the `orgs` generation on cluster sync, **the org write gate together with the ownership skip** (never one without the other: the skip alone would open publish), the override cap, the two verbs, erasure columns. Old routes become adapters. No public shape changes: `team` keeps its value. |
 | 3 | Web API `/api/v1/orgs*` with every §7.1 negative test, gates on owners and visibility moved to the package resource, `cargo owner` and `ovsx create-namespace` under orgs, CLI `org`, `authz.sh` phase `orgs`, `airgap.sh` cases. |
 | 4 | UI: `/orgs/:slug`, `/me/orgs`, admin organisations page, package owners on the Admin tab, `en`/`fr` strings; `console_fetch.sh` routes; docs. |

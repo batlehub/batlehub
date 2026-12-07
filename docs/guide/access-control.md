@@ -10,10 +10,11 @@ Two layers, and they answer different questions.
 perform an action on a resource at all: one vocabulary of verbs, granted to
 subjects, on a four-tier hierarchy. Everything routes through it.
 
-**Three narrower features** sit alongside it, each older than the model and each
+**Two narrower features** sit alongside it, each older than the model and each
 still doing a job the model does not:
-[pre-release gating](#beta-channel), [IP blocking](#ip-blocking), and
-[team namespaces and per-package visibility](#team-namespaces).
+[pre-release gating](#beta-channel) and [IP blocking](#ip-blocking). A namespace
+can also have an owner, an [organisation](#organisations), whose members' roles
+join the model as grants.
 
 ---
 
@@ -247,8 +248,9 @@ existing claim the day somebody changed one.
 The column defaults to `/`, which is what every claim already matched — so
 nothing changes meaning on upgrade. But a namespace claimed on a **dotted or
 colon** ecosystem (OpenVSX, NuGet, Maven) before the upgrade keeps matching only
-its own exact name: `digital` covers `digital` and not `digital.exts`. Re-claim
-it to pick up the right separator. New claims get it from the registry's type.
+its own exact name: `digital` covers `digital` and not `digital.exts`. Detach and
+attach it again to pick up the right separator; a new attach gets it from the
+registry's type.
 :::
 
 #### Sealing {#sealing}
@@ -351,6 +353,11 @@ Grants are one of six things a tier carries. The rest:
 | `rules` | which gates judge the artifact | deepest wins, **per gate** |
 | `retention` | what is kept ([RFC 0016](/rfc/0016-retention-and-the-permanence-of-a-published-name)) | deepest wins, wholesale |
 
+A `[[registries.namespaces]]` block also takes **`org_grants`**, a boolean,
+absent meaning `true`. `false` on the block whose `match` is an organisation's
+attached prefix makes that organisation's roles grant nothing there; see
+[What the TOML still decides](#orgs-floor).
+
 ::: warning `versioning` and `quota` compose wholesale
 A deeper block **replaces** its parent's entirely. A namespace that omits
 `enforce_semver` drops it rather than inheriting it.
@@ -383,7 +390,7 @@ Four values, widest to narrowest:
 | --- | --- |
 | `public` | anyone, including anonymous |
 | `internal` | any authenticated caller |
-| `team` | members of the owning group |
+| `team` | members of the [organisation](#organisations) that owns the covering namespace, labelled *Organisation* in the console |
 | `private` | **only grants written on this node or below** — inherited grants do not apply |
 
 `private` is a package- and version-tier value. Higher up it either says nothing
@@ -552,7 +559,7 @@ Start with [shadow-mode](#shadow) if you are rewriting grants by hand.
 
 ---
 
-## The three narrower features {#features}
+## The two narrower features {#features}
 
 Each of these predates the model above and each still does a job it does not:
 
@@ -564,10 +571,9 @@ Each of these predates the model above and each still does a job it does not:
 - **[IP-Based Blocking](#ip-blocking)** — block abusive addresses fail2ban-style.
   Orthogonal to the model: it judges *where a request came from*, which is not a
   subject, an action or a resource.
-- **[Team Namespaces & Package Visibility](#team-namespaces)** — assign name
-  prefixes to auth-provider groups and set per-package visibility. The claim is
-  what `visibility = "team"` resolves *against*, so the two are halves of one
-  mechanism rather than alternatives.
+
+[Organisations](#organisations), which replaced team namespace claims, are not
+one of them: their roles are grants in the model above.
 
 ---
 
@@ -878,167 +884,161 @@ Flow:
 
 ---
 
-## Team Namespaces & Package Visibility {#team-namespaces}
+## Organisations {#organisations}
 
-### How it works {#ns-how-it-works}
+An **organisation** gives a namespace an owner. It owns prefixes on `local` and
+`hybrid` registries, any number per registry, and has members — users and
+identity-provider groups — each with a role: `member` reads, `maintainer` also
+publishes and yanks, `owner` also deletes and runs the organisation. A role's
+verbs apply at every namespace the organisation owns, in the same union as the
+TOML grants and under the floor the TOML keeps. Using one, from the console
+and the CLI, is [Organisations](/use/organisations); this section is what the
+operator decides. The design is [RFC 0015-bis](/rfc/0015-bis-organisations).
 
-A **team namespace** maps a package name prefix to an auth-provider group. Once claimed, only members of that group — plus admins — can publish packages whose name starts with `prefix` or `prefix/`.
+Organisations replace **team namespace claims**, which tied a prefix to one
+group and had no members, roles or page.
 
-**Example:** claiming prefix `frontend` for group `oidc:frontend-team` restricts publishing of `frontend/utils`, `frontend/components`, and any package named exactly `frontend` to members of that group. Publishing `backend/api` is unaffected.
+### Opening self-service {#orgs-verbs}
 
-Groups are not managed inside BatleHub. Membership is read from the `groups` claim delivered by the configured auth provider (OIDC, Kubernetes, or static token) on every request — no separate sync required.
+Two verbs gate it, and only `role:admin` holds them by default — the closed
+posture, where an administrator creates every organisation:
 
-**Package visibility** controls who can _download_ a package, independently of who published it:
+```toml
+[grants]                                 # instance tier
+"role:user" = ["orgs:create"]            # any signed-in user may create one
 
-| Visibility | Who can download |
-|------------|-----------------|
-| `public` (default) | Everyone, including unauthenticated users |
-| `internal` | Any authenticated user |
-| `team` | Members of the group that owns the namespace |
-
-Visibility is **package-level** — all versions of a package share the same setting. When a new version is published, it inherits the existing visibility automatically. Admins always bypass visibility checks.
-
-There is no TOML configuration required. Namespace claims and visibility are managed entirely at runtime via the admin API.
-
-### Managing namespace claims {#ns-claims}
-
-All endpoints require an `Admin` role token.
-
-#### List claims
-
-```sh
-curl -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces
+[[registries]]
+name = "npm-local"
+mode = "local"
+[registries.grants]
+"role:user" = ["namespaces:claim"]       # …and attach prefixes on this registry
 ```
 
-```json
-[
-  { "registry": "internal-npm", "prefix": "frontend", "group_id": "oidc:frontend-team", "claimed_by": "admin" },
-  { "registry": "internal-npm", "prefix": "backend",  "group_id": "oidc:backend-team",  "claimed_by": null }
-]
-```
+`orgs:create` lives at the instance tier; the creator becomes the first owner.
+`namespaces:claim` is per registry and is checked together with ownership of
+the organisation; `openvsx:namespace:claim` implies it. An attach is refused
+on a proxy registry (`422`), over a prefix that overlaps another
+organisation's on segment boundaries (`409`), over packages owned by
+non-members (`409`, except for an administrator) and on a sealed node (`409`).
+A detach is the owner's while the prefix holds no package and an
+administrator's once one does.
 
-#### Claim a namespace
+The bounds are fixed: 500 members and 100 namespaces per organisation, 20
+organisations per creator, and a slug is never reused once deleted.
 
-```sh
-curl -X POST \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"prefix":"frontend","group_id":"oidc:frontend-team","claimed_by":"admin"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces
-```
+### What the TOML still decides {#orgs-floor}
 
-| Field | Required | Description |
-|-------|----------|-------------|
-| `prefix` | Yes | Package name prefix (no trailing slash). May contain slashes: `org/team`. |
-| `group_id` | Yes | Group name as it appears in the auth provider claim, e.g. `oidc:frontend-team`. |
-| `claimed_by` | No | Free-text note; typically the admin who created the claim. |
+The config file stays the floor. On an attached namespace:
 
-Returns `204 No Content`; `409 Conflict` if the prefix is already claimed.
+- **A seal wins.** `grants = {}` on a block at or below the attached prefix
+  suppresses the organisation's role grants there, as it suppresses every
+  inherited grant. Attaching a sealed node is refused; a reload that seals a
+  node an organisation already owns leaves it attached, marked *sealed by
+  operator* on its Namespaces tab and on the admin page.
+- **`org_grants = false`** switches the roles off without sealing:
 
-#### Release a claim
+  ```toml
+  [[registries.namespaces]]
+  match      = "@acme"
+  org_grants = false   # default true: the organisation's roles grant nothing here
+  ```
 
-Prefixes containing slashes are passed verbatim in the URL path:
+  It is read on the block whose `match` is the attached prefix exactly. The
+  organisation keeps its page and members, the node is marked *roles disabled
+  by operator*, and what anyone may do there comes from the TOML alone.
+- **Writes stay the organisation's either way.** Under an attached namespace a
+  publish, yank, delete, deprecation, unlisting, channel assignment or
+  retention pin is refused unless the caller is an administrator, a
+  `maintainer` or `owner` of the organisation, or a subject a TOML grant names
+  **for that verb on the attached node itself** (or an RFC 0017 grant on the
+  package or version). The verb must still come from the union. The last case
+  is how a release bot publishes, since a machine token cannot be a member:
 
-```sh
-# Simple prefix
-curl -X DELETE \
-  -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces/frontend
+  ```toml
+  [[registries.namespaces]]
+  match = "@acme"
+  [registries.namespaces.grants]
+  "user:release-bot" = ["releases:publish"]
+  ```
 
-# Slash-containing prefix
-curl -X DELETE \
-  -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces/org/team
-```
+  A grant on an ancestor namespace, or a registry-tier `releases:publish`, does
+  not open the prefix, and a grant of one verb opens that verb only. Refusals
+  are counted by `batlehub_org_write_refusals_total`, labelled
+  `reason="role"` or `reason="not_member"`.
+- **The visibility floor.** `visibility` on the namespace block is the widest
+  default the organisation may choose; a wider one is a `422` naming the floor,
+  and the effective default is the narrower of the two. A non-admin cannot set
+  one package wider than that floor either. `team` keeps its stored value and
+  now means *the members of the organisation owning the covering namespace*,
+  in any role (the console labels it *Organisation*); outside every attached
+  namespace it is refused at write time (`422`).
+- **Roles stay small.** No role carries `releases:overwrite`, `gates:exempt`,
+  `packages:block` or a control verb; those stay grants. An owner's
+  `owners:write` reaches the packages' owners and visibility, which are now
+  gated at the package, never the namespace's own grants or the RFC 0017 grant
+  editor.
 
-Returns `204 No Content` even if the claim did not exist.
+Package owners stop existing under an attached namespace: attaching removes
+their rows, each removal audited, and `cargo owner --add/--remove` answers
+`409` with the organisation's page.
 
-### Package visibility {#ns-visibility}
+### The upgrade: claims become organisations {#orgs-migration}
 
-#### Get current visibility
+Migration 076 turns every claim into an organisation:
 
-```sh
-curl -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-```
+- one organisation per distinct group (spaces ignored, as the claim check
+  compared them), marked **migrated**, with **no owner**;
+- the group as `maintainer`, its verbs **pending**. It still passes the write
+  check exactly as the claim did, so its members publish wherever a grant
+  already let them and read `team` packages, but the role grants none of its
+  own verbs until an owner or an administrator confirms it (audited as
+  `verbs=confirmed`). A group string with a provider becomes
+  `group:<provider>:<name>`; one without becomes `group::<name>`;
+- every claim as a namespace, with the separator it was stored with. Nested
+  claims are copied as they are, and a claim on a sealed node is migrated with
+  the *sealed by operator* marker;
+- the packages under a migrated claim keep their package owners until someone
+  hands them to the organisation, so the upgrade changes nobody's rights.
 
-```json
-{ "visibility": "public" }
-```
+**Administration → Organisations** (`/admin/access/organisations`) is the
+worklist: every organisation, how many have no owner, the sealed or
+role-disabled namespaces, and two actions — **Add owner**, and **Hand to the
+org**, which removes the package owner rows left under its prefixes. The CLI
+equivalents are `batlehub-cli org list --all` and `org handover <slug>`. An
+administrator may rename a migrated slug once, while it has no owner.
 
-:::tip URL encoding
-Package names that contain slashes must be percent-encoded in the URL: `/` → `%2F`.
+The old surfaces answer for **one more minor release** as adapters over
+organisations, then go:
+
+| Deprecated | Successor |
+| --- | --- |
+| `GET`/`POST /api/v1/admin/registries/{r}/namespaces`, `DELETE …/namespaces/{prefix}` | `/api/v1/orgs/{slug}/namespaces` |
+| `GET /api/v1/me/namespaces`, `GET /api/v1/me/namespaces/{r}/{prefix}/packages` | `/api/v1/me/orgs`, `/api/v1/orgs/{slug}/packages` |
+| `batlehub-cli namespace list`, `claim`, `remove`; `me namespaces` | `org namespace …`; `me orgs` |
+| `/my-namespace`, `/me/namespace`, `/admin/access/team-namespaces` | redirects to `/me/orgs` and `/admin/access/organisations` |
+
+Each deprecated route answers with `Deprecation: @1796342400` (RFC 9745,
+2026-12-04) and `Link: </api/v1/orgs>; rel="successor-version"`; the CLI
+commands print a warning. A claim posted to the old route reuses the group's
+claim-born organisation (migrated, still without an owner) or creates one, with
+the group's role verbs pending, and attaches the prefix under the rules above.
+The old `DELETE` detaches only a claim-born organisation's namespace; any other
+answers `409` and names the organisation's own route.
+
+::: warning Upgrading and rolling back
+Drain the replicas of the previous release before migration 076 runs: they
+would keep writing claims the new code no longer reads. Migrations 075 and 076
+ship in the same release as the migrator change that tolerates unknown
+migrations, so no earlier binary starts on the migrated database: **rolling
+back to 1.11 means restoring the database** from a backup taken before the
+upgrade, and removing `org_grants` from the config.
 :::
 
-#### Set visibility
+### Audit {#orgs-audit}
 
-```sh
-# Team-only
-curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"visibility":"team"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-
-# Any authenticated user
-curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"visibility":"internal"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-
-# Restore public access
-curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"visibility":"public"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
-```
-
-Accepted values: `public`, `internal`, `team`. Returns `204 No Content`; `404` if the package has never been published; `400` for an unknown value.
-
-#### Download-time enforcement
-
-When a request arrives for a package with non-public visibility, BatleHub evaluates in order:
-
-1. **Admin?** → allow.
-2. **`public`?** → allow.
-3. **`internal`?** → allow if the caller has at least `User` role (i.e. is authenticated).
-4. **`team`?** → allow if the caller's group claims include the group that owns the namespace. If no claim is found, deny all non-admin access.
-
-The same check applies to every access path: artifact downloads, index/metadata responses, version listings. A user who cannot download a package also cannot see it in `npm view`, `cargo search`, etc.
-
-### Registry support {#ns-registries}
-
-Team namespaces and visibility apply to all registry types in `local` or `hybrid` mode:
-
-| Registry | Prefix example |
-|----------|---------------|
-| npm | `@scope` or `team/` |
-| Cargo | `my-prefix/` or an exact crate name |
-| Go modules | `github.com/org/` |
-| RubyGems | `my-gem` |
-| Maven | `com.example.group:` |
-| Terraform modules | `namespace/module/provider` |
-| Terraform providers | `namespace/type` |
-| Composer | `vendor/` |
-| OpenVSX / VSIX | `publisher.name` |
-| PyPI | `my-org-` (package name prefix) |
-| Conda | `my-org-` (package name prefix) |
-
-Prefixes are matched by a **longest-prefix rule**: if both `frontend` and `frontend/ui` are claimed, `frontend/ui/button` is governed by the `frontend/ui` claim.
-
-### User-facing namespace dashboard {#ns-user-dashboard}
-
-Once claims are in place, users can manage their own packages without needing admin access. The **Team Namespace** page (`/my-namespace` in the web UI) lets group members:
-
-- See all namespace prefixes their groups own, across every registry.
-- Browse published package versions and change visibility inline.
-- Upload new packages via a browser form (supported for RubyGems, Composer, OpenVSX, Go modules, PyPI, and Conda) or copy CLI instructions for other registry types.
-
-::: tip Group name normalisation
-Spaces in group names are stripped before matching — `"oidc:my team"` and `"oidc:myteam"` are treated as the same group. Set `group_id` without spaces when creating claims to avoid ambiguity.
-:::
-
-See the [Team Namespace dashboard section in the User Guide](/use/#team-namespace) for end-user instructions.
+Every organisation write is an audit event — `org_created`, `org_edited`,
+`org_deleted`, `org_member_set`, `org_member_removed`,
+`org_namespace_attached`, `org_namespace_detached`,
+`org_visibility_default_set` — with the caller and the subject. `gdpr erase`
+pseudonymises a user's membership rows too
+([GDPR](/operations/compliance-gdpr)).
