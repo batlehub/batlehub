@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -9,9 +9,14 @@ use tokio::sync::RwLock;
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{CacheEntry, CacheStore};
 
+/// Entries kept before the oldest-stored half goes (`bounded_map::make_room`):
+/// `search:`, `audit:` and `sumdb:` keys have no bound of their own.
+const CAP: usize = 100_000;
+
 #[derive(Debug)]
 struct InnerEntry {
     entry: CacheEntry,
+    stored: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -34,10 +39,13 @@ impl InMemoryCacheStore {
             cached_at: Utc::now() - chrono::Duration::hours(2),
             expires_at: Some(Utc::now() - chrono::Duration::hours(1)),
         };
-        self.inner
-            .write()
-            .await
-            .insert(key.to_owned(), InnerEntry { entry });
+        self.inner.write().await.insert(
+            key.to_owned(),
+            InnerEntry {
+                entry,
+                stored: Instant::now(),
+            },
+        );
     }
 }
 
@@ -66,10 +74,15 @@ impl CacheStore for InMemoryCacheStore {
                 }
             }
         }
-        self.inner
-            .write()
-            .await
-            .insert(key.to_owned(), InnerEntry { entry });
+        let mut map = self.inner.write().await;
+        batlehub_core::services::bounded_map::make_room(&mut map, CAP, |e| e.stored, None);
+        map.insert(
+            key.to_owned(),
+            InnerEntry {
+                entry,
+                stored: Instant::now(),
+            },
+        );
         Ok(())
     }
 
@@ -120,6 +133,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_keeps_the_store_under_its_cap() {
+        let store = InMemoryCacheStore::new();
+        for i in 0..=CAP {
+            store
+                .set(&format!("search:r:{i}"), entry(), None)
+                .await
+                .unwrap();
+        }
+        let len = store.inner.read().await.len();
+        assert!(len <= CAP, "{len}");
+        assert!(store
+            .get(&format!("search:r:{CAP}"))
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
     async fn get_returns_none_for_missing_key() {
         let store = InMemoryCacheStore::new();
         assert!(store.get("missing").await.unwrap().is_none());
@@ -149,6 +180,7 @@ mod tests {
             "k2".to_owned(),
             InnerEntry {
                 entry: expired_entry(),
+                stored: Instant::now(),
             },
         );
         assert!(
@@ -177,6 +209,7 @@ mod tests {
             "k1".to_owned(),
             InnerEntry {
                 entry: expired_entry(),
+                stored: Instant::now(),
             },
         );
         assert!(
@@ -209,6 +242,7 @@ mod tests {
             "k1".to_owned(),
             InnerEntry {
                 entry: expired_entry(),
+                stored: Instant::now(),
             },
         );
         store.invalidate("k1").await.unwrap();

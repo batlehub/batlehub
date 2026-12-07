@@ -102,6 +102,11 @@ pub const PROXY_TRUST_DEPRECATED_KEY_ONLY: &str = "proxy-trust.deprecated-key-on
 /// is still dropped (with this warning) rather than refusing to start.
 pub const PROXY_TRUST_INVALID_DEPRECATED_ENTRY: &str = "proxy-trust.invalid-deprecated-entry";
 
+/// The trusted-proxy list in force holds `0.0.0.0/0` or `::/0`: every peer may
+/// forge `X-Forwarded-For` and pick the client IP the rate limiter and the IP
+/// blocks see, and the host and scheme the server advertises.
+pub const PROXY_TRUST_ANY_PEER: &str = "proxy-trust.any-peer";
+
 /// `[subdomain_routing]` is enabled but a registry name is not a valid DNS
 /// label, so no wildcard host is derived for it.
 pub const SUBDOMAIN_INVALID_DNS_LABEL: &str = "subdomain.invalid-dns-label";
@@ -525,6 +530,7 @@ pub const ALL: &[&str] = &[
     PROXY_TRUST_UNCONFIGURED,
     PROXY_TRUST_DEPRECATED_KEY_ONLY,
     PROXY_TRUST_INVALID_DEPRECATED_ENTRY,
+    PROXY_TRUST_ANY_PEER,
     SUBDOMAIN_INVALID_DNS_LABEL,
     VSX_SIGNING_PROXY_MODE,
     HELM_OCI_RELAY,

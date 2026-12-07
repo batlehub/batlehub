@@ -3405,6 +3405,47 @@ mod write_verbs {
             CoreError::AccessDenied(_)
         ));
     }
+
+    #[tokio::test]
+    async fn an_immutable_file_is_written_once_by_two_publishes() {
+        use crate::entities::{Immutable, RegistryPolicyTiers, VersioningRules};
+        let mut s = svc_with(
+            InMemBackend::arc(),
+            registry_granting(&[Action::ReleasesPublish]),
+        );
+        let storage = MemStore::arc();
+        s.storage = storage.clone();
+        let mut tiers = RegistryPolicyTiers::open(RegistryKind::Maven, "npm");
+        tiers.registry.versioning = Some(VersioningRules {
+            immutable: Immutable::Always,
+            ..Default::default()
+        });
+        s.hot.write().await.policy_tiers = [("npm".to_owned(), Arc::new(tiers))].into();
+        let put = |bytes: &'static [u8]| {
+            s.store_publish_file(
+                "npm",
+                "g:a",
+                "1.0",
+                "local:npm/g:a/1.0/a.jar",
+                Bytes::from_static(bytes),
+                StorageMeta::default(),
+            )
+        };
+
+        let (first, second) = tokio::join!(put(b"first"), put(b"second"));
+
+        assert!(first.is_ok());
+        assert!(matches!(second, Err(CoreError::Conflict(_))));
+        let stored = storage
+            .retrieve("local:npm/g:a/1.0/a.jar")
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = crate::ports::collect_byte_stream(stored.stream)
+            .await
+            .unwrap();
+        assert_eq!(&stored[..], b"first");
+    }
 }
 
 // ── RFC 0015 §4.2/§4.4 — `releases:list` and `releases:read` are separable ────

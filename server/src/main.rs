@@ -1241,6 +1241,7 @@ async fn main() -> Result<()> {
     } = routing;
     let served = server_factory::run_actix_server(server_factory::ServerParams {
         bind_addr: format!("{}:{}", config.server.host, config.server.port),
+        shutdown_timeout_secs: config.server.shutdown_timeout_secs,
         static_dir: config.server.static_dir.clone(),
         scalar_agent: config
             .server

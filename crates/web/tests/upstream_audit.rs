@@ -185,7 +185,7 @@ impl ArtifactInventory for SeededInventory {
             .cloned()
             .collect())
     }
-    async fn list_artifacts_by_package(&self) -> Result<Vec<ArtifactMeta>, CoreError> {
+    async fn list_artifacts_by_package(&self, _: &str) -> Result<Vec<ArtifactMeta>, CoreError> {
         Ok(self.rows.lock().unwrap().clone())
     }
     async fn list_expired_by_ttl(

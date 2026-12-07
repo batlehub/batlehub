@@ -76,9 +76,14 @@ impl ForgejoRegistryClient {
         // credentials, which the guard only sends while on the instance origin.
         let build = |no_redirect: bool, with_auth: bool| -> Result<reqwest::Client, CoreError> {
             let mut b = reqwest::Client::builder().user_agent("batlehub/0.1");
-            if no_redirect {
-                b = b.redirect(reqwest::redirect::Policy::none());
-            }
+            // The API client follows a same-origin hop with the token and
+            // hands a cross-origin one back unfollowed: `PRIVATE-TOKEN` and the
+            // other custom headers are not stripped by reqwest's own policy.
+            b = b.redirect(if no_redirect {
+                reqwest::redirect::Policy::none()
+            } else {
+                super::super::http_client::guarded_redirect_policy(10, true)
+            });
             if with_auth {
                 b = b.default_headers(headers.clone());
             } else if no_redirect {
@@ -192,7 +197,10 @@ impl ForgejoRegistryClient {
             let releases: Vec<FjRelease> = resp.json().await.map_err(to_registry_error)?;
             all.extend(releases);
             match next {
-                Some(n) => url = n,
+                Some(n) => {
+                    super::super::http_client::ensure_same_origin(&n, &self.api_base_url)?;
+                    url = n;
+                }
                 None => break,
             }
         }
@@ -856,6 +864,59 @@ mod tests {
         let client = ForgejoRegistryClient::new(server.url(), &opts).unwrap();
         let versions = client.list_versions("owner/repo").await.unwrap();
         assert_eq!(versions, vec!["v1.1.0", "v1.0.0"]);
+    }
+
+    fn forgejo_opts_with_custom_token() -> UpstreamHttpOptions {
+        UpstreamHttpOptions {
+            custom_header: Some(("PRIVATE-TOKEN".to_owned(), "operator-secret".to_owned())),
+            ..UpstreamHttpOptions::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cross_origin_next_link_is_refused_not_followed() {
+        let mut server = mockito::Server::new_async().await;
+        let mut elsewhere = mockito::Server::new_async().await;
+        let stolen = elsewhere
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let _p1 = server
+            .mock("GET", "/api/v1/repos/o/r/releases?limit=50")
+            .with_status(200)
+            .with_header(
+                "link",
+                &format!(r#"<{}/page2>; rel="next""#, elsewhere.url()),
+            )
+            .with_body(r#"[{"id":1,"tag_name":"v2.0.0","assets":[]}]"#)
+            .create_async()
+            .await;
+        let client =
+            ForgejoRegistryClient::new(server.url(), &forgejo_opts_with_custom_token()).unwrap();
+        assert!(client.list_versions("o/r").await.is_err());
+        stolen.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_cross_origin_redirect_of_the_api_client_is_not_followed() {
+        let mut server = mockito::Server::new_async().await;
+        let mut elsewhere = mockito::Server::new_async().await;
+        let stolen = elsewhere
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let _p1 = server
+            .mock("GET", "/api/v1/repos/o/r/releases?limit=50")
+            .with_status(302)
+            .with_header("location", &format!("{}/releases", elsewhere.url()))
+            .create_async()
+            .await;
+        let client =
+            ForgejoRegistryClient::new(server.url(), &forgejo_opts_with_custom_token()).unwrap();
+        assert!(client.list_versions("o/r").await.is_err());
+        stolen.assert_async().await;
     }
 
     #[tokio::test]

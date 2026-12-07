@@ -470,3 +470,37 @@ async fn exists_is_false_for_different_registry() {
         .await
         .unwrap());
 }
+
+#[tokio::test]
+async fn a_pending_monotonic_reservation_refuses_a_lower_version() {
+    let Some(url) = db_url() else { return };
+    let t = make_registry(&url).await;
+    t.reg
+        .publish_monotonic(pkg(&t.registry, "m", "2.0.0"))
+        .await
+        .unwrap();
+    let err = t
+        .reg
+        .publish_monotonic(pkg(&t.registry, "m", "1.5.0"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Conflict(ref m) if m.contains("monotonic")));
+}
+
+#[tokio::test]
+async fn a_commit_takes_only_its_own_reservation() {
+    let Some(url) = db_url() else { return };
+    let t = make_registry(&url).await;
+    let mine = pkg(&t.registry, "c", "1.0.0");
+    t.reg.publish(mine.clone()).await.unwrap();
+    let other = mine.published_at + chrono::Duration::seconds(1);
+    assert!(t
+        .reg
+        .commit_reservation(&t.registry, "c", "1.0.0", other)
+        .await
+        .is_err());
+    t.reg
+        .commit_reservation(&t.registry, "c", "1.0.0", mine.published_at)
+        .await
+        .unwrap();
+}

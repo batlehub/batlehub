@@ -1,10 +1,10 @@
 use super::{
-    collect_payload, delete, extract_signature_headers, off_origin_checksum_urls, post, put,
-    registry_public_base, require_local_mode, require_registry_type, require_segments,
+    delete, extract_signature_headers, off_origin_checksum_urls, post, put, registry_public_base,
+    require_local_mode, require_registry_type, require_segments,
     terraform_provider_binary_storage_key, terraform_set_yanked, web, AppError, Arc,
     ArtifactSignature, AuthIdentity, Digest, HttpRequest, HttpResponse, LocalRegistryService,
-    NotificationService, PublishPolicyRequest, PublishRequest, RegistryMap, RegistryModeMap,
-    Responder, Sha256, StorageMeta, TerraformYankRequest,
+    NotificationService, PublishBody, PublishPolicyRequest, PublishRequest, RegistryMap,
+    RegistryModeMap, Responder, Sha256, StorageMeta, TerraformYankRequest,
 };
 use crate::handlers::schemas::{ArtifactBytes, MessageResponse, OkResponse};
 use batlehub_core::error::CoreError;
@@ -42,7 +42,7 @@ pub async fn terraform_provider_upload(
     req: HttpRequest,
     path: web::Path<(String, String, String)>,
     identity: AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -56,7 +56,7 @@ pub async fn terraform_provider_upload(
     )?;
     require_local_mode(&registry, &mode_map)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
 
     let manifest: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
@@ -165,7 +165,7 @@ pub async fn terraform_provider_upload(
 pub async fn terraform_provider_binary_upload(
     path: web::Path<(String, String, String, String, String, String)>,
     identity: AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -187,7 +187,7 @@ pub async fn terraform_provider_binary_upload(
     ])?;
     batlehub_core::services::validate_terraform_platform(&os, &arch).map_err(AppError::from)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
 
     // Stored directly rather than through the three-phase `publish()` (the
     // manifest upload already created the version row), so it must still go
@@ -226,8 +226,10 @@ pub async fn terraform_provider_binary_upload(
     }
 
     if let Err(e) = local_svc
-        .storage
-        .store(
+        .store_publish_file(
+            &registry,
+            &name,
+            &version,
             &key,
             bytes,
             StorageMeta {
@@ -285,7 +287,7 @@ const MAX_SHASUMS_SIG_BYTES: usize = 64 * 1024;
 pub async fn terraform_provider_shasums_upload(
     path: web::Path<(String, String, String, String)>,
     identity: AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -332,7 +334,7 @@ pub async fn terraform_provider_shasums_upload(
 pub async fn terraform_provider_shasums_sig_upload(
     path: web::Path<(String, String, String, String)>,
     identity: AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -353,7 +355,7 @@ async fn upload_shasums_file(
     file: TerraformShasumsFile,
     (registry, namespace, ptype, version): (String, String, String, String),
     identity: &AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: &LocalRegistryService,
     map: &RegistryMap,
     mode_map: &RegistryModeMap,
@@ -371,7 +373,7 @@ async fn upload_shasums_file(
         ("version", &version),
     ])?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
     let cap = match file {
         TerraformShasumsFile::Sums => MAX_SHASUMS_BYTES,
         TerraformShasumsFile::Signature => MAX_SHASUMS_SIG_BYTES,
@@ -439,8 +441,10 @@ async fn upload_shasums_file(
         TerraformShasumsFile::Signature => "application/octet-stream",
     };
     if let Err(e) = local_svc
-        .storage
-        .store(
+        .store_publish_file(
+            &registry,
+            &name,
+            &version,
             &key,
             bytes,
             StorageMeta {

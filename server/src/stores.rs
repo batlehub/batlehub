@@ -128,22 +128,21 @@ pub(super) fn spawn_pending_publish_cleanup(backend: Arc<PostgresLocalRegistry>)
 /// publish/revoke, much less often than pool stats, so a longer interval is fine.
 const QUOTA_GAUGE_INTERVAL_SECS: u64 = 60;
 
-/// Periodically sample every (user, registry) quota row into
-/// `batlehub_quota_bytes_used`/`batlehub_quota_bytes_limit` gauges.
+/// Periodically sample the quota rows into per-registry gauges:
+/// `batlehub_quota_bytes_used` (all publishers together),
+/// `batlehub_quota_bytes_used_max` (the largest single publisher) and
+/// `batlehub_quota_bytes_limit` (the per-publisher limit).
 ///
-/// Per-user granularity is deliberate — the "Quota Usage (top users)" and "Quota
-/// Utilisation %" Grafana panels drill into individual users via `topk(...)`, so
-/// the label set must stay per-`(registry, user)`, not collapsed to per-registry.
-/// The tradeoff is that the `metrics` facade never removes a label set once
-/// created, so a `(registry, user)` pair that drops out of `list_usage` (usage
-/// reset, user deleted) is explicitly zeroed on the tick it disappears, rather
-/// than left frozen at its last non-zero value forever.
+/// No `user` label: `/metrics` is unauthenticated and a `user_id` is often an
+/// email. A developer's own usage is `GET /api/v1/me/quota`. The `metrics`
+/// facade never drops a label set, so a registry that leaves `list_usage` is
+/// zeroed on the tick it disappears rather than frozen at its last value.
 pub(super) fn spawn_quota_gauge_sampler(quota_svc: Arc<QuotaService>) {
     tokio::spawn(async move {
         let mut ticker =
             tokio::time::interval(std::time::Duration::from_secs(QUOTA_GAUGE_INTERVAL_SECS));
-        let mut previous_keys: std::collections::HashSet<(String, String)> =
-            std::collections::HashSet::new();
+        let mut previous: std::collections::BTreeMap<String, RegistryQuotaUsage> =
+            std::collections::BTreeMap::new();
         loop {
             ticker.tick().await;
             let usages = match quota_svc.list_usage(None).await {
@@ -153,45 +152,45 @@ pub(super) fn spawn_quota_gauge_sampler(quota_svc: Arc<QuotaService>) {
                     continue;
                 }
             };
-
-            let current_keys: std::collections::HashSet<(String, String)> = usages
-                .iter()
-                .map(|u| (u.registry.clone(), u.user_id.clone()))
-                .collect();
-            for (registry, user_id) in previous_keys.difference(&current_keys) {
-                metrics::gauge!(
-                    "batlehub_quota_bytes_used",
-                    "registry" => registry.clone(),
-                    "user" => user_id.clone()
-                )
-                .set(0.0);
-                metrics::gauge!(
-                    "batlehub_quota_bytes_limit",
-                    "registry" => registry.clone(),
-                    "user" => user_id.clone()
-                )
-                .set(0.0);
+            let current = quota_usage_by_registry(&usages);
+            for registry in previous.keys().filter(|r| !current.contains_key(*r)) {
+                set_quota_gauges(registry, RegistryQuotaUsage::default(), Some(0));
             }
-
-            for usage in usages {
-                metrics::gauge!(
-                    "batlehub_quota_bytes_used",
-                    "registry" => usage.registry.clone(),
-                    "user" => usage.user_id.clone()
-                )
-                .set(usage.bytes_published as f64);
-                if let Some(limit) = quota_svc.max_storage_bytes(&usage.registry) {
-                    metrics::gauge!(
-                        "batlehub_quota_bytes_limit",
-                        "registry" => usage.registry,
-                        "user" => usage.user_id
-                    )
-                    .set(limit as f64);
-                }
+            for (registry, usage) in &current {
+                set_quota_gauges(registry, *usage, quota_svc.max_storage_bytes(registry));
             }
-            previous_keys = current_keys;
+            previous = current;
         }
     });
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RegistryQuotaUsage {
+    total: u64,
+    largest: u64,
+}
+
+fn quota_usage_by_registry(
+    usages: &[batlehub_core::ports::QuotaUsage],
+) -> std::collections::BTreeMap<String, RegistryQuotaUsage> {
+    let mut by_registry = std::collections::BTreeMap::<String, RegistryQuotaUsage>::new();
+    for usage in usages {
+        let entry = by_registry.entry(usage.registry.clone()).or_default();
+        entry.total = entry.total.saturating_add(usage.bytes_published);
+        entry.largest = entry.largest.max(usage.bytes_published);
+    }
+    by_registry
+}
+
+fn set_quota_gauges(registry: &str, usage: RegistryQuotaUsage, limit: Option<u64>) {
+    let registry = registry.to_owned();
+    metrics::gauge!("batlehub_quota_bytes_used", "registry" => registry.clone())
+        .set(usage.total as f64);
+    metrics::gauge!("batlehub_quota_bytes_used_max", "registry" => registry.clone())
+        .set(usage.largest as f64);
+    if let Some(limit) = limit {
+        metrics::gauge!("batlehub_quota_bytes_limit", "registry" => registry).set(limit as f64);
+    }
 }
 
 /// How often the DB connection pool gauges are re-sampled.
@@ -654,4 +653,47 @@ pub(super) async fn build_stores(
         import_history,
         security_stores,
     })
+}
+
+#[cfg(test)]
+mod quota_gauge_tests {
+    use super::*;
+    use batlehub_core::ports::QuotaUsage;
+
+    fn usage(user: &str, registry: &str, bytes: u64) -> QuotaUsage {
+        QuotaUsage {
+            user_id: user.to_owned(),
+            registry: registry.to_owned(),
+            bytes_published: bytes,
+            packages_count: 1,
+        }
+    }
+
+    #[test]
+    fn quota_usage_is_summed_per_registry_and_keeps_the_largest_publisher() {
+        let by_registry = quota_usage_by_registry(&[
+            usage("alice@example.com", "npm", 30),
+            usage("bob@example.com", "npm", 50),
+            usage("alice@example.com", "pypi", 7),
+        ]);
+        assert_eq!(
+            by_registry.into_iter().collect::<Vec<_>>(),
+            vec![
+                (
+                    "npm".to_owned(),
+                    RegistryQuotaUsage {
+                        total: 80,
+                        largest: 50
+                    }
+                ),
+                (
+                    "pypi".to_owned(),
+                    RegistryQuotaUsage {
+                        total: 7,
+                        largest: 7
+                    }
+                ),
+            ]
+        );
+    }
 }

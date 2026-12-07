@@ -11,6 +11,20 @@ use serde_json::Value;
 use batlehub_config::schema::RegistryMode;
 
 #[actix_web::test]
+async fn nuget_publish_anonymous_is_refused_before_its_multipart_body_is_read() {
+    let app = make_local_nuget_app(RegistryMode::Local).await;
+    let req = TestRequest::put()
+        .uri("/proxy/local-nuget/nuget/api/v2/package")
+        .insert_header((
+            "Content-Type",
+            "multipart/form-data; boundary=nugetboundary",
+        ))
+        .set_payload("not multipart at all")
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status(), 401);
+}
+
+#[actix_web::test]
 async fn nuget_service_index_returns_valid_json() {
     let app = make_local_nuget_app(RegistryMode::Local).await;
     let body: Value = user_json(&app, "/proxy/local-nuget/nuget/v3/index.json").await;

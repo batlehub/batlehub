@@ -546,6 +546,29 @@ async fn a_pin_written_by_the_service_survives_a_live_run() {
     );
 }
 
+#[tokio::test]
+async fn the_reclaim_tombstone_refuses_a_pinned_row_in_its_own_statement() {
+    let e = estate!();
+    e.publish("p", "1.0.0", 900).await;
+    e.local
+        .set_retention_pin(&e.registry, "p", "1.0.0", true, &admin())
+        .await
+        .unwrap();
+    let backend = &e.local.backend;
+
+    let pinned = backend
+        .get_version(&e.registry, "p", "1.0.0")
+        .await
+        .unwrap()
+        .expect("published");
+    assert!(pinned.retention_keep);
+    assert!(!backend
+        .tombstone_unpinned_version(&e.registry, "p", "1.0.0", None)
+        .await
+        .unwrap());
+    assert_eq!(e.live_versions("p").await, vec!["1.0.0"]);
+}
+
 /// Releasing the pin lets the policy apply again — the read path picking the
 /// column back up, not just the write path setting it.
 #[tokio::test]

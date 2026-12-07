@@ -860,6 +860,54 @@ async fn stale_not_used_when_serve_stale_false() {
     );
 }
 
+/// A cache store whose every read fails, as while Redis restarts.
+struct FailingCacheStore;
+
+#[async_trait]
+impl CacheStore for FailingCacheStore {
+    async fn get(&self, _: &str) -> Result<Option<crate::ports::CacheEntry>, CoreError> {
+        Err(CoreError::Cache("connection refused".into()))
+    }
+    async fn set(
+        &self,
+        _: &str,
+        _: crate::ports::CacheEntry,
+        _: Option<std::time::Duration>,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn invalidate(&self, _: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn get_stale(&self, _: &str) -> Result<Option<crate::ports::CacheEntry>, CoreError> {
+        Err(CoreError::Cache("connection refused".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_failing_cache_read_is_a_miss_not_a_failed_request() {
+    let svc = proxy_with_stale(
+        Arc::new(FixedRegistry),
+        SpyRepo::new(),
+        Arc::new(FailingCacheStore),
+        true,
+    );
+    let resp = svc.handle(req("npm")).await.unwrap();
+    assert!(matches!(resp, ProxyResponse::Stream(_)));
+}
+
+#[tokio::test]
+async fn a_failing_stale_read_answers_the_upstreams_error() {
+    let svc = proxy_with_stale(
+        Arc::new(UnavailableRegistry),
+        SpyRepo::new(),
+        Arc::new(FailingCacheStore),
+        true,
+    );
+    let result = svc.handle(req("npm")).await;
+    assert!(matches!(result, Err(CoreError::Registry(_))));
+}
+
 #[tokio::test]
 async fn cold_start_with_upstream_down_returns_error() {
     let repo = SpyRepo::new();
@@ -941,7 +989,10 @@ impl RegistryClient for NoStoreMetaRegistry {
     }
 }
 
-struct NoStoreArtifactRegistry;
+#[derive(Default)]
+struct NoStoreArtifactRegistry {
+    fetches: std::sync::atomic::AtomicUsize,
+}
 
 #[async_trait]
 impl RegistryClient for NoStoreArtifactRegistry {
@@ -960,6 +1011,8 @@ impl RegistryClient for NoStoreArtifactRegistry {
         })
     }
     async fn fetch_artifact(&self, pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        self.fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let data = Bytes::from(format!("artifact:{}", pkg.cache_key()));
         Ok(FetchedArtifact {
             stream: Box::pin(stream::once(async move { Ok::<Bytes, CoreError>(data) })),
@@ -1014,7 +1067,7 @@ async fn artifact_no_store_skips_storage() {
     let repo = SpyRepo::new();
     let storage = MemStorage::new();
     let svc = ProxyService {
-        hot: empty_hot("npm", Arc::new(NoStoreArtifactRegistry)),
+        hot: empty_hot("npm", Arc::new(NoStoreArtifactRegistry::default())),
         storage: storage.clone(),
         cache: TestCacheStore::new(),
         repo,
@@ -1039,6 +1092,44 @@ async fn artifact_no_store_skips_storage() {
         !storage.exists(&artifact_key).await.unwrap(),
         "artifact must NOT be stored when upstream returns Cache-Control: no-store"
     );
+}
+
+#[tokio::test]
+async fn a_no_store_artifact_is_fetched_once_for_the_request_that_started_the_fill() {
+    let client = Arc::new(NoStoreArtifactRegistry::default());
+    let svc = proxy(
+        "npm",
+        Arc::clone(&client) as Arc<dyn RegistryClient>,
+        SpyRepo::new(),
+        vec![],
+    );
+    let body = read_all(stream_of(svc.handle(req("npm")).await.unwrap()))
+        .await
+        .unwrap();
+    assert!(!body.is_empty());
+    assert_eq!(client.fetches.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_no_store_serve_waits_for_a_free_buffer() {
+    let svc = proxy(
+        "npm",
+        Arc::new(NoStoreArtifactRegistry::default()),
+        SpyRepo::new(),
+        vec![],
+    );
+    let all = super::cache::NO_STORE_BUFFERS
+        .acquire_many(4)
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(async move { svc.handle(req("npm")).await.is_ok() });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !waiting.is_finished(),
+        "served while every buffer was taken"
+    );
+    drop(all);
+    assert!(waiting.await.unwrap());
 }
 
 #[tokio::test]
@@ -4325,7 +4416,7 @@ async fn no_store_is_never_shared_across_replicas() {
     let leases = Arc::new(crate::ports::InMemoryFillLeases::default().as_shared());
     let mut a = proxy(
         "npm",
-        Arc::new(NoStoreArtifactRegistry),
+        Arc::new(NoStoreArtifactRegistry::default()),
         SpyRepo::new(),
         vec![],
     );

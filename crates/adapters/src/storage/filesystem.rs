@@ -600,8 +600,9 @@ impl StorageBackend for FilesystemStorageBackend {
         }))
     }
 
-    /// Fill trees (`staging__<fill>/`) and the router's `blob/staging/` files
-    /// whose newest write is older than `older_than`.
+    /// Fill trees (`staging__<fill>/`), the router's `blob/staging/` files and
+    /// the `*.tmp` a write killed mid-way left beside its `blob/` key, whose
+    /// newest write is older than `older_than`.
     async fn delete_stale_staging(
         &self,
         older_than: std::time::Duration,
@@ -621,6 +622,13 @@ impl StorageBackend for FilesystemStorageBackend {
         if let Ok(mut rd) = tokio::fs::read_dir(self.root.join("blob").join("staging")).await {
             while let Ok(Some(entry)) = rd.next_entry().await {
                 stale.push((entry.path(), false));
+            }
+        }
+        if let Ok(mut rd) = tokio::fs::read_dir(self.root.join("blob")).await {
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                    stale.push((entry.path(), false));
+                }
             }
         }
         let mut deleted = 0;
@@ -1379,8 +1387,17 @@ mod tests {
         backdate(&b.root.join(format!("staging__{old_id}")), 2 * hour);
         backdate(&b.key_to_path("blob/staging/old-upload").unwrap(), 2 * hour);
         backdate(&b.key_to_path(DEST).unwrap(), 2 * hour);
+        let orphan = staging_path_for(&b.key_to_path("blob/abc").unwrap());
+        let young = staging_path_for(&b.key_to_path("blob/def").unwrap());
+        for tmp in [&orphan, &young] {
+            std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+            std::fs::write(tmp, b"partial").unwrap();
+        }
+        backdate(&orphan, 2 * hour);
 
-        assert_eq!(b.delete_stale_staging(hour).await.unwrap(), 2);
+        assert_eq!(b.delete_stale_staging(hour).await.unwrap(), 3);
+        assert!(!orphan.exists());
+        assert!(young.exists());
         assert!(read_segment(&b, &old, 0).await.is_none());
         assert!(read_segment(&b, &fresh, 0).await.is_some());
         assert!(!b.exists("blob/staging/old-upload").await.unwrap());

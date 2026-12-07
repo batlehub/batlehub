@@ -9,8 +9,8 @@ use batlehub_core::{
 };
 
 use crate::handlers::proxy::common::{
-    collect_payload, dispatch_notification, publish_and_respond, require_local_mode,
-    require_registry_type,
+    dispatch_notification, publish_and_respond, require_local_mode, require_registry_type,
+    PublishBody,
 };
 use crate::handlers::schemas::MessageResponse;
 use crate::{
@@ -55,7 +55,7 @@ pub struct ComposerPublishResponse {
 pub async fn composer_upload(
     path: web::Path<String>,
     query: web::Query<UploadQuery>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -75,7 +75,7 @@ pub async fn composer_upload(
         validate_version_param(ver)?;
     }
 
-    let data = collect_payload(payload).await?;
+    let data = payload.collect().await?;
 
     let meta =
         batlehub_adapters::registry::composer::parse_composer_zip(&data, query.version.as_deref())

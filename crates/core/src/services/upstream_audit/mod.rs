@@ -430,7 +430,7 @@ impl UpstreamAuditService {
     pub async fn run_sweep(&self) -> SweepReport {
         let started = Utc::now();
         let previous = self.last_started.lock().await.replace(started);
-        let all = match self.inventory.list_artifacts_by_package().await {
+        let all = match self.inventory.list_artifacts_by_package("").await {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(error = %e, "upstream audit: could not list the cache; sweep skipped");

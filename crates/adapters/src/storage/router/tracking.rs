@@ -186,8 +186,8 @@ impl StorageRouter {
                 .await
                 .map_err(|e| CoreError::Storage(e.to_string()))?;
             // Before the commit, while the index row stays locked: a concurrent
-            // store of the same bytes waits on it, so its blob write lands after
-            // this delete, never before (the order `commit_new_hash` relies on).
+            // store of the same bytes wrote its blob before taking that lock,
+            // so `commit_new_hash` re-checks the blob once it holds it.
             let backend = self.resolve_backend(&backend_name);
             let _ = backend.delete(&content_key).await.inspect_err(
                 |e| tracing::warn!(error = %e, key = %content_key, "failed to delete physical blob"),

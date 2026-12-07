@@ -492,6 +492,17 @@ fn an_explicit_empty_server_list_is_a_policy_and_does_not_warn() {
 }
 
 #[test]
+fn a_server_list_trusting_every_peer_warns() {
+    for any in ["0.0.0.0/0", "::/0"] {
+        let cfg = parse_config(&format!(
+            r#"        trusted_proxies = ["10.0.0.0/8", "{any}"]"#
+        ));
+        assert_eq!(warning_codes(&cfg), vec![warnings::PROXY_TRUST_ANY_PEER]);
+        assert_eq!(other_warnings(&cfg)[0].path, "server.trusted_proxies");
+    }
+}
+
+#[test]
 fn a_configured_server_list_does_not_warn() {
     assert!(
         other_warnings(&parse_config(r#"        trusted_proxies = ["10.0.0.0/8"]"#)).is_empty()

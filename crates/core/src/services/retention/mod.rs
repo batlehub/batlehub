@@ -264,6 +264,8 @@ impl RetentionService {
         now: DateTime<Utc>,
         report: &mut RetentionReport,
     ) -> Vec<&'a PublishedPackage> {
+        let downloads: std::collections::HashMap<&str, DateTime<Utc>> =
+            downloads.iter().map(|(v, t)| (v.as_str(), *t)).collect();
         // `get_versions` is `published_at ASC`; rank 0 must be the newest.
         // Yanked rows are not installable, so they don't count toward the N.
         let live = versions.iter().filter(|p| !p.yanked).count();
@@ -286,10 +288,7 @@ impl RetentionService {
                 pkg,
                 rank_from_newest,
                 newest_stable: newest_stable == Some(pkg.version.as_str()),
-                last_download: downloads
-                    .iter()
-                    .find(|(v, _)| *v == pkg.version)
-                    .map(|(_, t)| *t),
+                last_download: downloads.get(pkg.version.as_str()).copied(),
             };
             report.examined += 1;
             let decision = Self::decide(&candidate, policy, now);
@@ -341,12 +340,13 @@ impl RetentionService {
             }
             // `judge` read a snapshot, and a live run can last minutes: a pin set
             // since then must still win, so re-read the row right before deleting.
-            match self.local.backend.get_versions(registry, &pkg.name).await {
-                Ok(now)
-                    if now
-                        .iter()
-                        .any(|p| p.version == pkg.version && p.retention_keep) =>
-                {
+            match self
+                .local
+                .backend
+                .get_version(registry, &pkg.name, &pkg.version)
+                .await
+            {
+                Ok(Some(now)) if now.retention_keep => {
                     report.kept += 1;
                     if let Some(d) = report
                         .decisions

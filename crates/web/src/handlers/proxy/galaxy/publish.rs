@@ -107,6 +107,7 @@ pub async fn galaxy_publish(
         &map,
     )?;
     require_local_mode(&registry, &modes)?;
+    crate::handlers::proxy::common::admit_publish(&req, &identity)?;
 
     let form = collect_publish_form(&mut multipart).await?;
     let bytes = form

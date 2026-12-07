@@ -21,7 +21,15 @@ use batlehub_core::{
 
 use crate::registry::http_client::percent_encode;
 
-const JWKS_MIN_REFRESH: Duration = Duration::from_secs(300);
+pub(crate) const JWKS_MIN_REFRESH: Duration = Duration::from_secs(300);
+
+/// Every call to the identity provider is bounded: a JWKS refresh runs inside
+/// the auth middleware, so an IdP that hangs would otherwise hang the request.
+pub(crate) fn idp_http_client() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?)
+}
 
 #[derive(Deserialize)]
 struct OidcDiscovery {
@@ -359,9 +367,42 @@ fn min_with_id_token_exp(reported: Option<u64>, session_token: &str) -> Option<u
     Some(reported.map_or(remaining, |reported| reported.min(remaining)))
 }
 
-struct JwksCache {
-    keys: JwkSet,
-    fetched_at: Instant,
+pub(crate) struct JwksCache {
+    pub(crate) keys: JwkSet,
+    pub(crate) fetched_at: Instant,
+}
+
+/// The key for `kid`, refreshing the set at most once per [`JWKS_MIN_REFRESH`]
+/// and by one caller at a time.
+///
+/// `fetched_at` moves on every fetch, found or not, failed or not: the key of
+/// a token from another issuer is never in this set, and each such token used
+/// to refetch it.
+pub(crate) async fn jwks_key(
+    http: &reqwest::Client,
+    uri: &str,
+    cache: &RwLock<JwksCache>,
+    refresh: &tokio::sync::Mutex<()>,
+    kid: Option<&str>,
+) -> Result<DecodingKey, CoreError> {
+    let cached = |cache: &JwksCache| match find_key(&cache.keys, kid) {
+        Some(key) => Some(Ok(key)),
+        None => (cache.fetched_at.elapsed() < JWKS_MIN_REFRESH)
+            .then(|| Err(CoreError::Auth("unknown JWT signing key".to_owned()))),
+    };
+    if let Some(answer) = cached(&*cache.read().await) {
+        return answer;
+    }
+    let _refreshing = refresh.lock().await;
+    if let Some(answer) = cached(&*cache.read().await) {
+        return answer;
+    }
+    let fetched = fetch_jwks(http, uri).await;
+    let mut cache = cache.write().await;
+    cache.fetched_at = Instant::now();
+    cache.keys = fetched.map_err(|e| CoreError::Auth(format!("JWKS refresh failed: {e}")))?;
+    find_key(&cache.keys, kid)
+        .ok_or_else(|| CoreError::Auth("unknown JWT signing key after refresh".to_owned()))
 }
 
 pub struct OidcAuthProvider {
@@ -379,6 +420,7 @@ pub struct OidcAuthProvider {
     http: reqwest::Client,
     jwks_uri: String,
     cache: Arc<RwLock<JwksCache>>,
+    jwks_refresh: tokio::sync::Mutex<()>,
     sso: Option<OidcSsoFlow>,
 }
 
@@ -389,7 +431,7 @@ impl OidcAuthProvider {
                 .map_err(|e| anyhow::anyhow!("role_mappings.{claim_value}: {e}"))?;
         }
 
-        let http = reqwest::Client::new();
+        let http = idp_http_client()?;
 
         let discovery_url = format!(
             "{}/.well-known/openid-configuration",
@@ -456,6 +498,7 @@ impl OidcAuthProvider {
                 keys,
                 fetched_at: Instant::now(),
             })),
+            jwks_refresh: Default::default(),
             sso,
         })
     }
@@ -466,32 +509,14 @@ impl OidcAuthProvider {
     }
 
     async fn get_decoding_key(&self, kid: Option<&str>) -> Result<DecodingKey, CoreError> {
-        // Try the current cache first.
-        {
-            let cache = self.cache.read().await;
-            if let Some(key) = find_key(&cache.keys, kid) {
-                return Ok(key);
-            }
-            // If the cache was refreshed very recently, don't hammer the JWKS endpoint.
-            if cache.fetched_at.elapsed() < JWKS_MIN_REFRESH {
-                return Err(CoreError::Auth("unknown JWT signing key".to_owned()));
-            }
-        }
-
-        // Refresh JWKS and update cache.
-        let new_keys = fetch_jwks(&self.http, &self.jwks_uri)
-            .await
-            .map_err(|e| CoreError::Auth(format!("JWKS refresh failed: {e}")))?;
-
-        let key = find_key(&new_keys, kid)
-            .ok_or_else(|| CoreError::Auth("unknown JWT signing key after refresh".to_owned()))?;
-
-        *self.cache.write().await = JwksCache {
-            keys: new_keys,
-            fetched_at: Instant::now(),
-        };
-
-        Ok(key)
+        jwks_key(
+            &self.http,
+            &self.jwks_uri,
+            &self.cache,
+            &self.jwks_refresh,
+            kid,
+        )
+        .await
     }
 
     fn map_role(&self, claim_value: &serde_json::Value) -> Role {
@@ -557,6 +582,7 @@ impl OidcAuthProvider {
                 keys: jwks,
                 fetched_at: Instant::now(),
             })),
+            jwks_refresh: Default::default(),
             sso: None,
         }
     }
@@ -587,7 +613,7 @@ fn issuer_matches(configured: &str, discovered: &str) -> bool {
     configured.trim_end_matches('/') == discovered.trim_end_matches('/')
 }
 
-fn find_key(jwks: &JwkSet, kid: Option<&str>) -> Option<DecodingKey> {
+pub(crate) fn find_key(jwks: &JwkSet, kid: Option<&str>) -> Option<DecodingKey> {
     let jwk = if let Some(kid) = kid {
         jwks.find(kid)
     } else {
@@ -596,7 +622,10 @@ fn find_key(jwks: &JwkSet, kid: Option<&str>) -> Option<DecodingKey> {
     DecodingKey::from_jwk(jwk).ok()
 }
 
-async fn fetch_jwks(http: &reqwest::Client, uri: &str) -> Result<JwkSet, reqwest::Error> {
+pub(crate) async fn fetch_jwks(
+    http: &reqwest::Client,
+    uri: &str,
+) -> Result<JwkSet, reqwest::Error> {
     http.get(uri).send().await?.json().await
 }
 
@@ -1741,6 +1770,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L\n\
                 keys: serde_json::from_str::<JwkSet>(r#"{"keys":[]}"#).unwrap(),
                 fetched_at: Instant::now() - Duration::from_secs(301),
             })),
+            jwks_refresh: Default::default(),
             sso: None,
         };
 
@@ -1778,6 +1808,55 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L\n\
         );
         let err = p.authenticate(&bearer(&token)).await.unwrap_err();
         assert!(matches!(err, CoreError::Auth(ref m) if m == "unknown JWT signing key"));
+        m.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn an_unknown_kid_refreshes_the_jwks_once_however_many_tokens_carry_it() {
+        let mut server = mockito::Server::new_async().await;
+        let m = server
+            .mock("GET", "/jwks")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(TEST_JWKS_JSON)
+            .expect(1)
+            .create_async()
+            .await;
+        let mut p = default_provider();
+        p.jwks_uri = format!("{}/jwks", server.url());
+        p.cache.write().await.fetched_at = Instant::now() - Duration::from_secs(301);
+
+        let foreign = signed_token(
+            Some("another-issuers-kid"),
+            json!({ "sub": "alice", "exp": future_exp(), "aud": TEST_AUDIENCE }),
+        );
+        let bearer = bearer(&foreign);
+        let results = futures::future::join_all((0..8).map(|_| p.authenticate(&bearer))).await;
+        assert!(results.iter().all(Result::is_err));
+        assert!(p.authenticate(&bearer).await.is_err());
+        m.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_jwks_refresh_is_not_retried_by_the_next_token() {
+        let mut server = mockito::Server::new_async().await;
+        let m = server
+            .mock("GET", "/jwks")
+            .with_status(503)
+            .expect(1)
+            .create_async()
+            .await;
+        let mut p = default_provider();
+        p.jwks_uri = format!("{}/jwks", server.url());
+        p.cache.write().await.fetched_at = Instant::now() - Duration::from_secs(301);
+
+        let foreign = signed_token(
+            Some("another-issuers-kid"),
+            json!({ "sub": "alice", "exp": future_exp(), "aud": TEST_AUDIENCE }),
+        );
+        for _ in 0..3 {
+            assert!(p.authenticate(&bearer(&foreign)).await.is_err());
+        }
         m.assert_async().await;
     }
 

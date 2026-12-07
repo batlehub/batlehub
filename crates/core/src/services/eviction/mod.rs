@@ -352,7 +352,10 @@ impl EvictionService {
             _ => return Ok(0),
         };
 
-        let all = self.artifact_meta.list_artifacts_by_package().await?;
+        let all = self
+            .artifact_meta
+            .list_artifacts_by_package(&self.config.registry)
+            .await?;
         let held = self.held_keys().await;
 
         // list_artifacts_by_package returns rows ordered by (registry, package_name, cached_at DESC)

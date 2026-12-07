@@ -51,8 +51,8 @@ use batlehub_core::{
 };
 
 use super::common::{
-    collect_payload, document_response, fetch_proxy_document, proxy_document, proxy_stream,
-    registry_public_base, require_local_mode, require_registry_type,
+    document_response, fetch_proxy_document, proxy_document, proxy_stream, registry_public_base,
+    require_local_mode, require_registry_type, PublishBody,
 };
 use crate::handlers::schemas::{ArtifactBytes, MessageResponse, ProtocolDocument};
 use crate::{error::AppError, extractors::AuthIdentity, RegistryMap, RegistryModeMap};
@@ -793,7 +793,7 @@ pub async fn nix_build_log(
 #[put("/proxy/{registry}/nix/nar/{file}")]
 pub async fn nix_put_nar(
     path: web::Path<(String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -804,7 +804,7 @@ pub async fn nix_put_nar(
     require_local_mode(&registry, &mode_map)?;
     validate_path_safe("NAR file name", &file).map_err(AppError::from)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
     local_svc
         .publish_nix_nar(&registry, &file, bytes, &identity.0)
         .await
@@ -840,7 +840,7 @@ pub async fn nix_put_nar(
 #[put("/proxy/{registry}/nix/{hash}.narinfo")]
 pub async fn nix_put_narinfo(
     path: web::Path<(String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
     local_svc: web::Data<Arc<LocalRegistryService>>,
@@ -852,7 +852,7 @@ pub async fn nix_put_narinfo(
     require_local_mode(&registry, &mode_map)?;
     require_store_hash(&hash)?;
 
-    let body = collect_payload(payload).await?;
+    let body = payload.collect().await?;
     let text = String::from_utf8(body.to_vec()).map_err(|_| {
         AppError::bad_request(
             "a narinfo is `Name: value` lines in UTF-8. If `narinfo-compression` is set on the \

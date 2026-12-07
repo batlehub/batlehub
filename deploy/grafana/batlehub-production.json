@@ -295,26 +295,26 @@
     },
     {
       "id": 41,
-      "title": "Quota Usage (top users)",
+      "title": "Quota Usage (per registry)",
       "type": "timeseries",
       "gridPos": { "x": 0, "y": 53, "w": 12, "h": 8 },
       "targets": [
         {
           "expr": "topk(10, batlehub_quota_bytes_used)",
-          "legendFormat": "{{user}} / {{registry}}"
+          "legendFormat": "{{registry}}"
         }
       ],
       "fieldConfig": { "defaults": { "unit": "bytes" } }
     },
     {
       "id": 42,
-      "title": "Quota Utilisation %",
+      "title": "Quota Utilisation % (largest publisher)",
       "type": "bargauge",
       "gridPos": { "x": 12, "y": 53, "w": 12, "h": 8 },
       "targets": [
         {
-          "expr": "topk(10, batlehub_quota_bytes_used / batlehub_quota_bytes_limit)",
-          "legendFormat": "{{user}} / {{registry}}"
+          "expr": "topk(10, batlehub_quota_bytes_used_max / batlehub_quota_bytes_limit)",
+          "legendFormat": "{{registry}}"
         }
       ],
       "fieldConfig": {

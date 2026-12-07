@@ -15,7 +15,7 @@ use super::protocol::GalleryQuery;
 use super::render::{openvsx_extension_json, openvsx_search_json, GalleryUrls};
 use super::{require_single_segment, require_vsx, source, vsx_kind};
 use crate::handlers::proxy::common::{
-    collect_payload, dispatch_notification, registry_public_base, require_local_mode,
+    dispatch_notification, registry_public_base, require_local_mode, PublishBody,
 };
 use crate::handlers::schemas::{ArtifactBytes, ProtocolDocument, UpstreamDocument};
 use crate::{
@@ -62,7 +62,7 @@ use crate::{
 pub async fn openvsx_publish(
     req: HttpRequest,
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -73,7 +73,7 @@ pub async fn openvsx_publish(
     require_vsx(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
 
-    let vsix_bytes = collect_payload(payload).await?;
+    let vsix_bytes = payload.collect().await?;
 
     // The coordinate is only in the archive here, so a manifest we cannot read
     // means we do not know what is being published — refuse rather than invent.

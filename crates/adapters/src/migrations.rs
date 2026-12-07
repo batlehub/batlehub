@@ -306,6 +306,11 @@ pub fn embedded_migrator() -> Migrator {
             "../migrations/075_visibility_private.sql"
         ),
         mig!(76, "organisations", "../migrations/076_organisations.sql"),
+        mig!(
+            77,
+            "storage key prefix indexes",
+            "../migrations/077_storage_key_prefix_indexes.sql"
+        ),
     ])
 }
 

@@ -617,6 +617,8 @@ fn check_placeholder_positions(raw: &str) -> Result<()> {
 /// - `$${VAR_NAME}` is an escape sequence that produces the literal string
 ///   `${VAR_NAME}` without any variable lookup.
 /// - Any other `$` character is left unchanged.
+/// - Inside a `"…"` string the value is TOML-escaped; inside a `'…'` string a
+///   value holding a `'` or a control character other than tab is refused.
 /// - Placeholders inside a TOML `#` comment (i.e. outside of a quoted
 ///   string) are left untouched — commented-out example lines never
 ///   require the referenced variable to be set.
@@ -700,6 +702,22 @@ impl QuoteScan {
     }
 }
 
+/// `value` as the body of a TOML `"…"` string, so a `"`, `\` or newline in a
+/// secret is that character and cannot end the string or add a key.
+fn push_basic_escaped(out: &mut String, value: &str) {
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+}
+
 /// [`expand_env_vars_with`] against the process environment.
 #[cfg(test)]
 fn expand_env_vars(raw: &str) -> Result<String> {
@@ -732,7 +750,21 @@ fn expand_env_vars_with(raw: &str, env: Env<'_>) -> Result<String> {
             }
             Some('{') => {
                 chars.next(); // consume '{'
-                out.push_str(&expand_braced_var(&mut chars, env)?);
+                let value = expand_braced_var(&mut chars, env)?;
+                if scan.in_dquote {
+                    push_basic_escaped(&mut out, &value);
+                } else if scan.in_squote
+                    && value
+                        .chars()
+                        .any(|c| c == '\'' || (c.is_control() && c != '\t'))
+                {
+                    bail!(
+                        "a variable expanded inside a '…' string holds a ' or a control \
+                         character, which a literal string cannot carry; quote it with \"…\""
+                    );
+                } else {
+                    out.push_str(&value);
+                }
             }
             _ => out.push('$'),
         }
@@ -1726,6 +1758,11 @@ mod tests {
         let cfg: AppConfig = toml::from_str(toml).unwrap();
         assert_eq!(cfg.server.host, "0.0.0.0");
         assert_eq!(cfg.server.port, 8080);
+        assert_eq!(cfg.server.shutdown_timeout_secs, 60);
+        let cfg: AppConfig =
+            toml::from_str(&toml.replace("# no host or port", "shutdown_timeout_secs = 120"))
+                .unwrap();
+        assert_eq!(cfg.server.shutdown_timeout_secs, 120);
     }
 
     #[test]
@@ -2715,6 +2752,29 @@ mod tests {
         let result = expand_env_vars("password = \"${_TEST_SPECIAL_CHARS}\"").unwrap();
         std::env::remove_var("_TEST_SPECIAL_CHARS");
         assert_eq!(result, "password = \"P@ss/w=rd:1!+x\"");
+    }
+
+    #[test]
+    fn env_value_in_a_basic_string_is_escaped_and_cannot_add_a_key() {
+        let secret = "a\"b\\tc\"\nadmin = true\n#\u{1}";
+        let env = |_: &str| Ok::<_, std::env::VarError>(secret.to_owned());
+        let expanded = crate::expand_env_vars_with("password = \"${P}\"\n", &env).unwrap();
+        let parsed: toml::Table = toml::from_str(&expanded).unwrap();
+        assert_eq!(parsed["password"].as_str(), Some(secret));
+        assert_eq!(parsed.len(), 1);
+    }
+
+    #[test]
+    fn env_value_a_literal_string_cannot_carry_is_refused() {
+        for bad in ["it's", "a\nb"] {
+            let env = |_: &str| Ok::<_, std::env::VarError>(bad.to_owned());
+            let err = crate::expand_env_vars_with("password = '${P}'\n", &env).unwrap_err();
+            assert!(err.to_string().contains("'…' string"), "{err}");
+        }
+        let env = |_: &str| Ok::<_, std::env::VarError>("back\\slash\"".to_owned());
+        let expanded = crate::expand_env_vars_with("password = '${P}'\n", &env).unwrap();
+        let parsed: toml::Table = toml::from_str(&expanded).unwrap();
+        assert_eq!(parsed["password"].as_str(), Some("back\\slash\""));
     }
 
     #[test]

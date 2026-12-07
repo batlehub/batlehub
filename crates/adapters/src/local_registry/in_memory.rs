@@ -97,6 +97,85 @@ impl InMemoryLocalRegistry {
         }
     }
 
+    /// [`LocalRegistryBackend::publish`]; under `monotonic`, refused first by
+    /// the versions the package has, the pending ones included.
+    async fn reserve(&self, pkg: PublishedPackage, monotonic: bool) -> Result<(), CoreError> {
+        let mut map = self.inner.write().await;
+        let versions = map
+            .entry(self.pkg_key(&pkg.registry, &pkg.name))
+            .or_default();
+        if monotonic {
+            if let Some(refusal) = batlehub_core::services::version_order::monotonic_refusal(
+                &pkg.name,
+                &pkg.version,
+                versions
+                    .values()
+                    .filter(|r| matches!(r.status, RecordStatus::Published | RecordStatus::Pending))
+                    .map(|r| r.pkg.version.as_str()),
+            ) {
+                return Err(refusal);
+            }
+        }
+
+        if let Some(existing) = versions.get(&pkg.version) {
+            // A tombstone is checked before the published case: the coordinate is
+            // spent, and saying "already published" about bytes that were deleted
+            // would send the publisher looking for something that is not there.
+            if let Some(ts) = existing.as_tombstone() {
+                return Err(CoreError::Conflict(ts.burned_coordinate_message()));
+            }
+            // A recent pending row is a publish in flight, not a crash leftover.
+            let in_flight = existing.status == RecordStatus::Pending
+                && Utc::now() - existing.inserted_at
+                    < chrono::Duration::from_std(STALE_PENDING).unwrap_or_default();
+            if existing.status == RecordStatus::Published || in_flight {
+                return Err(CoreError::Conflict(format!(
+                    "{}@{} already published in registry '{}'",
+                    pkg.name, pkg.version, pkg.registry
+                )));
+            }
+            // Stale pending row: fall through and overwrite below.
+        }
+
+        versions.insert(
+            pkg.version.clone(),
+            Record {
+                pkg,
+                status: RecordStatus::Pending,
+                inserted_at: Utc::now(),
+                deletion: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// The tombstone, refused when `unless_pinned` and the version is pinned.
+    async fn tombstone(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        deleted_by: Option<&str>,
+        unless_pinned: bool,
+    ) -> Result<bool, CoreError> {
+        let mut map = self.inner.write().await;
+        // `published_mut` filters on `Published`, so a second delete finds
+        // nothing and returns `false` with the original `deleted_at` intact.
+        let Some(record) = published_mut(&mut map, &self.pkg_key(registry, name), version) else {
+            return Ok(false);
+        };
+        if unless_pinned && record.pkg.retention_keep {
+            return Ok(false);
+        }
+        record.status = RecordStatus::Deleted;
+        record.deletion = Some(DeletionMark {
+            deleted_at: Utc::now(),
+            deleted_by: deleted_by.map(str::to_owned),
+            detail_compacted_at: None,
+        });
+        Ok(true)
+    }
+
     fn pkg_key(&self, registry: &str, name: &str) -> PackageKey {
         if self.case_sensitive {
             format!("{registry}:{name}")
@@ -135,41 +214,36 @@ impl LocalRegistryBackend for InMemoryLocalRegistry {
     /// Silently overwrites a stale *pending* row (crash recovery for callers
     /// that retry after a partial failure).
     async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+        self.reserve(pkg, false).await
+    }
+
+    /// The check and the insert under one write lock, as Postgres's advisory
+    /// lock does.
+    async fn publish_monotonic(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+        self.reserve(pkg, true).await
+    }
+
+    async fn commit_reservation(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        published_at: chrono::DateTime<Utc>,
+    ) -> Result<(), CoreError> {
         let mut map = self.inner.write().await;
-        let versions = map
-            .entry(self.pkg_key(&pkg.registry, &pkg.name))
-            .or_default();
-
-        if let Some(existing) = versions.get(&pkg.version) {
-            // A tombstone is checked before the published case: the coordinate is
-            // spent, and saying "already published" about bytes that were deleted
-            // would send the publisher looking for something that is not there.
-            if let Some(ts) = existing.as_tombstone() {
-                return Err(CoreError::Conflict(ts.burned_coordinate_message()));
+        match map
+            .get_mut(&self.pkg_key(registry, name))
+            .and_then(|versions| versions.get_mut(version))
+        {
+            Some(record)
+                if record.status == RecordStatus::Pending
+                    && record.pkg.published_at == published_at =>
+            {
+                record.status = RecordStatus::Published;
+                Ok(())
             }
-            // A recent pending row is a publish in flight, not a crash leftover.
-            let in_flight = existing.status == RecordStatus::Pending
-                && Utc::now() - existing.inserted_at
-                    < chrono::Duration::from_std(STALE_PENDING).unwrap_or_default();
-            if existing.status == RecordStatus::Published || in_flight {
-                return Err(CoreError::Conflict(format!(
-                    "{}@{} already published in registry '{}'",
-                    pkg.name, pkg.version, pkg.registry
-                )));
-            }
-            // Stale pending row: fall through and overwrite below.
+            _ => Err(lost_reservation(registry, name, version)),
         }
-
-        versions.insert(
-            pkg.version.clone(),
-            Record {
-                pkg,
-                status: RecordStatus::Pending,
-                inserted_at: Utc::now(),
-                deletion: None,
-            },
-        );
-        Ok(())
     }
 
     /// Promote the pending row to *published*. No-op if the row is missing.
@@ -447,19 +521,19 @@ impl LocalRegistryBackend for InMemoryLocalRegistry {
         version: &str,
         deleted_by: Option<&str>,
     ) -> Result<bool, CoreError> {
-        let mut map = self.inner.write().await;
-        // `published_mut` filters on `Published`, so a second delete finds
-        // nothing and returns `false` with the original `deleted_at` intact.
-        let Some(record) = published_mut(&mut map, &self.pkg_key(registry, name), version) else {
-            return Ok(false);
-        };
-        record.status = RecordStatus::Deleted;
-        record.deletion = Some(DeletionMark {
-            deleted_at: Utc::now(),
-            deleted_by: deleted_by.map(str::to_owned),
-            detail_compacted_at: None,
-        });
-        Ok(true)
+        self.tombstone(registry, name, version, deleted_by, false)
+            .await
+    }
+
+    async fn tombstone_unpinned_version(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        deleted_by: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        self.tombstone(registry, name, version, deleted_by, true)
+            .await
     }
 
     async fn find_tombstone(
@@ -640,6 +714,64 @@ mod tests {
         let versions = store.get_versions("reg", "foo").await.unwrap();
         assert_eq!(versions.len(), 1);
         assert_eq!(versions[0].version, "1.0.0");
+    }
+
+    #[tokio::test]
+    async fn a_monotonic_reservation_counts_the_versions_still_in_flight() {
+        let store = InMemoryLocalRegistry::new();
+        store
+            .publish_monotonic(pkg("reg", "foo", "2.0.0"))
+            .await
+            .unwrap();
+
+        let err = store
+            .publish_monotonic(pkg("reg", "foo", "1.5.0"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, CoreError::Conflict(ref m) if m.contains("monotonic")));
+    }
+
+    #[tokio::test]
+    async fn a_commit_takes_only_its_own_reservation() {
+        let store = InMemoryLocalRegistry::new();
+        let mine = pkg("reg", "foo", "1.0.0");
+        store.publish(mine.clone()).await.unwrap();
+
+        let other = mine.published_at + chrono::Duration::seconds(1);
+        assert!(store
+            .commit_reservation("reg", "foo", "1.0.0", other)
+            .await
+            .is_err());
+        store
+            .commit_reservation("reg", "foo", "1.0.0", mine.published_at)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pinned_version_is_not_tombstoned_unless_pinned() {
+        let store = InMemoryLocalRegistry::new();
+        store.publish(pkg("reg", "foo", "1.0.0")).await.unwrap();
+        store.commit_publish("reg", "foo", "1.0.0").await.unwrap();
+        store
+            .set_retention_keep("reg", "foo", "1.0.0", true)
+            .await
+            .unwrap();
+
+        assert!(!store
+            .tombstone_unpinned_version("reg", "foo", "1.0.0", None)
+            .await
+            .unwrap());
+        assert!(store
+            .get_version("reg", "foo", "1.0.0")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(store
+            .tombstone_version("reg", "foo", "1.0.0", None)
+            .await
+            .unwrap());
     }
 
     /// Publishing a duplicate *published* version returns Conflict.

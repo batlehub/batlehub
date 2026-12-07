@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use batlehub_core::services::{LocalRegistryService, ProxyService, PublishRequest};
 
 use super::common::{
-    attachment_disposition, collect_payload, dispatch_notification, extract_signature_headers,
-    require_local_mode, serve_local_or_proxy_artifact, ArtifactSignature, LocalOrProxyArtifactOpts,
+    attachment_disposition, dispatch_notification, extract_signature_headers, require_local_mode,
+    serve_local_or_proxy_artifact, ArtifactSignature, LocalOrProxyArtifactOpts, PublishBody,
 };
 use crate::handlers::schemas::{ArtifactBytes, OkResponse};
 use crate::{
@@ -117,7 +117,7 @@ pub async fn download_vsix(
 pub async fn vsix_publish(
     req: HttpRequest,
     path: web::Path<(String, String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -128,7 +128,7 @@ pub async fn vsix_publish(
     super::vsx::require_vsx(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
 
-    let vsix_bytes = collect_payload(payload).await?;
+    let vsix_bytes = payload.collect().await?;
     let checksum = hex::encode(Sha256::digest(&vsix_bytes));
 
     let publisher = extension_id
@@ -237,7 +237,7 @@ pub async fn vsix_publish(
 #[put("/proxy/{registry}/{extension_id}/{version}/vsix/signature")]
 pub async fn vsix_signature_attach(
     path: web::Path<(String, String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -248,7 +248,7 @@ pub async fn vsix_signature_attach(
     require_local_mode(&registry, &mode_map)?;
     batlehub_core::services::validate_package_name(&extension_id).map_err(AppError::from)?;
     batlehub_core::services::validate_path_safe("version", &version).map_err(AppError::from)?;
-    let archive = collect_payload(payload).await?;
+    let archive = payload.collect().await?;
     local_svc
         .attach_vsix_signature(&registry, &extension_id, &version, archive, &identity.0)
         .await

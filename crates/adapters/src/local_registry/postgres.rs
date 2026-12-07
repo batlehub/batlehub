@@ -84,17 +84,10 @@ impl PostgresLocalRegistry {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-}
 
-#[async_trait]
-impl LocalRegistryBackend for PostgresLocalRegistry {
-    /// Insert the row with `status = 'pending'` so the version is reserved but
-    /// invisible to readers until `commit_publish` promotes it.
-    ///
-    /// Any stale pending row from a previous crashed publish is removed first so
-    /// the caller can retry without hitting the unique constraint. A *tombstoned*
-    /// row is not stale and is never removed: it refuses the publish outright.
-    async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+    /// Insert the pending row; under `monotonic`, only after the per-package
+    /// check, in the same transaction and lock.
+    async fn reserve(&self, pkg: PublishedPackage, monotonic: bool) -> Result<(), CoreError> {
         // A spent coordinate is refused before anything is written. `uq_local_package`
         // would refuse it anyway once the tombstone row is in the way — this exists
         // so the caller is told *why*, rather than being told the version is
@@ -104,6 +97,34 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
             .await?
         {
             return Err(CoreError::Conflict(ts.burned_coordinate_message()));
+        }
+
+        let mut tx = self.pool.begin().await.db_err()?;
+        if monotonic {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))")
+                .bind(&pkg.registry)
+                .bind(&pkg.name)
+                .execute(&mut *tx)
+                .await
+                .db_err()?;
+            // Pending rows count: they are the publishes in flight.
+            let existing: Vec<String> = sqlx::query_scalar(
+                "SELECT version FROM local_packages \
+                 WHERE registry = $1 AND name = $2 AND status IN ('published', 'pending') \
+                   AND deleted_at IS NULL",
+            )
+            .bind(&pkg.registry)
+            .bind(&pkg.name)
+            .fetch_all(&mut *tx)
+            .await
+            .db_err()?;
+            if let Some(refusal) = batlehub_core::services::version_order::monotonic_refusal(
+                &pkg.name,
+                &pkg.version,
+                existing.iter().map(String::as_str),
+            ) {
+                return Err(refusal);
+            }
         }
 
         // Remove a *stale* pending row (crash recovery for the caller). A recent one
@@ -119,7 +140,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(&pkg.name)
         .bind(&pkg.version)
         .bind(STALE_PENDING.as_secs() as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .db_err()?;
 
@@ -142,7 +163,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         .bind(&pkg.signature_type)
         .bind(pkg.visibility.to_string())
         .bind(pkg.retention_keep)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             if let sqlx::Error::Database(ref db) = e {
@@ -155,6 +176,51 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
             }
             CoreError::Database(e.to_string())
         })?;
+        tx.commit().await.db_err()
+    }
+}
+
+#[async_trait]
+impl LocalRegistryBackend for PostgresLocalRegistry {
+    /// Insert the row with `status = 'pending'` so the version is reserved but
+    /// invisible to readers until `commit_publish` promotes it.
+    ///
+    /// Any stale pending row from a previous crashed publish is removed first so
+    /// the caller can retry without hitting the unique constraint. A *tombstoned*
+    /// row is not stale and is never removed: it refuses the publish outright.
+    async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+        self.reserve(pkg, false).await
+    }
+
+    /// The check and the insert in one transaction, behind a per-package
+    /// advisory lock: two publishes of `2.0.0` and `1.5.0` in flight together
+    /// both passed a check that read only the published rows.
+    async fn publish_monotonic(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+        self.reserve(pkg, true).await
+    }
+
+    async fn commit_reservation(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        published_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), CoreError> {
+        let result = sqlx::query(
+            "UPDATE local_packages SET status = 'published' \
+             WHERE registry = $1 AND name = $2 AND version = $3 AND status = 'pending' \
+               AND published_at = $4",
+        )
+        .bind(registry)
+        .bind(name)
+        .bind(version)
+        .bind(published_at)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        if result.rows_affected() != 1 {
+            return Err(lost_reservation(registry, name, version));
+        }
         Ok(())
     }
 
@@ -436,6 +502,30 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         rows.into_iter().map(published_from_row).collect()
     }
 
+    async fn get_version(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<PublishedPackage>, CoreError> {
+        let row = sqlx::query(
+            "SELECT registry, name, version, checksum, yanked, deprecated, \
+                    deprecation_message, unlisted, index_metadata, \
+                    published_at, published_by, signature_bytes, signature_type, visibility, \
+                    retention_keep \
+             FROM local_packages \
+             WHERE registry = $1 AND name = $2 AND version = $3 AND status = 'published' \
+               AND deleted_at IS NULL",
+        )
+        .bind(registry)
+        .bind(name)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+        .db_err()?;
+        row.map(published_from_row).transpose()
+    }
+
     /// Every published version in `registry`, one query — the whole-registry
     /// documents' read, which `get_versions` per name made an N+1.
     async fn list_registry_versions(
@@ -521,6 +611,29 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
              SET status = 'deleted', deleted_at = NOW(), deleted_by = $4 \
              WHERE registry = $1 AND name = $2 AND version = $3 \
                AND status = 'published' AND deleted_at IS NULL",
+        )
+        .bind(registry)
+        .bind(name)
+        .bind(version)
+        .bind(deleted_by)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn tombstone_unpinned_version(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        deleted_by: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let result = sqlx::query(
+            "UPDATE local_packages \
+             SET status = 'deleted', deleted_at = NOW(), deleted_by = $4 \
+             WHERE registry = $1 AND name = $2 AND version = $3 \
+               AND status = 'published' AND deleted_at IS NULL AND retention_keep = FALSE",
         )
         .bind(registry)
         .bind(name)

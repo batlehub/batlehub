@@ -74,6 +74,7 @@ pub async fn jbm_upload(
     let registry = path.into_inner();
     require_jbm(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
+    crate::handlers::proxy::common::admit_publish(&req, &identity)?;
 
     let mut form_xml_id: Option<String> = None;
     let mut channel: Option<String> = None;

@@ -585,43 +585,55 @@ impl LocalRegistryService {
         req: &PublishPolicyRequest<'_>,
         resolved: &crate::entities::ResolvedPolicy,
     ) -> Result<(), CoreError> {
-        use std::cmp::Ordering;
-
         if !resolved.versioning.monotonic {
             return Ok(());
         }
         let existing = self.backend.get_versions(req.registry, req.name).await?;
-
-        // A coordinate that already exists is not a *new* version, so monotonic
-        // has nothing to say about it — whether those bytes may be replaced is
-        // `immutable`'s question, and it has already been asked. Without this the
-        // two settings collide on the one workflow that needs both: a Maven
-        // coordinate is several files, so the jar of a publish whose `.pom` just
-        // landed would be refused for "not sorting above" the version it is part
-        // of.
-        if existing.iter().any(|p| p.version == req.version) {
-            return Ok(());
+        // An existing coordinate passes: the jar of a Maven publish whose `.pom`
+        // just landed is part of that version, not a new one sorting below it.
+        // Checked again under a per-package lock when the version is reserved
+        // (`publish_monotonic`): two publishes in flight both pass here.
+        match crate::services::version_order::monotonic_refusal(
+            req.name,
+            req.version,
+            existing.iter().map(|p| p.version.as_str()),
+        ) {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
         }
-        // The newest by this server's one ordering function, not by publish
-        // date: "newest" here is a statement about the version *number*, which
-        // is the thing being constrained.
-        let Some(newest) = existing
-            .iter()
-            .map(|p| p.version.as_str())
-            .min_by(|a, b| crate::services::version_order::newest_first(a, b))
-        else {
-            return Ok(());
-        };
+    }
 
-        if crate::services::version_order::newest_first(req.version, newest) == Ordering::Less {
+    /// Store one file of a multi-file publish (a Maven jar, a PyPI file, a
+    /// NAR) at `key`, after [`Self::enforce_publish_policy`] judged it.
+    ///
+    /// Under `immutable` the write is create-new: two PUTs of the same key both
+    /// pass the policy's check-then-write, and the second must not overwrite
+    /// the first.
+    pub async fn store_publish_file(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        key: &str,
+        data: bytes::Bytes,
+        meta: StorageMeta,
+    ) -> Result<(), CoreError> {
+        use crate::entities::Immutable;
+        let resolved = self.resolve_policy(registry, name, Some(version)).await?;
+        let immutable = match resolved.versioning.immutable {
+            Immutable::Never => false,
+            Immutable::Released => !crate::services::version_order::is_prerelease(version),
+            _ => true,
+        };
+        if !immutable || resolved.versioning.dry_run {
+            return self.storage.store(key, data, meta).await;
+        }
+        if self.storage.store_new(key, data, meta).await? {
             return Ok(());
         }
         Err(CoreError::Conflict(format!(
-            "monotonic versioning: '{}' does not sort above '{newest}', the newest version of \
-             {} in this registry. A yanked or deleted version still counts — that is what stops \
-             a coordinate from being re-taken. Bulk-import a history with monotonic = false and \
-             enable it afterwards.",
-            req.version, req.name
+            "{name}@{version}: {key} already exists and this node is immutable. Publish a new \
+             version; no permission grants a replacement here."
         )))
     }
 
@@ -803,7 +815,8 @@ impl LocalRegistryService {
         let bytes = req.artifact.len() as u64;
 
         // Steps 1-3: reserve → store → commit, with rollback on each failure.
-        self.execute_publish_transaction(pkg, &req, &storage_key, bytes)
+        let monotonic = resolved.versioning.monotonic && !resolved.versioning.dry_run;
+        self.execute_publish_transaction(pkg, &req, &storage_key, bytes, monotonic)
             .await?;
 
         // RFC 0018 §4.2 *Local publish* (phase 2): on a `[security]` registry
@@ -874,6 +887,7 @@ impl LocalRegistryService {
         req: &PublishRequest,
         storage_key: &str,
         bytes: u64,
+        monotonic: bool,
     ) -> Result<(), CoreError> {
         let publisher = &req.publisher;
         let registry = req.registry.as_str();
@@ -881,12 +895,14 @@ impl LocalRegistryService {
         let version = req.version.as_str();
 
         // Step 1: reserve the version (inserted as 'pending', invisible to readers).
-        if let Err(e) = self
-            .backend
-            .publish(pkg)
-            .instrument(stage("publish_reserve"))
-            .await
-        {
+        let published_at = pkg.published_at;
+        let reserve = async {
+            match monotonic {
+                true => self.backend.publish_monotonic(pkg).await,
+                false => self.backend.publish(pkg).await,
+            }
+        };
+        if let Err(e) = reserve.instrument(stage("publish_reserve")).await {
             self.revoke_quota(publisher, registry, bytes).await;
             return Err(e);
         }
@@ -926,7 +942,7 @@ impl LocalRegistryService {
         // the storage write and the pending row so the caller gets a clean error.
         if let Err(e) = self
             .backend
-            .commit_publish(registry, name, version)
+            .commit_reservation(registry, name, version, published_at)
             .instrument(stage("publish_commit"))
             .await
         {

@@ -106,7 +106,7 @@ groups:
       - alert: BatleHubStorageQuotaApproaching
         expr: |
           (
-            batlehub_quota_bytes_used
+            batlehub_quota_bytes_used_max
             /
             batlehub_quota_bytes_limit
           ) > 0.85
@@ -114,10 +114,11 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "BatleHub storage quota above 85% for {{ $labels.registry }}/{{ $labels.user }}"
+          summary: "BatleHub storage quota above 85% for a publisher in {{ $labels.registry }}"
           description: >
-            User {{ $labels.user }} has consumed {{ $value | humanizePercentage }}
-            of their quota in registry {{ $labels.registry }}.
+            The largest publisher in registry {{ $labels.registry }} has consumed
+            {{ $value | humanizePercentage }} of their quota. `/metrics` carries no
+            user label; GET /api/v1/admin/quota/{{ $labels.registry }} names them.
 
       # ── Database ──────────────────────────────────────────────────────────────
 

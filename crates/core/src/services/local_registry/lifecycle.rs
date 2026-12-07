@@ -229,10 +229,20 @@ impl LocalRegistryService {
 
         // Read before the tombstone: afterwards the row and the bytes are gone.
         let refund = self.quota_refund(registry, name, version).await;
-        let tombstoned = self
-            .backend
-            .tombstone_version(registry, name, version, identity.user_id.as_deref())
-            .await?;
+        let deleted_by = identity.user_id.as_deref();
+        let tombstoned = match audit_as {
+            // A pin set since the run judged its snapshot must still win.
+            AccessAction::RetentionReclaim => {
+                self.backend
+                    .tombstone_unpinned_version(registry, name, version, deleted_by)
+                    .await?
+            }
+            _ => {
+                self.backend
+                    .tombstone_version(registry, name, version, deleted_by)
+                    .await?
+            }
+        };
         if !tombstoned {
             return Ok(false);
         }
@@ -771,10 +781,10 @@ impl LocalRegistryService {
         }
         let Some(row) = self
             .backend
-            .get_versions(registry, name)
+            .get_version(registry, name, version)
             .await
             .ok()
-            .and_then(|v| v.into_iter().find(|p| p.version == version))
+            .flatten()
         else {
             return Vec::new();
         };
@@ -817,10 +827,7 @@ impl LocalRegistryService {
             return refund;
         };
         let key = artifact_storage_key(registry, name, version);
-        let mut bytes = match self.storage.retrieve(&key).await {
-            Ok(Some(stored)) => stored.meta.size.unwrap_or(0),
-            _ => 0,
-        };
+        let mut bytes = self.storage.size(&key).await.ok().flatten().unwrap_or(0);
         // Maven's jar, sources, javadoc… are each charged as they are PUT
         // (`maven_artifact_storage_key`, under the version), so they go back too.
         if kind == Some(RegistryKind::Maven) {

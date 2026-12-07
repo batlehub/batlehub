@@ -392,13 +392,15 @@ const MASK: &str = "********";
 
 /// `content` re-serialised with every secret-looking string replaced by
 /// [`MASK`]: keys named like a credential, every `value` (a static token, a
-/// custom header's value) and the password of a URL's userinfo. A
-/// `${VAR}` placeholder is left, since it names a variable and holds nothing.
+/// custom header's value), every `url` under `[notifications]` (a Slack or
+/// Teams webhook URL *is* the secret), and in any URL the password of its
+/// userinfo and its credential-looking query parameters. A `${VAR}`
+/// placeholder is left, since it names a variable and holds nothing.
 /// Comments and layout are lost; the result is a read-only view.
 fn mask_config_secrets(content: &str) -> Result<String, toml::de::Error> {
     let mut doc: toml::Table = toml::from_str(content)?;
     for (k, v) in doc.iter_mut() {
-        mask_value(k, v);
+        mask_value(k, v, k == "notifications");
     }
     Ok(toml::to_string_pretty(&doc).unwrap_or_default())
 }
@@ -412,19 +414,59 @@ fn is_secret_key(key: &str) -> bool {
             .any(|w| k.contains(w))
 }
 
-fn mask_value(key: &str, v: &mut toml::Value) {
+fn mask_value(key: &str, v: &mut toml::Value, in_notifications: bool) {
     match v {
         toml::Value::String(s) if s.contains("${") => {}
         toml::Value::String(s) if is_secret_key(key) => *s = MASK.to_owned(),
+        toml::Value::String(s) if in_notifications && key == "url" => *s = MASK.to_owned(),
         toml::Value::String(s) => {
-            if let Some(masked) = mask_url_password(s) {
+            let userinfo = mask_url_password(s);
+            if let Some(masked) = mask_url_query(userinfo.as_deref().unwrap_or(s)).or(userinfo) {
                 *s = masked;
             }
         }
-        toml::Value::Array(items) => items.iter_mut().for_each(|i| mask_value(key, i)),
-        toml::Value::Table(t) => t.iter_mut().for_each(|(k, i)| mask_value(k, i)),
+        toml::Value::Array(items) => items
+            .iter_mut()
+            .for_each(|i| mask_value(key, i, in_notifications)),
+        toml::Value::Table(t) => t
+            .iter_mut()
+            .for_each(|(k, i)| mask_value(k, i, in_notifications)),
         _ => {}
     }
+}
+
+/// `scheme://host/p?token=t&x=1` → `scheme://host/p?token=********&x=1`, for
+/// every parameter named like a credential (`password`, `token`, `sig`, `key`,
+/// …). `None` when there is nothing to mask.
+fn mask_url_query(s: &str) -> Option<String> {
+    s.find("://")?;
+    let (head, rest) = s.split_once('?')?;
+    let (query, fragment) = match rest.split_once('#') {
+        Some((query, fragment)) => (query, Some(fragment)),
+        None => (rest, None),
+    };
+    let mut masked_any = false;
+    let params: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((name, _)) if is_secret_query_param(name) => {
+                masked_any = true;
+                format!("{name}={MASK}")
+            }
+            _ => pair.to_owned(),
+        })
+        .collect();
+    let mut out = format!("{head}?{}", params.join("&"));
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    masked_any.then_some(out)
+}
+
+fn is_secret_query_param(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    is_secret_key(&name) || name == "sig" || name == "key"
 }
 
 /// `scheme://user:pass@host…` → `scheme://user:********@host…`.
@@ -811,6 +853,47 @@ seal_signing_key = "deadbeef"
             "username = \"me\"",
         ] {
             assert!(out.contains(kept), "{kept} missing");
+        }
+    }
+
+    #[test]
+    fn notification_urls_and_credential_query_parameters_are_masked() {
+        let toml = r#"
+[database]
+url = "postgres://db:5432/batlehub?sslmode=require&password=hunter2"
+
+[[notifications.channels]]
+type = "webhook"
+url = "https://example.com/hook?token=hook-token"
+
+[[notifications.channels]]
+type = "slack"
+url = "https://hooks.slack.com/services/T0/B0/slack-secret"
+
+[[notifications.channels]]
+type = "teams"
+url = "https://acme.webhook.office.com/webhookb2/teams-secret"
+
+[[registries]]
+name = "blob"
+url = "https://acct.blob.core.windows.net/c?sv=2022&sig=sas-sig&Key=k3y#frag"
+"#;
+        let out = mask_config_secrets(toml).unwrap();
+        for leaked in [
+            "hunter2",
+            "hook-token",
+            "slack-secret",
+            "teams-secret",
+            "sas-sig",
+            "k3y",
+        ] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        for kept in [
+            "?sslmode=require&password=********",
+            "?sv=2022&sig=********&Key=********#frag",
+        ] {
+            assert!(out.contains(kept), "{kept} missing:\n{out}");
         }
     }
 

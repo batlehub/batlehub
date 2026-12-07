@@ -698,7 +698,7 @@ warm_paths = ["idea/idea-2026.1.3.tar.gz"]
 # violation_threshold   = 10       # violations before auto-block (default: 10)
 # violation_window_secs = 300      # counting window in seconds (default: 300)
 # ban_duration_secs     = 3600     # how long to block the IP (default: 3600)
-# trigger_on_status     = [429, 401]   # HTTP status codes that count as violations
+# trigger_on_status     = [401]        # HTTP status codes that count as violations (429 bans a shared NAT)
 
 # ── Vulnerability scanning ────────────────────────────────────────────────────
 #

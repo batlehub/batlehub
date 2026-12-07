@@ -321,13 +321,11 @@ async fn basic_auth_header_returns_none() {
 }
 
 #[tokio::test]
-async fn malformed_token_returns_auth_error() {
+async fn a_credential_that_is_not_a_jwt_is_declined_not_failed() {
     let p = no_rules_provider();
-    let err = p
-        .authenticate(&bearer("not.a.valid.jwt"))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, CoreError::Auth(_)));
+    for token in ["not.a.valid.jwt", "bh_pat_abcdef0123456789"] {
+        assert!(p.authenticate(&bearer(token)).await.unwrap().is_none());
+    }
 }
 
 #[tokio::test]
@@ -745,6 +743,39 @@ async fn jwks_stale_cache_triggers_refresh() {
     );
     let id = p.authenticate(&bearer(&token)).await.unwrap().unwrap();
     assert_eq!(id.auth_provider.as_deref(), Some("actions"));
+    jwks_mock.assert_async().await;
+}
+
+/// A token from another issuer names a kid this set never holds. It may
+/// refresh the set once per `JWKS_MIN_REFRESH`, not once per request, and
+/// concurrent callers share that one refresh.
+#[tokio::test]
+async fn an_unknown_kid_refreshes_the_jwks_once_however_many_tokens_carry_it() {
+    let mut server = mockito::Server::new_async().await;
+    let jwks_mock = server
+        .mock("GET", "/jwks")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(TEST_JWKS_JSON)
+        .expect(1)
+        .create_async()
+        .await;
+    let empty_jwks: JwkSet = serde_json::from_str(r#"{"keys":[]}"#).unwrap();
+    let p = ActionsOidcAuthProvider::for_testing_stale(
+        "actions",
+        "sub",
+        vec![],
+        empty_jwks,
+        format!("{}/jwks", server.url()),
+    );
+    let foreign = signed_token(
+        Some("another-issuers-kid"),
+        json!({ "sub": "bot", "exp": future_exp(), "aud": TEST_AUDIENCE }),
+    );
+    let bearer = bearer(&foreign);
+    let results = futures::future::join_all((0..8).map(|_| p.authenticate(&bearer))).await;
+    assert!(results.iter().all(Result::is_err));
+    assert!(p.authenticate(&bearer).await.is_err());
     jwks_mock.assert_async().await;
 }
 

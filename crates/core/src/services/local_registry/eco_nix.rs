@@ -498,10 +498,19 @@ impl LocalRegistryService {
         }
         let narinfo = info.to_wire();
 
-        self.storage
-            .store(&nar_key, bytes, Default::default())
-            .await
-            .map_err(|e| CoreError::Storage(format!("storing the NAR: {e}")))?;
+        self.store_publish_file(
+            registry,
+            &path.package,
+            &path.version,
+            &nar_key,
+            bytes,
+            Default::default(),
+        )
+        .await
+        .map_err(|e| match e {
+            CoreError::Conflict(_) => e,
+            e => CoreError::Storage(format!("storing the NAR: {e}")),
+        })?;
 
         let doc_key = nix_narinfo_storage_key(registry, &path.package, &path.version, &path.hash);
         self.storage

@@ -62,6 +62,15 @@ pub struct ServerConfig {
     /// The `/scalar` API reference. See [`ApiDocsConfig`].
     #[serde(default)]
     pub api_docs: ApiDocsConfig,
+    /// Seconds a stopping server lets in-flight requests finish (a long
+    /// artifact download, typically) before it drops them. Keep it below the
+    /// pod's `terminationGracePeriodSeconds`, minus the `preStop` sleep.
+    #[serde(default = "default_shutdown_timeout_secs")]
+    pub shutdown_timeout_secs: u64,
+}
+
+fn default_shutdown_timeout_secs() -> u64 {
+    60
 }
 
 /// `[server.api_docs]` — what the `/scalar` API reference may do.

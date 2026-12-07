@@ -297,6 +297,7 @@ pub async fn nuget_publish(
         &map,
     )?;
     require_local_mode(&registry, &mode_map)?;
+    crate::handlers::proxy::common::admit_publish(&req, &identity)?;
 
     let nupkg_bytes = collect_multipart_file(&mut multipart, Some("package"), ".nupkg").await?;
 
@@ -392,6 +393,7 @@ pub async fn nuget_symbol_publish(
         &map,
     )?;
     require_local_mode(&registry, &mode_map)?;
+    crate::handlers::proxy::common::admit_publish(&req, &identity)?;
 
     // No preferred field name: the symbol push sends one part and labels it
     // nothing in particular, so the first is the one.

@@ -884,7 +884,7 @@ anonymous = ["releases:read"]
 # violation_threshold   = 10       # violations before auto-block (default: 10)
 # violation_window_secs = 300      # counting window in seconds (default: 300)
 # ban_duration_secs     = 3600     # how long to block the IP (default: 3600)
-# trigger_on_status     = [429, 401]   # HTTP status codes that count as violations
+# trigger_on_status     = [401]        # HTTP status codes that count as violations (429 bans a shared NAT)
 #
 # `[ip_blocking].trusted_proxies` still works but is **deprecated**: proxy trust
 # is now a server-level setting covering the forwarded host and scheme as well as

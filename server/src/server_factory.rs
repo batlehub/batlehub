@@ -163,6 +163,8 @@ impl RootSpanBuilder for BatleHubSpanBuilder {
 
 pub(super) struct ServerParams {
     pub bind_addr: String,
+    /// `[server] shutdown_timeout_secs`: the drain a stop allows.
+    pub shutdown_timeout_secs: u64,
     pub static_dir: Option<String>,
     pub scalar_agent: Option<batlehub_web::ScalarAgent>,
     pub cli_binary_path: Option<PathBuf>,
@@ -258,6 +260,7 @@ pub(super) struct ServerParams {
 pub(super) async fn run_actix_server(p: ServerParams) -> anyhow::Result<()> {
     let ServerParams {
         bind_addr,
+        shutdown_timeout_secs,
         static_dir,
         scalar_agent,
         cli_binary_path,
@@ -518,6 +521,7 @@ pub(super) async fn run_actix_server(p: ServerParams) -> anyhow::Result<()> {
             }
         })
     })
+    .shutdown_timeout(shutdown_timeout_secs)
     .bind(&bind_addr)
     .with_context(|| format!("binding to {bind_addr}"))?
     .run()

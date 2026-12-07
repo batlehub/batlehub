@@ -483,7 +483,7 @@ async fn list_artifacts_by_package_groups_and_orders() {
         .unwrap();
     }
 
-    let rows = t.repo.list_artifacts_by_package().await.unwrap();
+    let rows = t.repo.list_artifacts_by_package("npm").await.unwrap();
     // Filter to our test package only
     let pkg_rows: Vec<_> = rows
         .iter()
