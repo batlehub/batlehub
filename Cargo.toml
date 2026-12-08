@@ -131,8 +131,8 @@ utoipa-actix-web = "0.2"
 utoipa-scalar = { version = "0.4", features = ["actix-web"] }
 
 # Metrics
-metrics = "0.24"
-metrics-exporter-prometheus = "0.18"
+metrics = "0.25"
+metrics-exporter-prometheus = "0.19"
 
 # Tracing / OTEL
 tracing = "0.1"
@@ -233,16 +233,7 @@ aws-config = { version = "1", default-features = false }
 # is disabled), but Cargo still resolves it with its full transitive chain:
 #   sqlx-macros → sqlx-macros-core → sqlx-mysql → rsa (RUSTSEC-2023-0071)
 # Replacing it with a local stub removes those packages from the lock file entirely.
-# Patch `paste` with a re-export of its maintained fork.
-# `paste` is archived upstream — RUSTSEC-2024-0436, "No safe upgrade is
-# available!". Its only holder in this tree is `tikv-jemalloc-ctl 0.7.0`, which
-# is the latest release and still wants `paste = "1"`, so there is nothing to
-# upgrade to; and `deny.toml` keeps `ignore = []`, so there is nothing to
-# suppress either. `patches/paste` is a plain lib that re-exports `pastey`, the
-# fork RustSec names as the drop-in replacement. See the crate's own doc comment
-# for why the substitution cannot change a mallctl key.
 [patch.crates-io]
-paste       = { path = "patches/paste" }
 # memmap2 0.5 (RUSTSEC-2026-0186): pprof 0.15.0 is at its latest release and still
 # requires it; the shim re-exports 0.9. See patches/memmap2/src/lib.rs.
 memmap2     = { path = "patches/memmap2" }

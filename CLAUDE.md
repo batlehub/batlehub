@@ -210,8 +210,6 @@ SQL migrations live in `crates/adapters/migrations/`. They are embedded via `cra
 
 The four invariants above are now also enforced by `cargo-deny`: `rsa`, `sqlx-mysql`, `sqlx-macros-core`, the legacy `rustls 0.21` / `rustls-webpki 0.101` line, `h2 <0.4`, and `lru <0.18.2` are in the `[bans].deny` list in `deny.toml`. If a dependency bump silently drags one back into the tree, `cargo deny check` (and CI) fails.
 
-`paste` is substituted by `patches/paste`, a plain lib that re-exports `pastey`. The crates.io `paste` is archived upstream (RUSTSEC-2024-0436, "No safe upgrade is available!"), and its only holder here is `tikv-jemalloc-ctl 0.7.0` — the latest release, still requiring `paste = "1"`. So there is nothing to upgrade to, and `deny.toml` keeps `ignore = []`, so there is nothing to suppress either. `pastey` is the fork RustSec names as the drop-in replacement, and `tikv-jemalloc-ctl`'s whole use of it is `[<$id _mib>]` identifier concatenation — no mallctl key string passes through the macro, so the substitution cannot change which key the stats reader looks up, and a mismatch would be a name-resolution error at compile time rather than a wrong key at run time. Do not add `paste` back as a direct dependency.
-
 ### Vulnerability scanning
 
 CVE detection runs continuously across every layer; see `docs/contributing/security-scanning.md` for the full matrix and the SBOM re-scan workflow. Reproduce the dependency/SBOM gate locally with `task security` (runs `cargo audit`, `cargo deny`, `pnpm audit` for `ui/` + `docs/`, and the Rust SBOM). Scanner tooling is provisioned by `mise install`.
@@ -227,7 +225,7 @@ CVE detection runs continuously across every layer; see `docs/contributing/secur
 
 **A new CI scanner is placed on the grid of `docs/contributing/security-scanning.md` § The scale** (RFC 0041 §4): severity, root class (`ships` / `builds` / `dev`) and gate action (`block` / `block-new` / `report` / `budget`) — not decided one workflow at a time. A gate script under `.github/scripts/` lands with its tests in `.github/scripts/tests/` (`task test:scripts`, the `scripts-test.yaml` job), fixtures recorded from the real tool.
 
-Stance is **no suppressions**: fix or patch rather than ignore. The one entry in `deny.toml`'s `advisories.ignore` and `.cargo/audit.toml` (keep the two in step) is RUSTSEC-2026-0543 (chrono *unmaintained*, no fix): the audit-seal digest hashes chrono's timestamp text, so leaving chrono needs a v2 seal format — do that the day chrono carries a vulnerability. `memmap2` 0.5 (RUSTSEC-2026-0186) is substituted by `patches/memmap2`, a re-export of 0.9, the same way as `paste`, and `cookie` 0.16 (RUSTSEC-2026-0594, actix-web 4.20 still requires `^0.16`) by `patches/cookie`, a re-export of 0.18.3.
+Stance is **no suppressions**: fix or patch rather than ignore. The one entry in `deny.toml`'s `advisories.ignore` and `.cargo/audit.toml` (keep the two in step) is RUSTSEC-2026-0543 (chrono *unmaintained*, no fix): the audit-seal digest hashes chrono's timestamp text, so leaving chrono needs a v2 seal format — do that the day chrono carries a vulnerability. `memmap2` 0.5 (RUSTSEC-2026-0186) is substituted by `patches/memmap2`, a re-export of 0.9, and `cookie` 0.16 (RUSTSEC-2026-0594, actix-web 4.20 still requires `^0.16`) by `patches/cookie`, a re-export of 0.18.3.
 
 ### Frontend
 
@@ -323,7 +321,7 @@ output was clearly expected, contradicting its exit code, or garbled.
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
 
 Rules:
-- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
 - After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).

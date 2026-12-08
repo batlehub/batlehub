@@ -62,6 +62,17 @@ version of any of them, not only the package's first publisher.
   [Organisations](docs/use/organisations.md) and
   [Access control § Organisations](docs/guide/access-control.md#organisations).
 
+### Changed
+
+- **Dependencies, 2026-12-08.** In-range bumps across the Rust workspace, `fuzz/`,
+  `ui/`, `docs/` and the mise toolchain (pnpm 11.29). Majors: `tikv-jemallocator`
+  / `tikv-jemalloc-ctl` 0.8 (jemalloc 5.4), `metrics` 0.25 with
+  `metrics-exporter-prometheus` 0.19, `serde-saphyr` 3, `puppeteer-core` 26.
+  `tikv-jemalloc-ctl` 0.8 no longer depends on `paste`, so the `patches/paste`
+  shim (RUSTSEC-2024-0436) is gone. The yanked `pin-project-lite` 0.2.18 and
+  `sha2` 0.11.2 left the lockfile. TypeScript stays on 6: `typescript-eslint`
+  supports `<6.1.0`.
+
 ## [1.11.0] - 2026-11-30
 
 ### Upgrade notes (read before upgrading from 1.10.x)

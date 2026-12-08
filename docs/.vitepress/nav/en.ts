@@ -432,6 +432,10 @@ export const sidebar = {
           text: "0055 — Caffeine packs",
           link: "/rfc/0055-caffeine-pack-registry",
         },
+        {
+          text: "0056 — Git smart HTTP proxy",
+          link: "/rfc/0056-git-smart-http-mirrors",
+        },
       ],
     },
     {

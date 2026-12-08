@@ -3,7 +3,7 @@
   "version": "1.11.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.26.0",
+  "packageManager": "pnpm@11.29.0",
   "scripts": {
     "docs:dev": "vitepress dev",
     "docs:build": "node build/build.mjs",
@@ -13,8 +13,8 @@
   "devDependencies": {
     "axe-core": "4.14.1",
     "jsdom": "^31.0.1",
-    "mermaid": "^12.3.0",
-    "puppeteer-core": "25.18.1",
+    "mermaid": "^12.4.1",
+    "puppeteer-core": "26.0.0",
     "vitepress": "^1.6.4",
     "vitepress-plugin-mermaid": "^2.0.17"
   },

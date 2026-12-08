@@ -147,6 +147,10 @@ skip = [
     { name = "windows-link", version = "0.2" },
     { name = "windows-result", version = "0.4" },
     { name = "windows-strings", version = "0.5" },
+    # anstyle-query/anstyle-wincon (clap) and dirs-sys moved to windows-sys
+    # 0.101; tokio, mio, socket2, rustix and the rest of the tree are still on 0.61.
+    { name = "windows-sys", version = "0.61" },
+    { name = "windows-link", version = "0.100" },
 
     # ── The AWS SDK's own crypto and HTTP lineage ─────────────────────────────
     #

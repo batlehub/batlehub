@@ -68,7 +68,7 @@ glob.workspace = true
 # Unsupported targets (musl, iOS) warn at build time and carry on; the feature
 # is not what makes them fall back to the system allocator, `--no-default-
 # features` is.
-tikv-jemallocator = { version = "0.7", optional = true, features = [
+tikv-jemallocator = { version = "0.8", optional = true, features = [
     "background_threads",
     # `stats` compiles jemalloc with `--enable-stats`, which is what makes
     # `stats.allocated` readable at all — without it the mallctl does not exist
@@ -80,7 +80,7 @@ tikv-jemallocator = { version = "0.7", optional = true, features = [
 # Reads those statistics. Separate crate from the allocator itself because the
 # allocator is a `#[global_allocator]` and this is a `mallctl` client; both are
 # gated on the `jemalloc` feature, so a system-allocator build carries neither.
-tikv-jemalloc-ctl = { version = "0.7", optional = true, features = ["stats"] }
+tikv-jemalloc-ctl = { version = "0.8", optional = true, features = ["stats"] }
 # The `profiling` feature's SIGPROF sampler. Default features off: `cpp` only
 # demangles C++, and this is a Rust process. `framehop-unwinder` unwinds from
 # the signal's registers with unwind tables loaded up front and no allocation,
