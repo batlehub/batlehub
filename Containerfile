@@ -68,7 +68,7 @@ WORKDIR /ui
 # field in ui/package.json. pnpm ships no install-time lifecycle scripts, so
 # --ignore-scripts changes nothing today; it states the policy so a future
 # release that adds one cannot run it here.
-RUN npm install -g --ignore-scripts pnpm@11.26.0
+RUN npm install -g --ignore-scripts pnpm@11.29.0
 COPY ui/package.json ui/pnpm-lock.yaml ui/pnpm-workspace.yaml ./
 # --frozen-lockfile is the `npm ci` equivalent: it fails rather than silently
 # resolving something the committed lockfile does not describe.
