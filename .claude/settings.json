@@ -21,11 +21,21 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard compact",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
-  "enabledPlugins": {
-    "ponytail@ponytail": true
-  },
+  "enabledPlugins": {},
   "extraKnownMarketplaces": {
     "ponytail": {
       "source": {
