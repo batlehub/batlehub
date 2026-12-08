@@ -27,6 +27,8 @@ name: Dependency CVEs (vuln.mlab.sh)
 # does not and matches on name and version alone. So the finding reports the
 # advisory against the very fix for it. Nothing to do here but know it — a
 # blocking gate would fail this repository for having patched the crate.
+# The shim went on 2026-12-08: `tikv-jemalloc-ctl` 0.8 no longer depends on
+# `paste`, so the crate left the tree; the lesson about path patches stands.
 #
 # Severity is the other half of why there is no threshold to gate on. The
 # RUSTSEC-sourced findings all come back `severity: unknown`, which ranks below

@@ -99,7 +99,7 @@ batlehub/
 ├── docs/              Guides (you are here)
 ├── ui/                Vue 3 front-end
 └── patches/           Crates substituted by [patch.crates-io] (see Cargo.toml):
-                       sqlx-macros/sqlx-mysql stubs, and a paste shim over pastey
+                       sqlx stubs, and memmap2/cookie shims over their fixed lines
 ```
 
 ### Dependency direction
