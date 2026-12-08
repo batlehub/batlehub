@@ -131,8 +131,8 @@ utoipa-actix-web = "0.2"
 utoipa-scalar = { version = "0.4", features = ["actix-web"] }
 
 # Metrics
-metrics = "0.24"
-metrics-exporter-prometheus = "0.18"
+metrics = "0.25"
+metrics-exporter-prometheus = "0.19"
 
 # Tracing / OTEL
 tracing = "0.1"
