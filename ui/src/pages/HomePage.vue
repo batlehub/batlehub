@@ -161,7 +161,7 @@ const displayFits = computed(() => greeting.value.length <= 24);
           <RouterLink to="/setup">{{ t("homePage.pointAToolAt") }}</RouterLink>
         </Button>
         <Button v-if="isAuthenticated" as-child size="sm" variant="outline">
-          <RouterLink to="/me/namespace">{{ t("homePage.myNamespace") }}</RouterLink>
+          <RouterLink to="/me/orgs">{{ t("homePage.myOrgs") }}</RouterLink>
         </Button>
         <Button v-if="firstAdminPage(can)" as-child size="sm" variant="outline">
           <RouterLink to="/admin">{{ t("common.admin") }}</RouterLink>

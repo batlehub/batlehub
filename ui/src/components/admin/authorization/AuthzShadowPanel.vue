@@ -35,7 +35,7 @@ async function loadShadow() {
     }
     shadowReport.value = res.data ?? null;
   } catch (e: unknown) {
-    shadowError.value = e instanceof Error ? e.message : String(e);
+    shadowError.value = extractMessage(e);
   }
 }
 

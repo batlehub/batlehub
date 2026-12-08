@@ -4,7 +4,7 @@
 //!
 //!   task test:pg-cache                              # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test storage_router
+//!     cargo test -p batlehub-adapters --test it storage_router::
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +23,7 @@ fn content_key(data: &[u8]) -> String {
 }
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    crate::common::require_db_url()
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -778,4 +778,106 @@ async fn segments_on_the_router_route_to_the_leaf_and_refuse_logical_keys() {
             .unwrap(),
         0
     );
+}
+
+/// A leaf that, while writing a blob, needs a connection of the router's pool —
+/// as every other request does while a large upload is being written.
+struct PoolProbingLeaf {
+    inner: Arc<FilesystemStorageBackend>,
+    pool: PgPool,
+    starved: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl StorageBackend for PoolProbingLeaf {
+    async fn store(
+        &self,
+        key: &str,
+        data: Bytes,
+        meta: StorageMeta,
+    ) -> Result<(), batlehub_core::error::CoreError> {
+        if sqlx::query("SELECT 1").execute(&self.pool).await.is_err() {
+            self.starved.store(true, Ordering::SeqCst);
+        }
+        self.inner.store(key, data, meta).await
+    }
+    async fn retrieve(
+        &self,
+        key: &str,
+    ) -> Result<Option<StoredArtifact>, batlehub_core::error::CoreError> {
+        self.inner.retrieve(key).await
+    }
+    async fn exists(&self, key: &str) -> Result<bool, batlehub_core::error::CoreError> {
+        self.inner.exists(key).await
+    }
+    async fn delete(&self, key: &str) -> Result<bool, batlehub_core::error::CoreError> {
+        self.inner.delete(key).await
+    }
+    async fn delete_by_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<usize, batlehub_core::error::CoreError> {
+        self.inner.delete_by_prefix(prefix).await
+    }
+    async fn stat_by_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<(u64, u64), batlehub_core::error::CoreError> {
+        self.inner.stat_by_prefix(prefix).await
+    }
+    async fn list_keys(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<String>, batlehub_core::error::CoreError> {
+        self.inner.list_keys(prefix).await
+    }
+}
+
+#[tokio::test]
+async fn a_blob_is_written_without_holding_a_pool_connection() {
+    let Some(url) = db_url() else { return };
+    pool(&url).await;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect(&url)
+        .await
+        .unwrap();
+    let leaf = Arc::new(PoolProbingLeaf {
+        inner: make_fs("pool-probe").await,
+        pool: one.clone(),
+        starved: Default::default(),
+    });
+    let mut backends: HashMap<String, Arc<dyn StorageBackend>> = HashMap::new();
+    backends.insert("default".to_owned(), leaf.clone());
+    let router = StorageRouter::new(backends, "default".to_owned(), HashMap::new(), one);
+
+    router
+        .store(
+            &ukey("npm", "pool-probe"),
+            upayload("pool-probe"),
+            StorageMeta::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(!leaf.starved.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn of_two_concurrent_store_new_calls_one_claims_the_key() {
+    let Some(url) = db_url() else { return };
+    let router = single_backend_router(make_fs("store-new").await, pool(&url).await);
+    let key = ukey("maven", "store-new");
+
+    let (a, b) = tokio::join!(
+        router.store_new(&key, upayload("store-new-a"), StorageMeta::default()),
+        router.store_new(&key, upayload("store-new-b"), StorageMeta::default()),
+    );
+
+    assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|c| **c).count(), 1);
+    assert!(!router
+        .store_new(&key, upayload("store-new-c"), StorageMeta::default())
+        .await
+        .unwrap());
 }

@@ -71,9 +71,10 @@ pub async fn get_package_visibility(
 
 /// Set the visibility of a package (all versions simultaneously).
 ///
-/// Accessible with the registry's `owners:read` (get) or `owners:write` (set)
-/// permission, or as a member of the team that owns the package namespace.
-/// Accepted values: `"public"`, `"internal"`, `"team"`.
+/// Requires `owners:write` at the package (an organisation owner holds it at
+/// its namespaces). A non-admin may not set a value wider than the operator's
+/// TOML visibility there, and `team` needs an attached namespace (`422`).
+/// Accepted values: `"public"`, `"internal"`, `"team"`, `"private"`.
 /// The package name may contain slashes (e.g. `"frontend/utils"`).
 #[utoipa::path(
     put,
@@ -87,7 +88,8 @@ pub async fn get_package_visibility(
     responses(
         (status = 204, description = "Visibility updated"),
         (status = 400, description = "Invalid visibility value"),
-        (status = 403, description = "Owners permission or namespace membership required"),
+        (status = 403, description = "`owners:write` at the package required"),
+        (status = 422, description = "Wider than the operator allows, or `team` outside an organisation"),
     ),
     security(("bearer_token" = [])),
 )]
@@ -99,21 +101,25 @@ pub async fn set_package_visibility(
     store: web::Data<Arc<dyn TeamNamespacePort>>,
     admin_svc: web::Data<Arc<AdminService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
+    local_svc: Option<web::Data<Arc<batlehub_core::services::LocalRegistryService>>>,
 ) -> Result<impl Responder, AppError> {
     let (registry, name) = path.into_inner();
-    require_verb_or_namespace_member(
-        &identity,
-        Action::OwnersWrite,
-        &registry,
-        &name,
-        store.as_ref().as_ref(),
+    // RFC 0015-bis §4.2: `owners:write` at the package, not "any group member".
+    super::require_verb_at_package(&identity, Action::OwnersWrite, &registry, &name, &hot).await?;
+    // Under an org, an owner row kept by migration 076 does not count (§4.2).
+    batlehub_core::services::organisation::org_write_gate(
         &hot,
+        local_svc.as_ref().and_then(|s| s.ownership.as_deref()),
+        &PackageId::new(&registry, &name, ""),
+        &identity.0,
+        Action::OwnersWrite,
     )
     .await?;
     let vis: Visibility = body
         .visibility
         .parse()
         .map_err(|e: String| AppError::bad_request(e))?;
+    check_override(&identity, &registry, &name, vis, &hot).await?;
     store
         .set_visibility(&registry, &name, vis)
         .await
@@ -133,4 +139,39 @@ pub async fn set_package_visibility(
         .await;
 
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// RFC 0015-bis §4.2/§4.3 (T4): the override cap and the `team` rule.
+async fn check_override(
+    identity: &AuthIdentity,
+    registry: &str,
+    name: &str,
+    vis: Visibility,
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+) -> Result<(), AppError> {
+    use batlehub_core::services::organisation::{attached_namespace, org_store, wider_than};
+    if !identity.is_admin() {
+        let floor = hot
+            .read()
+            .await
+            .policy_tiers
+            .get(registry)
+            .map_or(Visibility::Public, |t| {
+                t.path_for(name).resolve().visibility
+            });
+        if wider_than(vis, floor) {
+            return Err(AppError::unprocessable(format!(
+                "\"{vis}\" is wider than the operator allows here ({floor})"
+            )));
+        }
+    }
+    if vis == Visibility::Team
+        && org_store(hot).await.is_some()
+        && attached_namespace(hot, registry, name).await?.is_none()
+    {
+        return Err(AppError::unprocessable(format!(
+            "'team' visibility needs an organisation, and '{name}' lies outside every attached namespace"
+        )));
+    }
+    Ok(())
 }

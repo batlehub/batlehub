@@ -549,8 +549,8 @@ impl AuditTrailService {
             AccessResult::Allowed,
             net,
             Some(format!(
-                "subject={pseudonym} rows={audit_rows} tokens={} blocks={}",
-                elsewhere.tokens, elsewhere.blocks
+                "subject={pseudonym} rows={audit_rows} tokens={} blocks={} memberships={}",
+                elsewhere.tokens, elsewhere.blocks, elsewhere.memberships
             )),
         ))
         .await;
@@ -775,21 +775,47 @@ pub fn truncate_ip(ip: &str) -> String {
 fn subject_prefix(action: AccessAction, user_id: &str) -> Option<String> {
     match action {
         AccessAction::GdprExport => Some(format!("subject={user_id}")),
-        AccessAction::GrantWrite | AccessAction::GrantRevoke => {
-            Some(format!("subject=user:{user_id}"))
-        }
+        AccessAction::GrantWrite
+        | AccessAction::GrantRevoke
+        | AccessAction::OrgMemberSet
+        | AccessAction::OrgMemberRemoved => Some(format!("subject=user:{user_id}")),
         _ => None,
     }
+}
+
+/// Whether the user part of an org member subject (`<provider>:<id>`, or a
+/// bare `<id>`) is `user_id`: the token itself, or what follows its first
+/// `:`. The id is the whole remainder, so `oidc:corp:jdoe` is `corp:jdoe`,
+/// not `jdoe`. The adapters' `erase_elsewhere` and Subject candidates spell it in SQL.
+fn principal_names_user(principal: &str, user_id: &str) -> bool {
+    principal == user_id
+        || principal
+            .split_once(':')
+            .is_some_and(|(p, id)| !p.is_empty() && id == user_id)
+}
+
+/// How much of `detail` names `user_id` as its subject, as a whole token, or
+/// `None`. An org member row names `user:<provider>:<id>`, whichever provider
+/// (RFC 0015-bis §9): erasure takes the id under every provider, as it takes
+/// the tokens.
+fn subject_span(action: AccessAction, detail: &str, user_id: &str) -> Option<usize> {
+    if matches!(
+        action,
+        AccessAction::OrgMemberSet | AccessAction::OrgMemberRemoved
+    ) {
+        let head = "subject=user:";
+        let token = detail.strip_prefix(head)?.split(' ').next()?;
+        return principal_names_user(token, user_id).then_some(head.len() + token.len());
+    }
+    let prefix = subject_prefix(action, user_id)?;
+    let rest = detail.strip_prefix(prefix.as_str())?;
+    (rest.is_empty() || rest.starts_with(' ')).then_some(prefix.len())
 }
 
 /// Whether `detail` names `user_id` as its subject — the whole token, so
 /// `alice` never matches `alice2`.
 pub fn detail_names_subject(action: AccessAction, detail: &str, user_id: &str) -> bool {
-    subject_prefix(action, user_id).is_some_and(|prefix| {
-        detail
-            .strip_prefix(prefix.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    })
+    subject_span(action, detail, user_id).is_some()
 }
 
 /// `detail` with the subject `user_id` replaced by `pseudonym`, or `None` when
@@ -800,12 +826,9 @@ fn rename_subject(
     user_id: &str,
     pseudonym: &str,
 ) -> Option<String> {
-    if !detail_names_subject(action, detail, user_id) {
-        return None;
-    }
-    let from = subject_prefix(action, user_id)?;
+    let span = subject_span(action, detail, user_id)?;
     let to = subject_prefix(action, pseudonym)?;
-    Some(format!("{to}{}", &detail[from.len()..]))
+    Some(format!("{to}{}", &detail[span..]))
 }
 
 #[cfg(test)]
@@ -860,6 +883,45 @@ mod tests {
             rename_subject(GrantWrite, "subject=user:alicex", "alice", "e"),
             None
         );
+    }
+
+    /// RFC 0015-bis §9: an org member row names `user:<provider>:<id>`; erasing
+    /// `jdoe` renames it under every provider, and never `corp:jdoe`.
+    #[test]
+    fn an_org_member_row_names_the_id_under_any_provider() {
+        use AccessAction::*;
+        for (action, detail) in [
+            (
+                OrgMemberSet,
+                "subject=user:oidc:jdoe org=acme before=none after=owner",
+            ),
+            (
+                OrgMemberRemoved,
+                "subject=user:ldap:jdoe org=acme before=member",
+            ),
+            (
+                OrgMemberSet,
+                "subject=user:jdoe org=acme before=none after=member",
+            ),
+        ] {
+            assert!(detail_names_subject(action, detail, "jdoe"), "{detail}");
+            let renamed = rename_subject(action, detail, "jdoe", "erased:ab").unwrap();
+            assert!(
+                renamed.starts_with("subject=user:erased:ab org=acme "),
+                "{renamed}"
+            );
+        }
+        for detail in [
+            "subject=user:oidc:corp:jdoe org=acme before=none after=member",
+            "subject=user:oidc:jdoe2 org=acme before=none after=member",
+            "subject=group:oidc:jdoe org=acme before=none after=member",
+            "subject=user::jdoe org=acme before=none after=member",
+        ] {
+            assert!(
+                !detail_names_subject(OrgMemberSet, detail, "jdoe"),
+                "{detail}"
+            );
+        }
     }
 
     #[test]

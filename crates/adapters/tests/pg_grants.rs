@@ -13,7 +13,7 @@
 //! a green suite that ran half of itself is the failure mode `task test:pg-*`
 //! exists to avoid.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

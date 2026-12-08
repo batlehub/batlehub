@@ -39,7 +39,7 @@
 //!
 //! See `tests/common/mod.rs` for the shared app-factory infrastructure.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

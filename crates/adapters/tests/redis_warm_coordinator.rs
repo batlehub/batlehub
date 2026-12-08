@@ -4,7 +4,7 @@
 //! Requires a running Redis instance. Set `REDIS_URL` to opt in:
 //!
 //!   REDIS_URL=redis://localhost:6379 \
-//!     cargo test -p batlehub-adapters --test redis_warm_coordinator --features cache-redis
+//!     cargo test -p batlehub-adapters --test it redis_warm_coordinator:: --features cache-redis
 //!
 //! Tests are skipped (not failed) when `REDIS_URL` is unset.
 

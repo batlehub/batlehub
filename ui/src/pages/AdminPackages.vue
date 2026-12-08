@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Resolution } from "@/components/ui/resolution";
 import { useI18n } from "vue-i18n";
-import { ref, computed } from "vue";
+import { ref, computed, watch, onBeforeUnmount } from "vue";
 import { RouterLink } from "vue-router";
 import BulkActionBar from "@/components/admin/BulkActionBar.vue";
 import PackageFilterBar from "@/components/admin/PackageFilterBar.vue";
@@ -31,6 +31,7 @@ import { Label } from "@/components/ui/label";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Card, CardHeader, CardContent } from "@/components/ui/card";
 import { Announcer } from "@/components/ui/announcer";
+import { Pagination } from "@/components/ui/pagination";
 import {
   Table,
   TableHeader,
@@ -78,16 +79,31 @@ interface AdminPackageListResponse {
 }
 
 /**
- * Server-side filters, not a 1000-row fetch filtered in the browser.
- *
- * `GET /api/v1/admin/packages` declares `registry`, `name`, `blocked_only`,
- * `page` and `per_page`; the page sent only `per_page: 1000`. So "what is
- * blocked right now" — half of this page's question — was answerable by the
- * API and unreachable in the UI, and the header count silently capped at a
- * thousand.
+ * Every filter, and the page, go to the server: it caps `per_page` at 100, so a
+ * browser-side filter over one page searched only the first hundred rows.
  */
 const registryFilter = ref("");
 const blockedOnly = ref(false);
+const search = ref("");
+/** The box stays live; the request is built from this, 300 ms later (as AuditLog). */
+const nameQuery = ref("");
+const page = ref(0);
+const PER_PAGE = 100;
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+watch(search, () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    nameQuery.value = search.value.trim();
+  }, 300);
+});
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer);
+});
+watch([registryFilter, blockedOnly, nameQuery], () => {
+  page.value = 0;
+});
 
 const {
   data: packagesResponse,
@@ -98,7 +114,9 @@ const {
   () =>
     listPackages({
       query: {
-        per_page: 1000,
+        page: page.value,
+        per_page: PER_PAGE,
+        ...(nameQuery.value ? { name: nameQuery.value } : {}),
         ...(registryFilter.value ? { registry: registryFilter.value } : {}),
         ...(blockedOnly.value ? { blocked_only: true } : {}),
       },
@@ -106,10 +124,16 @@ const {
       data?: unknown;
       error?: unknown;
     }>,
-  [token, registryFilter, blockedOnly],
+  [token, registryFilter, blockedOnly, nameQuery, page],
 );
 
 const packages = computed(() => packagesResponse.value?.items ?? null);
+const rows = computed(() => packages.value ?? []);
+const totalPages = computed(() =>
+  packagesResponse.value
+    ? Math.max(1, Math.ceil(packagesResponse.value.total / packagesResponse.value.per_page))
+    : 1,
+);
 
 const actionError = ref<string | null>(null);
 
@@ -117,20 +141,6 @@ const { data: registries } = useApi<RegistryInfo[]>(
   () => listRegistries() as Promise<{ data?: unknown; error?: unknown }>,
   [token],
 );
-
-const search = ref("");
-
-const filteredPackages = computed(() => {
-  if (!packages.value) return [];
-  const q = search.value.toLowerCase().trim();
-  if (!q) return packages.value;
-  return packages.value.filter(
-    (p) =>
-      p.package_id.name.toLowerCase().includes(q) ||
-      p.package_id.registry.toLowerCase().includes(q) ||
-      p.package_id.version.toLowerCase().includes(q),
-  );
-});
 
 // ── Block existing package ────────────────────────────────────────────────────
 
@@ -253,11 +263,12 @@ const {
   toggleAll,
   toggle: toggleOne,
   clear: clearSelection,
-} = useRowSelection(filteredPackages, pkgKey);
+} = useRowSelection(rows, pkgKey);
 
-const selectedPackages = computed(() =>
-  (packages.value ?? []).filter((p) => selected.value.has(pkgKey(p))),
-);
+/** Every row seen, so a selection made on another page or filter still resolves to its package. */
+const seen = new Map<string, AdminPackageSummary>();
+watch(packages, (rows) => rows?.forEach((p) => seen.set(pkgKey(p), p)), { immediate: true });
+const selectedPackages = computed(() => [...selected.value].flatMap((k) => seen.get(k) ?? []));
 
 async function bulkBlock() {
   const reason = blockReason.value.trim();
@@ -290,6 +301,8 @@ async function bulkBlock() {
     if (r) {
       bulkResultMsg.value = bulkOutcome("blocked", r.succeeded_count, r.failed_count);
     }
+  } catch (e) {
+    actionError.value = extractMessage(e);
   } finally {
     bulkLoading.value = false;
     clearSelection();
@@ -322,6 +335,8 @@ async function bulkUnblock() {
     if (r) {
       bulkResultMsg.value = bulkOutcome("unblocked", r.succeeded_count, r.failed_count);
     }
+  } catch (e) {
+    actionError.value = extractMessage(e);
   } finally {
     bulkLoading.value = false;
     clearSelection();
@@ -483,7 +498,7 @@ async function runPending(): Promise<void> {
     <Announcer :message="bulkResultMsg ?? ''" />
     <PageHeader
       :title="t('adminNav.allPackages')"
-      :count="packages?.length"
+      :count="packagesResponse?.total"
       :description="t('adminPackages.pageDescription')"
     />
     <!-- The form that used to sit here is `/admin/packages/bulk`, one tab
@@ -573,7 +588,7 @@ async function runPending(): Promise<void> {
         <p v-if="actionError" class="px-6 pt-4 text-sm text-destructive">
           {{ actionError }}
         </p>
-        <AsyncState :loading="loading" :error="error" :empty="!filteredPackages.length">
+        <AsyncState :loading="loading && !packagesResponse" :error="error" :empty="!rows.length">
           <!-- Every filter counts: a registry or "blocked only" that matched
                nothing is not an empty catalogue. -->
           <template #empty>
@@ -642,7 +657,7 @@ async function runPending(): Promise<void> {
                 row's identity in every other respect; it is its identity here
                 too.
               -->
-              <TableRow v-for="pkg in filteredPackages" :key="pkgKey(pkg)">
+              <TableRow v-for="pkg in rows" :key="pkgKey(pkg)">
                 <TableCell class="w-8">
                   <input
                     type="checkbox"
@@ -745,6 +760,12 @@ async function runPending(): Promise<void> {
               </TableRow>
             </TableBody>
           </Table>
+          <Pagination
+            v-if="packagesResponse && packagesResponse.total > packagesResponse.per_page"
+            v-model:page="page"
+            :total-pages="totalPages"
+            class="px-6 py-3"
+          />
         </AsyncState>
       </CardContent>
     </Card>

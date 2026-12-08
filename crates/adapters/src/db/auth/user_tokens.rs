@@ -177,6 +177,86 @@ impl UserTokenRepository for PgPackageRepository {
 
         Ok(result.is_some())
     }
+
+    /// `group_name_key` in SQL: no provider (up to the first `:`), no spaces.
+    /// Bounded by `names` (the org's group members, ≤ 500) and by `LIMIT`.
+    async fn groups_on_tokens(&self, names: &[String]) -> Result<Option<Vec<String>>, CoreError> {
+        if names.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT g FROM user_tokens t CROSS JOIN LATERAL unnest(t.groups) AS g \
+             WHERE replace(CASE WHEN position(':' IN g) > 0 \
+                                THEN substr(g, position(':' IN g) + 1) ELSE g END, ' ', '') \
+                   = ANY($1) \
+             LIMIT 1000",
+        )
+        .bind(names)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        Ok(Some(found))
+    }
+
+    async fn live_token_groups(
+        &self,
+        principals: &[String],
+    ) -> Result<Option<Vec<(String, String)>>, CoreError> {
+        if principals.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let rows = sqlx::query(
+            "SELECT DISTINCT t.provider || ':' || t.user_id AS principal, g \
+             FROM user_tokens t CROSS JOIN LATERAL unnest(t.groups) AS g \
+             WHERE t.provider || ':' || t.user_id = ANY($1) \
+               AND t.revoked_at IS NULL AND t.expires_at > NOW()",
+        )
+        .bind(principals)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        Ok(Some(
+            rows.iter()
+                .map(|r| (r.get("principal"), r.get("g")))
+                .collect(),
+        ))
+    }
+
+    async fn token_owner_seen(&self, owner: &TokenOwner) -> Result<bool, CoreError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM user_tokens WHERE user_id = $1 AND provider = $2)",
+        )
+        .bind(&owner.user_id)
+        .bind(&owner.provider)
+        .fetch_one(&self.pool)
+        .await
+        .db_err()
+    }
+
+    async fn token_owners_matching(
+        &self,
+        prefix: &str,
+        limit: u64,
+    ) -> Result<Vec<String>, CoreError> {
+        // `\` escapes LIKE's wildcards, so `%` in the query is a literal.
+        let pattern = format!(
+            "{}%",
+            prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        sqlx::query_scalar(
+            "SELECT DISTINCT provider || ':' || user_id FROM user_tokens \
+             WHERE user_id ILIKE $1 OR provider || ':' || user_id ILIKE $1 \
+             LIMIT $2",
+        )
+        .bind(pattern)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()
+    }
 }
 
 impl PgPackageRepository {

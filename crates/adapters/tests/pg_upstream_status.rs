@@ -2,9 +2,9 @@
 //! semantics, the `''` sentinel round-tripping to `Option<String>`,
 //! `disappeared_keys`, and filter pagination.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_upstream_status
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_upstream_status::
 
-mod common;
+use crate::common;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};

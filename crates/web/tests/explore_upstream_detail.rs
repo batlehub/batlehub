@@ -6,7 +6,7 @@
 //! must not be able to change what the catalogue claims this instance has, and
 //! a private name must never be sent to a public index.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

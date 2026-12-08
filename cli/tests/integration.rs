@@ -7,7 +7,7 @@
 /// ## Running
 ///
 /// ```
-/// cargo test -p batlehub-cli --test integration
+/// cargo test -p batlehub-cli --test it integration::
 /// ```
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -51,6 +51,8 @@ use batlehub_web::{
 };
 
 const AUTH_TOKEN: &str = "test-cli-token";
+/// A non-admin user, on [`TestServer::start_with_orgs`] only.
+const ALICE_TOKEN: &str = "test-cli-alice";
 const REGISTRY: &str = "test-nuget";
 
 // ── In-memory batlehub server ─────────────────────────────────────────────────
@@ -94,6 +96,25 @@ impl TestServer {
         public_urls: &[(&str, &str)],
         mode: RegistryMode,
     ) -> Self {
+        Self::start_inner(registries, public_urls, mode, false)
+    }
+
+    /// Like `start()`, with RFC 0015-bis organisations wired (the store, and the
+    /// service production registers beside it) and a non-admin user, `alice`.
+    fn start_with_orgs() -> Self {
+        Self::start_inner(&[(REGISTRY, "nuget")], &[], RegistryMode::Local, true)
+    }
+
+    fn start_inner(
+        registries: &[(&str, &str)],
+        public_urls: &[(&str, &str)],
+        mode: RegistryMode,
+        orgs: bool,
+    ) -> Self {
+        let org_store: Option<Arc<dyn batlehub_core::ports::OrganisationPort>> = orgs.then(|| {
+            batlehub_adapters::in_memory::InMemoryOrganisationStore::new()
+                as Arc<dyn batlehub_core::ports::OrganisationPort>
+        });
         let host_map = batlehub_web::RegistryHostMap::new(
             public_urls
                 .iter()
@@ -211,6 +232,7 @@ impl TestServer {
                 grants: grants.clone(),
                 grant_repo: Some(batlehub_adapters::in_memory::InMemoryGrantRepository::new()
                     as Arc<dyn batlehub_core::ports::GrantRepository>),
+                org_store: org_store.clone(),
                 ..Default::default()
             }),
             quota: None,
@@ -245,6 +267,7 @@ impl TestServer {
                 // assert the command's error path and never reach the command.
                 grant_repo: Some(batlehub_adapters::in_memory::InMemoryGrantRepository::new()
                     as Arc<dyn batlehub_core::ports::GrantRepository>),
+                org_store: org_store.clone(),
                 ..Default::default()
             }),
             storage: storage.clone(),
@@ -278,12 +301,29 @@ impl TestServer {
             explore_admin: registry_names.iter().cloned().collect(),
         });
 
+        let mut tokens = vec![(
+            AUTH_TOKEN.to_owned(),
+            Some("test-user".to_owned()),
+            Role::Admin,
+        )];
+        if orgs {
+            tokens.push((ALICE_TOKEN.to_owned(), Some("alice".to_owned()), Role::User));
+        }
         let auth_providers: Vec<Arc<dyn AuthProvider>> =
-            vec![Arc::new(StaticTokenAuthProvider::new([(
-                AUTH_TOKEN.to_owned(),
-                Some("test-user".to_owned()),
-                Role::Admin,
-            )]))];
+            vec![Arc::new(StaticTokenAuthProvider::new(tokens))];
+        let org_svc = org_store.clone().map(|store| {
+            Arc::new(
+                batlehub_core::services::organisation::OrgService::new(
+                    store.clone(),
+                    proxy_svc.hot.clone(),
+                )
+                .with_audit(repo.clone() as Arc<dyn PackageRepository>)
+                .with_packages(InMemoryTeamNamespaceStore::with_backend_and_orgs(
+                    local_svc.backend.clone(),
+                    store,
+                )),
+            )
+        });
 
         let mode_map = RegistryModeMap::from(
             registry_names
@@ -430,6 +470,14 @@ impl TestServer {
                     .app_data(web::Data::new(advisory_repo.clone()))
                     .app_data(web::Data::new(batlehub_web::ExposureConfig::default()))
                     .app_data(web::Data::new(artifact_inventory.clone()))
+                    .configure({
+                        let org_svc = org_svc.clone();
+                        move |cfg: &mut web::ServiceConfig| {
+                            if let Some(svc) = org_svc {
+                                cfg.app_data(web::Data::new(svc));
+                            }
+                        }
+                    })
                     .wrap(AuthMiddlewareFactory::new(auth_providers.clone()))
             })
             .bind("127.0.0.1:0")
@@ -1406,6 +1454,33 @@ fn profile_use_selects_the_profile_in_use() {
     assert_eq!(out.trim(), "http://prod");
     let (_, out, _) = run(&["profile", "list"]);
     assert!(out.contains("* prod"), "{out}");
+}
+
+/// A mistyped profile must not fall back to the default profile's token and
+/// `localhost:8080`: it is refused before any request.
+#[test]
+fn unknown_profile_is_refused_before_any_request() {
+    let config = tempfile::tempdir().unwrap();
+    let cfg = config.path().to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_batlehub-cli"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", cfg)
+            .env("BATLEHUB_PROFILE", "prdo")
+            .env_remove("BATLEHUB_SERVER")
+            .env_remove("BATLEHUB_TOKEN")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = run(&["-P", "default", "profile", "set", "token", "default-secret"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = run(&["registry", "list"]);
+    assert_eq!(code, 5, "{err}");
+    assert!(err.contains("no profile named `prdo`"), "{err}");
 }
 
 /// `raw` has no record separator, so only `auth token` takes it.
@@ -6477,4 +6552,196 @@ fn why_json_on_a_refused_version_prints_one_document() {
     let doc: serde_json::Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}): {stdout}"));
     assert_eq!(doc["headline"], "refused", "{stdout}");
+}
+
+// ── org (RFC 0015-bis §4.5's CLI mocks) ──────────────────────────────────────
+
+#[test]
+fn org_commands_follow_the_mocks() {
+    let server = TestServer::start_with_orgs();
+    let base = server.base_url();
+    // alice is known here (static token), so she can be named as a member.
+    server
+        ._runtime
+        .block_on(
+            server
+                .repo
+                .record_access(batlehub_core::entities::AccessEvent {
+                    reason_code: None,
+                    id: uuid::Uuid::new_v4(),
+                    user_id: Some("static-token:alice".to_owned()),
+                    user_role: Role::User,
+                    package_id: None,
+                    action: batlehub_core::entities::AccessAction::ViewMetadata,
+                    result: batlehub_core::entities::AccessResult::Allowed,
+                    timestamp: chrono::Utc::now(),
+                    ip_address: None,
+                    user_agent: None,
+                    throttled_count: None,
+                    detail: None,
+                }),
+        )
+        .unwrap();
+    let ok = |args: &[&str], token: &str| {
+        let (code, out, err) = cli_exit(args, &base, token);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        out
+    };
+    ok(
+        &[
+            "org",
+            "create",
+            "acme",
+            "--name",
+            "ACME",
+            "--description",
+            "Internal platform libraries.",
+        ],
+        AUTH_TOKEN,
+    );
+    ok(
+        &["org", "namespace", "attach", "acme", REGISTRY, "Acme"],
+        AUTH_TOKEN,
+    );
+    ok(
+        &[
+            "org",
+            "member",
+            "add",
+            "acme",
+            "user:static-token:alice",
+            "--role",
+            "owner",
+        ],
+        AUTH_TOKEN,
+    );
+    ok(
+        &[
+            "org",
+            "member",
+            "add",
+            "acme",
+            "group:oidc:eng",
+            "--role",
+            "maintainer",
+        ],
+        AUTH_TOKEN,
+    );
+    ok(
+        &[
+            "org",
+            "member",
+            "remove",
+            "acme",
+            "user:static-token:test-user",
+        ],
+        AUTH_TOKEN,
+    );
+
+    let show = ok(&["org", "show", "acme"], ALICE_TOKEN);
+    assert_eq!(
+        show,
+        format!(
+            "ACME (acme)\nInternal platform libraries.\n\nNAMESPACES  {REGISTRY}/acme\n\
+             MEMBERS     2 (1 owner, 1 maintainer)\nPACKAGES    0\nDEFAULT     —\n"
+        )
+    );
+    ok(
+        &["org", "edit", "acme", "--default-visibility", "org"],
+        ALICE_TOKEN,
+    );
+    assert!(ok(&["org", "show", "acme"], ALICE_TOKEN).contains("DEFAULT     org"));
+
+    // A refusal: non-zero, and the message the server returned.
+    let (code, _, err) = cli_exit(
+        &["org", "member", "remove", "acme", "user:static-token:alice"],
+        &base,
+        ALICE_TOKEN,
+    );
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("alice is the last owner of acme; add another owner first"),
+        "{err}"
+    );
+
+    let mine = ok(&["me", "orgs"], ALICE_TOKEN);
+    assert!(mine.contains("acme") && mine.contains("owner"), "{mine}");
+    let members = ok(&["org", "member", "list", "acme"], ALICE_TOKEN);
+    assert!(members.contains("group:oidc:eng"), "{members}");
+    let listed = ok(&["org", "list", "--format", "json"], ALICE_TOKEN);
+    assert!(
+        listed.contains("\"slug\": \"acme\"") && listed.contains("\"total\": 1"),
+        "one page of the orgs alice can see: {listed}"
+    );
+    assert!(ok(&["org", "list"], ALICE_TOKEN).contains("acme"));
+    let worklist = ok(&["org", "list", "--all", "--format", "json"], AUTH_TOKEN);
+    assert!(worklist.contains("\"owners\": 1"), "{worklist}");
+    ok(
+        &["org", "namespace", "detach", "acme", REGISTRY, "Acme"],
+        ALICE_TOKEN,
+    );
+    ok(&["-y", "org", "delete", "acme"], ALICE_TOKEN);
+    let (code, _, _) = cli_exit(&["org", "show", "acme"], &base, ALICE_TOKEN);
+    assert_ne!(code, 0, "gone");
+}
+
+#[test]
+fn org_packages_pages_and_says_how_many_are_left() {
+    let mut s = mockito::Server::new();
+    let row =
+        r#"{"registry":"r","name":"acme/x","latest":"1.0.0","visibility":"public","updated":null}"#;
+    s.mock("GET", "/api/v1/orgs/acme/packages")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("per_page".into(), "100".into()),
+        ]))
+        .with_body(format!(
+            r#"{{"items":[{row},{row}],"total":250,"page":1,"per_page":100}}"#
+        ))
+        .create();
+    s.mock("GET", "/api/v1/orgs/acme/packages")
+        .match_query(mockito::Matcher::UrlEncoded("page".into(), "2".into()))
+        .with_body(format!(
+            r#"{{"items":[{row}],"total":201,"page":2,"per_page":100}}"#
+        ))
+        .create();
+    let (code, out, err) = cli_exit(
+        &["org", "packages", "acme", "--page", "1"],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("acme/x"), "{out}");
+    assert!(!out.contains("page 1"), "the hint is not a row: {out}");
+    assert!(err.contains("page 1, 2 of 250"), "{err}");
+    let (code, _, err) = cli_exit(
+        &["org", "packages", "acme", "--page", "2"],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("of 201"), "the last page has no hint: {err}");
+    let (code, out, err) = cli_exit(
+        &["--format", "json", "org", "packages", "acme", "--page", "1"],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"total\": 250"), "{out}");
+    assert!(!err.contains("of 250"), "json carries its own total: {err}");
+}
+
+#[test]
+fn namespace_commands_print_a_deprecation_line() {
+    let server = TestServer::start();
+    let (code, _, err) = cli_exit(
+        &["namespace", "list", "-r", REGISTRY],
+        &server.base_url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("deprecated") && err.contains("org namespace"),
+        "{err}"
+    );
 }

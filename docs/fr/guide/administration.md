@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/administration.md
-sourceHash: f04f14fdb5956e33
+sourceHash: dbd634c651c39d47
 ---
 
 # Administration
@@ -31,7 +31,7 @@ Le guide d'administration est réparti sur quatre pages :
   cache** (éviction, préchauffage, déduplication), la **gestion des paquets**
   (lister, bloquer, bloquer en masse, invalider) et les **règles** par registre
   (garde-fou d'âge de publication, refus de `latest`, publieur de confiance).
-- **[Accès et audit](/fr/guide/admin-access)** — les **namespaces d'équipe et la
+- **[Accès et audit](/fr/guide/admin-access)** — les **organisations et la
   visibilité des paquets**, le **journal d'audit**, le **canal bêta / de
   pre-release** et le **blocage par IP**.
 
@@ -55,7 +55,7 @@ palette *Aller à…* de la console.
 | Un paquet semble périmé | *Système → Santé et cache* → *Rafraîchir l'explorateur* (`/admin/system/health`) | `périmé` |
 | Qui a fait ceci ? | *Système → Journal d'audit* (`/admin/system/audit-log`) | `audit` |
 | Annoncer une maintenance | *Système → Bandeau global* (`/admin/system/banner`) | `bannière` |
-| Une équipe a besoin d'un namespace | *Accès → Namespaces d'équipe* (`/admin/access/team-namespaces`) | `namespace` |
+| Une équipe a besoin d'un namespace | *Accès → Organisations* (`/admin/access/organisations`) | `namespace` |
 
 Deux déclencheurs n'ont pas encore de commande dans la console et relèvent de
 leur propre RFC : **révoquer tous les jetons d'un utilisateur** (seul le

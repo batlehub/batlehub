@@ -1,6 +1,6 @@
 //! Integration tests for `POST /api/v1/admin/access-check`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

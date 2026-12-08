@@ -3,9 +3,9 @@ use super::helpers::{
     stored_crate_name,
 };
 use super::{
-    collect_payload, delete, extract_signature_headers, put, require_cargo, require_local_mode,
-    web, AppError, Arc, ArtifactSignature, AuthIdentity, CoreError, Digest, HttpResponse,
-    LocalRegistryService, NotificationEventType, NotificationService, PublishRequest, RegistryMap,
+    delete, extract_signature_headers, put, require_cargo, require_local_mode, web, AppError, Arc,
+    ArtifactSignature, AuthIdentity, CoreError, Digest, HttpResponse, LocalRegistryService,
+    NotificationEventType, NotificationService, PublishBody, PublishRequest, RegistryMap,
     RegistryModeMap, Responder, Sha256,
 };
 use batlehub_core::services::readme::detect;
@@ -50,7 +50,7 @@ pub struct CratePublishWarnings {
 pub async fn cargo_publish(
     req: actix_web::HttpRequest,
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -61,7 +61,7 @@ pub async fn cargo_publish(
     require_cargo(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
 
-    let body = collect_payload(payload).await?;
+    let body = payload.collect().await?;
 
     let (meta_json, crate_bytes) = parse_publish_body(body)?;
 

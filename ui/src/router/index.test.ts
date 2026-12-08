@@ -291,7 +291,7 @@ describe("router navigation guards (integration)", () => {
     ["/admin/security/users", "/admin/instance-security/blocks"],
     ["/admin/security/ip-blocks", "/admin/instance-security/blocks"],
     ["/admin/access-check", "/admin/access/authorization"],
-    ["/admin/team-namespaces", "/admin/access/team-namespaces"],
+    ["/admin/team-namespaces", "/admin/access/organisations"],
     ["/admin/beta-channel", "/admin/access/beta-channel"],
     ["/admin/config-reload", "/admin/system/configuration"],
     ["/admin/warming", "/admin/registries/warming"],
@@ -316,7 +316,7 @@ describe("router navigation guards (integration)", () => {
     ["/admin/access", "/admin/access/authorization"],
     ["/admin/system", "/admin/system/health"],
     // Retired section roots (RFC 0046 phase 3) still land in their section.
-    ["/admin/namespaces", "/admin/access/team-namespaces"],
+    ["/admin/namespaces", "/admin/access/organisations"],
     ["/admin/operations", "/admin/registries/upstream"],
     ["/admin/observability", "/admin/system/health"],
   ])("redirects the section base path %s to its first tab %s", async (basePath, firstTab) => {
@@ -342,6 +342,21 @@ describe("router navigation guards (integration)", () => {
     expect(path).toBe("/packages");
     expect(localStorage.getItem("batlehub_access_token")).toBe("access-xyz");
     expect(localStorage.getItem("batlehub_refresh_token")).toBe("refresh-xyz");
+  });
+
+  it.each([
+    ["/setup?kind=npm", "/setup?kind=npm"],
+    ["//evil.example/x", "/packages"],
+    ["/\\evil.example", "/packages"],
+  ])("returns an SSO sign-in started for %s to %s", async (redirect, landing) => {
+    await setAuth(ANON, "");
+    const state = generateOidcState(redirect);
+    await go({
+      path: "/login",
+      hash: oidcFragment({ oidc_access_token: "access-xyz", oidc_state: state }),
+    });
+    expect(router.currentRoute.value.fullPath).toBe(landing);
+    expect(sessionStorage.getItem("oidc_redirect")).toBeNull();
   });
 
   it("rejects an OIDC callback whose state does not match (CSRF) and surfaces an error", async () => {
@@ -441,7 +456,8 @@ describe("router navigation guards (integration)", () => {
       "/tools/url-mapper",
       "/me/profile",
       "/me/tokens",
-      "/me/namespace",
+      "/me/orgs",
+      "/orgs/acme",
       "/me/cli",
       "/admin/dashboard",
       "/admin/registries",
@@ -464,7 +480,7 @@ describe("router navigation guards (integration)", () => {
       "/security/coverage",
       "/security/coverage/npm",
       "/security/scanners",
-      "/admin/access/team-namespaces",
+      "/admin/access/organisations",
       "/admin/access/beta-channel",
       "/admin/system/configuration",
       "/admin/system/banner",
@@ -507,7 +523,8 @@ describe("information architecture", () => {
   describe("legacy paths keep resolving", () => {
     const ACCOUNT: [string, string][] = [
       ["/profile", "/me/profile"],
-      ["/my-namespace", "/me/namespace"],
+      ["/my-namespace", "/me/orgs"],
+      ["/me/namespace", "/me/orgs"],
       ["/cli", "/me/cli"],
     ];
 
@@ -523,7 +540,8 @@ describe("information architecture", () => {
       ["/admin/security/users", "/admin/instance-security/blocks"],
       ["/admin/security/ip-blocks", "/admin/instance-security/blocks"],
       ["/admin/access-check", "/admin/access/authorization"],
-      ["/admin/team-namespaces", "/admin/access/team-namespaces"],
+      ["/admin/team-namespaces", "/admin/access/organisations"],
+      ["/admin/access/team-namespaces", "/admin/access/organisations"],
       ["/admin/beta-channel", "/admin/access/beta-channel"],
       ["/admin/config-reload", "/admin/system/configuration"],
       ["/admin/warming", "/admin/registries/warming"],
@@ -568,7 +586,7 @@ describe("information architecture", () => {
       "the old path behind %s (%s) lands on its section-tree page",
       async (newPath, oldPath) => {
         await setAuth(ADMIN, "tok");
-        expect(router.resolve(newPath).matched, newPath).not.toHaveLength(0);
+        expect(router.resolve(newPath).name, newPath).not.toBe("not-found");
         await router.push(`${oldPath}?registry=npm`);
         expect(router.currentRoute.value.path.startsWith(newPath)).toBe(true);
         expect(router.currentRoute.value.query.registry).toBe("npm");
@@ -601,7 +619,7 @@ describe("information architecture", () => {
 
     /** RFC 0046 phase 3: the four retired section roots still land in their section. */
     it.each([
-      ["/admin/namespaces", "/admin/access/team-namespaces"],
+      ["/admin/namespaces", "/admin/access/organisations"],
       ["/admin/operations", "/admin/registries/upstream"],
       ["/admin/observability", "/admin/system/health"],
       ["/admin/notifications", "/admin/system/notifications"],
@@ -623,15 +641,22 @@ describe("information architecture", () => {
      * caught it, middle-click and copy-link-address did not.
      */
     it.each(SECTIONS)("%s resolves to a real route, not just a guard", (from) => {
-      expect(router.resolve(from).matched, `${from} has no matching route`).not.toHaveLength(0);
+      expect(router.resolve(from).name, `${from} has no matching route`).not.toBe("not-found");
     });
+  });
+
+  it("shows a page-not-found page for an address no route or redirect knows", async () => {
+    await setAuth(ADMIN, "tok");
+    await go("/no/such/page?x=1");
+    expect(router.currentRoute.value.name).toBe("not-found");
+    expect(router.currentRoute.value.fullPath).toBe("/no/such/page?x=1");
   });
 
   describe("the hubs keep their guards", () => {
     /** Moving a route must not weaken what protected it. */
     it("sends an unauthenticated visitor from an account tab to /login", async () => {
       await setAuth(ANON, "");
-      expect(await go("/me/namespace")).toBe("/login");
+      expect(await go("/me/orgs")).toBe("/login");
     });
 
     it("keeps /me/tokens OIDC-only after the move", async () => {

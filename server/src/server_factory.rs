@@ -163,6 +163,8 @@ impl RootSpanBuilder for BatleHubSpanBuilder {
 
 pub(super) struct ServerParams {
     pub bind_addr: String,
+    /// `[server] shutdown_timeout_secs`: the drain a stop allows.
+    pub shutdown_timeout_secs: u64,
     pub static_dir: Option<String>,
     pub scalar_agent: Option<batlehub_web::ScalarAgent>,
     pub cli_binary_path: Option<PathBuf>,
@@ -217,6 +219,8 @@ pub(super) struct ServerParams {
     pub user_block_repo: Arc<dyn UserBlockRepository>,
     pub beta_channel_store: Arc<dyn BetaChannelPort>,
     pub team_namespace_store: Arc<dyn TeamNamespacePort>,
+    /// RFC 0015-bis — the organisation service behind `/api/v1/orgs`.
+    pub org_svc: Arc<batlehub_core::services::organisation::OrgService>,
     /// RFC 0015 §6.3 — the package and version policy tiers, written through the
     /// admin API because §4.1 says a config file cannot enumerate them.
     pub policy_repo: Arc<dyn batlehub_core::ports::PolicyRepository>,
@@ -256,6 +260,7 @@ pub(super) struct ServerParams {
 pub(super) async fn run_actix_server(p: ServerParams) -> anyhow::Result<()> {
     let ServerParams {
         bind_addr,
+        shutdown_timeout_secs,
         static_dir,
         scalar_agent,
         cli_binary_path,
@@ -293,6 +298,7 @@ pub(super) async fn run_actix_server(p: ServerParams) -> anyhow::Result<()> {
         user_block_repo,
         beta_channel_store,
         team_namespace_store,
+        org_svc,
         policy_repo,
         bundle_history,
         advisory_repo,
@@ -382,6 +388,7 @@ pub(super) async fn run_actix_server(p: ServerParams) -> anyhow::Result<()> {
             .app_data(web::Data::new(Arc::clone(&user_block_repo)))
             .app_data(web::Data::new(Arc::clone(&beta_channel_store)))
             .app_data(web::Data::new(Arc::clone(&team_namespace_store)))
+            .app_data(web::Data::new(Arc::clone(&org_svc)))
             .app_data(web::Data::new(Arc::clone(&policy_repo)))
             .app_data(web::Data::new(Arc::clone(&bundle_history)))
             .app_data(web::Data::new(Arc::clone(&advisory_repo)))
@@ -514,6 +521,7 @@ pub(super) async fn run_actix_server(p: ServerParams) -> anyhow::Result<()> {
             }
         })
     })
+    .shutdown_timeout(shutdown_timeout_secs)
     .bind(&bind_addr)
     .with_context(|| format!("binding to {bind_addr}"))?
     .run()

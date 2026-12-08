@@ -3,9 +3,9 @@
 //! `access_events` and the keyset cursor are all Postgres semantics the
 //! in-memory double proves nothing about.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_advisory
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_advisory::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

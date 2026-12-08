@@ -83,6 +83,8 @@ async function remove() {
     }
     const data = res.data as { deleted?: boolean; artifact_key?: string } | undefined;
     result.value = { deleted: data?.deleted ?? false, artifact_key: data?.artifact_key ?? "" };
+  } catch (e) {
+    error.value = extractMessage(e);
   } finally {
     busy.value = false;
   }

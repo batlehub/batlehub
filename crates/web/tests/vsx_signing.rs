@@ -2,7 +2,7 @@
 //! it publishes, relayed from the upstream for what it proxies, advertised
 //! only when servable.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -468,6 +468,7 @@ pub async fn helm_publish(
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
     require_local_mode(&registry, &modes)?;
+    crate::handlers::proxy::common::admit_publish(&req, &identity)?;
     let upload = read_upload(&req, payload).await?;
 
     // Name and version come from inside the archive and are validated before

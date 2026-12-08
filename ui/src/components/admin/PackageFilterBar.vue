@@ -8,8 +8,8 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 
 /**
- * The package list's filters: a text match applied in the browser, and the
- * registry and "blocked only" filters the page sends to the server.
+ * The package list's filters: a name match, a registry and "blocked only", all
+ * sent to the server.
  */
 defineProps<{ registries: RegistryInfo[] | null }>();
 const search = defineModel<string>("search", { required: true });

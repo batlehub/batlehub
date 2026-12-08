@@ -155,7 +155,7 @@ impl LocalRegistryService {
             .await?;
         // The publish grant is registry-wide; the namespace and owner gates are
         // what keep one publisher off another's extension, as for yank.
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesPublish)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;

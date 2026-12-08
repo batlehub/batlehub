@@ -287,8 +287,8 @@ The `actions-oidc` provider additionally exposes `for_testing_stale`, which back
 ### Layer 0.5 — adapter integration tests (mockito HTTP, no external services)
 
 ```bash
-cargo test -p batlehub-adapters --test actions_oidc
-cargo test -p batlehub-adapters --test selfhosted
+cargo test -p batlehub-adapters --test it actions_oidc::
+cargo test -p batlehub-adapters --test it selfhosted::
 ```
 
 `crates/adapters/tests/` contains integration tests for adapters that need an HTTP server but no database or object storage. Tests use **mockito** (`mockito::Server::new_async()`) to spin up in-process HTTP servers.
@@ -326,7 +326,7 @@ These tests cover the largest surface area and run without any external services
 ### Layer 1.5 — CLI integration tests (no external dependencies)
 
 ```bash
-cargo test -p batlehub-cli --test integration
+cargo test -p batlehub-cli --test it integration::
 ```
 
 `cli/tests/integration.rs` compiles `batlehub-cli` as a real binary and invokes it as a subprocess against a genuine in-memory batlehub server started in the same process. The binary path is resolved at compile-time via `env!("CARGO_BIN_EXE_batlehub-cli")`, so cargo automatically rebuilds the binary before running the tests.
@@ -457,11 +457,11 @@ cargo install cargo-llvm-cov
 cargo llvm-cov --no-report --workspace
 
 # Add each integration test that needs separate invocation
-cargo llvm-cov --no-report -p batlehub-adapters --test actions_oidc
-cargo llvm-cov --no-report -p batlehub-adapters --test pg_cache     # needs DATABASE_URL
-cargo llvm-cov --no-report -p batlehub-adapters --test local_registry  # needs DATABASE_URL
-cargo llvm-cov --no-report -p batlehub-adapters --test storage_router  # needs DATABASE_URL
-cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test s3_storage  # needs S3
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- actions_oidc::
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- pg_cache::     # needs DATABASE_URL
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- local_registry::  # needs DATABASE_URL
+cargo llvm-cov --no-report -p batlehub-adapters --test it -- storage_router::  # needs DATABASE_URL
+cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it -- s3_storage::  # needs S3
 
 # Generate the report
 cargo llvm-cov report --html --output-dir coverage/html

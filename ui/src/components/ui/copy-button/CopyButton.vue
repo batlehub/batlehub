@@ -34,15 +34,18 @@ const resolvedCopiedLabel = computed(() => props.copiedLabel ?? t("common.copied
 const emit = defineEmits<{ copied: [] }>();
 
 const copied = ref(false);
+const failed = ref(false);
 
 async function copy() {
   try {
     await navigator.clipboard.writeText(props.text);
   } catch {
-    // Refused clipboard (no permission, plain-HTTP homelab): the text is on
-    // screen and selectable, so stay silent rather than reject unhandled.
+    // Refused clipboard (no permission, plain HTTP has no `navigator.clipboard`):
+    // say so, the text is on screen to copy by hand.
+    failed.value = true;
     return;
   }
+  failed.value = false;
   copied.value = true;
   emit("copied");
   setTimeout(() => {
@@ -68,4 +71,7 @@ defineOptions({ inheritAttrs: false });
   >
     <slot :copied="copied">{{ copied ? resolvedCopiedLabel : resolvedLabel }}</slot>
   </Button>
+  <span v-if="failed" role="status" class="text-xs text-destructive">{{
+    t("common.copyFailed")
+  }}</span>
 </template>

@@ -197,8 +197,9 @@ impl ExploreCache {
         *seen = Some(now);
     }
 
-    /// [`Self::invalidate`] without the announcement.
-    async fn invalidate_local(&self, registry: Option<&str>) {
+    /// [`Self::invalidate`] without the announcement: for a caller every
+    /// replica runs anyway (the organisation snapshot rebuild).
+    pub(crate) async fn invalidate_local(&self, registry: Option<&str>) {
         match registry {
             None => {
                 self.packages.write().await.clear();
@@ -287,7 +288,10 @@ fn viewer_key_part(viewer: &crate::entities::ExploreViewer) -> String {
     if !viewer.is_authenticated && viewer.groups.is_empty() {
         return "anon".to_owned();
     }
-    let mut groups = viewer.normalised_groups();
+    // Raw spellings, not `member_subjects()`: those strip group spaces (org
+    // membership), while RFC 0015 grants on the same listing stay exact.
+    let mut groups: Vec<String> = viewer.user.iter().map(|u| format!("user:{u}")).collect();
+    groups.extend(viewer.groups.iter().map(|g| format!("group:{g}")));
     groups.sort();
     groups.dedup();
     format!("u:{}", groups.join(","))

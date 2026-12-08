@@ -197,9 +197,78 @@ pub async fn append_signature_headers(
 /// check fires.
 pub const MAX_UPLOAD_BYTES: u64 = 500 * 1024 * 1024;
 
+/// Refuse, before a byte of the body is read, a publish that cannot succeed:
+/// an anonymous caller (the core refuses a publisher with no `user_id`) and a
+/// declared `Content-Length` over [`MAX_UPLOAD_BYTES`].
+///
+/// The grant check itself stays in the core: it needs the coordinate, and
+/// most clients only send that inside the body. The cap is the body cap, not
+/// `max_artifact_size_bytes`, because an npm or multipart body is larger than
+/// the artifact it carries.
+pub fn admit_publish(
+    req: &HttpRequest,
+    identity: &batlehub_core::entities::Identity,
+) -> Result<(), AppError> {
+    if identity.user_id.is_none() {
+        return Err(AppError::from(CoreError::credential_denied(
+            "publishing requires an authenticated principal",
+        )));
+    }
+    let declared = req
+        .headers()
+        .get(actix_web::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|len| len > MAX_UPLOAD_BYTES) {
+        return Err(AppError::from(CoreError::PayloadTooLarge(format!(
+            "upload exceeds the {MAX_UPLOAD_BYTES}-byte limit"
+        ))));
+    }
+    Ok(())
+}
+
+/// A publish request's body, read only once [`admit_publish`] has let the
+/// caller through. Extracting it reads nothing, so the handler's own guards
+/// (registry type, mode) still answer first.
+pub struct PublishBody {
+    payload: actix_web::dev::Payload,
+    refusal: Option<AppError>,
+}
+
+impl actix_web::FromRequest for PublishBody {
+    type Error = AppError;
+    type Future = std::future::Ready<Result<Self, AppError>>;
+
+    fn from_request(req: &HttpRequest, payload: &mut actix_web::dev::Payload) -> Self::Future {
+        use actix_web::HttpMessage as _;
+        let anonymous = batlehub_core::entities::Identity::anonymous();
+        let refusal = match req.extensions().get::<batlehub_core::entities::Identity>() {
+            Some(identity) => admit_publish(req, identity).err(),
+            None => admit_publish(req, &anonymous).err(),
+        };
+        std::future::ready(Ok(Self {
+            payload: payload.take(),
+            refusal,
+        }))
+    }
+}
+
+impl PublishBody {
+    /// The whole body, bounded by [`MAX_UPLOAD_BYTES`], or the refusal.
+    pub async fn collect(self) -> Result<Bytes, AppError> {
+        match self.refusal {
+            Some(refusal) => Err(refusal),
+            None => collect_payload(self.payload).await,
+        }
+    }
+}
+
 /// Drain an actix streaming body into a contiguous `Bytes` buffer, bounded by
 /// [`MAX_UPLOAD_BYTES`].
-pub async fn collect_payload(mut payload: web::Payload) -> Result<Bytes, AppError> {
+pub async fn collect_payload<S>(mut payload: S) -> Result<Bytes, AppError>
+where
+    S: futures::Stream<Item = Result<Bytes, actix_web::error::PayloadError>> + Unpin,
+{
     let mut raw = BytesMut::new();
     while let Some(chunk) = payload.next().await {
         let chunk = chunk.map_err(|e| AppError::bad_request(e.to_string()))?;

@@ -133,6 +133,12 @@ impl AuditTrailStore for PgPackageRepository {
                     OR (action IN ('grant_write', 'grant_revoke')
                         AND (detail = 'subject=user:' || $7
                              OR starts_with(detail, 'subject=user:' || $7 || ' ')))
+                    -- An org member row names `user:<provider>:<id>`, any provider.
+                    OR (action IN ('org_member_set', 'org_member_removed')
+                        AND starts_with(detail, 'subject=user:')
+                        AND (split_part(substr(detail, 14), ' ', 1) = $7
+                             OR regexp_replace(split_part(substr(detail, 14), ' ', 1),
+                                               '^[^:]+:', '') = $7))
               END
             ORDER BY created_at
             LIMIT $8
@@ -310,8 +316,69 @@ impl AuditTrailStore for PgPackageRepository {
                 .db_err()?
                 .rows_affected();
         }
+        // Tokens and blocks commit on their own: nothing below may roll back
+        // a revocation.
         tx.commit().await.db_err()?;
-        Ok(ErasedElsewhere { tokens, blocks })
+
+        // RFC 0015-bis §9: a membership names the user as `user:<provider>:<id>`
+        // (or the bare id the other tables hold), an organisation and a retired
+        // slug their creator as `<provider>:<id>`. Every provider's row for the
+        // id goes, as every provider's token does, and one pseudonymised row per
+        // organisation replaces them, keeping the strongest role: two providers
+        // listing the same id must not become two rows under one key.
+        let mut tx = self.pool.begin().await.db_err()?;
+        let names =
+            |col: &str| format!("({col} = $1 OR regexp_replace({col}, '^[^:]+:', '') = $1)");
+        let rank = |col: &str| {
+            format!("CASE {col} WHEN 'owner' THEN 3 WHEN 'maintainer' THEN 2 ELSE 1 END")
+        };
+        let collapse = format!(
+            "WITH gone AS (
+                 DELETE FROM org_members
+                 WHERE subject LIKE 'user:%' AND {names}
+                 RETURNING org_slug, role, added_at
+             ), kept AS (
+                 INSERT INTO org_members (org_slug, subject, role, added_at)
+                 SELECT org_slug, 'user:' || $2,
+                        (array_agg(role ORDER BY {gone_rank} DESC))[1], min(added_at)
+                 FROM gone GROUP BY org_slug
+                 ON CONFLICT (org_slug, subject) DO UPDATE SET role =
+                     CASE WHEN {new_rank} > {old_rank} THEN EXCLUDED.role
+                          ELSE org_members.role END
+             )
+             SELECT count(*) FROM gone",
+            names = names("substr(subject, 6)"),
+            gone_rank = rank("role"),
+            new_rank = rank("EXCLUDED.role"),
+            old_rank = rank("org_members.role"),
+        );
+        // Safe: built from constant column names only; the ids are bound.
+        let mut memberships = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(collapse))
+            .bind(user_id)
+            .bind(pseudonym)
+            .fetch_one(&mut *tx)
+            .await
+            .db_err()? as u64;
+        for table in ["organisations", "org_slug_tombstones"] {
+            let sql = format!(
+                "UPDATE {table} SET created_by = $2 WHERE {}",
+                names("created_by")
+            );
+            // Safe: a constant table and column name; the ids are bound.
+            memberships += sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(user_id)
+                .bind(pseudonym)
+                .execute(&mut *tx)
+                .await
+                .db_err()?
+                .rows_affected();
+        }
+        tx.commit().await.db_err()?;
+        Ok(ErasedElsewhere {
+            tokens,
+            blocks,
+            memberships,
+        })
     }
 
     async fn subject_export(&self, user_id: &str) -> Result<serde_json::Value, CoreError> {

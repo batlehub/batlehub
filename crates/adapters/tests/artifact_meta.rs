@@ -4,7 +4,7 @@
 //!
 //!   task test:pg-cache                              # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test artifact_meta
+//!     cargo test -p batlehub-adapters --test it artifact_meta::
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,7 +15,7 @@ use batlehub_adapters::db::PgArtifactMetaRepository;
 use batlehub_core::ports::{ArtifactCacheMeta, ArtifactInventory, ArtifactMetaRecord};
 
 fn db_url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    crate::common::require_db_url()
 }
 
 static TEST_ID: AtomicU64 = AtomicU64::new(0);
@@ -483,7 +483,7 @@ async fn list_artifacts_by_package_groups_and_orders() {
         .unwrap();
     }
 
-    let rows = t.repo.list_artifacts_by_package().await.unwrap();
+    let rows = t.repo.list_artifacts_by_package("npm").await.unwrap();
     // Filter to our test package only
     let pkg_rows: Vec<_> = rows
         .iter()

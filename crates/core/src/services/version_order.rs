@@ -140,6 +140,33 @@ fn parse(raw: &str) -> Option<Parsed> {
 /// for the shape PEP 440 defines: a numeric core, then `a`/`b`/`rc`/`alpha`/
 /// `beta`/`dev`/`post`-style marker. A letter anywhere else still reads as a
 /// release, because guessing wider would start calling `1.0.0final` one.
+/// RFC 0015 §4.5's `monotonic` refusal of `version` against the versions the
+/// package already has, or `None` when it may be published. A coordinate that
+/// already exists is not a new version, so monotonic has nothing to say about
+/// it (that is `immutable`'s question).
+pub fn monotonic_refusal<'a>(
+    name: &str,
+    version: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> Option<crate::error::CoreError> {
+    let existing: Vec<&str> = existing.into_iter().collect();
+    if existing.contains(&version) {
+        return None;
+    }
+    // The newest by this server's one ordering function, not by publish date:
+    // "newest" here is a statement about the version *number*.
+    let newest = existing.into_iter().min_by(|a, b| newest_first(a, b))?;
+    if newest_first(version, newest) == Ordering::Less {
+        return None;
+    }
+    Some(crate::error::CoreError::Conflict(format!(
+        "monotonic versioning: '{version}' does not sort above '{newest}', the newest version of \
+         {name} in this registry. A yanked or deleted version still counts — that is what stops \
+         a coordinate from being re-taken. Bulk-import a history with monotonic = false and \
+         enable it afterwards."
+    )))
+}
+
 pub fn is_prerelease(version: &str) -> bool {
     // Composer dev-branch aliases are always pre-release.
     if version.starts_with("dev-") || version.ends_with("-dev") {

@@ -10,9 +10,9 @@
 //! as caller discipline, so it holds under the concurrency mise's retries
 //! actually produce.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_air_gap
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_air_gap::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

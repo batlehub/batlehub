@@ -33,6 +33,21 @@ impl StorageBackend for InMemoryStorageBackend {
         Ok(())
     }
 
+    async fn store_new(
+        &self,
+        key: &str,
+        data: Bytes,
+        meta: StorageMeta,
+    ) -> Result<bool, CoreError> {
+        match self.data.write().await.entry(key.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(_) => Ok(false),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((data, meta));
+                Ok(true)
+            }
+        }
+    }
+
     async fn retrieve(&self, key: &str) -> Result<Option<StoredArtifact>, CoreError> {
         let map = self.data.read().await;
         Ok(map.get(key).map(|(data, meta)| {
@@ -121,6 +136,15 @@ mod tests {
             content_type: None,
             checksum: None,
         }
+    }
+
+    #[tokio::test]
+    async fn store_new_does_not_overwrite() {
+        let s = InMemoryStorageBackend::new();
+        assert!(s.store_new("k", Bytes::from("a"), meta(1)).await.unwrap());
+        assert!(!s.store_new("k", Bytes::from("b"), meta(1)).await.unwrap());
+        let mut stream = s.retrieve("k").await.unwrap().unwrap().stream;
+        assert_eq!(stream.next().await.unwrap().unwrap(), Bytes::from("a"));
     }
 
     #[tokio::test]

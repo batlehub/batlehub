@@ -1,10 +1,9 @@
 use super::{
-    collect_payload, content_type_for, get, maven_artifact_storage_key, maven_local_response,
-    parse_maven_path, parse_pom, proxy_document, proxy_stream, put, require_local_mode,
-    require_registry_type, web, AppError, Arc, AuthIdentity, Digest, HttpResponse,
-    LocalRegistryService, MavenPathKind, NotificationService, PackageId, ProxyService,
-    PublishPolicyRequest, PublishRequest, RegistryMap, RegistryMode, RegistryModeMap, Responder,
-    Sha256, StorageMeta,
+    content_type_for, get, maven_artifact_storage_key, maven_local_response, parse_maven_path,
+    parse_pom, proxy_document, proxy_stream, put, require_local_mode, require_registry_type, web,
+    AppError, Arc, AuthIdentity, Digest, HttpResponse, LocalRegistryService, MavenPathKind,
+    NotificationService, PackageId, ProxyService, PublishBody, PublishPolicyRequest,
+    PublishRequest, RegistryMap, RegistryMode, RegistryModeMap, Responder, Sha256, StorageMeta,
 };
 use crate::handlers::proxy::common::fetch_proxy_document;
 use crate::handlers::schemas::{ArtifactBytes, OkResponse};
@@ -198,7 +197,7 @@ async fn composed_metadata_checksum(
 pub async fn maven_put(
     path: web::Path<(String, String)>,
     identity: AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -224,7 +223,7 @@ pub async fn maven_put(
             version,
             filename,
         } => {
-            let bytes = collect_payload(payload).await?;
+            let bytes = payload.collect().await?;
 
             if filename == "maven-metadata.xml" {
                 return Ok(HttpResponse::Ok().json(OkResponse::new()));
@@ -272,8 +271,10 @@ pub async fn maven_put(
                 }
 
                 if let Err(e) = local_svc
-                    .storage
-                    .store(
+                    .store_publish_file(
+                        &registry,
+                        &name,
+                        &version,
                         &storage_key,
                         bytes,
                         StorageMeta {

@@ -150,7 +150,7 @@ async function simulate() {
     }
     result.value = res.data ?? null;
   } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = extractMessage(e);
   } finally {
     loading.value = false;
   }

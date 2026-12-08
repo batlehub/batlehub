@@ -225,6 +225,11 @@ pub enum Action {
     /// conjunction with proxy access, so borrowing it here would make this
     /// endpoint's gate depend on a flag about a different surface.
     PackagesRead,
+    /// Creating an organisation (RFC 0015-bis). Instance tier, admin-only by default.
+    OrgsCreate,
+    /// Attaching a prefix to an organisation (RFC 0015-bis), per registry.
+    /// `openvsx:namespace:claim` implies it.
+    NamespacesClaim,
 
     // ── ecosystem verbs ──────────────────────────────────────────────────────
     /// npm: repointing what `latest` (or any tag) resolves to.
@@ -327,6 +332,8 @@ impl Action {
         Action::ScansRun,
         Action::TombstonesRead,
         Action::PackagesRead,
+        Action::OrgsCreate,
+        Action::NamespacesClaim,
         Action::NpmDistTagsWrite,
         Action::OpenvsxNamespaceClaim,
         Action::TerraformSigningKeysWrite,
@@ -374,6 +381,8 @@ impl Action {
             Action::ScansRun => "scans:run",
             Action::TombstonesRead => "tombstones:read",
             Action::PackagesRead => "packages:read",
+            Action::OrgsCreate => "orgs:create",
+            Action::NamespacesClaim => "namespaces:claim",
             Action::NpmDistTagsWrite => "npm:dist-tags:write",
             Action::OpenvsxNamespaceClaim => "openvsx:namespace:claim",
             Action::TerraformSigningKeysWrite => "terraform:signing-keys:write",

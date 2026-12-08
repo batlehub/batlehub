@@ -3,6 +3,7 @@ pub mod artifact;
 pub mod auth;
 pub mod authz;
 pub mod journeys;
+pub mod org;
 pub mod owner;
 pub mod package;
 pub mod publish;
@@ -31,9 +32,14 @@ pub struct SeedFetch {
 
 /// One artifact, as the bundle export needs it: the bytes, the key the
 /// server keeps them under, and what the security layer said.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct FetchedForBundle {
-    pub bytes: Vec<u8>,
+    /// The body, spooled to an unlinked temp file while it was hashed: an
+    /// estate of artifacts does not fit in memory.
+    pub file: std::fs::File,
+    pub size: u64,
+    /// Hex SHA-256 of the body.
+    pub sha256: String,
     /// `X-BatleHub-Storage-Key`. `None` from a server too old to send it,
     /// in which case the export falls back to the plan's derived key and
     /// says so.
@@ -359,8 +365,11 @@ impl BatleHubClient {
         let ref_kind = header("X-BatleHub-Ref-Kind");
         let resolved_commit = header("X-BatleHub-Resolved-Commit");
         let requested_ref = header("X-BatleHub-Ref-Requested");
+        let (file, size, sha256) = spool_hashed(resp).await?;
         Ok(FetchedForBundle {
-            bytes: resp.bytes().await?.to_vec(),
+            file,
+            size,
+            sha256,
             storage_key,
             package_name,
             version,
@@ -452,4 +461,26 @@ async fn expect_no_content(resp: reqwest::Response) -> Result<()> {
         let body = resp.text().await.unwrap_or_default();
         Err(crate::exit::ApiError::from_body(status.as_u16(), &body).into())
     }
+}
+
+/// `resp`'s body written to an unlinked temp file as it arrives, with its
+/// length and hex SHA-256; the file is rewound for the reader.
+async fn spool_hashed(resp: reqwest::Response) -> Result<(std::fs::File, u64, String)> {
+    use futures::StreamExt;
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+    let mut file = tokio::fs::File::from_std(tempfile::tempfile()?);
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    let mut body = resp.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        hasher.update(&chunk);
+        size += chunk.len() as u64;
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    file.rewind().await?;
+    Ok((file.into_std().await, size, hex::encode(hasher.finalize())))
 }

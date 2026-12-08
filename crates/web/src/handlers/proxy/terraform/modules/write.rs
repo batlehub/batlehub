@@ -1,9 +1,8 @@
 use super::{
-    collect_payload, delete, extract_signature_headers, post, require_local_mode,
-    require_registry_type, require_segments, terraform_set_yanked, web, AppError, Arc,
-    ArtifactSignature, AuthIdentity, Digest, HttpRequest, LocalRegistryService,
-    NotificationService, PublishRequest, RegistryMap, RegistryModeMap, Responder, Sha256,
-    TerraformYankRequest,
+    delete, extract_signature_headers, post, require_local_mode, require_registry_type,
+    require_segments, terraform_set_yanked, web, AppError, Arc, ArtifactSignature, AuthIdentity,
+    Digest, HttpRequest, LocalRegistryService, NotificationService, PublishBody, PublishRequest,
+    RegistryMap, RegistryModeMap, Responder, Sha256, TerraformYankRequest,
 };
 use crate::handlers::schemas::MessageResponse;
 
@@ -40,7 +39,7 @@ pub async fn terraform_module_upload(
     req: HttpRequest,
     path: web::Path<(String, String, String, String, String)>,
     identity: AuthIdentity,
-    payload: web::Payload,
+    payload: PublishBody,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -60,7 +59,7 @@ pub async fn terraform_module_upload(
         ("version", &version),
     ])?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
     let checksum = hex::encode(Sha256::digest(&bytes));
     let index_metadata = serde_json::json!({
         "namespace": namespace,

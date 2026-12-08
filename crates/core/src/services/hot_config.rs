@@ -468,11 +468,23 @@ pub struct HotConfig {
     /// wired none, and is *not* the same as "they deny": a tier with no rows
     /// inherits.
     pub grant_repo: Option<Arc<dyn crate::ports::GrantRepository>>,
+    /// RFC 0015-bis §5.2: the organisations' role grants, rebuilt from the
+    /// store on every membership write. One handle shared across reloads, so a
+    /// reload keeps the current snapshot instead of overwriting a newer one.
+    pub org_grants: Arc<crate::services::org_grants::OrgGrants>,
+    /// The organisation tables, read per request by the write gate and the `team`
+    /// visibility check — never through the snapshot, so neither can be stale.
+    /// `None` keeps the pre-organisation claim behaviour (fixtures, no database).
+    pub org_store: Option<Arc<dyn crate::ports::OrganisationPort>>,
     /// The `[[auth]]` names whose identities carry a user id (plus
     /// `static-token` when a static token sets one): what a `user:` grant or a
     /// user owner written as a bare id is scoped against
     /// ([`crate::entities::scope_user_principal`]).
     pub user_providers: Vec<String>,
+    /// `static-token:<id>` for every static token that sets a `user_id`, sorted:
+    /// users the organisations' member check accepts without a sign-in event
+    /// (RFC 0015-bis §4.3), since a static-token caller never signs in.
+    pub static_token_principals: Vec<String>,
     /// Where forge ref resolutions are remembered (RFC 0019 §5.2).
     ///
     /// `None` means refs still resolve — resolution is what builds the cache
@@ -704,7 +716,10 @@ impl Default for HotConfig {
             signing_keys: None,
             policy_tiers: HashMap::new(),
             grant_repo: None,
+            org_grants: crate::services::org_grants::OrgGrants::new(),
+            org_store: None,
             user_providers: Vec::new(),
+            static_token_principals: Vec::new(),
             ref_resolutions: None,
             rate_limit_budget: None,
             forge_refs: HashMap::new(),

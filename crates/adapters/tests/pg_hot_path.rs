@@ -11,9 +11,9 @@
 //! Requires a running PostgreSQL instance. Set `DATABASE_URL` to opt in:
 //!
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_hot_path
+//!     cargo test -p batlehub-adapters --test it pg_hot_path::
 
-mod common;
+use crate::common;
 
 use chrono::Utc;
 use uuid::Uuid;

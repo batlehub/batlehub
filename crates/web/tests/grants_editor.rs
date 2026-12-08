@@ -7,7 +7,7 @@
 //! is a disclosure of names and numbers, and it is a disclosure through the
 //! protocol document rather than through the service.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

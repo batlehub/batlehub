@@ -761,7 +761,8 @@ batlehub-cli me show                      # user, role, groups, as the server se
 batlehub-cli me quota                     # your usage against each registry's quota
 batlehub-cli me downloads [--denied] [--limit 50] [--days <n>]
 batlehub-cli me advisories                # advisories on versions you published or pulled
-batlehub-cli me namespaces                # the team namespaces you belong to
+batlehub-cli me orgs                      # the organisations you belong to, with your role
+batlehub-cli me namespaces                # deprecated: the claim view of `me orgs`
 ```
 
 `me downloads --denied` lists only your refused downloads, each with its reason
@@ -1289,6 +1290,40 @@ batlehub-cli user unblock <user-id>
 All three change who can do what, and take effect immediately.
 `namespace remove` reopens a prefix to anyone who can publish in the registry,
 which is the one here whose blast radius is larger than it looks.
+`namespace list|claim|remove` are deprecated and answer for one more minor
+release: they now write [organisations](#organisations), and print a warning.
+
+### Organisations {#organisations}
+
+An organisation owns namespaces on local and hybrid registries and has members
+with one of three roles: `member` reads, `maintainer` also publishes and yanks,
+`owner` also deletes and runs the organisation (RFC 0015-bis).
+
+```
+batlehub-cli org list [--all]               # --all: every one, the ownerless worklist included [admin]
+batlehub-cli org create <slug> [--name <name>] [--description <text>]
+batlehub-cli org show   <slug>
+batlehub-cli org edit   <slug> [--name <name>] [--description <text>] [--default-visibility <v|none>]
+batlehub-cli org delete <slug>
+
+batlehub-cli org member list   <slug>
+batlehub-cli org member add    <slug> <subject> --role owner|maintainer|member
+batlehub-cli org member remove <slug> <subject>
+
+batlehub-cli org namespace list   <slug>
+batlehub-cli org namespace attach <slug> <registry> <prefix>
+batlehub-cli org namespace detach <slug> <registry> <prefix>
+
+batlehub-cli org packages <slug> [--registry <registry>] [--page <n>]   # 100 a page, from 0; "page N, M of TOTAL" on stderr when more remain
+batlehub-cli org handover <slug>             # remove the package owner rows left under its prefixes
+```
+
+A subject is `user:<provider>:<id>` (someone this server knows: they signed in,
+own a personal access token, or a static token declares them) or
+`group:<provider>:<name>`. Creating needs `orgs:create` and attaching needs
+`namespaces:claim` on the registry; both are admin-only unless a grant opens
+them. A refusal exits non-zero with the server's message, for example
+`error: alice is the last owner of acme; add another owner first`.
 
 ### SBOM
 

@@ -17,7 +17,7 @@
 //!
 //! A test that only checked the happy path would pass against either.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -5,9 +5,9 @@
 //! The one test that needs the listener runs its polling half before
 //! starting it, on the repository's own cache set.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_fill_leases
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_fill_leases::
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

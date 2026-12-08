@@ -1,6 +1,6 @@
 ---
 sourcePath: use/index.md
-sourceHash: a3d16c374760ae65
+sourceHash: 7b035faf28cf42f3
 ---
 
 # Utiliser BatleHub
@@ -218,88 +218,14 @@ dotnet list package --vulnerable --include-transitive
 
 ---
 
-## Le tableau de bord de namespace d'équipe {#team-namespace}
+## Organisations {#organisations}
 
-Si votre administrateur a attribué des namespaces à votre groupe, la page
-**Namespace d'équipe**, à l'adresse `/my-namespace`, réunit en un seul endroit ce
-que vous possédez, les paquets publiés, la gestion de la visibilité et le
-téléversement de nouveaux paquets, sans passer par la CLI.
-
-### Vos groupes {#ns-groups}
-
-La carte du haut liste tous les groupes du fournisseur d'authentification
-auxquels vous appartenez. Ce sont les valeurs que votre administrateur emploie
-pour créer les namespaces. Les espaces sont retirés des noms de groupe parce
-qu'un préfixe de paquet ne peut pas en contenir : `"oidc:my team"` est affiché et
-comparé comme `"oidc:myteam"`.
-
-### Vos namespaces {#ns-namespaces}
-
-La table **Mes namespaces** montre chaque préfixe attribué à vos groupes, tous
-registres confondus. Chaque ligne indique :
-
-| Colonne | Description |
-|--------|-------------|
-| Registre | Le registre auquel s'applique cette attribution |
-| Préfixe | Le préfixe de nom de paquet que votre groupe possède |
-| Groupe | L'identifiant du groupe (espaces retirés) |
-
-Cliquez sur une ligne pour charger les paquets publiés sous ce namespace.
-
-### Parcourir et gérer les paquets {#ns-packages}
-
-Après un clic sur une ligne de namespace, la carte **Paquets** montre toutes les
-versions publiées sous ce préfixe. Les colonnes couvrent le nom du paquet, la
-version, la visibilité, le publieur et la date de publication.
-
-**Changer la visibilité directement :**
-
-Cliquez sur le badge de visibilité d'une ligne (ou sur le bouton « Modifier la
-visibilité ») pour ouvrir une liste déroulante. Choisissez le nouveau niveau puis
-cliquez sur **Enregistrer** :
-
-| Niveau | Qui peut télécharger |
-|-------|-----------------|
-| `public` | Tout le monde, y compris sans authentification |
-| `internal` | Tout utilisateur authentifié |
-| `team` | Les membres de votre groupe uniquement |
-
-Les résultats sont paginés (50 par page). Les boutons Précédent / Suivant
-permettent de naviguer.
-
-### Téléverser des paquets {#ns-upload}
-
-La carte **Téléverser un paquet** permet de publier directement depuis le
-navigateur, pour les types de registre qui acceptent l'envoi d'un fichier
-binaire. Seuls les registres en mode `local` ou `hybrid` apparaissent dans le
-sélecteur.
-
-#### Envoi de fichier (navigateur)
-
-| Type de registre | Fichier accepté | Champs supplémentaires |
-|--------------|---------------|--------------|
-| RubyGems | `.gem` | Aucun — le nom et la version sont lus dans la gem |
-| Composer | `.zip` | Aucun — le nom et la version sont lus dans le `composer.json` de l'archive |
-| OpenVSX / place de marché VS Code | `.vsix` | Identifiant d'extension (`publisher.name`) et version |
-| Modules Go | `.zip` | Chemin du module (par ex. `github.com/org/repo`) et version (par ex. `v1.0.0`) |
-| PyPI | `.whl`, `.tar.gz`, `.zip` | Aucun — le nom et la version sont extraits du nom de fichier |
-| Conda | `.tar.bz2`, `.conda` | Plateforme (par ex. `linux-64`) — le nom, la version et le build sont lus dans `info/index.json` |
-
-Sélectionnez le registre, remplissez les champs supplémentaires éventuels,
-choisissez le fichier et cliquez sur **Téléverser**.
-
-::: tip Format du zip d'un module Go
-Le zip doit suivre la disposition standard des modules Go : chaque entrée doit
-être préfixée par `{module}@{version}/`. `go mod zip` produit cette disposition
-automatiquement.
-:::
-
-#### CLI (npm, Cargo, Maven, Terraform, NuGet)
-
-Pour les types de registre sans format binaire adapté au navigateur, l'onglet
-**Instructions CLI** affiche des commandes prêtes à coller, préremplies avec le
-nom de votre registre. La [référence des registres](/fr/registries/) donne les
-étapes complètes de chaque écosystème.
+Si votre équipe publie sous un préfixe de nom comme `@acme`, ce préfixe peut
+appartenir à une [organisation](/fr/use/organisations) : sa page,
+`/orgs/<slug>`, liste ses paquets, ses membres et ses namespaces, et ses
+mainteneurs y publient et téléversent. **Mon compte → Organisations** (`/me/orgs`)
+liste les vôtres. L'ancienne page **Namespace d'équipe** (`/my-namespace`) ouvre
+désormais cette liste.
 
 ---
 

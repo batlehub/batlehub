@@ -8,6 +8,7 @@
  * are this replica's since it started; the Monitoring link is the estate-wide
  * view, and its history.
  */
+import { extractMessage } from "@/composables/useApi";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute, useRouter } from "vue-router";
@@ -79,7 +80,7 @@ async function load() {
       state.value = "error";
     }
   } catch (e) {
-    loadError.value = (e as Error).message;
+    loadError.value = extractMessage(e);
     state.value = "error";
   }
 }
@@ -130,7 +131,7 @@ async function loadHistory() {
     }
     points.value = data.per_registry.find((r) => r.registry === name.value)?.points ?? [];
   } catch (e) {
-    historyError.value = (e as Error).message;
+    historyError.value = extractMessage(e);
   } finally {
     historyLoading.value = false;
   }

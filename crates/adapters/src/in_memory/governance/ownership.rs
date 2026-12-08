@@ -171,6 +171,28 @@ impl OwnershipPort for InMemoryOwnershipStore {
         owned.sort();
         Ok(owned)
     }
+
+    async fn owned_under(
+        &self,
+        namespaces: &[batlehub_core::entities::OrgNamespace],
+    ) -> Result<Option<Vec<(String, u64)>>, CoreError> {
+        let map = self.data.read().await;
+        let mut out: std::collections::BTreeMap<String, u64> = Default::default();
+        for ((registry, package), owners) in map.iter() {
+            if owners.is_empty() {
+                continue;
+            }
+            // The longest prefix owns, as `find_namespace` answers.
+            if let Some(ns) = namespaces
+                .iter()
+                .filter(|ns| ns.registry == *registry && ns.covers(package))
+                .max_by_key(|ns| ns.prefix.len())
+            {
+                *out.entry(ns.slug.clone()).or_default() += 1;
+            }
+        }
+        Ok(Some(out.into_iter().collect()))
+    }
 }
 
 #[cfg(test)]

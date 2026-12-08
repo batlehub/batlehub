@@ -6,7 +6,7 @@ import { client } from "@/client/client.gen";
 import { me, listOidcProviders } from "@/client/sdk.gen";
 import type { MeResponse, OidcProviderInfo } from "@/client/types.gen";
 import { useAuth, storeTokens } from "@/composables/useAuth";
-import { generateOidcState } from "@/router";
+import { generateOidcState, safeRedirect } from "@/router";
 import { API_BASE_URL } from "@/config";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -36,9 +36,7 @@ const loading = ref(false);
 const oidcLoadingProvider = ref<string | null>(null);
 const oidcProviders = ref<OidcProviderInfo[]>([]);
 
-const redirect = computed(() =>
-  typeof route.query.redirect === "string" ? route.query.redirect : "/packages",
-);
+const redirect = computed(() => safeRedirect(route.query.redirect));
 
 // Already signed in → skip the login page.
 onMounted(async () => {
@@ -112,7 +110,7 @@ function signInWithOidc(providerName: string) {
   oidcLoadingProvider.value = providerName;
   // Generate a random state, store in sessionStorage for CSRF validation,
   // then hand off to the backend which threads it through to the provider.
-  const state = generateOidcState();
+  const state = generateOidcState(redirect.value);
   const params = new URLSearchParams({ state, provider: providerName });
   globalThis.location.href = `${API_BASE_URL}/api/v1/auth/oidc/login?${params}`;
 }

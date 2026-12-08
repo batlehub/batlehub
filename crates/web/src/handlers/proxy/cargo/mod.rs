@@ -12,8 +12,8 @@ use batlehub_core::{
 };
 
 use super::common::{
-    collect_payload, extract_signature_headers, proxy_document, registry_public_base,
-    require_local_mode, serve_local_or_proxy_artifact, ArtifactSignature, LocalOrProxyArtifactOpts,
+    extract_signature_headers, proxy_document, registry_public_base, require_local_mode,
+    serve_local_or_proxy_artifact, ArtifactSignature, LocalOrProxyArtifactOpts, PublishBody,
 };
 use crate::{
     error::AppError, extractors::AuthIdentity, services::NotificationService, CargoIndexMap,

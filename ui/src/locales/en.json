@@ -39,11 +39,11 @@
   },
   "account": {
     "cli": "CLI",
-    "description": "Your profile, tokens, namespace and CLI.",
-    "namespace": "Namespace",
+    "description": "Your profile, tokens, organisations and CLI.",
     "profile": "Profile",
     "title": "My account",
-    "tokens": "Tokens"
+    "tokens": "Tokens",
+    "orgs": "Organisations"
   },
   "adminAccessCheck": {
     "packageName": "Package name",
@@ -365,7 +365,6 @@
     "releaseImports": "Release imports",
     "sbomExport": "SBOM export",
     "subscriptions": "Notification subscriptions",
-    "teamNamespaces": "Team namespaces",
     "upstream": "Upstream disappearance",
     "warming": "Cache warming",
     "registriesSection": "Registries",
@@ -373,7 +372,8 @@
     "access": "Access",
     "system": "System",
     "instanceSecurity": "Instance security",
-    "instanceSecuritySummary": "Summary"
+    "instanceSecuritySummary": "Summary",
+    "organisations": "Organisations"
   },
   "adminFindings": {
     "anySeverity": "Any severity",
@@ -476,7 +476,7 @@
     "bulkWithFailures": "{done} {failed} failed. | {done} {failed} failed.",
     "deleteConsequence": "The artifacts and their metadata are removed permanently. A client asking for this coordinate again will fetch it from upstream as if it had never been here.",
     "deleteSelected": "Delete selected",
-    "filterByNameRegistry": "Filter by name, registry, or version…",
+    "filterByNameRegistry": "Filter by name…",
     "filterPackages": "Filter packages",
     "itemPackage": "package",
     "itemPackageRecord": "package record",
@@ -512,26 +512,6 @@
     "spdxBlurb": "{name} — ISO/IEC standard widely used for compliance and license tracking. Preferred for legal review and OpenChain-conformant workflows.",
     "flagsLink": "What the flag sources said about these versions → Security › Flags",
     "pageDescription": "One SBOM for the organisation, merged from what this instance served over a time window."
-  },
-  "adminTeamNamespaces": {
-    "assignPackageNamePrefixesTo": "Assign package name prefixes to auth-provider groups to control who may publish within them.",
-    "claimNamespace": "Claim namespace",
-    "claimNoun": "namespace claim",
-    "claimedBy": "Claimed by",
-    "claiming": "Claiming…",
-    "groupId": "Group ID",
-    "mustMatchTheGroup": "Must match the group name in your auth provider's claims.",
-    "namespaceClaims": "Namespace claims",
-    "noNamespaceClaimsForThis": "No namespace claims for this registry.",
-    "optionalYourUserId": "Optional — your user ID",
-    "packagesStartingWith": "Packages whose name equals or starts with {prefix} will be restricted.",
-    "prefix": "Prefix",
-    "release": "Release",
-    "releaseExplanation": "The prefix {prefix} will no longer be restricted to group {group}. Any authenticated user will be able to publish packages under this prefix.",
-    "restrictPublishingIn": "Restrict publishing under a prefix in {registry} to a specific group.",
-    "selectARegistry": "Select a registry…",
-    "selectARegistryToView": "Select a registry to view namespace claims.",
-    "teamNamespaces": "Team Namespaces"
   },
   "adminUpstream": {
     "allRegistries": "All registries",
@@ -780,7 +760,6 @@
     "refreshing": "Refreshing…",
     "registry": "Registry",
     "registryLabel": "Registry:",
-    "release": "Release",
     "remove": "Remove",
     "reset": "Reset",
     "result": "Result",
@@ -819,7 +798,8 @@
     "spanHours": "{n} h",
     "spanMinutes": "{n} min",
     "spanSeconds": "{n} s",
-    "example": "e.g. {value}"
+    "example": "e.g. {value}",
+    "copyFailed": "Copy refused by the browser. Select the text and copy it by hand."
   },
   "config": {
     "copyToml": "Copy TOML",
@@ -901,13 +881,13 @@
     "aCacheAndRegistry": "A cache and registry for the packages your builds pull.",
     "browsePackages": "Browse packages",
     "configurationGuide": "Configuration guide",
-    "myNamespace": "My namespace",
     "openConfig": "Open config",
     "pointAToolAt": "Point a tool at this instance",
     "publishableCount": "{count} accepts publishes | {count} accept publishes",
     "registriesCouldNotLoad": "The registry list could not be loaded.",
     "registryCount": "{count} registry | {count} registries",
-    "youAre": "you: {role}"
+    "youAre": "you: {role}",
+    "myOrgs": "My organisations"
   },
   "locale": {
     "en": "English",
@@ -933,7 +913,8 @@
     "signInWithOidc": "Sign in with OIDC",
     "signInWithProvider": "Sign in with {provider}",
     "signInWithToken": "Sign in with token",
-    "signingIn": "Signing in…"
+    "signingIn": "Signing in…",
+    "sessionExpired": "Your session has expired. Sign in again to carry on where you were."
   },
   "movingRefs": {
     "commit": "Commit",
@@ -946,19 +927,6 @@
     "title": "Moving refs",
     "wasAt": "(was {sha})"
   },
-  "myNamespace": {
-    "browseNamespace": "Browse the packages of {ns}",
-    "chooseANamespaceTo": "Choose a namespace to browse its packages.",
-    "myNamespaces": "My namespaces",
-    "publishANewPackage": "Publish a new package to one of your registries.",
-    "publishedVersionsUnderTheSelected": "Published versions under the selected namespace.",
-    "selectANamespaceRowAbove": "Select a namespace row above to browse its packages.",
-    "teamNamespace": "Team Namespace",
-    "uploadPackage": "Upload package",
-    "viewAndManageThePackages": "View and manage the packages and namespaces owned by your groups.",
-    "youAreNotA": "You are not a member of any groups. Contact your administrator to be added to a team\n          namespace.",
-    "yourGroups": "Your groups"
-  },
   "myProfile": {
     "authProvider": "Auth provider",
     "dynamicGroups": "Dynamic groups assigned by your identity provider. Groups with a provider prefix (e.g. {example}) are scoped to that provider; unprefixed values were mapped directly to a role.",
@@ -968,18 +936,6 @@
     "tokensNeedOidc": "Personal tokens are created from a single sign-on session. You signed in with a token your administrator issued: ask them for another one, or sign in through single sign-on.",
     "userId": "User ID",
     "yourCurrentSessionInformation": "Your current session information."
-  },
-  "namespace": {
-    "noClaimsBody": "None of your groups own a package-name prefix on this instance. An administrator assigns these under Team Namespaces.",
-    "noClaimsTitle": "No namespace claims",
-    "noPackagesBody": "Packages appear once someone publishes under this namespace prefix.",
-    "noPackagesTitle": "Nothing published here yet"
-  },
-  "namespacePackagesTable": {
-    "editVisibility": "Edit visibility",
-    "packageVisibility": "Package visibility",
-    "publishedBy": "Published by",
-    "yanked": "(yanked)"
   },
   "namespaceUpload": {
     "cliInstructions": "CLI instructions",
@@ -1126,7 +1082,8 @@
       "security": "Security",
       "admin": "Administration"
     },
-    "securitySummary": "Scan status and verdict"
+    "securitySummary": "Scan status and verdict",
+    "organisation": "Organisation:"
   },
   "packageEventsTable": {
     "noEventsRecordedYet": "No events recorded yet.",
@@ -1339,7 +1296,6 @@
     "customTokenExpiryIn": "Custom token expiry in days",
     "days": "days",
     "daysShort": "{days}d",
-    "dismissAutoClearsIn": "Dismiss (auto-clears in 60 s)",
     "groupsAreASnapshot": "Picked from the groups you hold now. A token keeps the groups it was created with — it does not follow later changes, so re-create it if your teams change.",
     "noActiveTokensCreate": "No active tokens. Create one to get started.",
     "noGroupsShort": "public + internal only",
@@ -1376,11 +1332,11 @@
   },
   "userMenu": {
     "downloadCli": "Download CLI",
-    "myNamespace": "My Namespace",
     "myProfile": "My Profile",
     "myTokens": "My Tokens",
     "signIn": "Sign in",
-    "signOut": "Sign out"
+    "signOut": "Sign out",
+    "myOrgs": "My organisations"
   },
   "verdictPanel": {
     "title": "Supply-chain verdict for {version}",
@@ -1430,15 +1386,19 @@
   "visibility": {
     "internal": "Internal — authenticated users only",
     "public": "Public — anyone can download",
-    "team": "Team — namespace group members only"
+    "team": "Organisation — members of the owning organisation",
+    "private": "Private — only the grants written on this package"
   },
   "visibilityShort": {
     "internal": "Internal",
     "public": "Public",
-    "team": "Team"
+    "team": "Organisation",
+    "private": "Private"
   },
   "adminBanner": {
-    "description": "A message shown at the top of every page, to every visitor — for maintenance windows and incidents."
+    "description": "A message shown at the top of every page, to every visitor — for maintenance windows and incidents.",
+    "clearTitle": "Clear the banner for every visitor?",
+    "clearDescription": "The message stops showing at once, on every page. Setting it again means typing it again."
   },
   "displaySettings": {
     "changed": "{setting}: {value}",
@@ -1892,5 +1852,147 @@
   },
   "configWarnings": {
     "howToFix": "Details and fix"
+  },
+  "org": {
+    "loading": "Loading the organisation…",
+    "couldNotLoad": "Could not load the organisation {slug}",
+    "noun": "organisation",
+    "notFound": {
+      "title": "Organisation not found",
+      "body": "There is no organisation at this address, or you cannot see it."
+    },
+    "tabs": {
+      "label": "Organisation sections",
+      "packages": "Packages",
+      "members": "Members",
+      "namespaces": "Namespaces",
+      "settings": "Settings"
+    },
+    "packages": {
+      "all": "All",
+      "upload": "Upload",
+      "empty": "Nothing is published under this organisation's namespaces yet.",
+      "package": "Package",
+      "latest": "Latest",
+      "updated": "Updated"
+    },
+    "empty": {
+      "title": "No namespace yet.",
+      "body": "Attach a prefix on a registry so this organisation can publish.",
+      "attach": "Attach a namespace"
+    },
+    "attach": {
+      "description": "The organisation owns what is published under this prefix.",
+      "noRegistry": "No local or hybrid registry is configured; a proxy registry cannot be attached.",
+      "submit": "Attach",
+      "attaching": "Attaching…"
+    },
+    "members": {
+      "add": "Add member",
+      "member": "Member",
+      "kind": "Kind",
+      "role": "Role",
+      "kindUser": "user",
+      "kindGroup": "group",
+      "roleOf": "Role of {member}",
+      "remove": "Remove",
+      "removeTitle": "Remove {member}",
+      "removeBody": "{member} loses the access this membership gives. Access through a member group or a configuration grant stays.",
+      "notSeen": "not seen yet",
+      "notSeenHint": "No access token minted here has carried this group yet, and sign-ins record no groups: check the spelling against your identity provider.",
+      "keepsAccess": "{member} is also a member through {groups} and keeps that access.",
+      "removeAnyway": "Remove anyway",
+      "verbsPending": "migrated, role not yet confirmed",
+      "verbsPendingHint": "Moved from a namespace claim. It can still publish wherever a grant lets it, as before, but its role grants nothing until an owner confirms it.",
+      "confirmRole": "Confirm role",
+      "confirmRoleOf": "Confirm the role of {member}"
+    },
+    "addMember": {
+      "title": "Add a member",
+      "user": "User",
+      "group": "Group",
+      "who": "Who",
+      "userPlaceholder": "Three characters or more",
+      "groupPlaceholder": "provider:group-name",
+      "submit": "Add",
+      "adding": "Adding…"
+    },
+    "roles": {
+      "owner": "Owner",
+      "maintainer": "Maintainer",
+      "member": "Member",
+      "ownerHint": "can publish, delete, and manage members, namespaces and settings",
+      "maintainerHint": "can publish and yank",
+      "memberHint": "can read the organisation's packages"
+    },
+    "namespaces": {
+      "setup": "Setup",
+      "showSnippet": "Show snippet",
+      "detach": "Detach",
+      "detachOne": "Detach {ns}",
+      "noun": "namespace",
+      "detachConsequence": "The packages under {prefix} stay; the organisation's roles stop applying to them, and the configuration's grants decide who may publish.",
+      "status": "Status",
+      "ok": "ok",
+      "sealed": "sealed by operator",
+      "rolesOff": "roles disabled by operator"
+    },
+    "settings": {
+      "name": "Name",
+      "description": "Description",
+      "defaultVisibility": "Default visibility for new packages",
+      "notSet": "Not set — the registry's default applies",
+      "floorNote": "The operator may allow less here; a wider choice is refused and the answer names the limit.",
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Saved.",
+      "apply": "Apply to existing packages",
+      "applyBody": "Every package under this organisation's namespaces takes the saved default visibility, within the operator's limit.",
+      "applied": "{count} package updated. | {count} packages updated.",
+      "delete": "Delete organisation",
+      "detachFirst": "Detach every namespace first",
+      "deleteConsequence": "The organisation, its members and its page are removed. Its slug can never be used again.",
+      "floorDisabled": "disabled — the operator allows at most {floor} here",
+      "config": "Set in config (read-only)",
+      "configFloor": "floor {floor}",
+      "configRules": "rules: {rules}",
+      "notSealed": "not sealed"
+    },
+    "create": {
+      "title": "Create an organisation",
+      "slug": "Slug",
+      "slugHint": "Lower-case letters, digits and dashes. It is the page's address and is never reused.",
+      "submit": "Create",
+      "creating": "Creating…"
+    }
+  },
+  "myOrgs": {
+    "title": "My organisations",
+    "organisation": "Organisation",
+    "create": "Create an organisation",
+    "emptyTitle": "You are not a member of any organisation yet.",
+    "emptyBody": "An owner of an organisation can add you; ask your team lead."
+  },
+  "adminOrgs": {
+    "title": "Organisations",
+    "description": "Every organisation on this instance. One with no owner can only be run by an administrator.",
+    "create": "Create",
+    "ownerless": "{n} organisation has no owner — migrated from a namespace claim. | {n} organisations have no owner — migrated from namespace claims.",
+    "empty": "No organisation yet.",
+    "slug": "Slug",
+    "owners": "Owners",
+    "created": "Created",
+    "migrated": "migrated",
+    "addOwner": "Add owner",
+    "handover": "Hand to the org",
+    "handoverTitle": "Hand the packages to {slug}",
+    "handoverBody": "Removes the package owners left under this organisation's namespaces; its roles then decide who may publish.",
+    "handedOver": "{count} package handed to {slug}. | {count} packages handed to {slug}.",
+    "keepOwners": "{n} package keeps its owners | {n} packages keep their owners"
+  },
+  "notFoundPage": {
+    "title": "Page not found",
+    "description": "Nothing lives at this address. The link may be mistyped, or the page has moved.",
+    "toCatalog": "Go to the catalog"
   }
 }

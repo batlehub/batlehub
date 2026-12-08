@@ -8,9 +8,9 @@
 //! `task test:pg-scan-queue` sets `BATLEHUB_REQUIRE_DB=1`, so there a missing
 //! `DATABASE_URL` fails the suite instead of skipping it green.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_scan_queue
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_scan_queue::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

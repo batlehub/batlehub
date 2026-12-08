@@ -56,6 +56,37 @@ pub trait LocalRegistryBackend: Send + Sync {
         Ok(())
     }
 
+    /// [`Self::publish`] under `monotonic`: refused unless `pkg.version` sorts
+    /// above every version of the package, the reservations still in flight
+    /// included. The default checks then reserves, which two concurrent
+    /// publishes can both get through; a backend that can serialise the two
+    /// per package does.
+    async fn publish_monotonic(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+        let existing = self.get_versions(&pkg.registry, &pkg.name).await?;
+        if let Some(refusal) = crate::services::version_order::monotonic_refusal(
+            &pkg.name,
+            &pkg.version,
+            existing.iter().map(|p| p.version.as_str()),
+        ) {
+            return Err(refusal);
+        }
+        self.publish(pkg).await
+    }
+
+    /// [`Self::commit_publish`] of the reservation made at `published_at`
+    /// only: a reservation old enough to be taken for a crash leftover may
+    /// have been replaced by another publish of the same coordinate, and
+    /// committing that one would publish bytes this caller never wrote.
+    async fn commit_reservation(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        _published_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), CoreError> {
+        self.commit_publish(registry, name, version).await
+    }
+
     /// Mark a version as yanked. Also updates `index_metadata.yanked`.
     async fn yank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError>;
 
@@ -192,6 +223,21 @@ pub trait LocalRegistryBackend: Send + Sync {
         name: &str,
     ) -> Result<Vec<PublishedPackage>, CoreError>;
 
+    /// One *published* version of `name`, or `None`. The default reads every
+    /// version; a backend with an index on the coordinate reads one row.
+    async fn get_version(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<PublishedPackage>, CoreError> {
+        Ok(self
+            .get_versions(registry, name)
+            .await?
+            .into_iter()
+            .find(|p| p.version == version))
+    }
+
     /// Return `true` if at least one *published* version of `name` exists in `registry`.
     async fn exists(&self, registry: &str, name: &str) -> Result<bool, CoreError>;
 
@@ -240,6 +286,28 @@ pub trait LocalRegistryBackend: Send + Sync {
             "this local-registry backend cannot tombstone {name}@{version} in \
              registry '{registry}'; refusing to delete rather than free the coordinate"
         )))
+    }
+
+    /// [`Self::tombstone_version`], unless the version is pinned
+    /// (`retention_keep`): a retention run judged a snapshot, and a pin set
+    /// since must win. `false` when nothing was tombstoned.
+    ///
+    /// The default checks then tombstones, which a pin landing in between can
+    /// slip through; a backend that can do both in one statement does.
+    async fn tombstone_unpinned_version(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        deleted_by: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        match self.get_version(registry, name, version).await? {
+            Some(p) if !p.retention_keep => {
+                self.tombstone_version(registry, name, version, deleted_by)
+                    .await
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Return the tombstone for an exact coordinate, if the coordinate is spent.

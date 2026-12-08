@@ -11,7 +11,7 @@
 //!
 //! See `perf/README.md` § "CPU profile per path".
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::collections::{BTreeMap, BTreeSet};

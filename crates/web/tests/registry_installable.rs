@@ -8,7 +8,7 @@
 //!   "open" — no legacy access below admin, so `accessible_registries_for`
 //!            hides it; `[registries.grants]` opens it to `*`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -273,6 +273,10 @@ pub struct DocumentAudience<'a> {
     /// Beta-channel membership: a non-member's document has no pre-releases in
     /// it.
     beta_member: bool,
+    /// The organisations owning a namespace here that count this caller as a
+    /// member, sorted: `team` visibility (RFC 0015-bis), which a user subject
+    /// can satisfy, so `groups` alone does not decide it.
+    org_member_of: Vec<String>,
 }
 
 impl<'a> DocumentAudience<'a> {
@@ -283,6 +287,7 @@ impl<'a> DocumentAudience<'a> {
         local_read_grants: &'a [String],
         version_read_grants: &'a [String],
         beta_member: bool,
+        org_member_of: Vec<String>,
     ) -> Self {
         let mut groups: Vec<String> = identity.groups.iter().map(|g| g.replace(' ', "")).collect();
         groups.sort();
@@ -295,6 +300,7 @@ impl<'a> DocumentAudience<'a> {
             local_read_grants,
             version_read_grants,
             beta_member,
+            org_member_of,
         }
     }
 
@@ -321,6 +327,10 @@ impl<'a> DocumentAudience<'a> {
         feed(&mut hasher, "|");
         for node_key in self.version_read_grants {
             feed(&mut hasher, node_key);
+        }
+        feed(&mut hasher, "|");
+        for slug in &self.org_member_of {
+            feed(&mut hasher, slug);
         }
         hasher
             .finalize()
@@ -371,6 +381,13 @@ fn feed_readable(hasher: &mut sha2::Sha256, readable: &Readable) {
                 feed(hasher, &ns.prefix);
                 feed(hasher, bit(ns.grants_read));
                 feed(hasher, bit(ns.sealed));
+                feed(
+                    hasher,
+                    match ns.resets_to {
+                        None => "-",
+                        Some(v) => bit(v),
+                    },
+                );
             }
             // Already sorted and deduplicated by `with_package_grants`.
             for package in &scope.packages {
@@ -490,6 +507,9 @@ struct NamespaceRead {
     grants_read: bool,
     /// `grants = {}` — stops everything above it from flowing past (§4.3).
     sealed: bool,
+    /// An organisation namespace nested in another's: the outer one's role
+    /// grants stop here, and the fold restarts at what the TOML alone decides.
+    resets_to: Option<bool>,
 }
 
 impl Readable {
@@ -526,6 +546,7 @@ impl Readable {
                 prefix: prefix.clone(),
                 grants_read: grants_read(node),
                 sealed: node.grants.as_ref().is_some_and(GrantMap::is_sealed),
+                resets_to: None,
             })
             .collect();
 
@@ -540,6 +561,76 @@ impl Readable {
             namespaces,
             packages: Vec::new(),
         })
+    }
+
+    /// Add the attached organisations' role grants this subject holds `read` through
+    /// (RFC 0015-bis §5.1). A no-op on [`Readable::Everything`]: a role grant only widens.
+    ///
+    /// The entry sits where the organisation's node sits on the resolution path, so
+    /// a seal at or below its prefix cuts it here exactly as `resolve` does.
+    pub fn with_org_grants(
+        mut self,
+        orgs: &crate::services::org_grants::OrgSnapshot,
+        grants: &crate::entities::RegistryGrants,
+        read: Action,
+        subject: &Subject,
+    ) -> Readable {
+        let (Readable::Scoped(scope), Some(registry)) = (&mut self, grants.registry_name()) else {
+            return self;
+        };
+        // The longest prefix owns (`org_node_for`): where another organisation's
+        // namespace nests in this one, this one's role grants do not reach.
+        let all = orgs.namespaces(registry);
+        let masks: Vec<NamespaceRead> = all
+            .iter()
+            .filter(|ns| {
+                all.iter().any(|outer| {
+                    outer.slug != ns.slug
+                        && outer.prefix.len() < ns.prefix.len()
+                        && outer.covers(&ns.prefix)
+                })
+            })
+            .map(|ns| NamespaceRead {
+                prefix: ns.prefix.clone(),
+                grants_read: false,
+                sealed: false,
+                resets_to: Some(scope.toml_readable_above(&ns.prefix)),
+            })
+            .collect();
+        for org in orgs.for_registry(registry) {
+            let off = grants
+                .namespaces
+                .iter()
+                .any(|(p, n)| n.org_grants_off && *p == org.ns.prefix);
+            if off
+                || !crate::entities::resolve(std::slice::from_ref(&org.node), subject).holds(read)
+            {
+                continue;
+            }
+            let slot = crate::services::org_grants::org_slot(
+                scope.namespaces.iter().map(|n| n.prefix.as_str()),
+                &org.ns.prefix,
+            );
+            scope.namespaces.insert(
+                slot,
+                NamespaceRead {
+                    prefix: org.ns.prefix.clone(),
+                    grants_read: true,
+                    sealed: false,
+                    resets_to: None,
+                },
+            );
+        }
+        // After the role grants, so each mask lands before the nested
+        // organisation's own entry at the same prefix.
+        for mask in masks {
+            let slot = crate::services::org_grants::org_slot(
+                scope.namespaces.iter().map(|n| n.prefix.as_str()),
+                &mask.prefix,
+            );
+            scope.namespaces.insert(slot, mask);
+        }
+        self
     }
 
     /// Whether the package-tier query is worth making.
@@ -628,11 +719,16 @@ impl Readable {
             rules: scope
                 .namespaces
                 .iter()
-                .filter(|n| !n.prefix.is_empty() && (n.sealed || n.grants_read))
+                .filter(|n| {
+                    !n.prefix.is_empty() && (n.sealed || n.grants_read || n.resets_to.is_some())
+                })
                 .map(|n| crate::entities::ReadableRule {
                     prefix: n.prefix.clone(),
                     separator: separator.clone(),
-                    readable: if n.sealed { scope.floor_survives } else { true },
+                    readable: match n.resets_to {
+                        Some(v) => v,
+                        None => !n.sealed || scope.floor_survives,
+                    },
                 })
                 .collect(),
             packages: scope.packages.clone(),
@@ -669,6 +765,25 @@ impl Readable {
 }
 
 impl Scope {
+    /// What the TOML namespaces strictly above `prefix` decide for it, before
+    /// any organisation entry is added.
+    fn toml_readable_above(&self, prefix: &str) -> bool {
+        let mut readable = self.registry_grants_read;
+        for ns in &self.namespaces {
+            if ns.prefix.len() >= prefix.len()
+                || !crate::entities::namespace_matches(self.kind, &ns.prefix, prefix)
+            {
+                continue;
+            }
+            if ns.sealed {
+                readable = self.floor_survives;
+            } else if ns.grants_read {
+                readable = true;
+            }
+        }
+        readable
+    }
+
     fn contains(&self, package: &str) -> bool {
         use crate::entities::namespace_matches;
 
@@ -692,7 +807,9 @@ impl Scope {
             if !namespace_matches(self.kind, &ns.prefix, package) {
                 continue;
             }
-            if ns.sealed {
+            if let Some(v) = ns.resets_to {
+                readable = v;
+            } else if ns.sealed {
                 readable = self.floor_survives;
             } else if ns.grants_read {
                 readable = true;
@@ -1237,7 +1354,7 @@ mod document_key_tests {
     ) -> String {
         document_cache_key(
             "reg/versions",
-            &DocumentAudience::new(id, read, list, local, versions, beta),
+            &DocumentAudience::new(id, read, list, local, versions, beta, Vec::new()),
         )
     }
 
@@ -1441,7 +1558,7 @@ mod document_key_tests {
     fn two_documents_do_not_share_a_key() {
         let alice = identity(Role::User, Some("alice"), &[]);
         let all = Readable::Everything;
-        let audience = DocumentAudience::new(&alice, &all, &all, &[], &[], false);
+        let audience = DocumentAudience::new(&alice, &all, &all, &[], &[], false, Vec::new());
         assert_ne!(
             document_cache_key("reg/versions", &audience),
             document_cache_key("reg/names", &audience)
@@ -1462,5 +1579,114 @@ mod document_key_tests {
             key(&one, &all, &all, &[], false),
             key(&other, &all, &all, &[], false)
         );
+    }
+}
+
+/// RFC 0015-bis: migration 076 can nest one organisation's namespace in
+/// another's. The listing set must agree with `resolve` over
+/// `path_with_orgs`, where only the longest-prefix organisation's node sits.
+#[cfg(test)]
+mod org_nesting_tests {
+    use super::*;
+    use crate::entities::{
+        resolve, GrantMap, Node, OrgMember, OrgNamespace, OrgRole, RegistryGrants, RegistryKind,
+        SubjectMatcher, Tier,
+    };
+    use crate::ports::OrgDump;
+    use crate::services::org_grants::OrgSnapshot;
+
+    fn grants(toml: &[(&str, Option<GrantMap>)]) -> RegistryGrants {
+        RegistryGrants {
+            kind: RegistryKind::Npm,
+            registry: Node::new(
+                Tier::Registry,
+                "registry:reg",
+                Some(
+                    GrantMap::new().grant(SubjectMatcher::Role(Role::Admin), Action::ALL.to_vec()),
+                ),
+            ),
+            namespaces: toml
+                .iter()
+                .map(|(p, g)| {
+                    (
+                        (*p).to_owned(),
+                        Node::new(Tier::Namespace, format!("namespace:{p}"), g.clone()),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn orgs(web_pending: bool) -> OrgSnapshot {
+        let member = |group: &str, pending: bool| OrgMember {
+            subject: format!("group::{group}"),
+            role: OrgRole::Owner,
+            verbs_pending: pending,
+        };
+        let ns = |slug: &str, prefix: &str| OrgNamespace {
+            slug: slug.into(),
+            registry: "reg".into(),
+            prefix: prefix.into(),
+            separator: '/',
+        };
+        OrgSnapshot::build(&OrgDump {
+            orgs: vec![],
+            members: vec![
+                ("acme".into(), member("a", false)),
+                ("web".into(), member("w", web_pending)),
+            ],
+            namespaces: vec![ns("acme", "acme"), ns("web", "acme/web")],
+        })
+    }
+
+    #[test]
+    fn an_outer_org_role_does_not_list_a_nested_org_package() {
+        let open = Some(GrantMap::new().grant(SubjectMatcher::Anyone, [Action::ReleasesRead]));
+        let hierarchies = [
+            grants(&[]),
+            grants(&[("acme/web", Some(GrantMap::sealed()))]),
+            grants(&[("acme", open.clone())]),
+            grants(&[("acme", open), ("acme/web/deep", Some(GrantMap::sealed()))]),
+        ];
+        let mut outer_only_refused = 0;
+        for (h, g) in hierarchies.iter().enumerate() {
+            for web_pending in [false, true] {
+                let snap = orgs(web_pending);
+                for groups in [vec![], vec!["a"], vec!["w"], vec!["a", "w"]] {
+                    let subject = Subject::Identity(Identity {
+                        user_id: Some("u".into()),
+                        role: Role::User,
+                        auth_provider: None,
+                        groups: groups.iter().map(|s| (*s).to_owned()).collect(),
+                    });
+                    let set = Readable::from_registry(None, g, Action::ReleasesRead, &subject)
+                        .with_org_grants(&snap, g, Action::ReleasesRead, &subject);
+                    for pkg in [
+                        "acme",
+                        "acme/x",
+                        "acme/web",
+                        "acme/web/x",
+                        "acme/web/deep/y",
+                        "other",
+                    ] {
+                        let expected = resolve(&g.path_with_orgs(&snap, pkg), &subject)
+                            .holds(Action::ReleasesRead);
+                        let arm =
+                            format!("hierarchy {h}, web pending {web_pending}, groups {groups:?}");
+                        assert_eq!(set.contains(pkg), expected, "{pkg}: {arm}");
+                        assert_eq!(
+                            set.scope("reg").is_none_or(|s| s.contains(pkg)),
+                            expected,
+                            "{pkg} as data: {arm}"
+                        );
+                        if h == 0 && groups == ["a"] && pkg == "acme/web/x" {
+                            assert!(!expected, "the outer org's role stops at the nested org");
+                            outer_only_refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(outer_only_refused, 2);
     }
 }

@@ -642,6 +642,38 @@ async fn filter_no_beta_channel_shows_all_versions() {
     assert_eq!(doc["versions"].as_object().unwrap().len(), 2);
 }
 
+// A scoped name is one path segment in `dist.tarball`: the download route takes
+// `{package}` whole, and `@scope/name` left raw 404ed every `npm install` of a
+// scoped local package (found by npm, RFC 0015-bis §6.P case 7).
+#[tokio::test]
+async fn npm_tarball_url_encodes_a_scoped_name() {
+    let backend = InMemBackend::arc();
+    backend.seed(pkg("reg", "@acme/ui", "1.0.0"));
+    let s = svc(backend, None);
+    let doc = s
+        .get_npm_packument("reg", "@acme/ui", "http://localhost/proxy/reg", &anon())
+        .await
+        .unwrap();
+    assert_eq!(
+        doc["versions"]["1.0.0"]["dist"]["tarball"],
+        "http://localhost/proxy/reg/@acme%2Fui/1.0.0/tarball"
+    );
+    let one = s
+        .get_npm_version(
+            "reg",
+            "@acme/ui",
+            "1.0.0",
+            "http://localhost/proxy/reg",
+            &anon(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        one["dist"]["tarball"],
+        doc["versions"]["1.0.0"]["dist"]["tarball"]
+    );
+}
+
 // Beta channel configured; anonymous user sees only stable versions.
 #[tokio::test]
 async fn filter_non_member_hides_prerelease() {
@@ -948,6 +980,36 @@ impl TeamNamespacePort for MockTeamNamespace {
 
     async fn count_packages_in_namespace(&self, _: &str, _: &str) -> Result<u64, CoreError> {
         Ok(0)
+    }
+    async fn visible_orgs(
+        &self,
+        _: &crate::entities::ExploreViewer,
+        _: &[crate::entities::ReadableScope],
+        _: Option<&str>,
+        _: u64,
+        _: u64,
+    ) -> Result<(Vec<String>, u64), CoreError> {
+        Ok((vec![], 0))
+    }
+    async fn org_packages(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &crate::entities::ExploreViewer,
+        _: &[crate::entities::ReadableScope],
+        _: u64,
+        _: u64,
+    ) -> Result<(Vec<crate::entities::OrgPackage>, u64), CoreError> {
+        Ok((vec![], 0))
+    }
+    async fn org_package_counts(&self, _: &[String]) -> Result<Vec<(String, u64)>, CoreError> {
+        Ok(vec![])
+    }
+    async fn namespace_packages(
+        &self,
+        _: &crate::entities::OrgNamespace,
+    ) -> Result<Vec<crate::entities::OrgPackage>, CoreError> {
+        Ok(vec![])
     }
 }
 
@@ -3342,6 +3404,47 @@ mod write_verbs {
             s.publish(req).await.unwrap_err(),
             CoreError::AccessDenied(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn an_immutable_file_is_written_once_by_two_publishes() {
+        use crate::entities::{Immutable, RegistryPolicyTiers, VersioningRules};
+        let mut s = svc_with(
+            InMemBackend::arc(),
+            registry_granting(&[Action::ReleasesPublish]),
+        );
+        let storage = MemStore::arc();
+        s.storage = storage.clone();
+        let mut tiers = RegistryPolicyTiers::open(RegistryKind::Maven, "npm");
+        tiers.registry.versioning = Some(VersioningRules {
+            immutable: Immutable::Always,
+            ..Default::default()
+        });
+        s.hot.write().await.policy_tiers = [("npm".to_owned(), Arc::new(tiers))].into();
+        let put = |bytes: &'static [u8]| {
+            s.store_publish_file(
+                "npm",
+                "g:a",
+                "1.0",
+                "local:npm/g:a/1.0/a.jar",
+                Bytes::from_static(bytes),
+                StorageMeta::default(),
+            )
+        };
+
+        let (first, second) = tokio::join!(put(b"first"), put(b"second"));
+
+        assert!(first.is_ok());
+        assert!(matches!(second, Err(CoreError::Conflict(_))));
+        let stored = storage
+            .retrieve("local:npm/g:a/1.0/a.jar")
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = crate::ports::collect_byte_stream(stored.stream)
+            .await
+            .unwrap();
+        assert_eq!(&stored[..], b"first");
     }
 }
 

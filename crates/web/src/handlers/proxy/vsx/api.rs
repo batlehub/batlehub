@@ -15,7 +15,7 @@ use super::protocol::GalleryQuery;
 use super::render::{openvsx_extension_json, openvsx_search_json, GalleryUrls};
 use super::{require_single_segment, require_vsx, source, vsx_kind};
 use crate::handlers::proxy::common::{
-    collect_payload, dispatch_notification, registry_public_base, require_local_mode,
+    dispatch_notification, registry_public_base, require_local_mode, PublishBody,
 };
 use crate::handlers::schemas::{ArtifactBytes, ProtocolDocument, UpstreamDocument};
 use crate::{
@@ -62,7 +62,7 @@ use crate::{
 pub async fn openvsx_publish(
     req: HttpRequest,
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -73,7 +73,7 @@ pub async fn openvsx_publish(
     require_vsx(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
 
-    let vsix_bytes = collect_payload(payload).await?;
+    let vsix_bytes = payload.collect().await?;
 
     // The coordinate is only in the archive here, so a manifest we cannot read
     // means we do not know what is being published — refuse rather than invent.
@@ -542,10 +542,9 @@ pub async fn openvsx_namespace(
     // namespace is verified when nothing verified it is a claim about provenance
     // this server cannot back.
     let verified = local_svc
-        .namespace_claim(&registry, &namespace)
+        .namespace_verified(&registry, &namespace)
         .await
-        .map_err(AppError::from)?
-        .is_some();
+        .map_err(AppError::from)?;
 
     Ok(HttpResponse::Ok()
         .content_type("application/json")
@@ -775,11 +774,14 @@ pub struct ClaimNamespaceRequest {
         (status = 200, description = "Namespace claimed", body = crate::handlers::schemas::OkResponse),
         (status = 400, description = "Namespace or group missing"),
         (status = 403, description = "`openvsx:namespace:claim` required"),
+        (status = 404, description = "Unknown registry, or an organisation of that name the caller does not own"),
         (status = 409, description = "Already claimed"),
+        (status = 422, description = "The name does not map to an organisation slug"),
     ),
     security(("bearer_token" = [])),
 )]
 #[post("/proxy/{registry}/api/-/namespace/create")]
+#[allow(clippy::too_many_arguments)]
 pub async fn openvsx_namespace_create(
     path: web::Path<String>,
     query: web::Query<std::collections::HashMap<String, String>>,
@@ -787,6 +789,8 @@ pub async fn openvsx_namespace_create(
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+    orgs: Option<web::Data<Arc<batlehub_core::services::organisation::OrgService>>>,
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
     require_vsx(&registry, &map)?;
@@ -807,6 +811,28 @@ pub async fn openvsx_namespace_create(
         return Err(AppError::bad_request("group_id must not be empty"));
     }
 
+    // RFC 0015-bis §6.4 / §15 decision 18: under organisations the old verb
+    // stands in for both new ones, and the call creates or reuses an org.
+    if let Some(orgs) =
+        crate::handlers::back_office::org_service(&local_svc.hot, orgs.as_ref()).await?
+    {
+        local_svc
+            .authorize_openvsx_namespace_claim(&registry, &namespace, &identity.0)
+            .await
+            .map_err(AppError::from)?;
+        let facts = crate::handlers::back_office::registry_facts(&registry, &map, &mode_map)?;
+        orgs.openvsx_create(
+            &identity.0,
+            &identity.1,
+            &registry,
+            &namespace,
+            body.group_id.trim(),
+            facts,
+        )
+        .await
+        .map_err(AppError::from)?;
+        return Ok(HttpResponse::Ok().json(crate::handlers::schemas::OkResponse { ok: true }));
+    }
     local_svc
         .claim_openvsx_namespace(&registry, &namespace, &body.group_id, &identity.0)
         .await

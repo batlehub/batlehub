@@ -64,8 +64,8 @@ use batlehub_core::{
 };
 
 use super::common::{
-    attachment_disposition, collect_payload, collect_storage_stream, document_response,
-    proxy_stream, publish_and_respond, require_local_mode,
+    attachment_disposition, collect_storage_stream, document_response, proxy_stream,
+    publish_and_respond, require_local_mode, PublishBody,
 };
 use crate::handlers::schemas::{ArtifactBytes, ProtocolDocument, UpstreamDocument};
 use crate::middleware::extract_registry_from_path;
@@ -1139,7 +1139,7 @@ async fn check_claim(
 #[post("/proxy/{registry}/api/stacks", guard = "is_devfile")]
 pub async fn devfile_publish(
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
     local_svc: web::Data<Arc<LocalRegistryService>>,
@@ -1148,7 +1148,7 @@ pub async fn devfile_publish(
 ) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
     require_local_mode(&registry, &modes)?;
-    let body = collect_payload(payload).await?;
+    let body = payload.collect().await?;
     // The tar walk and the devfile read are CPU work over an upload, so off
     // the worker thread. Name and version come from inside the devfile and
     // are validated there before either reaches a storage key.

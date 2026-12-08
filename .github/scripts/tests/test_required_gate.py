@@ -135,6 +135,24 @@ class Verdict(unittest.TestCase):
             self.assertEqual(needs, jobs - not_waited.get(f.name, set()), f.name)
         self.assertGreaterEqual(seen, 12)
 
+    def test_the_security_shims_and_the_deny_policy_trip_the_rust_gates(self):
+        """A PR touching only `patches/**`, `.cargo/**` or `deny.toml` must still be tested."""
+        import re
+        import shlex
+
+        wf = Path(__file__).resolve().parents[2] / "workflows"
+        test = (wf / "test.yaml").read_text()
+        block = re.search(r"relevant=\$\(python3 -I \"\$gate\" changed .*? -- \\\n(.*?)\)\n", test, re.S).group(1)
+        test_globs = shlex.split(block.replace("\\\n", " "))
+        audit = (wf / "back-dep-audit.yaml").read_text()
+        block = re.search(r"paths: \|\n((?:            \S.*\n)+)", audit).group(1)
+        audit_globs = block.split()
+        for path in ("patches/cookie/src/lib.rs", ".cargo/mutants.toml"):
+            self.assertTrue(rg.any_match([path], test_globs), path)
+        for path in ("deny.toml", ".cargo/audit.toml", "patches/memmap2/src/lib.rs"):
+            self.assertTrue(rg.any_match([path], audit_globs), path)
+        self.assertFalse(rg.any_match(["ui/src/App.vue"], test_globs + audit_globs))
+
     def test_a_failed_gate_fails(self):
         self.assertFalse(rg.verdict({"gate": gate(result="failure")})[0])
 

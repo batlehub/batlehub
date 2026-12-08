@@ -1090,10 +1090,9 @@
         },
         "trigger_on_status": {
           "default": [
-            429,
             401
           ],
-          "description": "HTTP status codes that increment the violation counter for the source IP.",
+          "description": "HTTP status codes that increment the violation counter for the source IP.\n\n`429` is not in the default: behind a shared NAT or CI egress, one\ncaller going over its own rate limit would ban every caller on that\naddress.",
           "items": {
             "format": "uint16",
             "maximum": 65535,
@@ -1420,6 +1419,10 @@
         "match": {
           "description": "The namespace prefix, in the ecosystem's own spelling.",
           "type": "string"
+        },
+        "org_grants": {
+          "description": "RFC 0015-bis §4.1 — whether the role grants of an organisation that owns\nthis prefix apply here. Absent means `true`; `false` keeps the node's\nauthority entirely in TOML (the operator's off switch short of a seal).",
+          "type": "boolean"
         },
         "prerelease_visibility": {
           "$ref": "#/$defs/Visibility",
@@ -3202,6 +3205,13 @@
             "$ref": "#/$defs/ProcessRole"
           },
           "type": "array"
+        },
+        "shutdown_timeout_secs": {
+          "default": 60,
+          "description": "Seconds a stopping server lets in-flight requests finish (a long\nartifact download, typically) before it drops them. Keep it below the\npod's `terminationGracePeriodSeconds`, minus the `preStop` sleep.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "signed_urls": {
           "$ref": "#/$defs/SignedUrlsConfig",

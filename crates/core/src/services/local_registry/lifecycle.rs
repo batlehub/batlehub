@@ -41,7 +41,7 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesYank)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
@@ -61,7 +61,7 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesYank)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
@@ -82,7 +82,7 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesYank)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
@@ -103,7 +103,7 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesYank)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
@@ -122,7 +122,7 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesYank)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
@@ -141,7 +141,7 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesYank)
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
@@ -212,7 +212,7 @@ impl LocalRegistryService {
         // narrows an already-narrow surface rather than opening one.
         self.authorize_write(registry, name, version, identity, Action::ReleasesDelete)
             .await?;
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::ReleasesDelete)
             .await?;
         // Admins bypass the ownership check, as they already do the namespace
         // one directly above. Not a widening: this is the only delete path, the
@@ -229,10 +229,20 @@ impl LocalRegistryService {
 
         // Read before the tombstone: afterwards the row and the bytes are gone.
         let refund = self.quota_refund(registry, name, version).await;
-        let tombstoned = self
-            .backend
-            .tombstone_version(registry, name, version, identity.user_id.as_deref())
-            .await?;
+        let deleted_by = identity.user_id.as_deref();
+        let tombstoned = match audit_as {
+            // A pin set since the run judged its snapshot must still win.
+            AccessAction::RetentionReclaim => {
+                self.backend
+                    .tombstone_unpinned_version(registry, name, version, deleted_by)
+                    .await?
+            }
+            _ => {
+                self.backend
+                    .tombstone_version(registry, name, version, deleted_by)
+                    .await?
+            }
+        };
         if !tombstoned {
             return Ok(false);
         }
@@ -273,6 +283,48 @@ impl LocalRegistryService {
         ns_port.find_namespace(registry, namespace).await
     }
 
+    /// Whether `namespace` is owned: by an organisation when this deployment runs
+    /// them (RFC 0015-bis, the store the write gate reads), else by a claim.
+    pub async fn namespace_verified(
+        &self,
+        registry: &str,
+        namespace: &str,
+    ) -> Result<bool, CoreError> {
+        if crate::services::organisation::org_store(&self.hot)
+            .await
+            .is_some()
+        {
+            return Ok(crate::services::organisation::attached_namespace(
+                &self.hot, registry, namespace,
+            )
+            .await?
+            .is_some());
+        }
+        Ok(self.namespace_claim(registry, namespace).await?.is_some())
+    }
+
+    /// `openvsx:namespace:claim` at the namespace coordinate: the gate of
+    /// [`Self::claim_openvsx_namespace`], and under organisations the stand-in
+    /// for `orgs:create` and `namespaces:claim` (RFC 0015-bis §15 decision 18).
+    pub async fn authorize_openvsx_namespace_claim(
+        &self,
+        registry: &str,
+        namespace: &str,
+        identity: &Identity,
+    ) -> Result<(), CoreError> {
+        // The coordinate is the namespace itself, which is a package-shaped name
+        // for resolution: a grant written on `[[registries.namespaces]] match =
+        // "digital"` reaches a claim on `digital` and on nothing beside it.
+        self.authorize_write(
+            registry,
+            namespace,
+            "",
+            identity,
+            Action::OpenvsxNamespaceClaim,
+        )
+        .await
+    }
+
     /// Claim an OpenVSX publisher namespace (RFC 0015 §4.2).
     ///
     /// `openvsx:namespace:claim` — the last of §4.2's four ecosystem verbs, and
@@ -303,17 +355,8 @@ impl LocalRegistryService {
         group_id: &str,
         identity: &Identity,
     ) -> Result<(), CoreError> {
-        // The coordinate is the namespace itself, which is a package-shaped name
-        // for resolution: a grant written on `[[registries.namespaces]] match =
-        // "digital"` reaches a claim on `digital` and on nothing beside it.
-        self.authorize_write(
-            registry,
-            namespace,
-            "",
-            identity,
-            Action::OpenvsxNamespaceClaim,
-        )
-        .await?;
+        self.authorize_openvsx_namespace_claim(registry, namespace, identity)
+            .await?;
 
         let Some(ref ns_port) = self.team_namespace else {
             return Err(CoreError::Registry(
@@ -386,8 +429,14 @@ impl LocalRegistryService {
             Action::JetbrainsChannelAssign,
         )
         .await?;
-        self.check_namespace_membership(registry, name, identity)
-            .await?;
+        self.check_namespace_membership(
+            registry,
+            name,
+            version,
+            identity,
+            Action::JetbrainsChannelAssign,
+        )
+        .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
 
@@ -430,7 +479,7 @@ impl LocalRegistryService {
         // deleted the nine floors on the publish path rather than keeping them
         // as belt and braces. The ownership and namespace narrowing below stays:
         // ownership narrows, and narrowing composes with a grant (§5.1).
-        self.check_namespace_membership(registry, name, identity)
+        self.check_namespace_membership(registry, name, version, identity, Action::RetentionRun)
             .await?;
         if !identity.is_admin() {
             self.check_ownership_lifecycle_access(registry, name, identity)
@@ -659,13 +708,45 @@ impl LocalRegistryService {
         &self,
         registry: &str,
         package: &str,
+        version: &str,
         identity: &Identity,
+        action: Action,
     ) -> Result<(), CoreError> {
+        self.namespace_gate(registry, package, version, identity, action)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::check_namespace_membership`], returning the attached namespace the
+    /// org write gate found, so a publish does not look it up again.
+    pub(super) async fn namespace_gate(
+        &self,
+        registry: &str,
+        package: &str,
+        version: &str,
+        identity: &Identity,
+        action: Action,
+    ) -> Result<Option<crate::entities::organisation::OrgNamespace>, CoreError> {
+        // RFC 0015-bis §6.1: with an organisation store the gate is the org write
+        // gate, at the same call sites.
+        if crate::services::organisation::org_store(&self.hot)
+            .await
+            .is_some()
+        {
+            return crate::services::organisation::org_write_gate(
+                &self.hot,
+                self.ownership.as_deref(),
+                &crate::entities::PackageId::new(registry, package, version),
+                identity,
+                action,
+            )
+            .await;
+        }
         if identity.is_admin() {
-            return Ok(());
+            return Ok(None);
         }
         let Some(ref ns_port) = self.team_namespace else {
-            return Ok(());
+            return Ok(None);
         };
         if let Some(ns) = ns_port.find_namespace(registry, package).await? {
             if !ns.has_member(identity) {
@@ -676,7 +757,7 @@ impl LocalRegistryService {
                 )));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) async fn remove_pending(&self, registry: &str, name: &str, version: &str) {
@@ -700,10 +781,10 @@ impl LocalRegistryService {
         }
         let Some(row) = self
             .backend
-            .get_versions(registry, name)
+            .get_version(registry, name, version)
             .await
             .ok()
-            .and_then(|v| v.into_iter().find(|p| p.version == version))
+            .flatten()
         else {
             return Vec::new();
         };
@@ -746,10 +827,7 @@ impl LocalRegistryService {
             return refund;
         };
         let key = artifact_storage_key(registry, name, version);
-        let mut bytes = match self.storage.retrieve(&key).await {
-            Ok(Some(stored)) => stored.meta.size.unwrap_or(0),
-            _ => 0,
-        };
+        let mut bytes = self.storage.size(&key).await.ok().flatten().unwrap_or(0);
         // Maven's jar, sources, javadoc… are each charged as they are PUT
         // (`maven_artifact_storage_key`, under the version), so they go back too.
         if kind == Some(RegistryKind::Maven) {

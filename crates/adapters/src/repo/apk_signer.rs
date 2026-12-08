@@ -174,7 +174,16 @@ impl std::fmt::Debug for ApkSigner {
 
 /// Split a PEM block into its label and DER body.
 fn decode_pem(pem: &str) -> Result<(String, Vec<u8>), CoreError> {
-    let text = pem.trim();
+    // A PEM in an env var is often written on one line with `\n` escapes, and
+    // `${VAR}` now lands verbatim in the TOML string, so undo them here.
+    let unescaped;
+    let text = match pem.trim() {
+        t if !t.contains('\n') && t.contains("\\n") => {
+            unescaped = t.replace("\\n", "\n");
+            unescaped.as_str()
+        }
+        t => t,
+    };
     let begin = text
         .lines()
         .find(|l| l.starts_with("-----BEGIN "))
@@ -239,6 +248,14 @@ mod tests {
             signer.signature_entry_name(),
             ".SIGN.RSA256.test@example.com-0001.rsa.pub"
         );
+    }
+
+    #[test]
+    fn loads_a_key_written_on_one_line_with_escaped_newlines() {
+        let one_line = PKCS1_2048.trim().replace('\n', "\\n");
+        let a = ApkSigner::from_pem(&one_line, "k.rsa.pub").unwrap();
+        let b = ApkSigner::from_pem(PKCS1_2048, "k.rsa.pub").unwrap();
+        assert_eq!(a.public_key_pem().unwrap(), b.public_key_pem().unwrap());
     }
 
     /// Both PEM forms must load, and both must be the *same* key — an operator

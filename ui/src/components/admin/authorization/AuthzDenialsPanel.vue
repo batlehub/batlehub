@@ -45,7 +45,7 @@ async function loadDenials() {
     }
     denials.value = res.data?.items ?? [];
   } catch (e: unknown) {
-    denialsError.value = e instanceof Error ? e.message : String(e);
+    denialsError.value = extractMessage(e);
   }
 }
 

@@ -1,58 +1,37 @@
 ---
 sourcePath: guide/admin-access.md
-sourceHash: fcbca48bc6617838
+sourceHash: 2339b653452bed13
 ---
 
 # Accès et audit
 
-## Namespaces d'équipe et visibilité des paquets {#team-namespaces}
+## Organisations et visibilité des paquets {#organisations}
 
-Les namespaces d'équipe permettent d'attribuer un préfixe de nom de paquet, à
-l'intérieur d'un registre, à un groupe du fournisseur d'authentification. Seuls
-les membres du groupe — et les admins — peuvent publier sous ce préfixe. La
-visibilité d'un paquet gouverne séparément qui peut le télécharger.
-
-Cette fonctionnalité n'exige aucune modification du TOML ni de redémarrage du
-serveur — attributions et visibilité se gèrent entièrement par l'API
-d'administration.
-
-Pour la référence complète (niveaux de visibilité, application au téléchargement,
-règle du préfixe le plus long, matrice de prise en charge par registre), voir le
-[guide du contrôle d'accès](/fr/guide/access-control#team-namespaces).
-
-### Gérer les attributions de namespace
-
-```sh
-# Lister les attributions d'un registre
-curl -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces
-
-# Attribuer un préfixe à un groupe
-curl -X POST \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d '{"prefix":"frontend","group_id":"oidc:frontend-team","claimed_by":"admin"}' \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces
-
-# Libérer une attribution (le préfixe peut contenir des barres obliques, passées telles quelles dans le chemin)
-curl -X DELETE \
-  -H "Authorization: Bearer <admin-token>" \
-  https://batlehub.example.com/api/v1/admin/registries/internal-npm/namespaces/frontend
-```
+Le propriétaire d'un namespace est une
+[organisation](/fr/guide/access-control#organisations) : l'opérateur en ouvre ou
+en garde fermée la création, et ses propriétaires gèrent eux-mêmes membres et
+préfixes ([Organisations](/fr/use/organisations)). Les administrateurs dirigent,
+depuis **Administration → Organisations**, les organisations sans propriétaire
+qu'une mise à niveau a migrées depuis les attributions de namespace.
 
 ### Gérer la visibilité d'un paquet
 
 La visibilité porte sur le paquet — toutes les versions partagent le même
-réglage. Valeurs acceptées : `public` (défaut), `internal`, `team`.
+réglage. Valeurs acceptées : `public` (défaut), `internal`, `team` (les membres
+de l'organisation propriétaire) et `private`. La régler demande `owners:write`
+au niveau du paquet, que détiennent les propriétaires d'une organisation. Un
+non-administrateur ne peut pas choisir une valeur plus large que la
+`visibility` TOML du namespace, et `team` hors de tout namespace rattaché est
+refusée (`422`).
 
 ```sh
 # Lire la visibilité courante
-curl -H "Authorization: Bearer <admin-token>" \
+curl -H "Authorization: Bearer $TOKEN" \
   https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
 
-# La restreindre aux membres de l'équipe
+# La restreindre aux membres de l'organisation propriétaire
 curl -X PUT \
-  -H "Authorization: Bearer <admin-token>" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"visibility":"team"}' \
   https://batlehub.example.com/api/v1/admin/registries/internal-npm/packages/frontend%2Futils/visibility
@@ -183,8 +162,8 @@ registre, et comportement vu de l'utilisateur.
 
 ## Blocage par IP {#ip-blocking}
 
-Bloque automatiquement les IP qui déclenchent trop de violations (limites de
-débit atteintes, échecs d'authentification) dans une fenêtre de temps.
+Bloque automatiquement les IP qui déclenchent trop de violations (échecs
+d'authentification par défaut) dans une fenêtre de temps.
 
 ```toml
 [ip_blocking]
@@ -192,7 +171,7 @@ enabled               = true
 violation_threshold   = 10
 violation_window_secs = 300      # fenêtre de 5 minutes
 ban_duration_secs     = 3600     # blocage d'une heure
-trigger_on_status     = [429, 401]
+trigger_on_status     = [401]
 ```
 
 La gestion manuelle des blocages :

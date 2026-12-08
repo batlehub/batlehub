@@ -20,7 +20,7 @@ use batlehub_core::{
 };
 
 use super::super::common::{
-    collect_payload, collect_storage_stream, dispatch_notification, require_registry_type,
+    collect_storage_stream, dispatch_notification, require_registry_type, PublishBody,
 };
 use super::repo_storage_key;
 use crate::handlers::schemas::ProtocolDocument;
@@ -134,7 +134,7 @@ fn http_date() -> String {
 #[put("/proxy/{registry}/deb/pool/{distribution}/{component}/upload")]
 pub async fn deb_publish(
     path: web::Path<(String, String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -147,7 +147,7 @@ pub async fn deb_publish(
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
     let pkg = deb::parse_deb(&bytes).map_err(AppError::from)?;
     let name = pkg
         .name()
@@ -512,7 +512,7 @@ async fn regenerate_deb(
 #[put("/proxy/{registry}/rpm/upload")]
 pub async fn rpm_publish(
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -525,7 +525,7 @@ pub async fn rpm_publish(
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
 
     // Parse once; `location` is just a settable field, so there's no need to
     // re-parse (and re-hash) the whole artifact a second time.
@@ -710,7 +710,7 @@ async fn regenerate_rpm(
 #[put("/proxy/{registry}/pacman/upload")]
 pub async fn pacman_publish(
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -727,7 +727,7 @@ pub async fn pacman_publish(
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
 
     // Parse once with a placeholder filename, then name the stored file from the
     // parsed coordinates + the compression magic — we never trust a client name.
@@ -921,7 +921,7 @@ async fn regenerate_pacman(
 #[put("/proxy/{registry}/apk/upload")]
 pub async fn apk_publish(
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     admin_svc: web::Data<Arc<batlehub_core::services::AdminService>>,
@@ -935,7 +935,7 @@ pub async fn apk_publish(
     super::super::common::require_local_mode(&registry, &mode_map)?;
     require_authenticated(&identity)?;
 
-    let bytes = collect_payload(payload).await?;
+    let bytes = payload.collect().await?;
 
     // Everything below comes from the package's own `.PKGINFO`, never from the
     // client's file name: the stored name, the index entry and the coordinate a

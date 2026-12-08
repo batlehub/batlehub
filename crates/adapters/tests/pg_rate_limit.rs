@@ -3,11 +3,11 @@
 //! Requires a running PostgreSQL instance. Set `DATABASE_URL` to opt in:
 //!
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_rate_limit
+//!     cargo test -p batlehub-adapters --test it pg_rate_limit::
 //!
 //! Tests are skipped (not failed) when `DATABASE_URL` is unset.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

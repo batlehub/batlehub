@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { extractMessage } from "@/composables/useApi";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
@@ -36,7 +37,7 @@ async function load(): Promise<void> {
     overview.value = data;
     error.value = null;
   } catch (e) {
-    error.value = (e as Error).message;
+    error.value = extractMessage(e);
     throw e;
   } finally {
     loading.value = false;

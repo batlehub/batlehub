@@ -54,7 +54,7 @@ const severityLabel = (severity: MyAdvisoryDto["highest_severity"]) =>
   <HomeSection
     heading-id="advisories-widget-heading"
     :title="t('advisoriesWidget.title')"
-    :loading="loading"
+    :loading="loading && !data"
     :error="error"
   >
     <!-- Nothing recorded, because nothing scans. Not the same as "you're clear",

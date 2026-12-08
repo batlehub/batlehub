@@ -28,4 +28,14 @@ export const VISIBILITY_OPTIONS = [
     shortLabel: "visibilityShort.internal",
   },
   { value: "team" as Visibility, label: "visibility.team", shortLabel: "visibilityShort.team" },
+  {
+    value: "private" as Visibility,
+    label: "visibility.private",
+    shortLabel: "visibilityShort.private",
+  },
 ] as const;
+
+/** The short label key for a stored value: `team` reads "Organisation" (RFC 0015-bis §4.2). */
+export function visibilityShortLabel(value: Visibility): string {
+  return VISIBILITY_OPTIONS.find((o) => o.value === value)?.shortLabel ?? value;
+}

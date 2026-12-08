@@ -2,7 +2,7 @@
 //! and the admin package list: who sees it, what it costs, and what it never
 //! does (§4.2, §7.1 T1/T2/T5/T8b/T15).
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::collections::HashMap;

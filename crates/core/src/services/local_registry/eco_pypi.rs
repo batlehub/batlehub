@@ -171,8 +171,10 @@ impl LocalRegistryService {
         .await?;
 
         let stored = self
-            .storage
-            .store(
+            .store_publish_file(
+                req.registry,
+                req.name,
+                req.version,
                 &key,
                 req.bytes,
                 StorageMeta {

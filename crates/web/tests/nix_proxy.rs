@@ -16,7 +16,7 @@
 //! The local half — `nix copy --to`, verification, signing, the served public
 //! key — is phase 4 and will be `local_nix_registry.rs`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

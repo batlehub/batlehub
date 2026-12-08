@@ -16,7 +16,7 @@ use serde::Deserialize;
 /// violation_threshold   = 10
 /// violation_window_secs = 300
 /// ban_duration_secs     = 3600
-/// trigger_on_status     = [429, 401]
+/// trigger_on_status     = [401]
 /// # List the exact IPs of your reverse proxies so that X-Forwarded-For is
 /// # trusted only from those hosts. Leave empty (the default) to always use
 /// # the TCP peer address — required when the server is exposed directly.
@@ -43,6 +43,10 @@ pub struct IpBlockingConfig {
     #[serde(default = "default_ban_duration")]
     pub ban_duration_secs: u64,
     /// HTTP status codes that increment the violation counter for the source IP.
+    ///
+    /// `429` is not in the default: behind a shared NAT or CI egress, one
+    /// caller going over its own rate limit would ban every caller on that
+    /// address.
     #[serde(default = "default_trigger_on_status")]
     pub trigger_on_status: Vec<u16>,
     /// **Deprecated** — use [`ServerConfig::trusted_proxies`] instead.
@@ -87,7 +91,7 @@ fn default_ban_duration() -> u64 {
     3600
 }
 fn default_trigger_on_status() -> Vec<u16> {
-    vec![429, 401]
+    vec![401]
 }
 
 // ── Rate limiting ─────────────────────────────────────────────────────────────
@@ -231,7 +235,7 @@ mod tests {
         assert_eq!(c.violation_threshold, 10);
         assert_eq!(c.violation_window_secs, 300);
         assert_eq!(c.ban_duration_secs, 3600);
-        assert_eq!(c.trigger_on_status, vec![429, 401]);
+        assert_eq!(c.trigger_on_status, vec![401]);
         assert!(c.trusted_proxies.is_empty());
     }
 

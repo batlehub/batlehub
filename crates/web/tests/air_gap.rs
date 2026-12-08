@@ -11,7 +11,7 @@
 //! * **a coordinate a rule refused is not a gap in the mirror.** A blocked
 //!   package must never be proposed for the next bundle.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

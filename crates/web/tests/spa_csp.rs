@@ -7,7 +7,7 @@
 //! be asked for, and that the answer follows a **hot** config change rather than
 //! whatever was true at boot.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 
 use crate::{
-    entities::{NamespacePackage, TeamNamespace, Visibility},
+    entities::{
+        ExploreViewer, NamespacePackage, OrgNamespace, OrgPackage, ReadableScope, TeamNamespace,
+        Visibility,
+    },
     error::CoreError,
 };
 
@@ -84,4 +87,44 @@ pub trait TeamNamespacePort: Send + Sync {
         registry: &str,
         prefix: &str,
     ) -> Result<u64, CoreError>;
+
+    /// RFC 0015-bis §4.2/§7.5: one page (by slug) of the organisations `viewer`
+    /// may see, and how many there are. Visible means a member (any role), an
+    /// admin, or a reader of at least one package under one of its namespaces —
+    /// by the explore listing's own visibility gate and `readable` scopes, so
+    /// the two cannot disagree. `only` narrows to one slug: the page check.
+    async fn visible_orgs(
+        &self,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        only: Option<&str>,
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<String>, u64), CoreError>;
+
+    /// One page (by registry, name) of the packages `slug`'s namespaces own
+    /// (not under another organisation's longer prefix, which owns them) that
+    /// pass the same gate, with the total. `limit = 0` counts only.
+    async fn org_packages(
+        &self,
+        slug: &str,
+        registry: Option<&str>,
+        viewer: &ExploreViewer,
+        readable: &[ReadableScope],
+        limit: u64,
+        offset: u64,
+    ) -> Result<(Vec<OrgPackage>, u64), CoreError>;
+
+    /// RFC 0015-bis §4.5: per slug of `slugs`, how many published packages lie
+    /// under its namespaces, in one read; a slug with none is absent. Ungated:
+    /// the count a member or an admin sees, which is every package of the
+    /// organisation (§4.2); no caller of it is anyone else.
+    async fn org_package_counts(&self, slugs: &[String]) -> Result<Vec<(String, u64)>, CoreError>;
+
+    /// Every published package `ns` owns, one row each with its newest version,
+    /// whether or not `ns` is attached yet: under its prefix and not under a
+    /// longer prefix another organisation owns. Ungated and never paged: the
+    /// attach and hand-over checks and the default-visibility apply decide on
+    /// the whole set.
+    async fn namespace_packages(&self, ns: &OrgNamespace) -> Result<Vec<OrgPackage>, CoreError>;
 }

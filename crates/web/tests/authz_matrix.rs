@@ -70,7 +70,7 @@
 //!
 //! `task authz-matrix` prints the table.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

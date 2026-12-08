@@ -52,6 +52,7 @@ pub async fn pypi_publish(
     let registry = path.into_inner();
     require_registry_type(&registry, batlehub_core::entities::RegistryKind::Pypi, &map)?;
     require_local_mode(&registry, &mode_map)?;
+    crate::handlers::proxy::common::admit_publish(&req, &identity)?;
 
     let mut action: Option<String> = None;
     let mut name: Option<String> = None;

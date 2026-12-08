@@ -149,14 +149,16 @@ impl StorageRouter {
 
     /// Run the dedup bookkeeping transaction for a logical `target.key` whose
     /// bytes hash to `target.content_hash`, materializing the physical blob
-    /// from `source` only when this is its first reference.
+    /// from `source` when it is not already there.
     ///
     /// Shared by [`store`](StorageBackend::store) (bytes already in hand) and
     /// [`store_streaming`](StorageBackend::store_streaming) (bytes already
-    /// staged at a temporary key). The blob is materialized *inside* the open
-    /// transaction so a backend failure rolls the dedup rows back rather than
-    /// leaving them pointing at a missing blob. Any staged blob that turns out
-    /// to be redundant (identical re-store, or a dedup hit) is deleted.
+    /// staged at a temporary key). The blob is written *before* the
+    /// transaction opens: it is content-addressed, so a second write of it is
+    /// harmless, and a connection and a row lock held for a whole upload
+    /// starved the pool under parallel publishes. The transaction then only
+    /// moves rows, and re-checks the blob is still there before it commits.
+    /// Any staged blob that turns out to be redundant is deleted.
     async fn finalize_dedup(
         &self,
         target: &DedupTarget<'_>,
@@ -164,6 +166,33 @@ impl StorageRouter {
         backend: &Arc<dyn StorageBackend>,
         source: BlobSource,
     ) -> Result<(), CoreError> {
+        self.finalize_dedup_as(target, backend_name, backend, source, false)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::finalize_dedup`]; under `create_new`, `false` and no row
+    /// written when `target.key` is already mapped. The blob, written first,
+    /// is then an orphan only when it is not another key's.
+    async fn finalize_dedup_as(
+        &self,
+        target: &DedupTarget<'_>,
+        backend_name: &str,
+        backend: &Arc<dyn StorageBackend>,
+        source: BlobSource,
+        create_new: bool,
+    ) -> Result<bool, CoreError> {
+        // Not trusting `ref_count > 1`: storage cleared without resetting the
+        // database leaves the index claiming blobs that are gone, and a store
+        // that trusted it returned success having written nothing
+        // (tests/heavy/npm.sh).
+        if backend.exists(target.content_key).await.unwrap_or(false) {
+            source.discard_staged(backend).await;
+        } else if let Err(e) = source.materialize(backend, target.content_key).await {
+            source.discard_staged(backend).await;
+            return Err(e);
+        }
+
         let mut tx = self
             .pool
             .begin()
@@ -180,11 +209,14 @@ impl StorageRouter {
         .await
         .map_err(|e| CoreError::Storage(e.to_string()))?;
 
+        if create_new && existing_hash.is_some() {
+            tx.rollback().await.ok();
+            return Ok(false);
+        }
         if existing_hash.as_deref() == Some(target.content_hash) {
-            Self::reuse_identical_blob(tx, target.content_key, backend, source).await?;
-        } else {
-            self.commit_new_hash(tx, target, backend, existing_hash, source)
-                .await?;
+            tx.rollback().await.ok();
+        } else if !Self::commit_new_hash(tx, target, backend, existing_hash, create_new).await? {
+            return Ok(false);
         }
 
         // Keep the legacy artifact_storage record for routing and size queries.
@@ -194,58 +226,34 @@ impl StorageRouter {
         // cache before its own notification arrives.
         self.read_caches.dedup.forget(&target.key.to_owned());
 
-        Ok(())
+        Ok(true)
     }
 
-    /// Re-store of identical bytes for a key that already maps to `content_hash`:
-    /// the dedup rows are already correct, so roll the transaction back and only
-    /// touch the physical blob (restore it if it went missing, else discard the
-    /// redundant staged copy).
-    async fn reuse_identical_blob(
-        tx: sqlx::Transaction<'_, sqlx::Postgres>,
-        content_key: &str,
-        backend: &Arc<dyn StorageBackend>,
-        source: BlobSource,
-    ) -> Result<(), CoreError> {
-        tx.rollback().await.ok();
-        if backend.exists(content_key).await.unwrap_or(false) {
-            // Identical bytes re-stored and the physical blob is present — nothing to do.
-            source.discard_staged(backend).await;
-        } else if let Err(e) = source.materialize(backend, content_key).await {
-            // Same hash but the physical blob is gone (e.g. storage was cleared without
-            // resetting the DB). Restore the blob without touching ref counts.
-            source.discard_staged(backend).await;
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// A new (or changed) content hash for `key`: increment ref counts, remap the
-    /// logical key, decrement the replaced hash, materialize the blob on first
-    /// reference, and commit. The blob is written *inside* the transaction so a
-    /// backend failure rolls the dedup rows back.
+    /// A new (or changed) content hash for `key`, whose blob is already
+    /// written: increment ref counts, remap the logical key, decrement the
+    /// replaced hash, and commit. Under `create_new` the key is claimed rather
+    /// than overwritten: `false`, and nothing committed, when a concurrent
+    /// store claimed it first.
     async fn commit_new_hash(
-        &self,
         mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
         target: &DedupTarget<'_>,
         backend: &Arc<dyn StorageBackend>,
         existing_hash: Option<String>,
-        source: BlobSource,
-    ) -> Result<(), CoreError> {
+        create_new: bool,
+    ) -> Result<bool, CoreError> {
         // Increment (or insert) ref count for the new hash.
-        let count: i32 = sqlx::query_scalar(
+        sqlx::query(
             r#"
             INSERT INTO artifact_dedup_index (content_hash, content_key, ref_count, size_bytes)
             VALUES ($1, $2, 1, $3)
             ON CONFLICT (content_hash) DO UPDATE
                 SET ref_count = artifact_dedup_index.ref_count + 1
-            RETURNING ref_count
             "#,
         )
         .bind(target.content_hash)
         .bind(target.content_key)
         .bind(target.size.map(|s| s as i64))
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(|e| CoreError::Storage(format!("dedup index upsert failed: {e}")))?;
 
@@ -253,18 +261,33 @@ impl StorageRouter {
         // This must happen before the old hash's row is touched below, so that the
         // foreign key from artifact_dedup_refs no longer points at the old hash when
         // we try to delete it.
-        sqlx::query(
-            r#"
-            INSERT INTO artifact_dedup_refs (logical_key, content_hash)
-            VALUES ($1, $2)
-            ON CONFLICT (logical_key) DO UPDATE SET content_hash = EXCLUDED.content_hash
-            "#,
-        )
-        .bind(target.key)
-        .bind(target.content_hash)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| CoreError::Storage(format!("dedup refs insert failed: {e}")))?;
+        let mapped = match !create_new {
+            true => {
+                r#"
+                INSERT INTO artifact_dedup_refs (logical_key, content_hash)
+                VALUES ($1, $2)
+                ON CONFLICT (logical_key) DO UPDATE SET content_hash = EXCLUDED.content_hash
+                "#
+            }
+            false => {
+                r#"
+                INSERT INTO artifact_dedup_refs (logical_key, content_hash)
+                VALUES ($1, $2)
+                ON CONFLICT (logical_key) DO NOTHING
+                "#
+            }
+        };
+        let claimed = sqlx::query(mapped)
+            .bind(target.key)
+            .bind(target.content_hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("dedup refs insert failed: {e}")))?
+            .rows_affected();
+        if claimed == 0 {
+            tx.rollback().await.ok();
+            return Ok(false);
+        }
 
         // Decrement ref count for the previous hash if the key is being replaced.
         if let Some(old_hash) = &existing_hash {
@@ -286,39 +309,60 @@ impl StorageRouter {
             }
         }
 
-        // Write the physical blob while the transaction is still open.  Doing
-        // this before commit ensures a backend failure causes a full rollback
-        // rather than leaving orphaned dedup rows that point to a missing blob.
-        // First reference, or a later one whose blob is not actually there. The
-        // second case is the one that bites: `ref_count > 1` is a claim the
-        // *index* makes about the backend, and when storage has been cleared
-        // without resetting the database the claim is false. Trusting it makes
-        // `store_streaming` return success having written nothing, so the
-        // caller's `retrieve` — the proxy's promote step — finds the staged
-        // artifact "vanished" and answers 502. Every subsequent fetch of those
-        // bytes dedup-hits the same dangling row, so the artifact can never be
-        // cached again: the failure is permanent and repairs itself only if the
-        // *same logical key* is re-stored (`reuse_identical_blob`, which does
-        // check). Found by tests/heavy/npm.sh, whose per-run storage directory
-        // is thrown away while the dedup index in Postgres is not — which is
-        // also what an operator does when they recreate a cache bucket.
-        let blob_present = count > 1 && backend.exists(target.content_key).await.unwrap_or(false);
-        if !blob_present {
-            if let Err(e) = source.materialize(backend, target.content_key).await {
-                let _ = tx.rollback().await;
-                source.discard_staged(backend).await;
-                return Err(e);
-            }
-        } else {
-            // The blob already exists from another reference — drop the
-            // redundant staged copy (no-op for the inline path).
-            source.discard_staged(backend).await;
+        // The index row is locked now: a delete that dropped the last
+        // reference — and the blob — between the write above and here would
+        // otherwise leave this key pointing at nothing.
+        if !backend.exists(target.content_key).await.unwrap_or(false) {
+            tx.rollback().await.ok();
+            return Err(CoreError::Storage(format!(
+                "blob {} was deleted while {} was being stored; retry",
+                target.content_key, target.key
+            )));
         }
 
         tx.commit()
             .await
             .map_err(|e| CoreError::Storage(e.to_string()))?;
-        Ok(())
+        Ok(true)
+    }
+}
+
+impl StorageRouter {
+    /// `store`'s dedup path; `create_new` as in [`Self::finalize_dedup_as`].
+    async fn store_inline(
+        &self,
+        key: &str,
+        data: Bytes,
+        meta: StorageMeta,
+        create_new: bool,
+    ) -> Result<bool, CoreError> {
+        // Off the async runtime: hashing a 500 MB artifact stalls the worker.
+        let hashed = data.clone();
+        let content_hash =
+            tokio::task::spawn_blocking(move || hex::encode(sha2::Sha256::digest(&hashed)))
+                .await
+                .map_err(|e| CoreError::Storage(format!("hashing task failed: {e}")))?;
+        let content_key = format!("blob/{content_hash}");
+        // Recorded, so `size` answers from the row rather than the bytes.
+        let size = meta.size.or(Some(data.len() as u64));
+
+        let backend_name = self.backend_name_for_key(key).to_owned();
+        let backend = self.resolve_backend(&backend_name).clone();
+
+        let target = DedupTarget {
+            key,
+            content_hash: &content_hash,
+            content_key: &content_key,
+            size,
+        };
+        self.finalize_dedup_as(
+            &target,
+            &backend_name,
+            &backend,
+            BlobSource::Inline(data, meta),
+            create_new,
+        )
+        .await
     }
 }
 
@@ -400,26 +444,25 @@ impl StorageBackend for StorageRouter {
         if let Some(leaf) = self.staging_leaf(key) {
             return leaf.store(key, data, meta).await;
         }
-        let content_hash = hex::encode(sha2::Sha256::digest(&data));
-        let content_key = format!("blob/{content_hash}");
-        let size = meta.size;
+        self.store_inline(key, data, meta, false).await.map(|_| ())
+    }
 
-        let backend_name = self.backend_name_for_key(key).to_owned();
-        let backend = self.resolve_backend(&backend_name).clone();
-
-        let target = DedupTarget {
-            key,
-            content_hash: &content_hash,
-            content_key: &content_key,
-            size,
-        };
-        self.finalize_dedup(
-            &target,
-            &backend_name,
-            &backend,
-            BlobSource::Inline(data, meta),
-        )
-        .await
+    /// Claimed through `artifact_dedup_refs`, so of two concurrent writers of
+    /// one key exactly one gets `true`.
+    async fn store_new(
+        &self,
+        key: &str,
+        data: Bytes,
+        meta: StorageMeta,
+    ) -> Result<bool, CoreError> {
+        if let Some(leaf) = self.staging_leaf(key) {
+            return leaf.store_new(key, data, meta).await;
+        }
+        // A pre-dedup key has no refs row to conflict on.
+        if self.exists(key).await? {
+            return Ok(false);
+        }
+        self.store_inline(key, data, meta, true).await
     }
 
     /// Streaming counterpart to [`store`](Self::store). The bytes are streamed
@@ -604,6 +647,21 @@ impl StorageBackend for StorageRouter {
         Err(CoreError::Storage(
             "move_key is not supported on the deduplicating storage router".into(),
         ))
+    }
+
+    /// From `artifact_storage`, without touching the bytes; a row with no
+    /// size (written before sizes were recorded) falls back to the artifact.
+    async fn size(&self, key: &str) -> Result<Option<u64>, CoreError> {
+        let recorded: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT size_bytes FROM artifact_storage WHERE storage_key = $1")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+        match recorded.flatten() {
+            Some(size) => Ok(u64::try_from(size).ok()),
+            None => Ok(self.retrieve(key).await?.and_then(|s| s.meta.size)),
+        }
     }
 
     async fn retrieve(&self, key: &str) -> Result<Option<StoredArtifact>, CoreError> {

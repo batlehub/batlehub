@@ -459,8 +459,10 @@ pub enum MeCmd {
     },
     /// Advisories on versions you published or pulled
     Advisories,
-    /// The team namespaces you belong to
+    /// The team namespaces you belong to (deprecated: use `me orgs`)
     Namespaces,
+    /// The organisations you are a member of, with your role
+    Orgs,
 }
 
 pub async fn run_me(cmd: MeCmd, client: &BatleHubClient) -> Result<()> {
@@ -518,6 +520,31 @@ pub async fn run_me(cmd: MeCmd, client: &BatleHubClient) -> Result<()> {
                     "highest_severity",
                     "relation",
                 ],
+            )
+        }
+        MeCmd::Orgs => {
+            let v = client.me_orgs().await?;
+            if v.as_array().is_some_and(Vec::is_empty) && !ctx().structured() {
+                println!("You are not a member of any organisation yet.");
+                println!("An owner of an organisation can add you; ask your team lead.");
+                return Ok(());
+            }
+            let rows: Vec<Value> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| {
+                    json!({
+                        "organisation": o["slug"],
+                        "role": o["role"],
+                        "namespaces": o["namespaces"].as_array().map_or(0, Vec::len),
+                    })
+                })
+                .collect();
+            show(
+                &v,
+                &Value::Array(rows),
+                &["organisation", "role", "namespaces"],
             )
         }
         MeCmd::Namespaces => {

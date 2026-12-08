@@ -455,6 +455,16 @@ kubectl patch deployment batlehub \
   -p='[{"op":"add","path":"/spec/strategy","value":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}}}]'
 ```
 
+The strategy keeps capacity up; the drain is what keeps an in-flight download
+from being cut. A stopping pod first sleeps `preStopSleepSeconds` (default
+10 s) so every Service and ingress stops sending it new requests, then gets
+SIGTERM and lets in-flight requests finish for `[server] shutdown_timeout_secs`
+(default 60 s) before it drops them. The chart's
+`terminationGracePeriodSeconds` (default 90 s) must stay above the sum of the
+two, or the kubelet kills the pod mid-drain. A download that outlasts the drain
+is still cut: raise `shutdown_timeout_secs` and the grace period together if
+your clients pull artifacts that take longer.
+
 ---
 
 ## Health probes {#health}

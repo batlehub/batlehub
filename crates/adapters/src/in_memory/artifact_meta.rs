@@ -59,7 +59,10 @@ impl ArtifactInventory for NoopArtifactMetaRepository {
         Ok(vec![])
     }
 
-    async fn list_artifacts_by_package(&self) -> Result<Vec<ArtifactMeta>, CoreError> {
+    async fn list_artifacts_by_package(
+        &self,
+        _registry: &str,
+    ) -> Result<Vec<ArtifactMeta>, CoreError> {
         Ok(vec![])
     }
 
@@ -222,8 +225,16 @@ impl ArtifactInventory for InMemoryArtifactMetaRepository {
             .collect())
     }
 
-    async fn list_artifacts_by_package(&self) -> Result<Vec<ArtifactMeta>, CoreError> {
-        let mut rows: Vec<ArtifactMeta> = self.snapshot().into_iter().map(|r| r.meta).collect();
+    async fn list_artifacts_by_package(
+        &self,
+        registry: &str,
+    ) -> Result<Vec<ArtifactMeta>, CoreError> {
+        let mut rows: Vec<ArtifactMeta> = self
+            .snapshot()
+            .into_iter()
+            .map(|r| r.meta)
+            .filter(|m| registry.is_empty() || m.registry == registry)
+            .collect();
         rows.sort_by(|a, b| {
             (a.registry.as_str(), a.package_name.as_str(), b.cached_at).cmp(&(
                 b.registry.as_str(),
@@ -300,7 +311,7 @@ mod tests {
         assert!(repo.get_artifact_checksum("k").await.unwrap().is_none());
         assert!(repo.touch_artifact("k").await.is_ok());
         assert!(repo.list_artifacts("cargo").await.unwrap().is_empty());
-        assert!(repo.list_artifacts_by_package().await.unwrap().is_empty());
+        assert!(repo.list_artifacts_by_package("").await.unwrap().is_empty());
         assert!(repo.delete_artifact_meta("k").await.is_ok());
         assert!(!repo.is_artifact_expired("k", Utc::now()).await.unwrap());
         assert!(repo

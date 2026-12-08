@@ -6,7 +6,7 @@
 //! has done nothing an editor can see — which is the whole failure this RFC
 //! exists to fix.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

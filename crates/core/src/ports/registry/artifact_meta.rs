@@ -100,9 +100,13 @@ pub trait ArtifactInventory: Send + Sync {
     /// Pass `""` to list across all registries.
     async fn list_artifacts(&self, registry: &str) -> Result<Vec<ArtifactMeta>, CoreError>;
 
-    /// List all artifact metadata rows, grouped by (registry, package_name),
-    /// sorted by `cached_at DESC` within each group.
-    async fn list_artifacts_by_package(&self) -> Result<Vec<ArtifactMeta>, CoreError>;
+    /// List the artifact metadata rows of `registry`, grouped by
+    /// (registry, package_name), sorted by `cached_at DESC` within each group.
+    /// Pass `""` to list across all registries.
+    async fn list_artifacts_by_package(
+        &self,
+        registry: &str,
+    ) -> Result<Vec<ArtifactMeta>, CoreError>;
 
     /// List artifact keys whose `cached_at` is older than `older_than`.
     async fn list_expired_by_ttl(

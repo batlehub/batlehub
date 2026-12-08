@@ -308,7 +308,7 @@ pub enum SbomCmd {
 pub enum VisibilityCmd {
     /// A package's visibility: `registry/name`
     Show { coordinate: String },
-    /// Set a package's visibility: public, internal or team [admin]
+    /// Set a package's visibility: public, internal, team or private (`owners:write` at the package)
     Set {
         coordinate: String,
         visibility: String,
@@ -341,11 +341,11 @@ pub enum GrantCmd {
 
 #[derive(Subcommand)]
 pub enum NamespaceCmd {
-    /// The claimed namespace prefixes of the `-r` registry
+    /// The claimed namespace prefixes of the `-r` registry (deprecated: `org namespace list`)
     List,
-    /// Claim a prefix for a team group in the `-r` registry [admin]
+    /// Claim a prefix for a team group in the `-r` registry [admin] (deprecated: `org namespace attach`)
     Claim { prefix: String, group_id: String },
-    /// Remove a claim from the `-r` registry [admin]
+    /// Remove a claim from the `-r` registry [admin] (deprecated: `org namespace detach`)
     Remove { prefix: String },
     /// The keys a namespace's releases are signed with [admin]
     SigningKey {
@@ -666,23 +666,32 @@ pub async fn run(group: Group, client: &BatleHubClient, json: bool) -> Result<()
                 },
             }
         }
-        Group::Namespace(n) => AdminCommand::Namespace {
-            cmd: match n {
-                NamespaceCmd::List => NamespaceCommand::List {
-                    registry: registry()?,
+        Group::Namespace(n) => {
+            // RFC 0015-bis §13: the claim commands answer for one more minor.
+            if !matches!(n, NamespaceCmd::SigningKey { .. }) {
+                eprintln!(
+                    "warning: `namespace list|claim|remove` is deprecated and goes in the next \
+                     minor; use `org namespace list|attach|detach`"
+                );
+            }
+            AdminCommand::Namespace {
+                cmd: match n {
+                    NamespaceCmd::List => NamespaceCommand::List {
+                        registry: registry()?,
+                    },
+                    NamespaceCmd::Claim { prefix, group_id } => NamespaceCommand::Claim {
+                        registry: registry()?,
+                        prefix,
+                        group_id,
+                    },
+                    NamespaceCmd::Remove { prefix } => NamespaceCommand::Release {
+                        registry: registry()?,
+                        prefix,
+                    },
+                    NamespaceCmd::SigningKey { .. } => unreachable!("dispatched above"),
                 },
-                NamespaceCmd::Claim { prefix, group_id } => NamespaceCommand::Claim {
-                    registry: registry()?,
-                    prefix,
-                    group_id,
-                },
-                NamespaceCmd::Remove { prefix } => NamespaceCommand::Release {
-                    registry: registry()?,
-                    prefix,
-                },
-                NamespaceCmd::SigningKey { .. } => unreachable!("dispatched above"),
-            },
-        },
+            }
+        }
         Group::AccessCheck(a) => {
             let (registry, package, version) =
                 coord(client, &a.coordinate).await?.require_version()?;

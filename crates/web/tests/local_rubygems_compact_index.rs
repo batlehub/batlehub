@@ -14,7 +14,7 @@
 //! and partial answers of §13.24 — the last through the routes, because
 //! `range.rs`'s own tests prove the helper and not its use.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

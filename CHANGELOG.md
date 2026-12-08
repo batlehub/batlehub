@@ -8,6 +8,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Upgrade notes (read before upgrading from 1.11.x)
+
+This release turns team namespace claims into organisations (RFC 0015-bis).
+Four things to know before upgrading:
+
+1. **Drain the 1.11 replicas before migration 076 runs.** A 1.11 replica
+   left running keeps writing namespace claims to `team_namespaces`, which
+   this release no longer reads, so a claim made there is silently lost.
+2. **Rolling back to 1.11 needs a database restore.** Migrations 075 and 076
+   ship in the same release as the migrator change that lets a binary start on
+   a database one migration ahead of it, so a 1.11 binary refuses to start on
+   the migrated database. Take a backup before upgrading; a rollback restores
+   it (losing every organisation, membership and publish made since) and
+   removes any `org_grants` key from the config, which 1.11 refuses.
+3. **Every claim becomes an organisation with no owner.** One per group, the
+   group as `maintainer` with its role's permissions **pending**: its members
+   publish and read exactly as the claim let them, and gain the role's own
+   permissions only once an owner or an administrator confirms the role. The
+   packages under a claim keep their per-package owners until they are handed
+   to the organisation. **Administration → Organisations** lists the ownerless
+   ones: name an owner for each (**Add owner**), then **Hand to the org**.
+4. **The namespace claim routes are deprecated** and answer for one more
+   minor release, with a `Deprecation: @1796342400` header and a `Link` to
+   `/api/v1/orgs`: `/api/v1/admin/registries/{r}/namespaces*` and
+   `/api/v1/me/namespaces*`. `batlehub-cli namespace list|claim|remove` and
+   `me namespaces` print a warning. `/my-namespace` and
+   `/admin/access/team-namespaces` redirect to the new pages.
+
+Two behaviours change for existing estates: a claim-group member who does not
+own a package can no longer change its visibility (that takes `owners:write`
+at the package, which an organisation's owners hold), and once an
+organisation's packages are handed to it, every maintainer may publish the next
+version of any of them, not only the package's first publisher.
+
+### Added
+
+- **Organisations** (RFC 0015-bis). An organisation owns namespaces on local and
+  hybrid registries, across registries, and has members — users and
+  identity-provider groups — with an `owner`, `maintainer` or `member` role
+  whose permissions apply at each of its namespaces. Under an attached
+  namespace only its maintainers and owners write, whatever a registry-wide
+  grant says; a release bot passes through a TOML grant written on the
+  namespace itself. Creating one (`orgs:create`) and attaching a prefix
+  (`namespaces:claim`) are administrator-only unless a grant opens them. The
+  TOML stays the floor: a seal and the new `org_grants = false` switch the
+  roles off on a namespace, and its `visibility` caps the organisation's
+  default. `team` visibility now means the organisation's members, labelled
+  *Organisation*; `private` joins it on packages. The console gains
+  `/orgs/<slug>` (packages, members, namespaces, settings), `/me/orgs` and
+  **Administration → Organisations**; the API `/api/v1/orgs*`,
+  `/api/v1/me/orgs` and `/api/v1/admin/orgs`; the CLI `org` and `me orgs`. See
+  [Organisations](docs/use/organisations.md) and
+  [Access control § Organisations](docs/guide/access-control.md#organisations).
+
 ## [1.11.0] - 2026-11-30
 
 ### Upgrade notes (read before upgrading from 1.10.x)

@@ -13,11 +13,14 @@ vi.mock("@/client/sdk.gen", () => ({
   deleteGrant: deleteGrantMock,
 }));
 
-vi.mock("@/composables/useAuth", () => ({
-  useAuth: () => ({ token: { value: "t" }, identity: { value: { role: "admin" } } }),
-}));
+vi.mock("@/composables/useAuth", async () => {
+  const { ref } = await import("vue");
+  const token = ref("t");
+  return { useAuth: () => ({ token, identity: { value: { role: "admin" } } }) };
+});
 
 import PackageGrants from "./PackageGrants.vue";
+import { useAuth } from "@/composables/useAuth";
 import { DestructiveConfirm } from "@/components/ui/destructive-confirm";
 
 let active: ReturnType<typeof mount> | null = null;
@@ -144,6 +147,41 @@ describe("PackageGrants", () => {
     );
   });
 
+  it("says why a write that never reached the server failed", async () => {
+    putGrantMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPanel([]);
+    buttonIn(wrapper.element as ParentNode, "Add a grant")!.click();
+    await flushPromises();
+    const dialog = document.querySelector('[role="dialog"]') as ParentNode;
+    for (const [id, value] of [
+      ["#grant-subject", "group:oidc1:qa"],
+      ["#grant-actions", "releases:read"],
+    ]) {
+      const input = dialog.querySelector(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+    }
+    await flushPromises();
+    buttonIn(dialog, "Save")!.click();
+    await flushPromises();
+
+    expect(document.body.textContent).toContain("The API is not answering");
+  });
+
+  it("says why a removal that never reached the server failed", async () => {
+    deleteGrantMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPanel([EDITOR_ROW]);
+    await wrapper
+      .findAll("button")
+      .find((b) => b.attributes("aria-label")?.startsWith("Remove the grant"))!
+      .trigger("click");
+    await flushPromises();
+    wrapper.findComponent(DestructiveConfirm).vm.$emit("confirm");
+    await flushPromises();
+
+    expect(document.body.textContent).toContain("The API is not answering");
+  });
+
   /** The server's expansion, not the form's text: `releases:*` stores several. */
   it("announces what was stored rather than what was typed", async () => {
     putGrantMock.mockResolvedValue({
@@ -215,5 +253,16 @@ describe("PackageGrants", () => {
         body: expect.objectContaining({ package: "pkg", subject: "group:oidc1:eng" }),
       }),
     );
+  });
+});
+
+describe("PackageGrants on a token refresh", () => {
+  it("keeps the grants on screen while they reload", async () => {
+    const w = await mountPanel([EDITOR_ROW]);
+    listGrantsMock.mockReturnValue(new Promise(() => {}));
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(w.text()).toContain("group:oidc1:eng");
+    expect(w.text()).not.toContain("Loading…");
   });
 });

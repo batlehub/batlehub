@@ -349,6 +349,24 @@ describe("the authorization page", () => {
     expect(w.find('[data-testid="explain-result"]').exists()).toBe(false);
   });
 
+  it("says the API did not answer, not the browser's 'Failed to fetch'", async () => {
+    const offline = () => new TypeError("Failed to fetch");
+    mocks.authzShadow.mockRejectedValue(offline());
+    mocks.listExemptions.mockRejectedValue(offline());
+    mocks.auditLog.mockRejectedValue(offline());
+    mocks.adminAuthzExplain.mockRejectedValue(offline());
+    mockRoute = { query: { registry: "npm1" } };
+    const w = await mountPage();
+    await w.get("form").trigger("submit");
+    await flushPromises();
+
+    for (const panel of ["shadow", "exemptions", "denials", "explain"]) {
+      const text = w.get(`[data-testid="panel-${panel}"]`).text();
+      expect(text, panel).toContain("The API is not answering");
+      expect(text, panel).not.toContain("Failed to fetch");
+    }
+  });
+
   /**
    * The denials panel asks the audit log for refusals only and reads its real
    * envelope (`items`, rows with a `PackageId` object and the reason inside

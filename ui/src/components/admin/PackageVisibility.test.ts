@@ -30,7 +30,13 @@ describe("PackageVisibility", () => {
     expect(getVisibilityMock).toHaveBeenCalledWith({
       path: { registry: "npm", name: "lodash" },
     });
-    expect(wrapper.text()).toContain("public");
+    expect(wrapper.text()).toContain("Public");
+  });
+
+  it("labels the stored `team` value Organisation (RFC 0015-bis §4.2)", async () => {
+    getVisibilityMock.mockResolvedValueOnce({ data: { visibility: "team" } });
+    const wrapper = await mountComp();
+    expect(wrapper.find(".text-xs").text()).toBe("Organisation");
   });
 
   it("disables Save until the selection changes", async () => {

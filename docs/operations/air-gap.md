@@ -260,6 +260,21 @@ empty registry list is refused. The flags, the files written, the exit codes,
 the root rule and each of those behaviours are in the
 [CLI reference](/use/cli#setup-apply).
 
+## Organisations inside the gap
+
+[Organisations](/use/organisations) need nothing from outside: they are
+database rows and the instance's own identity-provider subjects, so the
+disconnected instance creates and runs its own, on its local registries, as a
+connected one does. A bundle does **not** carry them. The two sides usually
+have different identity providers and different teams, and importing members
+across the gap would let owners on the connected side decide access on an
+instance they cannot reach, so create and staff each organisation on the side
+that uses it. Nor does an import bring packages under an organisation: it
+writes the proxy cache, never a local registry, so a package imported under an
+attached prefix is neither listed on the organisation's page nor given its
+visibility, and on a `local` registry it is not served at all. Publish to the
+local registry inside the gap what the organisation should own.
+
 ## See also
 
 - [Pointing mise at BatleHub](/use/mise) · [Configuration](/guide/configuration#air-gap)

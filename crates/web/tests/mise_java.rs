@@ -16,7 +16,7 @@
 //! lookup key, never a fetch target" and "every hop is checked" are the
 //! client's job, and a fixture would prove neither.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

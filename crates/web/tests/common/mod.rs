@@ -1603,6 +1603,7 @@ pub async fn finish_test_app(
         Arc::clone(&advisory_repo),
         local_svc.hot.clone(),
     ));
+    let org_svc = org_service_for(&local_svc, &admin_svc, &token_repo).await;
     let (app, _) = App::new()
         .into_utoipa_app()
         .configure(configure_test_app(
@@ -1681,6 +1682,10 @@ pub async fn finish_test_app(
             batlehub_web::ExposureConfig::default(),
         ))
         .app_data(actix_web::web::Data::new(registry_views.clone()));
+    let app = match org_svc {
+        Some(org_svc) => app.app_data(actix_web::web::Data::new(org_svc)),
+        None => app,
+    };
 
     init_service(
         app.wrap(
@@ -1729,6 +1734,7 @@ pub async fn finish_test_app_with_extra<E: 'static>(
         Arc::clone(&advisory_repo),
         local_svc.hot.clone(),
     ));
+    let org_svc = org_service_for(&local_svc, &admin_svc, &token_repo).await;
     let (app, _) = App::new()
         .into_utoipa_app()
         .configure(configure_test_app(
@@ -1789,6 +1795,10 @@ pub async fn finish_test_app_with_extra<E: 'static>(
         ))
         .app_data(actix_web::web::Data::new(registry_views))
         .app_data(actix_web::web::Data::new(extra));
+    let app = match org_svc {
+        Some(org_svc) => app.app_data(actix_web::web::Data::new(org_svc)),
+        None => app,
+    };
 
     init_service(
         app.wrap(
@@ -1798,6 +1808,26 @@ pub async fn finish_test_app_with_extra<E: 'static>(
     )
     .await
 }
+pub async fn org_service_for(
+    local_svc: &Arc<LocalRegistryService>,
+    admin_svc: &Arc<AdminService>,
+    token_repo: &Arc<dyn UserTokenRepository>,
+) -> Option<Arc<batlehub_core::services::organisation::OrgService>> {
+    let store = local_svc.hot.read().await.org_store.clone()?;
+    let mut svc =
+        batlehub_core::services::organisation::OrgService::new(store, local_svc.hot.clone())
+            .with_audit(Arc::clone(&admin_svc.repo))
+            .with_tokens(Arc::clone(token_repo))
+            .with_explore_cache(Arc::clone(&admin_svc.explore_cache));
+    if let Some(o) = &local_svc.ownership {
+        svc = svc.with_ownership(Arc::clone(o));
+    }
+    if let Some(p) = &local_svc.team_namespace {
+        svc = svc.with_packages(Arc::clone(p));
+    }
+    Some(Arc::new(svc))
+}
+
 pub async fn make_app(
     repo: Arc<InMemoryRepo>,
 ) -> impl actix_web::dev::Service<
@@ -3364,4 +3394,44 @@ pub async fn local_ownership_app(
         team_ns_auth_providers(),
     )
     .await
+}
+
+/// Build a minimal in-memory .nupkg (ZIP) containing a .nuspec with the given id/version.
+pub fn make_sample_nupkg(id: &str, version: &str, description: &str) -> Vec<u8> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let nuspec = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>{id}</id>
+    <version>{version}</version>
+    <description>{description}</description>
+    <authors>TestAuthor</authors>
+    <tags>test</tags>
+  </metadata>
+</package>"#
+    );
+
+    let mut buf = Vec::new();
+    let mut zip = ZipWriter::new(std::io::Cursor::new(&mut buf));
+    let opts = SimpleFileOptions::default();
+    zip.start_file(format!("{id}.nuspec"), opts).unwrap();
+    zip.write_all(nuspec.as_bytes()).unwrap();
+    zip.finish().unwrap();
+    buf
+}
+
+/// Wrap a .nupkg in a `multipart/form-data` body and return `(body_bytes, content_type_header)`.
+pub fn make_nuget_publish_body(nupkg: &[u8]) -> (Vec<u8>, String) {
+    let boundary = "nugetboundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"package\"; filename=\"package.nupkg\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    ).into_bytes();
+    body.extend_from_slice(nupkg);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let ct = format!("multipart/form-data; boundary={boundary}");
+    (body, ct)
 }

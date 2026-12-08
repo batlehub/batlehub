@@ -32,12 +32,7 @@ pub(crate) fn clamp_pagination(page: u64, per_page: u64) -> (u64, u64) {
 pub(crate) fn explore_viewer_for(
     identity: &batlehub_core::entities::Identity,
 ) -> batlehub_core::entities::ExploreViewer {
-    use batlehub_core::entities::Role;
-    batlehub_core::entities::ExploreViewer {
-        is_admin: identity.is_admin(),
-        is_authenticated: identity.has_role_at_least(&Role::User),
-        groups: identity.groups.clone(),
-    }
+    batlehub_core::entities::ExploreViewer::for_identity(identity)
 }
 
 /// Sanitise a filename for use in a `Content-Disposition: attachment; filename="..."` value.

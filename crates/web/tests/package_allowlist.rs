@@ -7,7 +7,7 @@
 //! resolve, local rows are judged too, and whole-registry documents keep
 //! working under an allowlist.
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

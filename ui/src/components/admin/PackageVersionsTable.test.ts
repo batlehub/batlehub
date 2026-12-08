@@ -386,6 +386,24 @@ describe("PackageVersionsTable", () => {
     expect(wrapper.emitted("reload")).toHaveLength(1);
   });
 
+  it.each([
+    ["Block selected", "bad license"],
+    ["Unblock selected", undefined],
+  ])("keeps the selection when %s never reaches the server", async (label, reason) => {
+    bulkBlockPackagesMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    bulkUnblockPackagesMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const { wrapper } = await mountComp([version()]);
+    await wrapper.find(`input[aria-label="Select version 1.0.0"]`).setValue(true);
+    await press(wrapper, label);
+    await confirmDialog(wrapper, reason);
+
+    expect(wrapper.findComponent(DestructiveConfirm).props("error")).toContain(
+      "The API is not answering",
+    );
+    // `runPending` already showed the message; the selection surviving is what the inner catch adds.
+    expect(wrapper.text()).toContain("1 version selected");
+  });
+
   it("bulk-unblocks selected versions once confirmed", async () => {
     const { wrapper } = await mountComp([version()]);
     await wrapper.find(`input[aria-label="Select version 1.0.0"]`).setValue(true);

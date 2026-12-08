@@ -5,6 +5,7 @@ const { myDownloadsMock } = vi.hoisted(() => ({ myDownloadsMock: vi.fn() }));
 vi.mock("@/client/sdk.gen", () => ({ myDownloads: myDownloadsMock }));
 
 import RecentPullsWidget from "./RecentPullsWidget.vue";
+import { useAuth } from "@/composables/useAuth";
 
 const pull = (over: Record<string, unknown> = {}) => ({
   registry: "npm",
@@ -123,5 +124,21 @@ describe("RecentPullsWidget — blocked after the pull", () => {
     myDownloadsMock.mockReset().mockResolvedValue({ data: [pull()] });
     const wrapper = await mountWidget();
     expect(wrapper.findAll('[data-testid="resolution-matrix"]')).toHaveLength(0);
+  });
+});
+
+describe("RecentPullsWidget on a token refresh", () => {
+  it("keeps what it shows on screen while a token refresh reloads it", async () => {
+    myDownloadsMock.mockReset().mockResolvedValue({ data: [pull()] });
+    const w = await mountWidget();
+    myDownloadsMock.mockReturnValue(new Promise(() => {}));
+    const calls = myDownloadsMock.mock.calls.length;
+    const shown = w.text();
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(myDownloadsMock.mock.calls.length).toBeGreaterThan(calls);
+    expect(w.text()).toBe(shown);
+
+    useAuth().token.value = "";
   });
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { extractMessage } from "@/composables/useApi";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
@@ -40,7 +41,7 @@ async function load() {
     if (!data) throw new Error(t("securityCoverage.loadFailed"));
     row.value = data;
   } catch (e) {
-    error.value = (e as Error).message;
+    error.value = extractMessage(e);
   } finally {
     loading.value = false;
   }

@@ -183,6 +183,16 @@ async fn stored_nodes(
     hot: &HotConfigLock,
     package_id: &PackageId,
 ) -> Result<Vec<crate::entities::Node>, CoreError> {
+    stored_nodes_without(hot, package_id, &[]).await
+}
+
+/// [`stored_nodes`], less the ownership projection of the `owners` subjects'
+/// package rows ([`OWNERSHIP_ACTIONS`](crate::services::ownership_grants::OWNERSHIP_ACTIONS)).
+async fn stored_nodes_without(
+    hot: &HotConfigLock,
+    package_id: &PackageId,
+    owners: &[crate::entities::SubjectMatcher],
+) -> Result<Vec<crate::entities::Node>, CoreError> {
     let repo = {
         let hot = hot.read().await;
         hot.grant_repo.clone()
@@ -205,7 +215,14 @@ async fn stored_nodes(
     let mut package = crate::entities::GrantMap::new();
     let mut version_map = crate::entities::GrantMap::new();
     let (mut has_package, mut has_version) = (false, false);
-    for g in stored {
+    for mut g in stored {
+        if g.node_kind == crate::ports::NodeKind::Package && owners.contains(&g.subject) {
+            g.actions
+                .retain(|a| !crate::services::ownership_grants::OWNERSHIP_ACTIONS.contains(a));
+            if g.actions.is_empty() {
+                continue;
+            }
+        }
         match g.node_kind {
             crate::ports::NodeKind::Package => {
                 has_package = true;
@@ -239,6 +256,36 @@ async fn stored_nodes(
         ));
     }
     Ok(nodes)
+}
+
+/// The nodes a write under the attached namespace `ns` may rest on besides the
+/// organisation (RFC 0015-bis §4.2): the TOML node written on `ns`'s own prefix,
+/// and the stored package and version tiers less the ownership projection of
+/// `owners` (a legacy owner row is not an explicit grant). Not an ancestor
+/// namespace, the registry or instance tier, nor the organisation's role node.
+pub async fn explicit_write_path(
+    hot: &HotConfigLock,
+    ns: &crate::entities::OrgNamespace,
+    package_id: &PackageId,
+    owners: &[crate::entities::SubjectMatcher],
+) -> Result<Vec<crate::entities::Node>, CoreError> {
+    let grants = hot
+        .read()
+        .await
+        .grants
+        .get(package_id.registry.as_str())
+        .cloned();
+    let Some(grants) = grants else {
+        return Ok(Vec::new());
+    };
+    let mut path: Vec<crate::entities::Node> = grants
+        .namespaces
+        .iter()
+        .filter(|(p, _)| *p == ns.prefix)
+        .map(|(_, n)| n.clone())
+        .collect();
+    path.extend(stored_nodes_without(hot, package_id, owners).await?);
+    Ok(path)
 }
 
 /// [`authorize_grants`], for the proxy path.
@@ -329,8 +376,9 @@ async fn authorize_grants(
 }
 
 /// Does `subject` hold `action` anywhere a **configured** node of this registry
-/// could grant it — the instance tier, the registry node, or any one of its
-/// namespaces?
+/// could grant it — the instance tier, the registry node, any one of its
+/// namespaces, or an organisation's role node on one (RFC 0015-bis §5.1), as
+/// a download resolves it?
 ///
 /// # Why a second question exists at all
 ///
@@ -371,9 +419,9 @@ pub async fn holds_anywhere_in_registry(
     subject: &Identity,
     action: Action,
 ) -> bool {
-    let grants = {
+    let (grants, orgs) = {
         let hot = hot.read().await;
-        hot.grants.get(registry).cloned()
+        (hot.grants.get(registry).cloned(), hot.org_grants.snapshot())
     };
     // Absent policy constrains nothing — `authorize_grants`' own reading, and
     // for its reason: a deployment that has never written a policy has to
@@ -383,7 +431,8 @@ pub async fn holds_anywhere_in_registry(
     };
     let subject = crate::entities::Subject::Identity(subject.clone());
 
-    let mut registry_path = instance_prefix(hot).await;
+    let instance = instance_prefix(hot).await;
+    let mut registry_path = instance.clone();
     registry_path.push(grants.registry.clone());
     let holds = |path: &[crate::entities::Node]| {
         crate::entities::resolve(path, &subject).holds(action) || active_shadow(path).is_some()
@@ -394,6 +443,17 @@ pub async fn holds_anywhere_in_registry(
     for (_, node) in &grants.namespaces {
         let mut path = registry_path.clone();
         path.push(node.clone());
+        if holds(&path) {
+            return true;
+        }
+    }
+    // An organisation's role grants, on the path a package named after its
+    // prefix resolves over on download (`resolution_path`): its seals, its
+    // `org_grants = false` and its slot among the TOML namespaces. A non-member
+    // matches no role node, so this widens nothing for them.
+    for org in orgs.for_registry(registry) {
+        let mut path = instance.clone();
+        path.extend(grants.path_with_orgs(&orgs, &org.ns.prefix));
         if holds(&path) {
             return true;
         }
@@ -440,7 +500,8 @@ pub async fn resolution_path(
     package: &str,
 ) -> Vec<crate::entities::Node> {
     let mut path = instance_prefix(hot).await;
-    path.extend(grants.path_for(package));
+    let orgs = hot.read().await.org_grants.snapshot();
+    path.extend(grants.path_with_orgs(&orgs, package));
     path
 }
 
@@ -703,9 +764,13 @@ pub async fn config_tier_holds(
     coords: &[PackageId],
     actions: &[Action],
 ) -> Vec<Vec<bool>> {
-    let (instance, grants) = {
+    let (instance, grants, orgs) = {
         let hot = hot.read().await;
-        (hot.instance.clone(), hot.grants.clone())
+        (
+            hot.instance.clone(),
+            hot.grants.clone(),
+            hot.org_grants.snapshot(),
+        )
     };
     let subject = crate::entities::Subject::Identity(identity.clone());
     let prefix: Vec<crate::entities::Node> = instance.iter().map(|n| (**n).clone()).collect();
@@ -723,7 +788,7 @@ pub async fn config_tier_holds(
             };
             let path = |name: &str| {
                 let mut p = prefix.clone();
-                p.extend(registry.path_for(name));
+                p.extend(registry.path_with_orgs(&orgs, name));
                 p
             };
             if registry.namespaces.is_empty() {

@@ -10,9 +10,9 @@
 //!
 //!   task test:pg-me-scoping
 //!   DATABASE_URL=postgresql://postgres:pass@localhost/postgres \
-//!     cargo test -p batlehub-adapters --test pg_me_scoping
+//!     cargo test -p batlehub-adapters --test it pg_me_scoping::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: b26c8389415556a0
+sourceHash: b1939e4566d5ae12
 ---
 
 # batlehub-cli
@@ -798,7 +798,8 @@ batlehub-cli me show                      # utilisateur, rôle, groupes, tels qu
 batlehub-cli me quota                     # votre consommation du quota de chaque registre
 batlehub-cli me downloads [--denied] [--limit 50] [--days <n>]
 batlehub-cli me advisories                # les alertes sur les versions que vous avez publiées ou récupérées
-batlehub-cli me namespaces                # les namespaces d'équipe dont vous êtes membre
+batlehub-cli me orgs                      # les organisations dont vous êtes membre, avec votre rôle
+batlehub-cli me namespaces                # obsolète : la vue « claim » de `me orgs`
 ```
 
 `me downloads --denied` ne liste que vos téléchargements refusés, chacun avec
@@ -1350,6 +1351,43 @@ batlehub-cli user unblock <user-id>
 Les trois changent qui peut faire quoi, et prennent effet immédiatement.
 `namespace remove` rouvre un préfixe à quiconque peut publier dans le registre :
 c'est ici la commande dont la portée est plus large qu'il n'y paraît.
+`namespace list|claim|remove` sont obsolètes et répondent encore une version
+mineure : elles écrivent désormais des [organisations](#organisations), et
+affichent un avertissement.
+
+### Organisations {#organisations}
+
+Une organisation possède des namespaces sur les registres locaux et hybrides, et
+a des membres dotés de l'un de trois rôles : `member` lit, `maintainer` publie
+et retire en plus, `owner` supprime en plus et administre l'organisation
+(RFC 0015-bis).
+
+```
+batlehub-cli org list [--all]               # --all : toutes, y compris celles sans propriétaire [admin]
+batlehub-cli org create <slug> [--name <name>] [--description <text>]
+batlehub-cli org show   <slug>
+batlehub-cli org edit   <slug> [--name <name>] [--description <text>] [--default-visibility <v|none>]
+batlehub-cli org delete <slug>
+
+batlehub-cli org member list   <slug>
+batlehub-cli org member add    <slug> <subject> --role owner|maintainer|member
+batlehub-cli org member remove <slug> <subject>
+
+batlehub-cli org namespace list   <slug>
+batlehub-cli org namespace attach <slug> <registry> <prefix>
+batlehub-cli org namespace detach <slug> <registry> <prefix>
+
+batlehub-cli org packages <slug> [--registry <registry>] [--page <n>]   # 100 par page, depuis 0 ; « page N, M of TOTAL » sur stderr s'il en reste
+batlehub-cli org handover <slug>             # retire les propriétaires de paquets restés sous ses préfixes
+```
+
+Un sujet s'écrit `user:<provider>:<id>` (une personne que ce serveur connaît :
+elle s'est connectée, possède un jeton d'accès personnel, ou un jeton statique
+la déclare) ou `group:<provider>:<name>`. Créer demande `orgs:create`, rattacher un
+préfixe demande `namespaces:claim` sur le registre ; les deux sont réservés aux
+administrateurs tant qu'aucun grant ne les ouvre. Un refus sort en erreur avec
+le message du serveur, par exemple
+`error: alice is the last owner of acme; add another owner first`.
 
 ### SBOM
 

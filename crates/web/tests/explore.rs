@@ -1,7 +1,7 @@
 //! Integration tests split from the former monolithic `integration.rs`
 //! (see `tests/common/mod.rs` for shared app-factory infrastructure).
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

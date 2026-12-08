@@ -100,7 +100,7 @@ jobs:
             'docs/rfc/0002-*.md' 'config.example*.toml' 'perf/**' ui/openapi.json \
             'docs/public/schema/**' helm/batlehub/values.schema.json \
             'tests/fixtures/**' 'examples/**' \
-            '**/Cargo.toml' '**/Cargo.lock' .github/workflows/test.yaml \
+            '**/Cargo.toml' '**/Cargo.lock' 'patches/**' '.cargo/**' .github/workflows/test.yaml \
             .github/scripts/merge_coverage.py .github/scripts/required_gate.py \
             .github/coverage-floors.txt 'deploy/siem/**')
           lockfile=$(python3 -I "$gate" changed --event "$EVENT" --base "$BASE" --head "$HEAD" -- \
@@ -434,19 +434,19 @@ jobs:
       - name: web integration tests
         run: cargo llvm-cov --no-report -p batlehub-web --test '*'
       - name: CLI integration tests (subprocess binary)
-        run: cargo llvm-cov --no-report -p batlehub-cli --test integration
+        run: 'cargo llvm-cov --no-report -p batlehub-cli --test it -- integration::'
       - name: examples integration tests
         run: cargo llvm-cov --no-report -p batlehub-examples --test '*'
       - name: adapters integration tests (Postgres + default features)
         run: cargo llvm-cov --no-report -p batlehub-adapters --test '*'
       - name: adapters S3 integration tests
         run: >-
-          cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test s3_storage
+          cargo llvm-cov --no-report -p batlehub-adapters --features storage-s3 --test it -- s3_storage::
       - name: adapters Redis integration tests
         run: |
-          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test redis_cache
-          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test redis_rate_limit
-          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test redis_warm_coordinator
+          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it -- redis_cache::
+          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it -- redis_rate_limit::
+          cargo llvm-cov --no-report -p batlehub-adapters --features cache-redis --test it -- redis_warm_coordinator::
       - name: Generate integration LCOV
         run: >-
           cargo llvm-cov report --lcov --output-path coverage-integration.lcov
@@ -1296,6 +1296,10 @@ jobs:
           # archive are both read as the client's identity. Hermetic: the run
           # publishes its own chart and pulls it back (RFC 0029).
           - target: helm
+          # RFC 0015-bis §6.P: organisations through npm, mvn and the CLI.
+          # Hermetic: two local registries; Maven's plugins come from the
+          # warm cache like the `maven` target's.
+          - target: orgs
     services:
       postgres:
         image: postgres:17-alpine
@@ -1336,7 +1340,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
 
       - name: Set up Node (npm / Open VSX)
-        if: matrix.target == 'npm' || matrix.target == 'openvsx' || matrix.target == 'audit'
+        if: matrix.target == 'npm' || matrix.target == 'openvsx' || matrix.target == 'audit' || matrix.target == 'orgs'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1378,7 +1382,7 @@ jobs:
         # after the versions it holds (`mvn-warm-3.7.0-3.1.4`,
         # `composer-2.8.12.phar`), so a bump misses the lookup and fetches
         # afresh rather than reusing the wrong bytes.
-        if: matrix.target == 'conda' || matrix.target == 'composer' || matrix.target == 'maven'
+        if: matrix.target == 'conda' || matrix.target == 'composer' || matrix.target == 'maven' || matrix.target == 'orgs'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/batlehub-heavy
@@ -1806,6 +1810,7 @@ jobs:
             floors=.github/coverage-floors.txt
           fi
           python3 .github/scripts/merge_coverage.py --output /dev/null --floors-file "$floors" \
+            --head-floors-file .github/coverage-floors.txt \
             unit=coverage-unit.lcov integration=coverage-integration.lcov \
             2>&1 >/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

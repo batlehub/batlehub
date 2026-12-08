@@ -54,7 +54,7 @@ const pulls = computed<MyDownloadDto[]>(() => data.value ?? []);
   <HomeSection
     heading-id="recent-pulls-heading"
     :title="t('recentPullsWidget.title')"
-    :loading="loading"
+    :loading="loading && !data"
     :error="error"
   >
     <!--

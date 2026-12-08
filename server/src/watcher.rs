@@ -265,8 +265,12 @@ const CLUSTER_SYNC_SECS: u64 = 15;
 pub(super) fn spawn_cluster_sync(
     admin_svc: Arc<batlehub_core::services::AdminService>,
     reload_svc: Arc<ConfigReloadService>,
+    org_svc: Arc<batlehub_core::services::organisation::OrgService>,
 ) {
     tokio::spawn(async move {
+        // RFC 0015-bis §5.2: rebuild the organisation snapshot when another
+        // replica moved the `orgs` generation.
+        let mut orgs_seen: Option<Option<i64>> = None;
         let mut ticker = tokio::time::interval(Duration::from_secs(CLUSTER_SYNC_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -276,6 +280,22 @@ pub(super) fn spawn_cluster_sync(
             // holds a handful of rows. Each reader keeps its own prefix.
             match reload_svc.heartbeat("").await {
                 Ok(generations) => {
+                    let orgs_now = generations
+                        .iter()
+                        .find(|(topic, _)| {
+                            topic == batlehub_core::services::organisation::ORGS_TOPIC
+                        })
+                        .map(|(_, n)| *n);
+                    if orgs_moved(orgs_seen, orgs_now) {
+                        match org_svc.rebuild().await {
+                            Ok(()) => orgs_seen = Some(orgs_now),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "cluster sync: organisation rebuild failed");
+                            }
+                        }
+                    } else {
+                        orgs_seen = Some(orgs_now);
+                    }
                     reload_svc.follow_applied(&generations).await;
                     admin_svc.explore_cache.apply_generations(generations).await;
                 }
@@ -283,6 +303,14 @@ pub(super) fn spawn_cluster_sync(
             }
         }
     });
+}
+
+/// Whether another replica moved the `orgs` generation since `seen`, the value
+/// read at the last successful rebuild (`None`: not read yet, startup built it).
+/// The row only exists after the first bump, so `Some(None)` to `Some(1)` is a
+/// change like any other.
+fn orgs_moved(seen: Option<Option<i64>>, now: Option<i64>) -> bool {
+    seen.is_some_and(|prev| prev != now)
 }
 
 pub(super) fn spawn_periodic_coherence_sweep(
@@ -996,6 +1024,18 @@ fn build_otlp_provider(cfg: &OtelConfig) -> anyhow::Result<sdktrace::SdkTracerPr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orgs_moved_counts_the_first_bump() {
+        assert!(!orgs_moved(None, None), "startup built the snapshot");
+        assert!(!orgs_moved(None, Some(3)), "startup built the snapshot");
+        assert!(
+            orgs_moved(Some(None), Some(1)),
+            "the row's first appearance"
+        );
+        assert!(orgs_moved(Some(Some(1)), Some(2)));
+        assert!(!orgs_moved(Some(Some(2)), Some(2)));
+    }
 
     struct Fixed(Result<bool, ()>);
 

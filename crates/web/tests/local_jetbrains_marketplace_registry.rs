@@ -2,7 +2,7 @@
 //! endpoints, mode guards, and offline resilience (see `tests/common/mod.rs`
 //! for shared app-factory infrastructure).
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

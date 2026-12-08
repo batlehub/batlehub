@@ -187,7 +187,7 @@ async fn export_one(
     skipped: &mut Vec<String>,
 ) -> Option<(
     batlehub_core::services::bundle::BundleEntry,
-    Vec<u8>,
+    std::fs::File,
     String,
 )> {
     use batlehub_core::services::bundle::BundleEntry;
@@ -203,13 +203,7 @@ async fn export_one(
             return None;
         }
     };
-    let bytes = fetched.bytes;
-    let digest = {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        hex::encode(h.finalize())
-    };
+    let digest = fetched.sha256.clone();
     if let Some(expected) = &entry.sha256 {
         if !expected.eq_ignore_ascii_case(&digest) {
             // A bundle built from bytes that disagree with the lock
@@ -273,7 +267,7 @@ async fn export_one(
     let bundle_entry = BundleEntry {
         registry: registry.name.clone(),
         key: stored_key,
-        size: bytes.len() as u64,
+        size: fetched.size,
         digest: digest.clone(),
         package_name: fetched.package_name.clone(),
         version: fetched
@@ -319,7 +313,7 @@ async fn export_one(
         },
         facts,
     };
-    Some((bundle_entry, bytes, digest))
+    Some((bundle_entry, fetched.file, digest))
 }
 
 /// RFC 0045 §15 Q3: the raw registry archive of every `mise-versions`
@@ -328,8 +322,7 @@ async fn export_one(
 async fn export_mise_registries(
     client: &BatleHubClient,
     skipped: &mut Vec<String>,
-) -> Vec<(batlehub_core::services::bundle::BundleEntry, Vec<u8>)> {
-    use sha2::{Digest, Sha256};
+) -> Vec<(batlehub_core::services::bundle::BundleEntry, std::fs::File)> {
     let registries = match client.list_registries().await {
         Ok(r) => r,
         Err(e) => {
@@ -365,13 +358,12 @@ async fn export_mise_registries(
             continue;
         };
         let key = key.strip_prefix("artifact:").unwrap_or(key).to_owned();
-        let digest = hex::encode(Sha256::digest(&fetched.bytes));
         out.push((
             batlehub_core::services::bundle::BundleEntry {
                 registry: r.name,
                 key,
-                digest,
-                size: fetched.bytes.len() as u64,
+                digest: fetched.sha256,
+                size: fetched.size,
                 package_name: None,
                 version: None,
                 verdict: None,
@@ -380,7 +372,7 @@ async fn export_mise_registries(
                 git_ref: None,
                 facts: None,
             },
-            fetched.bytes,
+            fetched.file,
         ));
     }
     out
@@ -464,9 +456,10 @@ async fn run_export(args: ExportArgs, client: &BatleHubClient, json: bool) -> Re
         .with_context(|| format!("{} is not a plan", args.plan.display()))?;
     let signing = read_signing_key(&args.sign_key)?;
 
-    // Fetch every entry the plan can address, keeping the bytes by digest —
-    // that is the dedup: two keys naming the same bytes carry one blob.
-    let mut blobs: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
+    // Fetch every entry the plan can address, keeping the spooled bytes by
+    // digest — that is the dedup: two keys naming the same bytes carry one blob.
+    let mut blobs: std::collections::BTreeMap<String, std::fs::File> =
+        std::collections::BTreeMap::new();
     let mut entries: Vec<BundleEntry> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for entry in &plan.entries {
@@ -524,12 +517,27 @@ async fn run_export(args: ExportArgs, client: &BatleHubClient, json: bool) -> Re
         .with_context(|| format!("creating {}", out.display()))?
         .into_std()
         .await;
+    // One blob in memory at a time, read back from its spool. A spool that
+    // cannot be read fails the export rather than leaving its blob out.
+    let mut unreadable: Option<std::io::Error> = None;
     let written = batlehub_core::services::bundle::write_bundle(
         std::io::BufWriter::new(file),
         &manifest,
         &signature,
-        |digest| blobs.get(digest).cloned(),
+        |digest| {
+            let mut bytes = Vec::new();
+            match std::io::Read::read_to_end(blobs.get_mut(digest)?, &mut bytes) {
+                Ok(_) => Some(bytes),
+                Err(e) => {
+                    unreadable.get_or_insert(e);
+                    None
+                }
+            }
+        },
     )?;
+    if let Some(e) = unreadable {
+        anyhow::bail!("reading a spooled artifact back for {}: {e}", out.display());
+    }
 
     print_export_report(json, &out, &manifest, written, &public_key, &skipped)?;
     Ok(())
@@ -1148,11 +1156,13 @@ mod mise_registry_export_tests {
         let client = BatleHubClient::new(&server.url(), Some("t")).unwrap();
         let mut skipped = Vec::new();
 
-        let out = export_mise_registries(&client, &mut skipped).await;
+        let mut out = export_mise_registries(&client, &mut skipped).await;
 
         assert!(skipped.is_empty(), "{skipped:?}");
         assert_eq!(out.len(), 1);
-        let (entry, bytes) = &out[0];
+        let (entry, spool) = &mut out[0];
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(spool, &mut bytes).unwrap();
         assert_eq!(entry.registry, "mv");
         assert_eq!(entry.key, "mv/_registry/raw/latest.tar.zst");
         assert_eq!(bytes.as_slice(), b"raw-archive");

@@ -20,7 +20,7 @@
 //! a test that starts passing because the fixture stopped publishing is visible
 //! as a failure rather than as a pass.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

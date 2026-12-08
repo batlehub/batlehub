@@ -20,7 +20,7 @@
 //! `mockito`; here the artifact route is tested for its coordinate, its cache
 //! key and its edge validation.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -39,9 +39,9 @@ pub use forge::{
     ResolvedTarget, StoredRefResolution,
 };
 pub use governance::{
-    version_node_key, BetaChannelEntry, BetaChannelPort, GrantRepository, NodeKind, OwnerEntry,
-    OwnershipPort, PolicyRepository, SigningKeyPort, StoredGrant, StoredPolicy, TeamNamespacePort,
-    UserBlock, UserBlockRepository,
+    version_node_key, BetaChannelEntry, BetaChannelPort, GrantRepository, NodeKind, OrgDump,
+    OrganisationPort, OwnerEntry, OwnershipPort, PolicyRepository, SigningKeyPort, StoredGrant,
+    StoredPolicy, TeamNamespacePort, UserBlock, UserBlockRepository,
 };
 pub use notification::{NotificationPort, NotificationSink};
 pub use ops::{

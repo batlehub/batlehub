@@ -12,8 +12,8 @@ use batlehub_core::{
 };
 
 use crate::handlers::proxy::common::{
-    collect_payload, dispatch_notification, extract_signature_headers, require_local_mode,
-    ArtifactSignature,
+    dispatch_notification, extract_signature_headers, require_local_mode, ArtifactSignature,
+    PublishBody,
 };
 use crate::{
     error::AppError, extractors::AuthIdentity, services::NotificationService, RegistryMap,
@@ -55,7 +55,7 @@ pub struct NpmPublishResponse {}
 pub async fn npm_publish(
     req: actix_web::HttpRequest,
     path: web::Path<(String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -66,7 +66,8 @@ pub async fn npm_publish(
     require_npm(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;
 
-    let raw = collect_payload(payload)
+    let raw = payload
+        .collect()
         .instrument(batlehub_core::services::stage("publish_body"))
         .await?;
 

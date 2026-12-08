@@ -892,31 +892,45 @@ impl ScanWorker {
         kind: RegistryKind,
     ) -> Result<Option<bytes::Bytes>, CoreError> {
         use futures::StreamExt;
-        let Some(coordinate) =
-            kind.fetch_coordinate(&package.registry, &package.name, &package.version)
-        else {
-            return Ok(None);
-        };
-        let limit = self.max_artifact_bytes;
-        let key = format!("artifact:{}", coordinate.cache_key());
-        let mut stream = match &self.storage {
-            Some(storage) => match storage.retrieve(&key).await? {
-                Some(stored) => Some(stored.stream),
-                None => None,
-            },
-            None => None,
-        };
-        if stream.is_none() {
-            let client = {
-                let hot = self.hot.read().await;
-                hot.registries.get(&package.registry).cloned()
-            };
-            let Some(client) = client else {
-                return Ok(None);
-            };
-            stream = Some(client.fetch_artifact(&coordinate).await?.stream);
+        let coordinate = kind.fetch_coordinate(&package.registry, &package.name, &package.version);
+        // A local publish first: in hybrid mode the upstream bytes of the same
+        // coordinate are not the ones this registry serves.
+        let mut keys = vec![crate::services::local_registry::artifact_storage_key(
+            &package.registry,
+            &package.name,
+            &package.version,
+        )];
+        keys.extend(
+            coordinate
+                .as_ref()
+                .map(|c| format!("artifact:{}", c.cache_key())),
+        );
+        let mut stream = None;
+        if let Some(storage) = &self.storage {
+            for key in &keys {
+                if let Some(stored) = storage.retrieve(key).await? {
+                    stream = Some(stored.stream);
+                    break;
+                }
+            }
         }
-        let mut stream = stream.expect("set above");
+        let limit = self.max_artifact_bytes;
+        let mut stream = match stream {
+            Some(stream) => stream,
+            None => {
+                let Some(coordinate) = coordinate else {
+                    return Ok(None);
+                };
+                let client = {
+                    let hot = self.hot.read().await;
+                    hot.registries.get(&package.registry).cloned()
+                };
+                let Some(client) = client else {
+                    return Ok(None);
+                };
+                client.fetch_artifact(&coordinate).await?.stream
+            }
+        };
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;

@@ -12,9 +12,9 @@
 //!
 //!   task test:pg-explore                             # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_explore_visibility
+//!     cargo test -p batlehub-adapters --test it pg_explore_visibility::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,14 +22,14 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use batlehub_adapters::db::packages::PoolOptions;
-use batlehub_adapters::db::{PgPackageRepository, PgTeamNamespaceStore};
+use batlehub_adapters::db::{PgOrganisationStore, PgPackageRepository};
 use batlehub_adapters::local_registry::PostgresLocalRegistry;
 use batlehub_core::{
     entities::{
-        AccessEvent, ExploreFilter, ExploreSortBy, ExploreViewer, PackageId, PublishedPackage,
-        Role, TeamNamespace, Visibility,
+        AccessEvent, ExploreFilter, ExploreSortBy, ExploreViewer, Identity, OrgMember,
+        OrgNamespace, OrgRole, Organisation, PackageId, PublishedPackage, Role, Visibility,
     },
-    ports::{LocalRegistryBackend, PackageRepository, TeamNamespacePort},
+    ports::{LocalRegistryBackend, OrganisationPort, PackageRepository},
 };
 
 fn db_url() -> Option<String> {
@@ -41,7 +41,9 @@ static TEST_ID: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
     repo: PgPackageRepository,
     local: PostgresLocalRegistry,
-    namespaces: PgTeamNamespaceStore,
+    /// RFC 0015-bis: `team` means "a member of the organisation owning the
+    /// covering namespace", so a claim is an organisation and an attach.
+    orgs: PgOrganisationStore,
     /// Unique per test so parallel runs cannot see each other's rows.
     registry: String,
 }
@@ -63,7 +65,7 @@ async fn fixture(url: &str) -> Fixture {
     let pool: PgPool = repo.pool();
     Fixture {
         local: PostgresLocalRegistry::new(pool.clone()),
-        namespaces: PgTeamNamespaceStore::new(pool),
+        orgs: PgOrganisationStore::new(pool),
         repo,
         registry: format!("vis-{pid}-{id}"),
     }
@@ -117,17 +119,67 @@ impl Fixture {
             .expect("record_access");
     }
 
+    /// What a claim became: an organisation with the group as a maintainer,
+    /// owning `prefix`. Slugs are global and the database outlives a run, so
+    /// each claim takes a fresh one.
     async fn claim(&self, prefix: &str, group_id: &str) {
-        self.namespaces
-            .claim_namespace(TeamNamespace {
-                registry: self.registry.clone(),
-                prefix: prefix.to_owned(),
-                group_id: group_id.to_owned(),
-                claimed_by: Some("test-admin".to_owned()),
-                separator: '/',
-            })
+        static CLAIM: AtomicU64 = AtomicU64::new(0);
+        let slug = format!(
+            "t{}-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_micros(),
+            CLAIM.fetch_add(1, Ordering::Relaxed)
+        );
+        self.orgs
+            .create_org(
+                Organisation {
+                    slug: slug.clone(),
+                    name: group_id.to_owned(),
+                    description: String::new(),
+                    default_visibility: None,
+                    created_by: Some("test-admin".to_owned()),
+                    created_at: Utc::now(),
+                    migrated: false,
+                },
+                None,
+            )
             .await
-            .expect("claim namespace");
+            .expect("create organisation");
+        self.orgs
+            .set_member(
+                &slug,
+                OrgMember {
+                    subject: batlehub_core::entities::group_member_subject(group_id),
+                    role: OrgRole::Maintainer,
+                    verbs_pending: false,
+                },
+            )
+            .await
+            .expect("add the group");
+        let ns = OrgNamespace {
+            slug,
+            registry: self.registry.clone(),
+            prefix: prefix.to_owned(),
+            separator: '/',
+        };
+        match self.orgs.attach_namespace(ns.clone()).await {
+            Ok(()) => {}
+            // Nested claims of two groups: an attach refuses the overlap, but
+            // migration 076 copies them as they are, so the state exists.
+            Err(batlehub_core::error::CoreError::Conflict(_)) => {
+                sqlx::query(
+                    "INSERT INTO org_namespaces (org_slug, registry, prefix, separator) \
+                     VALUES ($1, $2, $3, '/')",
+                )
+                .bind(&ns.slug)
+                .bind(&ns.registry)
+                .bind(&ns.prefix)
+                .execute(&self.repo.pool())
+                .await
+                .expect("insert a migrated nested claim");
+            }
+            Err(e) => panic!("attach namespace: {e}"),
+        }
     }
 
     fn filter(&self, viewer: ExploreViewer) -> ExploreFilter {
@@ -178,6 +230,7 @@ fn user(groups: &[&str]) -> ExploreViewer {
         is_admin: false,
         is_authenticated: true,
         groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+        user: None,
     }
 }
 
@@ -186,6 +239,7 @@ fn admin() -> ExploreViewer {
         is_admin: true,
         is_authenticated: true,
         groups: vec![],
+        user: None,
     }
 }
 
@@ -287,18 +341,42 @@ async fn longest_prefix_claim_wins_even_when_a_shorter_one_would_match() {
     );
 }
 
-/// `check_team_visibility` compares group ids with spaces stripped from both
-/// sides; the SQL predicate has to do the same or a group named "Team A" would
-/// match in one place and not the other.
+/// The SQL predicate and `OrgMember::matches` (what `check_team_visibility_orgs`
+/// reads) must agree on a group spelled with a space. RFC 0015-bis §6.3 keeps
+/// the old claim check's rule for group members: spaces are ignored on both
+/// sides, so migration 076's stripped `TeamA` still reaches an IdP's `Team A`.
 #[tokio::test]
-async fn group_comparison_ignores_spaces_on_both_sides() {
+async fn group_member_ignores_spaces_on_both_sides() {
     let url = require_db!();
-    let f = fixture(&url).await;
-    f.publish("spaced/pkg", Visibility::Team).await;
-    f.claim("spaced", "Team A").await;
+    for (stored, sent, expected) in [
+        ("Team A", "Team A", true),
+        ("Team A", "TeamA", true),
+        ("TeamA", "Team A", true),
+        ("Team A", "Team  A", true),
+        ("Team A", "Team B", false),
+    ] {
+        let f = fixture(&url).await;
+        f.publish("spaced/pkg", Visibility::Team).await;
+        f.claim("spaced", stored).await;
 
-    assert_eq!(f.visible_to(user(&["TeamA"])).await, vec!["spaced/pkg"]);
-    assert_eq!(f.visible_to(user(&["Team A"])).await, vec!["spaced/pkg"]);
+        let sql = !f.visible_to(user(&[sent])).await.is_empty();
+        let rust = OrgMember {
+            subject: batlehub_core::entities::group_member_subject(stored),
+            role: OrgRole::Maintainer,
+            verbs_pending: false,
+        }
+        .matches(&Identity {
+            user_id: Some("x".into()),
+            role: Role::User,
+            auth_provider: None,
+            groups: vec![sent.to_owned()],
+        });
+        assert_eq!(
+            sql, rust,
+            "SQL and Rust disagree: stored {stored:?}, sent {sent:?}"
+        );
+        assert_eq!(sql, expected, "stored {stored:?}, sent {sent:?}");
+    }
 }
 
 /// A namespace prefix containing a SQL `LIKE` metacharacter must be matched

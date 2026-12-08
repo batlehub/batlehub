@@ -104,7 +104,7 @@ function openRow(name: string, event: MouseEvent) {
       :description="t('adminRegistries.description')"
     />
     <AsyncState
-      :loading="loading"
+      :loading="loading && !data"
       :error="error"
       :title="t('adminRegistries.loadError')"
       :on-retry="reload"

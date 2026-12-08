@@ -17,7 +17,9 @@ mod jwks;
 mod rules;
 
 use evaluate::evaluate_auth_rules;
-use jwks::{fetch_jwks, find_key, JwksCache, OidcDiscovery, JWKS_MIN_REFRESH};
+#[cfg(test)]
+use jwks::JWKS_MIN_REFRESH;
+use jwks::{jwks_key, JwksCache, OidcDiscovery};
 use rules::CompiledRule;
 
 #[cfg(test)]
@@ -47,6 +49,7 @@ pub struct ActionsOidcAuthProvider {
     http: reqwest::Client,
     jwks_uri: String,
     cache: Arc<RwLock<JwksCache>>,
+    jwks_refresh: tokio::sync::Mutex<()>,
 }
 
 impl ActionsOidcAuthProvider {
@@ -62,7 +65,7 @@ impl ActionsOidcAuthProvider {
             );
         }
 
-        let http = reqwest::Client::new();
+        let http = crate::auth::oidc::idp_http_client()?;
 
         let discovery_url = format!(
             "{}/.well-known/openid-configuration",
@@ -77,9 +80,11 @@ impl ActionsOidcAuthProvider {
             .await
             .map_err(|e| anyhow::anyhow!("parsing OIDC discovery document: {e}"))?;
 
-        let keys = fetch_jwks(&http, &discovery.jwks_uri).await.map_err(|e| {
-            anyhow::anyhow!("fetching initial JWKS from {}: {e}", discovery.jwks_uri)
-        })?;
+        let keys = crate::auth::oidc::fetch_jwks(&http, &discovery.jwks_uri)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!("fetching initial JWKS from {}: {e}", discovery.jwks_uri)
+            })?;
 
         let rules = cfg
             .rules
@@ -99,6 +104,7 @@ impl ActionsOidcAuthProvider {
                 keys,
                 fetched_at: Instant::now(),
             })),
+            jwks_refresh: Default::default(),
         })
     }
 
@@ -106,29 +112,14 @@ impl ActionsOidcAuthProvider {
         &self,
         kid: Option<&str>,
     ) -> Result<jsonwebtoken::DecodingKey, CoreError> {
-        {
-            let cache = self.cache.read().await;
-            if let Some(key) = find_key(&cache.keys, kid) {
-                return Ok(key);
-            }
-            if cache.fetched_at.elapsed() < JWKS_MIN_REFRESH {
-                return Err(CoreError::Auth("unknown JWT signing key".to_owned()));
-            }
-        }
-
-        let new_keys = fetch_jwks(&self.http, &self.jwks_uri)
-            .await
-            .map_err(|e| CoreError::Auth(format!("JWKS refresh failed: {e}")))?;
-
-        let key = find_key(&new_keys, kid)
-            .ok_or_else(|| CoreError::Auth("unknown JWT signing key after refresh".to_owned()))?;
-
-        *self.cache.write().await = JwksCache {
-            keys: new_keys,
-            fetched_at: Instant::now(),
-        };
-
-        Ok(key)
+        jwks_key(
+            &self.http,
+            &self.jwks_uri,
+            &self.cache,
+            &self.jwks_refresh,
+            kid,
+        )
+        .await
     }
 }
 
@@ -143,8 +134,10 @@ impl AuthProvider for ActionsOidcAuthProvider {
             return Ok(None);
         };
 
-        let header = decode_header(token)
-            .map_err(|e| CoreError::Auth(format!("invalid JWT header: {e}")))?;
+        // Not a JWT is a personal token for the next provider, not a failure.
+        let Ok(header) = decode_header(token) else {
+            return Ok(None);
+        };
 
         let decoding_key = self.get_decoding_key(header.kid.as_deref()).await?;
 
@@ -233,6 +226,7 @@ impl ActionsOidcAuthProvider {
                 keys: jwks,
                 fetched_at: Instant::now(),
             })),
+            jwks_refresh: Default::default(),
         }
     }
 
@@ -259,6 +253,7 @@ impl ActionsOidcAuthProvider {
                     .checked_sub(JWKS_MIN_REFRESH + std::time::Duration::from_secs(1))
                     .unwrap_or_else(Instant::now),
             })),
+            jwks_refresh: Default::default(),
         }
     }
 }

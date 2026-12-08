@@ -98,7 +98,7 @@ async function explain() {
     }
     explained.value = res.data ?? null;
   } catch (e: unknown) {
-    explainError.value = e instanceof Error ? e.message : String(e);
+    explainError.value = extractMessage(e);
   } finally {
     explaining.value = false;
   }

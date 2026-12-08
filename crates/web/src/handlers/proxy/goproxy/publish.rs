@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use batlehub_core::services::{LocalRegistryService, PublishRequest};
 
 use crate::handlers::proxy::common::{
-    collect_payload, extract_signature_headers, publish_and_respond, require_local_mode,
-    require_registry_type, ArtifactSignature,
+    extract_signature_headers, publish_and_respond, require_local_mode, require_registry_type,
+    ArtifactSignature, PublishBody,
 };
 use crate::{
     error::AppError, extractors::AuthIdentity, services::NotificationService, RegistryMap,
@@ -49,7 +49,7 @@ use crate::handlers::schemas::OkResponse;
 pub async fn goproxy_publish(
     req: HttpRequest,
     path: web::Path<(String, String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     map: web::Data<RegistryMap>,
     mode_map: web::Data<RegistryModeMap>,
@@ -82,7 +82,7 @@ pub async fn goproxy_publish(
         )));
     }
 
-    let zip_bytes = collect_payload(payload).await?;
+    let zip_bytes = payload.collect().await?;
     let checksum = hex::encode(Sha256::digest(&zip_bytes));
 
     let go_mod = extract_go_mod(&zip_bytes, &real_module, &real_version);

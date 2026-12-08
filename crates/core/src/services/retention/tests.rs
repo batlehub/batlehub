@@ -311,6 +311,8 @@ fn policy() -> RetentionPolicy {
 #[derive(Default)]
 struct Backend {
     versions: tokio::sync::RwLock<Vec<(PublishedPackage, Option<DateTime<Utc>>)>>,
+    /// `get_versions` calls: a run reads each package's list once.
+    full_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Backend {
@@ -377,6 +379,8 @@ impl LocalRegistryBackend for Backend {
         registry: &str,
         name: &str,
     ) -> Result<Vec<PublishedPackage>, CoreError> {
+        self.full_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let v = self.versions.read().await;
         let mut out: Vec<PublishedPackage> = v
             .iter()
@@ -385,6 +389,19 @@ impl LocalRegistryBackend for Backend {
             .collect();
         out.sort_by_key(|p| p.published_at);
         Ok(out)
+    }
+    async fn get_version(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<PublishedPackage>, CoreError> {
+        let v = self.versions.read().await;
+        Ok(v.iter()
+            .find(|(p, d)| {
+                d.is_none() && p.registry == registry && p.name == name && p.version == version
+            })
+            .map(|(p, _)| p.clone()))
     }
     async fn exists(&self, registry: &str, name: &str) -> Result<bool, CoreError> {
         let v = self.versions.read().await;
@@ -1142,6 +1159,31 @@ async fn an_incomplete_run_is_still_audited() {
 
 /// A pin set after `judge` read its snapshot still wins: a live run re-reads
 /// the row right before tombstoning it.
+#[tokio::test]
+async fn a_run_reads_each_package_list_once_however_many_versions_go() {
+    let backend = Arc::new(Backend::default());
+    for (v, age) in [
+        ("1.0.0", 900),
+        ("2.0.0", 800),
+        ("3.0.0", 700),
+        ("4.0.0", 600),
+    ] {
+        backend.seed(pkg("p", v, age)).await;
+    }
+    let retention = RetentionService::new(local_svc(backend.clone()), None);
+    let mut p = policy();
+    p.keep_versions = Some(1);
+    p.dry_run = false;
+
+    let report = retention.run("reg", &p, &admin()).await.unwrap();
+
+    assert_eq!(report.reclaimed, 3);
+    assert_eq!(
+        backend.full_reads.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_version_pinned_mid_run_is_not_reclaimed() {
     let backend = Arc::new(Backend::default());

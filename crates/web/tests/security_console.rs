@@ -2,7 +2,7 @@
 //! security: who reads which block, seals, the window fallback, and what is
 //! never in a body (§7.1 T1–T4, T6, T7, §14).
 
-mod common;
+use crate::common;
 use common::*;
 
 use std::collections::HashMap;
@@ -437,7 +437,7 @@ async fn a_sealed_registry_is_an_unknown_one() {
         assert_eq!(call(&app, &uri, USER_TOKEN).await.0, 404, "{uri}");
     }
     // Unsealed, the same hold is counted.
-    let (app, lab) = crate::app(&[]).await;
+    let (app, lab) = self::app(&[]).await;
     lab.hold(
         SEALED,
         "hidden",
@@ -597,7 +597,7 @@ async fn a_worker_names_no_sealed_registry() {
     let (_, body) = call(&app, OVERVIEW, USER_TOKEN).await;
     assert_eq!(body["scanners"]["live_workers"], 1, "{body}");
     // Unsealed, both workers are there, whole.
-    let (app, lab) = crate::app(&[]).await;
+    let (app, lab) = self::app(&[]).await;
     lab.workers
         .heartbeat("w-sealed", &[SEALED.to_owned()])
         .await
@@ -623,7 +623,7 @@ async fn history_starts_ignores_a_sealed_registry() {
     let (_, body) = call(&app, "/api/v1/admin/security/trends", USER_TOKEN).await;
     assert_eq!(body["history_starts"], serde_json::json!(today), "{body}");
     // Unsealed, the older day is the start.
-    let (app, lab) = crate::app(&[]).await;
+    let (app, lab) = self::app(&[]).await;
     lab.daily
         .upsert_state(
             SEALED,

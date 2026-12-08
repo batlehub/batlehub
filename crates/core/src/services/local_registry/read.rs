@@ -34,7 +34,7 @@ pub(super) struct VisibleVersions {
 /// the cache key. Handing them down turns 2N queries into the 2 that were being
 /// issued anyway.
 #[derive(Default)]
-pub(super) struct RegistryGrantRows {
+pub(crate) struct RegistryGrantRows {
     package: Vec<crate::ports::StoredGrant>,
     version: Vec<crate::ports::StoredGrant>,
 }
@@ -139,6 +139,9 @@ impl LocalRegistryService {
             .await?;
 
         let base = base_url.trim_end_matches('/');
+        // One path segment, as the tarball route takes it: `@scope/name` left
+        // raw is four segments and 404s (the proxy path already encodes it).
+        let segment = crate::services::blocking::encode_package_segment(name);
         let mut versions_map = serde_json::Map::new();
         let mut time_map = serde_json::Map::new();
         let mut latest = String::new();
@@ -154,7 +157,7 @@ impl LocalRegistryService {
                     d.insert(
                         "tarball".to_owned(),
                         serde_json::json!(format!(
-                            "{base}/{name}/{version}/tarball",
+                            "{base}/{segment}/{version}/tarball",
                             version = pkg.version
                         )),
                     );
@@ -220,7 +223,10 @@ impl LocalRegistryService {
             if let Some(d) = dist.as_object_mut() {
                 d.insert(
                     "tarball".to_owned(),
-                    serde_json::json!(format!("{base}/{name}/{version}/tarball")),
+                    serde_json::json!(format!(
+                        "{base}/{}/{version}/tarball",
+                        crate::services::blocking::encode_package_segment(name)
+                    )),
                 );
             }
         }
@@ -791,58 +797,7 @@ impl LocalRegistryService {
         identity: &Identity,
         verb: crate::entities::Action,
     ) -> Result<(Readable, std::sync::Arc<RegistryGrantRows>), CoreError> {
-        use crate::entities::Subject;
-        use crate::services::authz::filter::Readable;
-
-        let (grants, instance, repo) = {
-            let hot = self.hot.read().await;
-            (
-                hot.grants.get(registry).cloned(),
-                hot.instance.clone(),
-                hot.grant_repo.clone(),
-            )
-        };
-        let Some(grants) = grants else {
-            return Ok((Readable::Everything, Default::default()));
-        };
-
-        let subject = Subject::Identity(identity.clone());
-        let readable = Readable::from_registry(instance.as_deref(), &grants, verb, &subject);
-
-        // The fast path fetches nothing: a caller the config tiers already grant
-        // the read to has no package- or version-tier row that could widen it
-        // further.
-        let (true, Some(repo)) = (readable.needs_package_grants(), repo) else {
-            return Ok((readable, Default::default()));
-        };
-        let package_rows = repo.package_grants_in_registry(registry).await?;
-        let rows = package_rows
-            .iter()
-            .cloned()
-            .map(|g| (g.node_key, g.subject, g.actions));
-
-        let readable = readable.with_package_grants(rows, verb, &subject);
-
-        // The version tier, for the same reason it is applied on the keyed path
-        // above: this set gates the name, and a name dropped here never reaches
-        // the per-version filter. Both paths must answer alike — a document
-        // built with a cache and one built without differing in *what they show*
-        // would be the cache deciding authorization.
-        let version_rows = repo.version_grants_in_registry(registry).await?;
-        let version_keys: Vec<&str> = version_rows
-            .iter()
-            .filter(|g| g.actions.contains(&verb) && g.subject.matches(&subject))
-            .map(|g| g.node_key.as_str())
-            .collect();
-        let readable = readable.with_version_grants(version_keys);
-
-        Ok((
-            readable,
-            std::sync::Arc::new(RegistryGrantRows {
-                package: package_rows,
-                version: version_rows,
-            }),
-        ))
+        readable_packages_in(&self.hot, registry, identity, verb).await
     }
 
     /// Every whole-registry document for `registry` is now stale.
@@ -899,7 +854,7 @@ impl LocalRegistryService {
         use crate::entities::Subject;
         use crate::services::authz::filter::{document_cache_key, DocumentAudience, Readable};
 
-        let (grants, instance, repo, cache, beta) = {
+        let (grants, instance, repo, cache, beta, orgs) = {
             let hot = self.hot.read().await;
             (
                 hot.grants.get(registry).cloned(),
@@ -907,6 +862,7 @@ impl LocalRegistryService {
                 hot.grant_repo.clone(),
                 hot.document_cache.clone(),
                 hot.beta_channel.get(registry).cloned(),
+                hot.org_grants.snapshot(),
             )
         };
 
@@ -929,9 +885,11 @@ impl LocalRegistryService {
         };
 
         let mut readable =
-            Readable::from_registry(instance.as_deref(), &grants, Action::ReleasesRead, &subject);
+            Readable::from_registry(instance.as_deref(), &grants, Action::ReleasesRead, &subject)
+                .with_org_grants(&orgs, &grants, Action::ReleasesRead, &subject);
         let mut listable =
-            Readable::from_registry(instance.as_deref(), &grants, Action::ReleasesList, &subject);
+            Readable::from_registry(instance.as_deref(), &grants, Action::ReleasesList, &subject)
+                .with_org_grants(&orgs, &grants, Action::ReleasesList, &subject);
 
         // One fetch, three consumers: the read set, the list set, and §4.5's
         // `private` audience. Fetching it once is also what keeps them
@@ -998,6 +956,7 @@ impl LocalRegistryService {
             &local_read_grants,
             &version_read_grants,
             beta_member,
+            orgs.member_of(registry, &subject),
         );
         let key = document_cache_key(&format!("{registry}/{document}"), &audience);
 
@@ -1313,12 +1272,13 @@ impl LocalRegistryService {
         if versions.is_empty() {
             return Ok(versions);
         }
-        let (repo, grants, instance) = {
+        let (repo, grants, instance, orgs) = {
             let hot = self.hot.read().await;
             (
                 hot.grant_repo.clone(),
                 hot.grants.get(registry).cloned(),
                 hot.instance.clone(),
+                hot.org_grants.snapshot(),
             )
         };
         let (Some(repo), Some(grants)) = (repo, grants) else {
@@ -1338,7 +1298,7 @@ impl LocalRegistryService {
         if let Some(instance) = instance.as_deref() {
             path.push(instance.clone());
         }
-        path.extend(grants.path_for(name));
+        path.extend(grants.path_with_orgs(&orgs, name));
         if crate::entities::resolve(&path, &subject).holds(Action::ReleasesRead) {
             return Ok(versions);
         }
@@ -1811,4 +1771,67 @@ pub(super) struct RegistryVersions {
     pub hosted: Vec<String>,
     /// The packages this caller may read, by name, with their visible versions.
     pub visible: Vec<(String, Vec<PublishedPackage>)>,
+}
+
+/// [`LocalRegistryService::readable_set_for`]'s reading, for a caller that
+/// holds only the hot config (the organisation listing, RFC 0015-bis §7.5).
+pub(crate) async fn readable_packages_in(
+    hot_lock: &crate::services::hot_config::HotConfigLock,
+    registry: &str,
+    identity: &Identity,
+    verb: crate::entities::Action,
+) -> Result<(Readable, std::sync::Arc<RegistryGrantRows>), CoreError> {
+    use crate::entities::Subject;
+
+    let (grants, instance, repo, orgs) = {
+        let hot = hot_lock.read().await;
+        (
+            hot.grants.get(registry).cloned(),
+            hot.instance.clone(),
+            hot.grant_repo.clone(),
+            hot.org_grants.snapshot(),
+        )
+    };
+    let Some(grants) = grants else {
+        return Ok((Readable::Everything, Default::default()));
+    };
+
+    let subject = Subject::Identity(identity.clone());
+    let readable = Readable::from_registry(instance.as_deref(), &grants, verb, &subject)
+        .with_org_grants(&orgs, &grants, verb, &subject);
+
+    // The fast path fetches nothing: a caller the config tiers already grant
+    // the read to has no package- or version-tier row that could widen it
+    // further.
+    let (true, Some(repo)) = (readable.needs_package_grants(), repo) else {
+        return Ok((readable, Default::default()));
+    };
+    let package_rows = repo.package_grants_in_registry(registry).await?;
+    let rows = package_rows
+        .iter()
+        .cloned()
+        .map(|g| (g.node_key, g.subject, g.actions));
+
+    let readable = readable.with_package_grants(rows, verb, &subject);
+
+    // The version tier, for the same reason it is applied on the keyed path
+    // above: this set gates the name, and a name dropped here never reaches
+    // the per-version filter. Both paths must answer alike — a document
+    // built with a cache and one built without differing in *what they show*
+    // would be the cache deciding authorization.
+    let version_rows = repo.version_grants_in_registry(registry).await?;
+    let version_keys: Vec<&str> = version_rows
+        .iter()
+        .filter(|g| g.actions.contains(&verb) && g.subject.matches(&subject))
+        .map(|g| g.node_key.as_str())
+        .collect();
+    let readable = readable.with_version_grants(version_keys);
+
+    Ok((
+        readable,
+        std::sync::Arc::new(RegistryGrantRows {
+            package: package_rows,
+            version: version_rows,
+        }),
+    ))
 }

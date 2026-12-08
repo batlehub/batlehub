@@ -2,7 +2,8 @@
 """Merge per-job LCOV files and emit a markdown coverage table.
 
 Usage:
-    merge_coverage.py [--output merged.lcov] [--floors-file FILE] [--floor PATH=PCT ...]
+    merge_coverage.py [--output merged.lcov] [--floors-file FILE] [--head-floors-file FILE]
+                      [--floor PATH=PCT ...]
                       [--floor-from NAME[,NAME...]] NAME=PATH [NAME=PATH ...]
 
 Each NAME=PATH pair is one test category (e.g. `unit=coverage-unit.lcov`).
@@ -18,7 +19,11 @@ Floors (RFC 0041 §6.1): `--floor PATH=PCT` and the `PATH=PCT` lines of
 or a path prefix, computed on the `--floor-from` categories only (default
 `unit,integration`). Each breach prints one `coverage floor:` line and the run
 exits 1; a `--floor-from` category without its LCOV also exits 1 (fail closed).
-A prefix the LCOV does not contain is skipped with a warning, not read as 0 %.
+A prefix the LCOV does not contain is skipped with a warning, not read as 0 %,
+as long as it exists under the working directory (the repository root): a
+floor on a path that is gone is a breach, or a renamed tier-1 file would drop
+out of its floor in silence. `--head-floors-file` names the pull request's own
+floors file; a gone path it no longer lists is retired with that pull request.
 """
 
 from __future__ import annotations
@@ -164,7 +169,7 @@ REPRODUCE = (
 )
 
 
-def check_floors(lines: Lines, floors: list[tuple[str, float]]) -> list[str]:
+def check_floors(lines: Lines, floors: list[tuple[str, float]], retired: frozenset[str] = frozenset()) -> list[str]:
     """One message per breached floor; prints a warning for a prefix absent from `lines`."""
     per_file = {rel_path(f): (sum(1 for c in v.values() if c > 0), len(v)) for f, v in lines.items()}
     breaches = []
@@ -177,6 +182,9 @@ def check_floors(lines: Lines, floors: list[tuple[str, float]]) -> list[str]:
         hit = sum(h for h, _ in files.values())
         total = sum(t for _, t in files.values())
         if not total:
+            if prefix != "total" and prefix not in retired and not Path(base).exists():
+                breaches.append(f"coverage floor: `{prefix}` does not exist; move or drop its floor")
+                continue
             print(f"coverage floor: warning: `{prefix}` is not in the LCOV, skipped", file=sys.stderr)
             continue
         got = 100.0 * hit / total
@@ -214,6 +222,7 @@ def main() -> int:
     ap.add_argument("--output", default="merged.lcov")
     ap.add_argument("--floor", action="append", default=[], metavar="PATH=PCT")
     ap.add_argument("--floors-file", type=Path)
+    ap.add_argument("--head-floors-file", type=Path)
     ap.add_argument("--floor-from", default="unit,integration", metavar="NAME[,NAME...]")
     ap.add_argument("inputs", nargs="+", metavar="NAME=PATH")
     args = ap.parse_args()
@@ -222,6 +231,9 @@ def main() -> int:
         floors = [parse_floor(f) for f in args.floor]
         if args.floors_file is not None:
             floors += read_floors_file(args.floors_file)
+        retired: frozenset[str] = frozenset()
+        if args.head_floors_file is not None:
+            retired = frozenset(p for p, _ in floors) - {p for p, _ in read_floors_file(args.head_floors_file)}
     except (OSError, ValueError) as err:
         print(f"coverage floor: {err}", file=sys.stderr)
         return 1
@@ -289,7 +301,7 @@ def main() -> int:
         f"coverage floor: category `{n}` has no LCOV — see job `{n}`" for n in sorted(set(absent) | (floor_from - given))
     ]
     if not breaches:
-        breaches = check_floors(floor_lines, floors)
+        breaches = check_floors(floor_lines, floors, retired)
     if breaches:
         print()
         print("### Coverage floors")

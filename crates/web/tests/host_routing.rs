@@ -4,7 +4,7 @@
 //! wrap the host-routing middleware (every other suite asserts on the subpath
 //! ingress), so this file carries its own factory.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

@@ -263,6 +263,35 @@ describe("AdminConfigReload", () => {
     expect(wrapper.text()).toContain("no upstreams configured");
   });
 
+  it("polls without flashing Loading, and not from a hidden tab", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      routes(null);
+      const wrapper = await mountPage();
+      const polls = () =>
+        apiMock.mock.calls.filter(([url]) => String(url).includes("/config/pending")).length;
+      const before = polls();
+      apiMock.mockImplementation((url: string) =>
+        String(url).includes("/config/pending")
+          ? new Promise(() => {})
+          : Promise.resolve(sdkResult({}, 200)),
+      );
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(polls()).toBe(before + 1);
+      expect(wrapper.text()).not.toContain("Loading…");
+      expect(wrapper.text()).toMatch(/no pending reload/i);
+
+      hidden.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(polls()).toBe(before + 1);
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("says there is nothing staged rather than rendering an empty decision", async () => {
     routes(null);
     const wrapper = await mountPage();

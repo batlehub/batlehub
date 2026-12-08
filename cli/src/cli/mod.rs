@@ -10,6 +10,7 @@ pub mod java;
 pub mod journeys;
 pub mod lifecycle;
 pub mod mise;
+pub mod org;
 pub mod owner;
 pub mod package;
 pub mod proxy;
@@ -94,7 +95,12 @@ pub enum Command {
         #[command(subcommand)]
         cmd: groups::GrantCmd,
     },
-    /// Team namespace claims
+    /// Organisations: members, roles and the namespaces they own (RFC 0015-bis)
+    Org {
+        #[command(subcommand)]
+        cmd: org::OrgCmd,
+    },
+    /// Team namespace claims (deprecated: use `org namespace`)
     Namespace {
         #[command(subcommand)]
         cmd: groups::NamespaceCmd,

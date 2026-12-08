@@ -9,6 +9,7 @@ vi.mock("@/client/sdk.gen", () => ({
 }));
 
 import AuditLog from "./AuditLog.vue";
+import { useAuth } from "@/composables/useAuth";
 
 const event = (over: Record<string, unknown> = {}) => ({
   id: crypto.randomUUID(),
@@ -279,5 +280,20 @@ describe("AuditLog filter debounce", () => {
     const dialog = wrapper.findComponent({ name: "DestructiveConfirm" });
     expect(dialog.props("count")).toBe(1_337);
     expect(dialog.props("open")).toBe(true);
+  });
+});
+
+describe("AuditLog on a token refresh", () => {
+  it("keeps what it shows on screen while a token refresh reloads it", async () => {
+    auditLogMock.mockReset().mockResolvedValue({ data: envelope([event()]) });
+    const w = await mountPage();
+    auditLogMock.mockReturnValue(new Promise(() => {}));
+    const calls = auditLogMock.mock.calls.length;
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(auditLogMock.mock.calls.length).toBeGreaterThan(calls);
+    expect(w.text()).not.toContain("Loading…");
+    expect(w.findAll("tbody tr").length).toBeGreaterThan(0);
+    useAuth().token.value = "";
   });
 });

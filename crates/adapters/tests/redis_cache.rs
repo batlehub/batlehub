@@ -5,7 +5,7 @@
 //!
 //!   task test:redis-cache                                     # starts Redis via Podman automatically
 //!   REDIS_URL=redis://localhost:6379 \
-//!     cargo test -p batlehub-adapters --test redis_cache --features cache-redis
+//!     cargo test -p batlehub-adapters --test it redis_cache:: --features cache-redis
 //!
 //! Tests are skipped (not failed) when `REDIS_URL` is unset.
 

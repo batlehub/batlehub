@@ -145,6 +145,23 @@ pub trait StorageBackend: Send + Sync {
     /// Store artifact bytes. Overwrites any existing entry at `key`.
     async fn store(&self, key: &str, data: Bytes, meta: StorageMeta) -> Result<(), CoreError>;
 
+    /// [`Self::store`] only when nothing is at `key`: `false`, and nothing
+    /// written, when something is. The default checks then writes, which two
+    /// concurrent writers can both get through; a backend that can claim the
+    /// key atomically does.
+    async fn store_new(
+        &self,
+        key: &str,
+        data: Bytes,
+        meta: StorageMeta,
+    ) -> Result<bool, CoreError> {
+        if self.exists(key).await? {
+            return Ok(false);
+        }
+        self.store(key, data, meta).await?;
+        Ok(true)
+    }
+
     /// Store artifact bytes from a stream, returning the SHA-256 + size of what
     /// was written. Streaming backends override this to keep peak memory bounded
     /// to a single chunk regardless of artifact size.
@@ -335,6 +352,13 @@ pub trait StorageBackend: Send + Sync {
 
     /// Check existence without reading data.
     async fn exists(&self, key: &str) -> Result<bool, CoreError>;
+
+    /// The stored size of `key`, `None` when absent or unknown. The default
+    /// opens the artifact and drops it unread; a backend that records sizes
+    /// answers without touching the bytes.
+    async fn size(&self, key: &str) -> Result<Option<u64>, CoreError> {
+        Ok(self.retrieve(key).await?.and_then(|s| s.meta.size))
+    }
 
     /// Remove a cached artifact.
     ///

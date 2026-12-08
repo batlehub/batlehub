@@ -90,6 +90,8 @@ async function confirmInvalidateExplore() {
     }
     exploreDone.value = explorePending.value;
     explorePending.value = null;
+  } catch (e) {
+    exploreError.value = extractMessage(e);
   } finally {
     exploreBusy.value = false;
   }

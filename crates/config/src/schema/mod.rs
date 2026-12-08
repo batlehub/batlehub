@@ -2007,6 +2007,26 @@ impl AppConfig {
     }
 
     fn proxy_trust_warnings(&self, out: &mut Vec<ConfigWarning>) {
+        let in_force = self.effective_trusted_proxies().unwrap_or_default();
+        let any_peer = in_force
+            .iter()
+            .filter_map(|e| parse_trusted_proxies(std::slice::from_ref(e)).ok())
+            .flatten()
+            .any(|net| net.prefix_len() == 0);
+        if any_peer {
+            let path = if self.uses_deprecated_trusted_proxies() {
+                "ip_blocking.trusted_proxies"
+            } else {
+                "server.trusted_proxies"
+            };
+            out.push(ConfigWarning::new(
+                warnings::PROXY_TRUST_ANY_PEER,
+                path,
+                "the trusted-proxy list holds 0.0.0.0/0 or ::/0, so every client is a trusted \
+                 proxy: it can forge X-Forwarded-For past the rate limiter and the IP blocks, \
+                 and the host and scheme this server advertises. List the ingress's ranges.",
+            ));
+        }
         // Entries of the deprecated key that `validate` no longer rejects (see
         // there). Only reported when that key is the list actually in force: a
         // shadowed list changes nothing, and `PROXY_TRUST_SHADOWED_DEPRECATED_KEY`
@@ -2223,6 +2243,27 @@ impl AppConfig {
                 AuthConfig::Token(_) => {}
             }
         }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// `static-token:<user_id>` for every static token that sets a `user_id`: the
+    /// principals the static-token provider can vouch for. A static-token caller
+    /// writes no sign-in event, so this is how the organisations' member check
+    /// knows them (RFC 0015-bis §4.3).
+    pub fn static_token_principals(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .auth
+            .iter()
+            .filter_map(|a| match a {
+                AuthConfig::Token(t) => Some(&t.tokens),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|e| e.user_id.as_deref())
+            .map(|id| format!("{STATIC_TOKEN_PROVIDER}:{id}"))
+            .collect();
         out.sort();
         out.dedup();
         out

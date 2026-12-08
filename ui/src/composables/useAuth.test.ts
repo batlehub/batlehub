@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { nextTick } from "vue";
 
-const { meMock, oidcRefreshMock, setConfigMock } = vi.hoisted(() => ({
+const { meMock, oidcRefreshMock, setConfigMock, routerMock } = vi.hoisted(() => ({
   meMock: vi.fn(),
   oidcRefreshMock: vi.fn(),
   setConfigMock: vi.fn(),
+  routerMock: { currentRoute: { value: { path: "/", fullPath: "/" } }, push: vi.fn() },
 }));
+
+vi.mock("@/router", () => ({ router: routerMock }));
 
 vi.mock("@/client/sdk.gen", () => ({
   me: meMock,
@@ -16,6 +19,7 @@ vi.mock("@/client/client.gen", () => ({
 }));
 
 import { storeTokens, useAuth } from "./useAuth";
+import { ADMIN_ONLY } from "@/config/adminSections";
 
 const ANON = { role: "anonymous" as const, groups: [], has_registry_access: false };
 const ADMIN = { role: "admin" as const, groups: ["admins"], has_registry_access: true };
@@ -80,6 +84,16 @@ describe("useAuth", () => {
     // No hierarchy for the registry: the instance tier alone, as the server.
     expect(can("audit:read", "elsewhere")).toBe(true);
     expect(canAny(["config:read", "audit:read"])).toBe(true);
+    // RFC 0015-bis: the admin-only page is the role, not a verb the delegate holds.
+    expect(can(ADMIN_ONLY)).toBe(false);
+  });
+
+  it("opens an admin-only page to the admin role and to no verb set", async () => {
+    meMock.mockResolvedValue({ data: { ...ADMIN, verbs: [], registries: {} } });
+    const { identity, can } = useAuth();
+    storeTokens("access3", "refresh3", 3600);
+    await vi.waitFor(() => expect(identity.value?.role).toBe("admin"));
+    expect(can(ADMIN_ONLY)).toBe(true);
   });
 
   it("treats an anonymous identity as not authenticated", async () => {
@@ -122,6 +136,31 @@ describe("useAuth", () => {
     });
     expect(useAuth().token.value).toBe("access2");
     expect(useAuth().refreshToken.value).toBe("refresh2");
+  });
+
+  it("retries a failed refresh, then signs out and asks to sign in again", async () => {
+    vi.useFakeTimers();
+    routerMock.currentRoute.value = {
+      path: "/admin/packages/all",
+      fullPath: "/admin/packages/all?x=1",
+    };
+    oidcRefreshMock.mockResolvedValue({ error: { message: "invalid_grant" } });
+    storeTokens("access1", "refresh1", 3600);
+
+    await vi.advanceTimersByTimeAsync(3_600_000 - 60_000);
+    expect(oidcRefreshMock).toHaveBeenCalledTimes(1);
+    expect(useAuth().token.value).toBe("access1");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(oidcRefreshMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(routerMock.push).toHaveBeenCalled());
+    expect(useAuth().token.value).toBe("");
+    expect(routerMock.push).toHaveBeenCalledWith({
+      path: "/login",
+      query: { redirect: "/admin/packages/all?x=1", error: "loginPage.sessionExpired" },
+    });
   });
 
   it("schedules an automatic refresh ~60s before the token expires", async () => {

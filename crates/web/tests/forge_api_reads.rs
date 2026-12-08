@@ -14,7 +14,7 @@
 //! wildcard" — so there is no upstream URL in them to rewrite and no field
 //! that means something different per forge.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

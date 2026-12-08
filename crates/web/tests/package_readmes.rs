@@ -7,7 +7,7 @@
 //! threw it away. A test that only checked the `200` would have passed before
 //! the change too.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

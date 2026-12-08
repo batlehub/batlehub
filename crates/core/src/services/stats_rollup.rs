@@ -93,6 +93,7 @@ impl StatsRollupService {
         let mut baseline = self.baseline.lock().await;
 
         let mut rows = Vec::new();
+        let mut next = Vec::new();
         for (registry, counters) in self.metrics.all() {
             let now = (counters.hits(), counters.misses(), counters.listing_reads());
             let prev = baseline.get(registry).copied().unwrap_or((0, 0, 0));
@@ -103,7 +104,7 @@ impl StatsRollupService {
             let hits = now.0.saturating_sub(prev.0);
             let misses = now.1.saturating_sub(prev.1);
             let listing_reads = now.2.saturating_sub(prev.2);
-            baseline.insert(registry.clone(), now);
+            next.push((registry.clone(), now));
 
             rows.push(StatsRollupRow {
                 registry: registry.clone(),
@@ -114,12 +115,15 @@ impl StatsRollupService {
                 cached_bytes: cached_bytes_by_registry.get(registry).copied().unwrap_or(0),
             });
         }
-        drop(baseline);
-
         if rows.is_empty() {
             return Ok(0);
         }
+        // The baseline moves only once the window is written: a failed append
+        // leaves its deltas for the next tick instead of losing them. Held
+        // across the write so two ticks never count one delta twice.
         self.repo.append(&rows).await?;
+        baseline.extend(next);
+        drop(baseline);
 
         if self.retention_days > 0 {
             let cutoff = now - Duration::days(i64::from(self.retention_days));
@@ -139,11 +143,18 @@ mod tests {
     struct MemHistory {
         rows: StdMutex<Vec<StatsRollupRow>>,
         pruned_before: StdMutex<Option<DateTime<Utc>>>,
+        fail_next_append: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
     impl StatsHistoryRepository for MemHistory {
         async fn append(&self, rows: &[StatsRollupRow]) -> Result<(), CoreError> {
+            if self
+                .fail_next_append
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(CoreError::Database("connection reset".into()));
+            }
             // Mirrors the real repositories: deltas accumulate on conflict,
             // `cached_bytes` (a level) is replaced. A double that merely
             // replaced would hide the restart-erases-the-hour defect.
@@ -248,6 +259,23 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].hits, 10);
         assert_eq!(rows[1].hits, 3, "the window's delta, not the counter");
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_leaves_its_window_for_the_next_tick() {
+        let (metrics, repo, svc) = svc(0);
+        for _ in 0..4 {
+            metrics.record_artifact_hit("npm");
+        }
+        repo.fail_next_append
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(svc.tick(at(10, 0), &HashMap::new()).await.is_err());
+
+        svc.tick(at(10, 30), &HashMap::new()).await.unwrap();
+
+        let rows = repo.rows.lock().unwrap().clone();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].hits, 4);
     }
 
     #[tokio::test]

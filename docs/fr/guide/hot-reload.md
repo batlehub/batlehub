@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/hot-reload.md
-sourceHash: 2e277f646c7c6a65
+sourceHash: 5f9d24c61bbb75b8
 ---
 
 # Rechargement à chaud et configuration dynamique
@@ -223,6 +223,7 @@ d'administration **Configuration** affiche les deux.
 | `proxy-trust.deprecated-key-only` | La confiance envers les proxys vient du `[ip_blocking].trusted_proxies` déprécié |
 | `proxy-trust.invalid-deprecated-entry` | Une entrée du `[ip_blocking].trusted_proxies` déprécié n'est ni une IP ni une plage CIDR, et a été retirée |
 | `proxy-trust.shadowed-deprecated-key` | Les deux clés sont définies ; `[server]` gagne et la liste dépréciée est entièrement ignorée |
+| `proxy-trust.any-peer` | La liste en vigueur contient `0.0.0.0/0` ou `::/0` : n'importe quel client peut forger `X-Forwarded-For` ainsi que l'hôte et le schéma transmis |
 | `stats.monitoring-url-http` | Un lien de monitoring de `[stats]` utilise `http` ; le navigateur le suit en clair |
 | `subdomain.invalid-dns-label` | `[subdomain_routing]` est actif mais un nom de registre ne peut pas être une étiquette DNS : aucun hôte générique n'en est dérivé |
 | `vsx-signing.proxy-mode` | `[registries.vsx_signing]` sur un registre en mode `proxy` : rien n'y est publié, donc la clé ne signe rien ; la signature de l'amont est relayée quoi qu'il arrive |

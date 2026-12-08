@@ -176,10 +176,14 @@ impl ArtifactInventory for PgArtifactMetaRepository {
         Ok(rows.into_iter().map(row_to_meta).collect())
     }
 
-    async fn list_artifacts_by_package(&self) -> Result<Vec<ArtifactMeta>, CoreError> {
+    async fn list_artifacts_by_package(
+        &self,
+        registry: &str,
+    ) -> Result<Vec<ArtifactMeta>, CoreError> {
         let rows = sqlx::query(
-            "SELECT artifact_key, registry, package_name, version, size_bytes, cached_at, last_accessed_at FROM artifact_cache_meta ORDER BY registry, package_name, cached_at DESC",
+            "SELECT artifact_key, registry, package_name, version, size_bytes, cached_at, last_accessed_at FROM artifact_cache_meta WHERE ($1 = '' OR registry = $1) ORDER BY registry, package_name, cached_at DESC",
         )
+        .bind(registry)
         .fetch_all(&self.pool)
         .await
         .db_err()?;

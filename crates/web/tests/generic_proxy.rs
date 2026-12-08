@@ -7,7 +7,7 @@
 //! stubbing it out would leave the security behaviour this registry type exists
 //! to provide untested end-to-end.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::Arc;

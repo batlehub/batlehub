@@ -362,6 +362,13 @@ impl OwnershipPort for OwnershipGrants {
     ) -> Result<Vec<(String, String)>, CoreError> {
         self.inner.list_owned_by(identity).await
     }
+
+    async fn owned_under(
+        &self,
+        namespaces: &[crate::entities::OrgNamespace],
+    ) -> Result<Option<Vec<(String, u64)>>, CoreError> {
+        self.inner.owned_under(namespaces).await
+    }
 }
 
 #[cfg(test)]

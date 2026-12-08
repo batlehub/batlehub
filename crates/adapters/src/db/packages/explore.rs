@@ -444,7 +444,7 @@ pub(super) async fn explore_packages_impl(
     filter: ExploreFilter,
 ) -> Result<Vec<ExploreEntry>, CoreError> {
     let registries = prepare_registries_param(&filter.registries);
-    let groups = filter.viewer.normalised_groups();
+    let groups = filter.viewer.member_subjects();
     let sql = explore_sql(
         sort_order_for(&filter.sort_by),
         &local_visibility_predicate(),
@@ -524,7 +524,7 @@ pub(super) async fn count_explore_packages_impl(
     filter: ExploreFilter,
 ) -> Result<u64, CoreError> {
     let registries = prepare_registries_param(&filter.registries);
-    let groups = filter.viewer.normalised_groups();
+    let groups = filter.viewer.member_subjects();
     let sql = count_explore_sql(&local_visibility_predicate());
 
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -590,7 +590,7 @@ pub(super) async fn registry_explore_stats_impl(
     if registries.is_empty() {
         return Ok(Vec::new());
     }
-    let groups = viewer.normalised_groups();
+    let groups = viewer.member_subjects();
 
     // $1 registries, $2 is_admin, $3 is_authenticated, $4 groups.
     let local_visibility = local_visibility_predicate_at("$2", "$3", "$4");
@@ -762,6 +762,18 @@ pub(super) async fn distinct_event_subjects_impl(
     .await
     .db_err()?;
     Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// Exact match on `idx_access_events_user_id`: one index probe.
+pub(super) async fn event_subject_seen_impl(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<bool, CoreError> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM access_events WHERE user_id = $1)")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .db_err()
 }
 
 /// Structural checks on the two `format!`-assembled catalog queries.

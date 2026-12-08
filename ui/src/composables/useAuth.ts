@@ -3,6 +3,7 @@ import { client } from "@/client/client.gen";
 import { me, oidcRefresh } from "@/client/sdk.gen";
 import type { MeResponse } from "@/client/types.gen";
 import { scopeExploreCacheTo } from "./useExploreCache";
+import { ADMIN_ONLY } from "@/config/adminSections";
 
 const ACCESS_TOKEN_KEY = "batlehub_access_token";
 const REFRESH_TOKEN_KEY = "batlehub_refresh_token";
@@ -124,9 +125,26 @@ async function doRefresh() {
       oidcProvider.value || undefined,
     );
   } catch (e) {
-    // Don't force logout — let the next API call surface the 401.
     console.error("Failed to refresh token:", e);
+    // The server answers an expired token as anonymous, never 401, so nothing
+    // downstream would notice: retry while the token still holds, then sign out.
+    const left = expiresAt.value - Date.now();
+    _refreshTimer =
+      left > 30_000 ? setTimeout(doRefresh, 30_000) : setTimeout(expireSession, Math.max(0, left));
   }
+}
+
+/** Sign out and send the reader to sign in again, back to where they were. */
+async function expireSession() {
+  logout();
+  // Imported here: the router imports this module.
+  const { router } = await import("@/router");
+  const current = router.currentRoute.value;
+  if (current.path === "/login") return;
+  await router.push({
+    path: "/login",
+    query: { redirect: current.fullPath, error: "loginPage.sessionExpired" },
+  });
 }
 
 /**
@@ -214,6 +232,7 @@ const isAuthenticated = computed(() => !!token.value && identity.value?.role !==
 function can(verb: string, registry?: string): boolean {
   const id = identity.value;
   if (!id) return false;
+  if (verb === ADMIN_ONLY) return id.role === "admin";
   const held = (registry !== undefined && id.registries[registry]) || id.verbs;
   return held.includes(verb);
 }

@@ -1,8 +1,8 @@
 use super::{
-    collect_payload, delete, extract_signature_headers, post, put, require_local_mode,
-    require_registry_type, web, AppError, Arc, ArtifactSignature, AuthIdentity, Digest,
-    HttpRequest, HttpResponse, LocalRegistryService, NotificationEventType, NotificationService,
-    PublishRequest, RegistryMap, RegistryModeMap, Responder, Sha256,
+    delete, extract_signature_headers, post, put, require_local_mode, require_registry_type, web,
+    AppError, Arc, ArtifactSignature, AuthIdentity, Digest, HttpRequest, HttpResponse,
+    LocalRegistryService, NotificationEventType, NotificationService, PublishBody, PublishRequest,
+    RegistryMap, RegistryModeMap, Responder, Sha256,
 };
 use crate::handlers::schemas::MessageResponse;
 use batlehub_core::error::CoreError;
@@ -56,7 +56,7 @@ fn full_version(version: &str, platform: Option<&str>) -> String {
 pub async fn gem_publish(
     req: HttpRequest,
     path: web::Path<String>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -71,7 +71,7 @@ pub async fn gem_publish(
     )?;
     require_local_mode(&registry, &mode_map)?;
 
-    let data = collect_payload(payload).await?;
+    let data = payload.collect().await?;
 
     let gem_meta =
         batlehub_adapters::registry::rubygems::parse_gem_bytes(&data).map_err(|e| match e {

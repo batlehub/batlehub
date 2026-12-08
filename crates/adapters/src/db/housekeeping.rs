@@ -6,10 +6,12 @@
 //! here on purpose: their retention is RFC 0036 §6.3's, and absent
 //! configuration keeps them.
 //!
-//! `metadata_cache` is not here either: an expired row is exactly what
+//! `metadata_cache` is here only for the keys whose variety has no bound
+//! (`search:` per query, `audit:` per lockfile digest, `sumdb:` per tile),
+//! and only a week past expiry. Any other expired row is exactly what
 //! `CacheStore::get_stale` serves when the upstream is down
 //! (`serve_stale_metadata`), and refreshing a key upserts the same row, so the
-//! table is bounded by the packages ever resolved.
+//! rest of the table is bounded by the packages ever resolved.
 
 use sqlx::PgPool;
 
@@ -43,6 +45,11 @@ const SWEEPS: &[(&str, &str)] = &[
     (
         "ip_violation_counters",
         "window_start < EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')::BIGINT",
+    ),
+    (
+        "metadata_cache",
+        "(cache_key LIKE 'search:%' OR cache_key LIKE 'audit:%' OR cache_key LIKE 'sumdb:%') \
+         AND expires_at < NOW() - INTERVAL '7 days'",
     ),
 ];
 

@@ -370,22 +370,10 @@ impl ContractFile {
     /// that vanished.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
-            // Only a directory this call creates is ours to lock down: chmod-ing
-            // an existing `/tmp` or `$HOME` to 0700 breaks everyone else using it.
-            let created = !parent.exists();
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-            if created {
-                restrict_dir(parent);
-            }
+            create_private_dir(parent)?;
         }
         let body = serde_json::to_string_pretty(self).context("serializing the contract")?;
-        let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
-        std::fs::write(&tmp, format!("{body}\n"))
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        restrict_file(&tmp);
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-        Ok(())
+        write_private_file(path, format!("{body}\n").as_bytes())
     }
 
     /// Insert or replace one registry's entry, preserving every other entry
@@ -654,10 +642,47 @@ fn warn_if_readable_by_others(path: &Path, meta: &std::fs::Metadata) {
 #[cfg(not(unix))]
 fn warn_if_readable_by_others(_path: &Path, _meta: &std::fs::Metadata) {}
 
-#[cfg(unix)]
-fn restrict_file(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+/// Write `bytes` to `path` as a file that is `0600` from its creation: a
+/// fresh temp file beside it, then a rename, so no reader ever sees the
+/// secret world-readable or half-written.
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    // Through a symlink (a dotfiles repo): replace its target, keep the link.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    // `create_new` below, so a leftover from a crashed run cannot lend us its mode.
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let written = opts
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes))
+        .with_context(|| format!("writing {}", tmp.display()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Create `dir` and restrict it to `0700` only when this call creates it:
+/// chmod-ing an existing `/tmp`, `$HOME` or a user-given directory to 0700
+/// breaks everyone else using it.
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
+    let created = !dir.exists();
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    if created {
+        restrict_dir(dir);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -665,9 +690,6 @@ fn restrict_dir(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
 }
-
-#[cfg(not(unix))]
-fn restrict_file(_path: &Path) {}
 
 #[cfg(not(unix))]
 fn restrict_dir(_path: &Path) {}

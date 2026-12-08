@@ -1,9 +1,9 @@
 //! The housekeeping sweep deletes past-cutoff rows and nothing else — and never
-//! expired `metadata_cache` rows, which `get_stale` serves.
+//! expired `metadata_cache` rows `get_stale` may still serve.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_housekeeping
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_housekeeping::
 
-mod common;
+use crate::common;
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -29,10 +29,13 @@ async fn sweep_deletes_only_past_cutoff_rows() {
         .unwrap();
     let tag = Uuid::new_v4().to_string();
     let (old, live) = (format!("{tag}-old"), format!("{tag}-live"));
+    let (old_search, recent_search) = (format!("search:{tag}:old"), format!("search:{tag}:recent"));
 
     for (key, expires) in [
         (&old, "NOW() - INTERVAL '1 minute'"),
         (&live, "NOW() + INTERVAL '1 hour'"),
+        (&old_search, "NOW() - INTERVAL '8 days'"),
+        (&recent_search, "NOW() - INTERVAL '1 day'"),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO metadata_cache (cache_key, metadata, cached_at, expires_at) \
@@ -81,6 +84,8 @@ async fn sweep_deletes_only_past_cutoff_rows() {
     // Expired metadata is the stale-on-error fallback: never swept.
     assert!(exists(&pool, cache, &old).await);
     assert!(exists(&pool, cache, &live).await);
+    assert!(!exists(&pool, cache, &old_search).await);
+    assert!(exists(&pool, cache, &recent_search).await);
     assert!(!exists(&pool, job, &old).await);
     assert!(exists(&pool, job, &live).await);
     assert!(exists(&pool, job, &tag).await);

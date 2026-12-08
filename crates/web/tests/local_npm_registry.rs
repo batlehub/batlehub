@@ -1,7 +1,7 @@
 //! Integration tests split from the former monolithic `integration.rs`
 //! (see `tests/common/mod.rs` for shared app-factory infrastructure).
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 
@@ -123,6 +123,40 @@ async fn npm_publish_anonymous_returns_401() {
         .to_request();
     let resp = call_service(&app, req).await;
     assert_eq!(resp.status(), 401);
+}
+
+#[actix_web::test]
+async fn npm_publish_anonymous_is_refused_before_its_body_is_read() {
+    let app = make_local_npm_app(RegistryMode::Local).await;
+    let req = TestRequest::put()
+        .uri("/proxy/local-npm/my-package")
+        .insert_header(("Content-Type", "application/json"))
+        .set_payload("not a publish document")
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status(), 401);
+}
+
+#[actix_web::test]
+async fn npm_publish_anonymous_over_the_upload_cap_gets_401_not_413() {
+    let app = make_local_npm_app(RegistryMode::Local).await;
+    let req = TestRequest::put()
+        .uri("/proxy/local-npm/my-package")
+        .set_payload("{}")
+        .insert_header(("Content-Length", (600u64 << 20).to_string()))
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status(), 401);
+}
+
+#[actix_web::test]
+async fn npm_publish_declaring_a_body_over_the_upload_cap_gets_413_before_it_is_read() {
+    let app = make_local_npm_app(RegistryMode::Local).await;
+    let req = TestRequest::put()
+        .uri("/proxy/local-npm/my-package")
+        .insert_header(("Authorization", bearer(USER_TOKEN)))
+        .set_payload("not a publish document")
+        .insert_header(("Content-Length", (600u64 << 20).to_string()))
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status(), 413);
 }
 
 #[actix_web::test]
@@ -354,6 +388,7 @@ impl batlehub_core::ports::ArtifactInventory for RecordingArtifactMeta {
     }
     async fn list_artifacts_by_package(
         &self,
+        _: &str,
     ) -> Result<Vec<batlehub_core::ports::ArtifactMeta>, batlehub_core::error::CoreError> {
         Ok(vec![])
     }

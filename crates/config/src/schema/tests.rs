@@ -492,6 +492,17 @@ fn an_explicit_empty_server_list_is_a_policy_and_does_not_warn() {
 }
 
 #[test]
+fn a_server_list_trusting_every_peer_warns() {
+    for any in ["0.0.0.0/0", "::/0"] {
+        let cfg = parse_config(&format!(
+            r#"        trusted_proxies = ["10.0.0.0/8", "{any}"]"#
+        ));
+        assert_eq!(warning_codes(&cfg), vec![warnings::PROXY_TRUST_ANY_PEER]);
+        assert_eq!(other_warnings(&cfg)[0].path, "server.trusted_proxies");
+    }
+}
+
+#[test]
 fn a_configured_server_list_does_not_warn() {
     assert!(
         other_warnings(&parse_config(r#"        trusted_proxies = ["10.0.0.0/8"]"#)).is_empty()
@@ -1932,6 +1943,40 @@ fn an_empty_static_token_is_refused_at_load() {
         "an empty token value must not load",
     );
     assert!(err.contains("auth[0].tokens[0].value is empty"), "{err}");
+}
+
+/// RFC 0015-bis §4.3: the principals static tokens declare, as the identity
+/// carries them, sorted and once each; a token without `user_id` declares none.
+#[test]
+fn static_token_principals_are_the_declared_user_ids() {
+    let cfg = parse_config(
+        r#"
+        [[auth]]
+        type = "token"
+
+        [[auth.tokens]]
+        value = "a"
+        role = "user"
+        user_id = "zoey"
+
+        [[auth.tokens]]
+        value = "b"
+        role = "admin"
+
+        [[auth.tokens]]
+        value = "c"
+        role = "admin"
+        user_id = "alice"
+
+        [[auth.tokens]]
+        value = "d"
+        role = "user"
+        user_id = "zoey""#,
+    );
+    assert_eq!(
+        cfg.static_token_principals(),
+        ["static-token:alice", "static-token:zoey"]
+    );
 }
 
 // ── Signed download URLs (RFC 0012 §4.1) ──────────────────────────────────────

@@ -18,9 +18,9 @@
 //!
 //!   task test:pg-explore                             # starts Postgres via Podman automatically
 //!   DATABASE_URL=postgresql://batlehub:changeme@localhost/batlehub \
-//!     cargo test -p batlehub-adapters --test pg_explore_resolution
+//!     cargo test -p batlehub-adapters --test it pg_explore_resolution::
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -173,6 +173,7 @@ impl Fixture {
                     is_admin: true,
                     is_authenticated: true,
                     groups: vec![],
+                    user: None,
                 },
             })
             .await

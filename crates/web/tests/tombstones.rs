@@ -13,7 +13,7 @@
 //! under test is the *read* path, and routing a dozen wire formats through their
 //! publish handlers would make the table a test of the publishers instead.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

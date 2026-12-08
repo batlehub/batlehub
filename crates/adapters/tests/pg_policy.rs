@@ -10,7 +10,7 @@
 //! The Postgres half is skipped when `DATABASE_URL` is unset, and it reports the
 //! skip rather than passing silently.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

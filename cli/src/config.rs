@@ -86,13 +86,8 @@ impl ConfigFile {
             restrict_dir_to_owner(parent);
         }
         let content = toml::to_string_pretty(self).context("serializing config")?;
-        std::fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
-
-        // This file holds live bearer/OIDC/k8s tokens; don't leave it readable
-        // by other local users under a permissive umask.
-        restrict_to_owner(&path);
-
-        Ok(())
+        // This file holds live bearer/OIDC/k8s tokens.
+        crate::contract::write_private_file(&path, content.as_bytes())
     }
 
     /// The profile in use: `-P`, else `current`, else `None` for `default`.
@@ -129,24 +124,12 @@ impl ConfigFile {
     }
 }
 
-/// Restrict `path` to owner-only read/write (`0600`) on Unix. Best-effort: a
-/// failure here shouldn't fail the save, since the content was already
-/// written successfully.
-#[cfg(unix)]
-fn restrict_to_owner(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
 /// Restrict `path` to owner-only (`0700`) on Unix. Best-effort, as above.
 #[cfg(unix)]
 fn restrict_dir_to_owner(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
 }
-
-#[cfg(not(unix))]
-fn restrict_to_owner(_path: &std::path::Path) {}
 
 #[cfg(not(unix))]
 fn restrict_dir_to_owner(_path: &std::path::Path) {}
@@ -285,19 +268,41 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn restrict_to_owner_sets_0600() {
+    fn private_file_is_0600_from_creation_and_replaces_a_wider_one() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "content").unwrap();
-        // Start from permissive perms so the test would fail if
-        // `restrict_to_owner` were a no-op.
+        std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let tmp = dir
+            .path()
+            .join(format!("config.toml.tmp{}", std::process::id()));
+        std::fs::write(&tmp, "stale").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o666)).unwrap();
 
-        restrict_to_owner(&path);
+        crate::contract::write_private_file(&path, b"new").unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        assert_eq!(mode, 0o600, "{mode:o}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert!(!tmp.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_leaves_an_existing_directory_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::contract::create_private_dir(dir.path()).unwrap();
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "{mode:o}");
+
+        let fresh = dir.path().join("state");
+        crate::contract::create_private_dir(&fresh).unwrap();
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{mode:o}");
     }
 }

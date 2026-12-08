@@ -5,6 +5,7 @@ const { myAdvisoriesMock } = vi.hoisted(() => ({ myAdvisoriesMock: vi.fn() }));
 vi.mock("@/client/sdk.gen", () => ({ myAdvisories: myAdvisoriesMock }));
 
 import AdvisoriesWidget from "./AdvisoriesWidget.vue";
+import { useAuth } from "@/composables/useAuth";
 
 const advisory = (over: Record<string, unknown> = {}) => ({
   registry: "npm",
@@ -157,5 +158,21 @@ describe("AdvisoriesWidget", () => {
     });
     const wrapper = await mountWidget();
     expect(wrapper.text()).toContain("Critical");
+  });
+});
+
+describe("AdvisoriesWidget on a token refresh", () => {
+  it("keeps what it shows on screen while a token refresh reloads it", async () => {
+    myAdvisoriesMock.mockReset().mockResolvedValue({ data: response() });
+    const w = await mountWidget();
+    myAdvisoriesMock.mockReturnValue(new Promise(() => {}));
+    const calls = myAdvisoriesMock.mock.calls.length;
+    const shown = w.text();
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(myAdvisoriesMock.mock.calls.length).toBeGreaterThan(calls);
+    expect(w.text()).toBe(shown);
+
+    useAuth().token.value = "";
   });
 });

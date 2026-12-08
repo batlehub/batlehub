@@ -70,6 +70,19 @@ describe("AdminSbom", () => {
     expect(authFetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("says the API did not answer, not the browser's 'Failed to fetch'", async () => {
+    authFetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPage();
+    await wrapper
+      .findAll("button")
+      .find((b) => /download sbom/i.test(b.text()))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("The API is not answering");
+    expect(wrapper.text()).not.toContain("Failed to fetch");
+  });
+
   /** A single date is not a range and must not be refused as one. */
   it("allows an open-ended window", async () => {
     const wrapper = await mountPage();

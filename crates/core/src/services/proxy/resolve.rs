@@ -60,7 +60,7 @@ impl ProxyService {
         registry_label: &Arc<str>,
         capture_readme: bool,
     ) -> Result<crate::entities::PackageMetadata, CoreError> {
-        if let Some(entry) = self.cache.get(cache_key).await? {
+        if let Some(entry) = self.cached_metadata(cache_key, false, registry_label).await {
             tracing::debug!(key = %cache_key, "metadata cache hit");
             metrics::counter!("batlehub_metadata_cache_hits_total", "registry" => Arc::clone(registry_label)).increment(1);
             return Ok(entry.metadata);
@@ -104,7 +104,7 @@ impl ProxyService {
             .claim(cache_key, super::discovery::SINGLE_FLIGHT_WAIT)
             .await;
         if flight.is_none() {
-            if let Some(entry) = self.cache.get(cache_key).await? {
+            if let Some(entry) = self.cached_metadata(cache_key, false, registry_label).await {
                 return Ok(entry.metadata);
             }
         }
@@ -128,7 +128,8 @@ impl ProxyService {
                     .map(|p| p.serve_stale_metadata)
                     .unwrap_or(false);
                 if serve_stale && matches!(e, CoreError::Registry(_)) {
-                    if let Some(stale) = self.cache.get_stale(cache_key).await? {
+                    if let Some(stale) = self.cached_metadata(cache_key, true, registry_label).await
+                    {
                         tracing::warn!(key = %cache_key, error = %e, "upstream unavailable; serving stale metadata");
                         return Ok(stale.metadata);
                     }
@@ -158,6 +159,26 @@ impl ProxyService {
         self.finish_resolve(req, cache_key, ttl, &meta, capture_readme, client)
             .await?;
         Ok(meta)
+    }
+
+    /// A metadata cache read, where an error is a miss: the cache is optional,
+    /// so Redis restarting or an entry of another release's format must not
+    /// fail the request it would only have sped up.
+    async fn cached_metadata(
+        &self,
+        cache_key: &str,
+        stale: bool,
+        registry_label: &Arc<str>,
+    ) -> Option<crate::ports::CacheEntry> {
+        let read = match stale {
+            false => self.cache.get(cache_key).await,
+            true => self.cache.get_stale(cache_key).await,
+        };
+        read.unwrap_or_else(|e| {
+            tracing::warn!(key = %cache_key, error = %e, "metadata cache read failed; treated as a miss");
+            metrics::counter!("batlehub_metadata_cache_errors_total", "registry" => Arc::clone(registry_label)).increment(1);
+            None
+        })
     }
 
     /// Cache a freshly produced resolution and record the README it carried.

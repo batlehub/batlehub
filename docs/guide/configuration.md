@@ -229,6 +229,7 @@ port = 8080             # default
 | `trusted_proxies` | string[] | *absent* | CIDR ranges (or bare IPs) of reverse proxies whose `X-Forwarded-*` headers are believed |
 | `signed_urls` | table | *absent* | Signing material for download URLs. See [`[server.signed_urls]`](#server-signed-urls) |
 | `api_docs` | table | *absent* → AI off | What the `/scalar` API reference may do. See [`[server.api_docs]`](#server-api-docs) |
+| `shutdown_timeout_secs` | integer | `60` | Seconds a stopping server lets in-flight requests (a long download) finish before it drops them. Keep it below the pod's grace period minus its `preStop` sleep — see [High availability](/guide/high-availability#rolling-updates) |
 | `roles` | string[] | `["proxy", "worker"]` | What this process does: `proxy` serves requests and queues scan jobs, `worker` dequeues and scans them. The default is both (an embedded worker). `batlehub --roles worker` overrides it for a scan-only process. See [`[registries.security]`](#registries-security) and [`[worker]`](#scanners-and-worker). |
 
 #### CORS
@@ -2305,7 +2306,7 @@ enabled               = true
 violation_threshold   = 10      # violations before auto-block
 violation_window_secs = 300     # counting window in seconds (5 min)
 ban_duration_secs     = 3600    # how long to block the IP (1 hour)
-trigger_on_status     = [429, 401]   # HTTP response codes that count as violations
+trigger_on_status     = [401]        # HTTP response codes that count as violations
 trusted_proxies       = ["10.0.0.1"] # IPs whose X-Forwarded-For header is trusted
 ```
 
@@ -2315,7 +2316,7 @@ trusted_proxies       = ["10.0.0.1"] # IPs whose X-Forwarded-For header is trust
 | `violation_threshold` | int | `10` | Number of violations before auto-block |
 | `violation_window_secs` | int | `300` | Window length for counting violations, at most 2 592 000 (30 days, the counters' retention) |
 | `ban_duration_secs` | int | `3600` | How long the auto-block lasts |
-| `trigger_on_status` | int[] | `[429, 401]` | Response status codes that count as violations |
+| `trigger_on_status` | int[] | `[401]` | Response status codes that count as violations. Adding `429` bans every caller behind a shared NAT when one of them goes over its rate limit ([IP-based blocking](./access-control.md#ip-how-it-works)) |
 | `trusted_proxies` | string[] | `[]` | Upstream proxy IPs allowed to set `X-Forwarded-For` |
 
 **Backends:** Block state is stored in the same backend as the cache (`memory`, `postgres`, or `redis`). Use `postgres` or `redis` for multi-instance deployments.
@@ -3276,6 +3277,12 @@ Write `${VAR_NAME}` anywhere inside a TOML **string value**. BatleHub replaces e
 | `${VAR_NAME}` | Replaced with `$VAR_NAME` at startup. Error if the variable is not set. |
 | `$${VAR_NAME}` | Produces the literal string `${VAR_NAME}` — no lookup performed. |
 | Any other `$` | Left unchanged. |
+
+The value is pasted as the string's content, not as TOML. Inside a `"…"`
+string it is escaped, so a password holding `"`, `\` or a newline arrives
+unchanged and cannot end the string. A `'…'` string has no escapes: a value
+holding a `'` or a control character other than tab there is refused at load:
+quote that key with `"…"`.
 
 > If a referenced variable is not set, BatleHub exits immediately with a clear error message naming the missing variable. There is no silent fallback or empty-string default — this is intentional to prevent misconfigured deployments from starting.
 

@@ -29,6 +29,13 @@ import {
 } from "@/config/securitySections";
 
 const OIDC_STATE_KEY = "oidc_state";
+const OIDC_REDIRECT_KEY = "oidc_redirect";
+const NOT_FOUND = "not-found";
+
+/** A `redirect` from the address bar, kept only when it is a path of this app. */
+export function safeRedirect(value: unknown): string {
+  return typeof value === "string" && /^\/(?![/\\])/.test(value) ? value : "/packages";
+}
 
 /**
  * The `/security` pages, each carrying its verb from `SECURITY_SECTIONS` in
@@ -112,7 +119,9 @@ function handleOidcCallback(to: RouteLocationNormalized): RouteLocationRaw | nul
 
   const incomingState = params.get("oidc_state") ?? "";
   const expectedState = sessionStorage.getItem(OIDC_STATE_KEY) ?? "";
+  const destination = safeRedirect(sessionStorage.getItem(OIDC_REDIRECT_KEY));
   sessionStorage.removeItem(OIDC_STATE_KEY);
+  sessionStorage.removeItem(OIDC_REDIRECT_KEY);
 
   /* The server has already checked that this state is one it issued, has not
      expired and has not been redeemed before. What it cannot check is that the
@@ -136,12 +145,13 @@ function handleOidcCallback(to: RouteLocationNormalized): RouteLocationRaw | nul
     expiresIn ? Number(expiresIn) : null,
     params.get("oidc_provider"),
   );
-  return { path: "/packages" };
+  return destination;
 }
 
 function handleOidcError(to: RouteLocationNormalized): RouteLocationRaw | null {
   if (!to.query.oidc_error) return null;
   sessionStorage.removeItem(OIDC_STATE_KEY);
+  sessionStorage.removeItem(OIDC_REDIRECT_KEY);
   return { path: "/login", query: { error: String(to.query.oidc_error) } };
 }
 
@@ -282,7 +292,7 @@ function legacyRegistryHub(path: string): string | undefined {
  * the page it was before. Inert for any path that is a route.
  */
 function reverseRedirect(to: RouteLocationNormalized): string | undefined {
-  if (to.matched.length > 0) return undefined;
+  if (to.name !== NOT_FOUND && to.matched.length > 0) return undefined;
   const direct = REVERSE_REDIRECTS[to.path];
   if (direct) return direct;
   const hub = REVERSE_REGISTRY_HUB.from.exec(to.path);
@@ -371,6 +381,9 @@ export const router = createRouter({
       component: () => import("@/pages/PackageDetailPage.vue"),
     },
     { path: "/setup", component: () => import("@/pages/SetupGuide.vue") },
+    // RFC 0015-bis §4.5: open to anyone who may see the organisation; the
+    // server answers an unknown and a hidden one with the same 404.
+    { path: "/orgs/:slug", component: () => import("@/pages/OrgPage.vue") },
 
     // ── Account hub ────────────────────────────────────────────────────────
     // Four former top-level routes, reachable only from a dropdown, gathered
@@ -387,7 +400,7 @@ export const router = createRouter({
           component: () => import("@/pages/TokensPage.vue"),
           meta: { requiresOidcAuth: true },
         },
-        { path: "namespace", component: () => import("@/pages/MyNamespace.vue") },
+        { path: "orgs", component: () => import("@/pages/MyOrgs.vue") },
         { path: "cli", component: () => import("@/pages/CliDownload.vue") },
       ],
     },
@@ -472,8 +485,8 @@ export const router = createRouter({
           component: () => import("@/pages/AdminAuthorization.vue"),
         },
         {
-          path: "access/team-namespaces",
-          component: () => import("@/pages/AdminTeamNamespaces.vue"),
+          path: "access/organisations",
+          component: () => import("@/pages/AdminOrganisations.vue"),
         },
         { path: "access/beta-channel", component: () => import("@/pages/AdminBetaChannel.vue") },
 
@@ -502,6 +515,12 @@ export const router = createRouter({
         },
       ],
     },
+    // Last: the guard's legacy redirects run before a path lands here.
+    {
+      path: "/:pathMatch(.*)*",
+      name: NOT_FOUND,
+      component: () => import("@/pages/NotFoundPage.vue"),
+    },
   ],
 });
 
@@ -529,8 +548,10 @@ router.beforeEach(async (to) => {
 });
 
 /** Generate and store a fresh OIDC state value, then return it. */
-export function generateOidcState(): string {
+export function generateOidcState(redirect?: string): string {
   const state = crypto.randomUUID();
   sessionStorage.setItem(OIDC_STATE_KEY, state);
+  if (redirect) sessionStorage.setItem(OIDC_REDIRECT_KEY, safeRedirect(redirect));
+  else sessionStorage.removeItem(OIDC_REDIRECT_KEY);
   return state;
 }

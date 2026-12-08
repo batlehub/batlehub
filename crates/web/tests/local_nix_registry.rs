@@ -15,7 +15,7 @@
 //!
 //! The proxy half is `nix_proxy.rs`.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 

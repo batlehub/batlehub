@@ -109,6 +109,8 @@ async function save() {
     });
     showAdd.value = false;
     reload();
+  } catch (e) {
+    writeError.value = extractMessage(e);
   } finally {
     saving.value = false;
   }
@@ -139,6 +141,8 @@ async function confirmRemove() {
     announcement.value = t("packageGrants.grantRemoved", { subject: target.subject });
     removeTarget.value = null;
     reload();
+  } catch (e) {
+    writeError.value = extractMessage(e);
   } finally {
     removing.value = false;
   }
@@ -162,7 +166,7 @@ async function confirmRemove() {
         <span class="pl-2">{{ w }}</span>
       </Alert>
 
-      <AsyncState :loading="loading" :error="error" :on-retry="reload">
+      <AsyncState :loading="loading && !grantData" :error="error" :on-retry="reload">
         <Table v-if="packageGrants.length" :label="t('packageGrants.whoCanReachThis')">
           <TableHeader>
             <TableRow>

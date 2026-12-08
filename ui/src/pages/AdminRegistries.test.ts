@@ -188,3 +188,23 @@ describe("AdminRegistries", () => {
     expect(w.text()).toContain("No registry is configured.");
   });
 });
+
+describe("AdminRegistries on a token refresh", () => {
+  it("keeps what it shows on screen while a token refresh reloads it", async () => {
+    adminStatsMock.mockReset().mockResolvedValue({
+      data: {
+        aggregate: { artifact_hits: 0, artifact_misses: 0, cached_bytes: 0 },
+        per_registry: [row("npm-q")],
+      },
+    });
+    const w = await mountPage();
+    adminStatsMock.mockReturnValue(new Promise(() => {}));
+    const calls = adminStatsMock.mock.calls.length;
+    useAuth().token.value = "refreshed";
+    await flushPromises();
+    expect(adminStatsMock.mock.calls.length).toBeGreaterThan(calls);
+    expect(w.text()).not.toContain("Loading…");
+    expect(w.text()).toContain("npm-q");
+    useAuth().token.value = "";
+  });
+});

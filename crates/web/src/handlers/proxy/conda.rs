@@ -11,8 +11,8 @@ use batlehub_core::{
 };
 
 use super::common::{
-    collect_payload, extract_signature_headers, proxy_stream, require_local_mode,
-    require_registry_type, ArtifactSignature,
+    extract_signature_headers, proxy_stream, require_local_mode, require_registry_type,
+    ArtifactSignature, PublishBody,
 };
 use crate::handlers::schemas::{ArtifactBytes, MessageResponse, UpstreamDocument};
 use crate::{
@@ -1605,7 +1605,7 @@ fn conda_version_from_filename(filename: &str) -> Option<String> {
 pub async fn conda_publish(
     req: HttpRequest,
     path: web::Path<(String, String)>,
-    payload: web::Payload,
+    payload: PublishBody,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     map: web::Data<RegistryMap>,
@@ -1620,7 +1620,7 @@ pub async fn conda_publish(
     )?;
     require_local_mode(&registry, &mode_map)?;
 
-    let data = collect_payload(payload).await?;
+    let data = payload.collect().await?;
 
     let pkg_info = batlehub_adapters::registry::conda::parse_conda_metadata(&data)
         .map_err(|e| AppError::unprocessable(e.to_string()))?;

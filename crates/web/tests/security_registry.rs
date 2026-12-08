@@ -9,7 +9,7 @@
 //! says. Everything else — the queue, the verdict store, the gate, the worker
 //! loop — is the real thing over in-memory stores.
 
-mod common;
+use crate::common;
 #[allow(unused_imports)]
 use common::*;
 
@@ -1744,6 +1744,60 @@ async fn add_probe(lab: &Lab) -> Arc<Probe> {
         .unwrap()
         .push(Arc::clone(&probe) as Arc<dyn ArtifactScanner>);
     probe
+}
+
+#[derive(Default)]
+struct ByteProbe {
+    seen: Mutex<Option<bytes::Bytes>>,
+}
+
+#[async_trait]
+impl ArtifactScanner for ByteProbe {
+    fn name(&self) -> &str {
+        "byte-probe"
+    }
+    fn supports(&self, _: RegistryKind) -> bool {
+        true
+    }
+    fn needs_artifact(&self) -> bool {
+        true
+    }
+    async fn scan(&self, input: &ScanInput) -> Result<Vec<Finding>, ScannerError> {
+        *self.seen.lock().unwrap() = input.artifact.clone();
+        Ok(vec![])
+    }
+}
+
+#[actix_web::test]
+async fn the_worker_scans_the_bytes_of_a_local_publish_before_the_upstreams() {
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    let probe = Arc::new(ByteProbe::default());
+    lab.hot
+        .write()
+        .await
+        .internal_scanners
+        .get_mut(REG)
+        .unwrap()
+        .push(Arc::clone(&probe) as Arc<dyn ArtifactScanner>);
+    lab.worker
+        .storage
+        .as_ref()
+        .unwrap()
+        .store(
+            &batlehub_core::services::local_registry::artifact_storage_key(REG, "pkg", "1.1.0"),
+            bytes::Bytes::from_static(b"locally published bytes"),
+            batlehub_core::ports::StorageMeta::default(),
+        )
+        .await
+        .unwrap();
+    status(&app, &tarball("1.1.0")).await;
+
+    lab.worker.run_once().await.unwrap();
+
+    assert_eq!(
+        probe.seen.lock().unwrap().as_deref(),
+        Some(&b"locally published bytes"[..])
+    );
 }
 
 fn coord(version: &str) -> PackageId {

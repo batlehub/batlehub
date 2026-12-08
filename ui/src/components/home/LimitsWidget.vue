@@ -167,7 +167,9 @@ const publishing = computed<Gauge[]>(() =>
     .sort((a, b) => RANK[b.state] - RANK[a.state] || pct(b.value, b.max) - pct(a.value, a.max)),
 );
 
-const loading = computed(() => quota.loading.value || limits.loading.value);
+const loading = computed(
+  () => (quota.loading.value && !quota.data.value) || (limits.loading.value && !limits.data.value),
+);
 /** Only when nothing could be read: one failed source leaves the other standing. */
 const error = computed(() => (quota.error.value && limits.error.value ? quota.error.value : null));
 const attention = computed(

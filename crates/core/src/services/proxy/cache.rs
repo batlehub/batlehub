@@ -19,6 +19,10 @@ use crate::services::integrity::{IntegrityOutcome, StreamingVerifier};
 use super::handle::REVERIFY_BUFFER_LIMIT;
 use super::{fill, ProxyRequest, ProxyResponse, ProxyService, RequestTiming};
 
+/// `no-store` artifacts buffered whole at once, process-wide: each may be up to
+/// `max_artifact_size_bytes`, and a CI fleet asks for the same one in parallel.
+pub(super) static NO_STORE_BUFFERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 /// The artifact-cache storage key for `req`. A pure function of the package
 /// coordinate, so functions below recompute it instead of taking it as a
 /// parameter — `handle.rs` still holds its own copy for the `fresh_cached_artifact`
@@ -307,6 +311,7 @@ impl ProxyService {
         let hold = self.hot.read().await.security.contains_key(registry_name);
 
         // ── Join the running fill, or start it detached (RFC 0048 §15 Q9) ─────
+        let mut no_store_stream = None;
         let (fill, started) = match self.fills.join_or_start(&artifact_key, &self.storage) {
             fill::Joined::Joined(fill) => {
                 tracing::debug!(key = %artifact_key, "joining the running cold fill");
@@ -315,6 +320,8 @@ impl ProxyService {
             }
             fill::Joined::Started(mut writer) => {
                 let fill = writer.fill();
+                let (hand_over, handed) = tokio::sync::oneshot::channel();
+                no_store_stream = Some(handed);
                 let this = self.clone();
                 let client = Arc::clone(&client);
                 let metadata = metadata.clone();
@@ -340,8 +347,13 @@ impl ProxyService {
                         )
                         .await
                     {
-                        Ok(true) => Phase::Done,
-                        Ok(false) => Phase::NoStore,
+                        Ok(None) => Phase::Done,
+                        Ok(Some(stream)) => {
+                            // Sent before `finish`, so the starter finds it;
+                            // a starter already gone simply drops it.
+                            let _ = hand_over.send(stream);
+                            Phase::NoStore
+                        }
                         Err(e) => Phase::Failed((&e).into()),
                     };
                     writer.finish(end).await;
@@ -364,19 +376,29 @@ impl ProxyService {
                     .stream
             }
             fill::Served::NoStore => {
-                // Upstream forbade caching, so there was nothing to share:
-                // this request fetches for itself.
-                let upstream = self
-                    .fetch_artifact_or_record_error(
-                        &client,
-                        &req,
-                        &metadata,
-                        &timing.registry_label,
-                        Instant::now(),
-                    )
-                    .await?;
+                // Upstream forbade caching, so there was nothing to share: the
+                // starter takes the stream its fill already opened, a joiner
+                // fetches for itself.
+                let handed = match no_store_stream {
+                    Some(handed) => handed.await.ok(),
+                    None => None,
+                };
+                let stream = match handed {
+                    Some(stream) => stream,
+                    None => {
+                        self.fetch_artifact_or_record_error(
+                            &client,
+                            &req,
+                            &metadata,
+                            &timing.registry_label,
+                            Instant::now(),
+                        )
+                        .await?
+                        .stream
+                    }
+                };
                 return self
-                    .serve_no_store(req, upstream.stream, &metadata, integrity, limit, timing)
+                    .serve_no_store(req, stream, &metadata, integrity, limit, timing)
                     .await;
             }
         };
@@ -408,8 +430,9 @@ impl ProxyService {
     }
 
     /// The detached half of a cold miss: upstream → segments in storage, read
-    /// by the fill's subscribers, verified, promoted and recorded. `Ok(false)` when
-    /// upstream said `no-store` and nothing was cached.
+    /// by the fill's subscribers, verified, promoted and recorded. `Ok(Some)`
+    /// when upstream said `no-store`: nothing was cached, and the stream it
+    /// opened is returned unread for the request that started the fill.
     #[allow(clippy::too_many_arguments)]
     async fn fill_artifact(
         &self,
@@ -420,7 +443,7 @@ impl ProxyService {
         integrity: &IntegrityPolicy,
         limit: u64,
         timing: &RequestTiming,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<Option<ByteStream>, CoreError> {
         let registry_name = req.package_id.registry.as_str();
         let artifact_key = artifact_key_for(req);
         tracing::debug!(key = %artifact_key, "artifact not cached, fetching from upstream");
@@ -465,7 +488,7 @@ impl ProxyService {
             .unwrap_or(false);
         if skip_artifact_cache {
             tracing::debug!(key = %artifact_key, "upstream Cache-Control: no-store; skipping artifact cache");
-            return Ok(false);
+            return Ok(Some(upstream.stream));
         }
 
         // ── Build the advertised-checksum verifier (None ⇒ no verification) ────
@@ -556,7 +579,7 @@ impl ProxyService {
         if let Some(cache) = &self.explore_cache {
             cache.invalidate(Some(registry_name)).await;
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// Enforce the integrity policy when upstream advertises no checksum. No-op
@@ -674,8 +697,8 @@ impl ProxyService {
     /// `no-store` fallback: the upstream forbids caching, so there is nothing to
     /// stream-then-verify from. Buffer the bytes (bounded by `limit`), run the
     /// one-shot integrity check to preserve the verify-before-serve guarantee,
-    /// then serve from memory without persisting. Rare path; memory is not
-    /// bounded here by design.
+    /// then serve from memory without persisting. At most
+    /// [`NO_STORE_BUFFERS`] buffers are held at once; the others wait.
     async fn serve_no_store(
         &self,
         req: ProxyRequest,
@@ -688,6 +711,10 @@ impl ProxyService {
         let registry_name = req.package_id.registry.as_str();
         // Pure function of `req`; see `fetch_and_cache`'s matching comment.
         let artifact_key = artifact_key_for(&req);
+        let _buffer = NO_STORE_BUFFERS
+            .acquire()
+            .await
+            .map_err(|e| CoreError::Other(anyhow::anyhow!("no-store buffer semaphore: {e}")))?;
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;

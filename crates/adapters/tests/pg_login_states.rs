@@ -2,9 +2,9 @@
 //! gives it back once: the CLI's loopback login depends on the callback
 //! reading the listener the login leg recorded.
 //!
-//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test pg_login_states
+//!   DATABASE_URL=postgresql://… cargo test -p batlehub-adapters --test it pg_login_states::
 
-mod common;
+use crate::common;
 
 use batlehub_adapters::db::packages::PoolOptions;
 use batlehub_adapters::db::PgPackageRepository;

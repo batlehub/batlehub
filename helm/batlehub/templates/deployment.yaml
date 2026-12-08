@@ -29,6 +29,20 @@
 {{- if and (not $opaque) (not (has $cacheType (list "postgres" "redis"))) }}
 {{- fail (printf "replicaCount %v needs a shared [cache] (config.cache.type exactly \"postgres\" or \"redis\", got %q): with any other value every pod fills, rate-limits and bans on its own. See docs/guide/high-availability.md#config-cache" .Values.replicaCount $cacheType) }}
 {{- end }}
+{{- /* A claim the chart renders is the one whose access mode it knows; an
+     existingClaim is the operator's to get right. */}}
+{{- $storageType := dig "storage" "type" "" (.Values.config | default dict) }}
+{{- if .Values.credentials.enabled }}
+{{- $storageType = dig "storage" "type" $storageType (.Values.credentials.config | default dict) }}
+{{- end }}
+{{- $p := .Values.persistence }}
+{{- if and (not $opaque) (eq $storageType "filesystem") (not $p.existingClaim) (or (not $p.enabled) (ne $p.accessMode "ReadWriteMany")) }}
+{{- fail (printf "replicaCount %v with filesystem storage needs one shared claim: persistence.enabled true and accessMode ReadWriteMany (got %q, persistence.enabled %v): otherwise each pod keeps its own bytes or a second pod is stuck on Multi-Attach. Use config.storage.type s3, or a ReadWriteMany class. See docs/guide/high-availability.md" .Values.replicaCount $p.accessMode $p.enabled) }}
+{{- end }}
+{{- $wc := .Values.writableConfig }}
+{{- if and $wc.enabled (not $wc.persistence.existingClaim) (ne $wc.persistence.accessMode "ReadWriteMany") }}
+{{- fail (printf "replicaCount %v with writableConfig needs writableConfig.persistence.accessMode ReadWriteMany (got %q): a ReadWriteOnce claim strands every pod scheduled on another node on Multi-Attach" .Values.replicaCount $wc.persistence.accessMode) }}
+{{- end }}
 {{- end }}
 {{- if not (has .Values.writableConfig.seed (list "IfNotPresent" "Always")) }}
 {{- fail (printf "writableConfig.seed must be IfNotPresent or Always, got: %v" .Values.writableConfig.seed) }}
@@ -75,6 +89,7 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "batlehub.serviceAccountName" . }}
       automountServiceAccountToken: {{ include "batlehub.automountServiceAccountToken" . }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       volumes:
@@ -244,6 +259,12 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+          {{- if .Values.preStopSleepSeconds }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:

@@ -111,8 +111,18 @@ impl ArtifactInventory for InMemArtifactMeta {
             .collect())
     }
 
-    async fn list_artifacts_by_package(&self) -> Result<Vec<ArtifactMeta>, CoreError> {
-        let mut rows = self.rows.lock().unwrap().clone();
+    async fn list_artifacts_by_package(
+        &self,
+        registry: &str,
+    ) -> Result<Vec<ArtifactMeta>, CoreError> {
+        let mut rows: Vec<ArtifactMeta> = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| registry.is_empty() || m.registry == registry)
+            .cloned()
+            .collect();
         rows.sort_by(|a, b| {
             a.registry
                 .cmp(&b.registry)
@@ -543,6 +553,47 @@ async fn run_keep_latest_n_respects_package_boundaries() {
     assert_eq!(count, 2, "one eviction per package");
     assert!(!storage.contains("artifact:cargo/serde:1.0"));
     assert!(!storage.contains("artifact:cargo/tokio:1.0"));
+}
+
+#[tokio::test]
+async fn run_keep_latest_n_leaves_other_registries_alone() {
+    let meta = InMemArtifactMeta::arc();
+    let storage = InMemStorage::arc();
+    let now = Utc::now();
+
+    for reg in ["internal", "npmjs"] {
+        for (ver, ago) in [("1.0", 2i64), ("2.0", 1)] {
+            let m = ArtifactMeta {
+                artifact_key: format!("artifact:{reg}/left-pad:{ver}"),
+                registry: reg.to_owned(),
+                package_name: "left-pad".to_owned(),
+                version: ver.to_owned(),
+                size_bytes: Some(50),
+                cached_at: now - Duration::hours(ago),
+                last_accessed_at: now - Duration::hours(ago),
+            };
+            meta.seed(m.clone());
+            storage.seed(&m.artifact_key, b"data");
+        }
+    }
+
+    let count = svc(
+        meta.clone(),
+        storage.clone(),
+        EvictionConfig {
+            keep_latest_n: Some(1),
+            registry: "internal".to_owned(),
+            ..Default::default()
+        },
+    )
+    .run_keep_latest_n(&mut EvictionReport::live())
+    .await
+    .unwrap();
+
+    assert_eq!(count, 1);
+    assert!(!storage.contains("artifact:internal/left-pad:1.0"));
+    assert!(storage.contains("artifact:npmjs/left-pad:1.0"));
+    assert!(storage.contains("artifact:npmjs/left-pad:2.0"));
 }
 
 #[tokio::test]

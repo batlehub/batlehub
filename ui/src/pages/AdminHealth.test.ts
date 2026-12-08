@@ -19,6 +19,7 @@ vi.mock("@/client/sdk.gen", () => ({
 }));
 
 import AdminHealth from "./AdminHealth.vue";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
 
 const health = (over: Record<string, unknown> = {}) => ({
   registry: "npm",
@@ -172,6 +173,21 @@ describe("AdminHealth", () => {
   it("says a registry has no errors rather than showing an empty table", async () => {
     const wrapper = await mountPage();
     expect(wrapper.text()).toMatch(/no errors/i);
+  });
+
+  it("says why an explorer refresh that never reached the server failed", async () => {
+    invalidateMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const wrapper = await mountPage();
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text() === "Refresh explorer")!
+      .trigger("click");
+    await flushPromises();
+    wrapper.findComponent(ConfirmDialog).vm.$emit("confirm");
+    await flushPromises();
+    expect(wrapper.findComponent(ConfirmDialog).props("error")).toContain(
+      "The API is not answering",
+    );
   });
 
   it("surfaces a load error rather than an empty page", async () => {

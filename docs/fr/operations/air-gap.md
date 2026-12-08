@@ -1,7 +1,7 @@
 ---
 title: Procédure de coupure réseau
 sourcePath: operations/air-gap.md
-sourceHash: 94e6f3b1c871c75e
+sourceHash: 2750151cd48ffe60
 ---
 
 # Procédure de coupure réseau
@@ -270,6 +270,23 @@ n'a pas de `,direct`, un bloc dont le registre a quitté la liste reste sur son
 URL morte, et une liste de registres vide est refusée. Les options, les
 fichiers écrits, les codes de sortie, la règle sur root et chacun de ces
 comportements sont dans la [référence de la CLI](/fr/use/cli#setup-apply).
+
+## Les organisations de l'autre côté de la coupure
+
+Les [organisations](/fr/use/organisations) n'ont besoin de rien de l'extérieur :
+ce sont des lignes de la base et les sujets du propre fournisseur d'identité de
+l'instance, si bien que l'instance déconnectée crée et dirige les siennes, sur
+ses registres locaux, comme une instance connectée. Un bundle ne les transporte
+**pas**. Les deux côtés ont en général des fournisseurs d'identité et des
+équipes différents, et importer des membres à travers la coupure laisserait des
+propriétaires du côté connecté décider des accès d'une instance qu'ils ne
+peuvent pas atteindre : créez et peuplez chaque organisation du côté qui s'en
+sert. Un import n'amène pas non plus de paquets sous une organisation : il écrit
+dans le cache du proxy, jamais dans un registre local, si bien qu'un paquet
+importé sous un préfixe rattaché n'est ni listé sur la page de l'organisation ni
+soumis à sa visibilité, et qu'un registre `local` ne le sert pas du tout.
+Publiez dans le registre local, à l'intérieur de la coupure, ce que
+l'organisation doit posséder.
 
 ## Voir aussi
 
