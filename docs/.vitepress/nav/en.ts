@@ -428,6 +428,10 @@ export const sidebar = {
           text: "0054 — RPM epoch storage",
           link: "/rfc/0054-rpm-epoch-storage-path",
         },
+        {
+          text: "0055 — Caffeine packs",
+          link: "/rfc/0055-caffeine-pack-registry",
+        },
       ],
     },
     {
