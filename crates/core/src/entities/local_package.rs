@@ -96,6 +96,10 @@ pub struct PublishedPackage {
     /// SHA-256 hex of the artifact bytes.
     pub checksum: String,
     pub yanked: bool,
+    /// Why it was yanked, when the yank said (RFC 0055 §15 r18). Cleared by
+    /// an unyank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yank_reason: Option<String>,
     /// Flagged as deprecated. Stays listed and downloadable; carries an optional
     /// `deprecation_message`. For npm the message is mirrored into
     /// `index_metadata.deprecated` (npm's native field).

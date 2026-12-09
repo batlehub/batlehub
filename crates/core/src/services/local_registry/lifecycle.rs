@@ -32,12 +32,14 @@ use super::{
 };
 
 impl LocalRegistryService {
+    /// Yank a version; `reason` is stored beside it (RFC 0055 §15 r18).
     pub async fn yank(
         &self,
         registry: &str,
         name: &str,
         version: &str,
         identity: &Identity,
+        reason: Option<&str>,
     ) -> Result<(), CoreError> {
         self.authorize_write(registry, name, version, identity, Action::ReleasesYank)
             .await?;
@@ -45,7 +47,7 @@ impl LocalRegistryService {
             .await?;
         self.check_ownership_lifecycle_access(registry, name, identity)
             .await?;
-        self.backend.yank(registry, name, version).await?;
+        self.backend.yank(registry, name, version, reason).await?;
         self.invalidate_documents(registry).await;
         self.record_lifecycle_action(registry, name, version, AccessAction::Yank, identity)
             .await;
@@ -1034,6 +1036,9 @@ pub fn stores_files_under_version(kind: RegistryKind) -> bool {
         | RegistryKind::Devfile
         // One archive at the version key; a `.prov` rides the row's signature.
         | RegistryKind::Helm
+        // One archive at the version key, written by the shared `publish()`
+        // (`artifact_storage_key`), nothing under it (RFC 0055 §4.3).
+        | RegistryKind::Caffeine
         // No local mode, nothing stored (RFC 0043).
         | RegistryKind::MiseVersions => false,
     }

@@ -387,6 +387,22 @@ impl ForgeRegistry for GitlabRegistryClient {
         })
     }
 
+    /// `GET /projects/{id}/repository/branches/{name}`: `404` is no branch.
+    async fn has_branch(&self, owner_repo: &str, name: &str) -> Result<bool, CoreError> {
+        let url = self.repo_url(owner_repo, &format!("branches/{}", percent_encode(name)));
+        let resp = self.api_get(&url).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        resp.error_for_status().map_err(to_registry_error)?;
+        Ok(true)
+    }
+
+    fn repo_web_url(&self, owner_repo: &str) -> Option<String> {
+        let root = self.api_base_url.strip_suffix("/api/v4")?;
+        Some(format!("{root}/{owner_repo}"))
+    }
+
     async fn commit(&self, owner_repo: &str, sha: &str) -> Result<ForgeCommit, CoreError> {
         let url = self.repo_url(owner_repo, &format!("commits/{}", percent_encode(sha)));
         let resp = self.api_get(&url).await?;

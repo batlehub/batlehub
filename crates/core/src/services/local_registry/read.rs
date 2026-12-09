@@ -1258,7 +1258,7 @@ impl LocalRegistryService {
     /// too many is a policy miss the download gate still catches, while a grants
     /// blip that shows every version is the §2.3 disclosure this filter exists to
     /// prevent. The error propagates rather than degrading to a wider document.
-    async fn filter_by_grants(
+    pub(super) async fn filter_by_grants(
         &self,
         registry: &str,
         name: &str,

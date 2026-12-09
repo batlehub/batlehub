@@ -110,6 +110,7 @@ pub async fn gem_publish(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry,
             name: name.clone(),
@@ -165,7 +166,7 @@ pub async fn gem_yank(
     let actor = identity.0.user_id.clone().unwrap_or_default();
     let version = query.coordinate();
     local_svc
-        .yank(&registry, &query.gem_name, &version, &identity.0)
+        .yank(&registry, &query.gem_name, &version, &identity.0, None)
         .await
         .map_err(AppError::from)?;
 

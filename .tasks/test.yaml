@@ -523,6 +523,7 @@ tasks:
       - bash tests/heavy/authz.sh cargo
       - bash tests/heavy/authz.sh galaxy
       - bash tests/heavy/authz.sh helm
+      - bash tests/heavy/authz.sh caffeine
       - bash tests/heavy/authz.sh orgs
 
   test:authz-live-heavy:

@@ -170,6 +170,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
                 update_subscription,
             },
             ops::{
+                caffeine_import::caffeine_import,
                 eviction::{coherence_sweep, delete_cached_artifact, evict_registry},
                 ip_blocks::{block_ip, list_blocked_ips, unblock_ip},
                 quota::{
@@ -212,6 +213,10 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         },
         inbound_webhook::{list_inbound_events, receive_inbound_webhook},
         proxy::{
+            caffeine::{
+                caffeine_archive, caffeine_policy, caffeine_publish, caffeine_search,
+                caffeine_version, caffeine_versions,
+            },
             cargo::{
                 cargo_add_owners, cargo_crate_info, cargo_owners, cargo_publish,
                 cargo_registry_config, cargo_registry_index, cargo_remove_owners, cargo_unyank,
@@ -377,6 +382,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     });
     kind_scope(cfg, &[K::Devfile], &[devfile_routes]);
     kind_scope(cfg, &[K::Helm], &[helm_routes]);
+    kind_scope(cfg, &[K::Caffeine], &[caffeine_routes]);
     kind_scope(cfg, &[K::Cargo], &[cargo_routes, npm_cargo_routes]);
     kind_scope(
         cfg,
@@ -505,6 +511,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(list_all_imports); // GET, what the console reads
     cfg.service(list_registry_imports); // GET, one registry
     cfg.service(import_registry);
+    cfg.service(caffeine_import); // POST /api/v1/admin/registries/{registry}/caffeine/import (RFC 0055)
     cfg.service(recheck_upstream); // POST /api/v1/admin/upstream/recheck (RFC 0014 §4.6)
     cfg.service(list_disappeared); // GET  /api/v1/admin/upstream/disappeared
     cfg.service(get_upstream_status); // GET  /api/v1/admin/upstream/status/{registry}/{name}
@@ -676,6 +683,16 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(helm_api_version); // GET|HEAD …/helm/api/charts/{name}/{version}
         cfg.service(helm_api_chart); // GET|HEAD …/helm/api/charts/{name}
         cfg.service(helm_api_list); // GET|HEAD …/helm/api/charts
+    }
+    fn caffeine_routes(cfg: &mut UtoipaServiceConfig) {
+        // Caffeine packs (RFC 0055). `-/…` first: `-/packs/{name}` has the
+        // archive route's three segments, and `-` is refused as a pack name.
+        cfg.service(caffeine_policy); // GET|HEAD …/caffeine/-/policy
+        cfg.service(caffeine_search); // GET|HEAD …/caffeine/-/search
+        cfg.service(caffeine_version); // GET|HEAD …/caffeine/-/packs/{name}/{version}
+        cfg.service(caffeine_versions); // GET|HEAD …/caffeine/-/packs/{name}
+        cfg.service(caffeine_archive); // GET|HEAD …/caffeine/{name}/{version}/{name}-{version}.tar.zst
+        cfg.service(caffeine_publish); // PUT      …/caffeine/{name}/{version}/{name}-{version}.tar.zst
     }
     fn cargo_routes(cfg: &mut UtoipaServiceConfig) {
         // Cargo publish API (literal "api/v1" sub-path — most specific, must precede download)

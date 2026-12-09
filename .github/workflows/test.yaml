@@ -1296,6 +1296,9 @@ jobs:
           # archive are both read as the client's identity. Hermetic: the run
           # publishes its own chart and pulls it back (RFC 0029).
           - target: helm
+          # RFC 0055: caffeine packs, curl as the client until caffeine's
+          # own exists. Hermetic: publishes its own pack and reads it back.
+          - target: caffeine
           # RFC 0015-bis §6.P: organisations through npm, mvn and the CLI.
           # Hermetic: two local registries; Maven's plugins come from the
           # warm cache like the `maven` target's.
@@ -1607,6 +1610,9 @@ jobs:
           - phase: devfile
           # RFC 0051: the package allowlist against npmjs and pypi.org.
           - phase: allowlist
+          # RFC 0055 phase 1: caffeine packs, local only, curl as the client
+          # until caffeine's own client exists (phase 4, `caffeine.sh`).
+          - phase: caffeine
     services:
       postgres:
         image: postgres:17-alpine

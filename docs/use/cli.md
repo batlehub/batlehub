@@ -241,6 +241,7 @@ no test.
 | devfile | print — Che's `CheCluster` is cluster configuration | yes — `devfile.yaml` or its directory | yes — by coordinate, checksum verified | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint | n.a. — editors keep no lockfile |
 | helm | print — `helm repo add`: helm rewrites its own repository file | yes — chart `.tgz` | yes — by coordinate, checksum verified | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint | yes — `Chart.lock` |
 | mise-versions | yes — mise | n.a. — a version list, mirrored | n.a. — this kind lists versions; the bytes come from the backend's own registry | yes — `package versions`, `package readme` | n.a. — a version list: nothing published here to yank | n.a. — `mise.lock` names assets, never this listing |
+| caffeine | n.a. — caffeine reads `packs.hub` and `CAFFEINE_HUB_TOKEN`; no file for the CLI to write | yes — `caffeine import` from a forge registry; a `.tar.zst` is `caffeine pack publish`'s | n.a. — a caffeine registry is local only: there is no upstream to fetch a version from | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint; `package yank --reason` | n.a. — caffeine's lock is caffeine's to read; `check` does not yet |
 <!-- cli-matrix:end -->
 
 ---
@@ -1106,6 +1107,10 @@ Every import is a **publish**, and it runs as the principal the configuration
 names, not as you. Asking for one needs `cache:warm`; the publish itself needs
 that principal's own `releases:publish`, so an import can be refused as a publish
 under a subject that is not yours.
+
+`batlehub-cli caffeine import` is a different command: it imports one caffeine
+pack from a forge repository at a tag or branch, as you, with your rights on
+both sides — see [Caffeine packs](/registries/caffeine#importing-from-a-forge).
 
 ### Banner
 

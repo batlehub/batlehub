@@ -487,6 +487,42 @@
       },
       "type": "object"
     },
+    "CaffeineConfig": {
+      "additionalProperties": false,
+      "description": "`[registries.caffeine]` (RFC 0055 §4.1).",
+      "properties": {
+        "allowed_git_hosts": {
+          "default": [],
+          "description": "With `allow`: the git hosts clients may fetch from; empty means any.\nRefused with `deny`, where it means nothing.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "direct_git": {
+          "$ref": "#/$defs/DirectGit",
+          "default": "allow",
+          "description": "`allow` (the default) or `deny`: whether clients may fetch packs from git."
+        },
+        "import_from": {
+          "default": [],
+          "description": "The forge registries (`github`, `gitlab`, `forgejo` kinds) imports may\nread. Empty: no import.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "import_repos": {
+          "default": [],
+          "description": "Repo patterns (`acme/*`) of those forges imports may read. Empty: no\nimport.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Condition": {
       "properties": {
         "claim": {
@@ -612,6 +648,14 @@
         }
       },
       "type": "object"
+    },
+    "DirectGit": {
+      "description": "Whether caffeine clients may install packs straight from git, as this\nregistry tells them (RFC 0055 §4.1). A statement clients read, not a control.",
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "type": "string"
     },
     "EmailChannelConfig": {
       "description": "SMTP email channel.",
@@ -1975,6 +2019,10 @@
         "cache": {
           "$ref": "#/$defs/CachePolicy"
         },
+        "caffeine": {
+          "$ref": "#/$defs/CaffeineConfig",
+          "description": "`[registries.caffeine]` — a caffeine registry's client policy and\nimports (RFC 0055 §4.1). Absent: `direct_git = \"allow\"`, any host,\nno import. Refused on any other kind."
+        },
         "cargo_auth_required": {
           "description": "`cargo` only: force `\"auth-required\"` in the sparse index's\n`config.json` on or off, instead of deriving it.\n\nThe field tells cargo that \"this is a private registry that requires all\noperations to be authenticated including API requests, crate downloads\nand sparse index updates\" — and without it cargo sends **no credential\nat all** on a read, so a registry that refuses anonymous callers is\nsimply unusable rather than authenticated.\n\nLeft unset it is derived: `true` when an anonymous caller cannot read\nthis registry. The derivation reads the *registry* tier, so it is wrong\nin one direction — a registry that closes the tier and then re-opens one\npackage to `*` through a grant would be advertised as fully closed, and\ncargo would demand a token for the open package too. That is the case\nthis knob exists for.",
           "type": "boolean"
@@ -2348,6 +2396,11 @@
         {
           "const": "mise-versions",
           "description": "mise's versions host (`mise-versions.jdx.dev`) — the version lists mise\nasks for before any backend's own. A listing-only kind: the package is a\nmise tool name (`jq`), the version mise's own spelling (`1.8.2`), and\nthere is no artifact — the bytes come from the backend's registry. The\ninstall beacon is answered on site and never forwarded (RFC 0043).",
+          "type": "string"
+        },
+        {
+          "const": "caffeine",
+          "description": "Caffeine's pipeline packs, hosted here and nowhere upstream: one\n`{name}-{version}.tar.zst` per semver version, published or imported\nfrom a declared forge registry. Local mode only — there is no public\nhub to mirror (RFC 0055).",
           "type": "string"
         }
       ]

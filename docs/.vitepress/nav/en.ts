@@ -147,6 +147,10 @@ export const sidebar = {
       text: "Kubernetes",
       items: [{ text: "Helm", link: "/registries/helm" }],
     },
+    {
+      text: "Pipeline packs",
+      items: [{ text: "Caffeine packs", link: "/registries/caffeine" }],
+    },
   ],
   // I am installing it, by one method. The hub page that chooses between them
   // stays in `/guide/` — listing it here too would file one page under two
@@ -429,10 +433,6 @@ export const sidebar = {
           link: "/rfc/0054-rpm-epoch-storage-path",
         },
         {
-          text: "0055 — Caffeine packs",
-          link: "/rfc/0055-caffeine-pack-registry",
-        },
-        {
           text: "0056 — Git smart HTTP proxy",
           link: "/rfc/0056-git-smart-http-mirrors",
         },
@@ -644,6 +644,10 @@ export const sidebar = {
         {
           text: "0053 — mise bootstrap rules",
           link: "/rfc/0053-mise-bootstrap-url-replacements",
+        },
+        {
+          text: "0055 — Caffeine packs",
+          link: "/rfc/0055-caffeine-pack-registry",
         },
       ],
     },

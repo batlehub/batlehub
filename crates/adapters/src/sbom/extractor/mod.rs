@@ -3,6 +3,7 @@ use bytes::Bytes;
 use batlehub_core::ports::ExtractedManifest;
 
 mod anchor;
+mod caffeine;
 mod cargo;
 mod composer;
 mod conda;
@@ -50,7 +51,7 @@ impl batlehub_core::ports::SbomExtractor for ArchiveSbomExtractor {
             "maven" => maven::extract_maven_manifest(data),
             "pypi" => pypi::extract_pypi_manifest(data),
             "nuget" => nuget::extract_nuget_manifest(data),
-            // The five below answer only for the README: their archives carry
+            // The ones below answer only for the README: their archives carry
             // no manifest this reads dependencies or a licence out of, which is
             // why `README_EXTRACTION_TYPES` and `LICENSE_EXTRACTION_TYPES` are
             // different lists (RFC 0007 §5.2).
@@ -61,6 +62,7 @@ impl batlehub_core::ports::SbomExtractor for ArchiveSbomExtractor {
             "rubygems" => rubygems::extract_rubygems_manifest(data),
             "galaxy" => galaxy::extract_galaxy_manifest(data),
             "helm" => helm::extract_helm_manifest(data),
+            "caffeine" => caffeine::extract_caffeine_manifest(data),
             // The remaining registry types have no parser at all, so they report
             // an unknown licence rather than an absent one — which is why
             // `license_gate.allow_unknown` defaults to true — and no README.
@@ -126,6 +128,7 @@ mod tests {
             "rubygems",
             "galaxy",
             "helm",
+            "caffeine",
         ];
         dispatched.sort_unstable();
         let mut declared = batlehub_core::ports::README_EXTRACTION_TYPES.to_vec();

@@ -102,9 +102,11 @@ struct Tally {
 }
 
 /// One request per registry, for the verbs that have a bulk endpoint.
+/// `message` is a yank's reason.
 async fn run_bulk(
     verb: Verb,
     items: &[(String, String, String)],
+    message: Option<&str>,
     client: &BatleHubClient,
     tally: &mut Tally,
 ) {
@@ -118,7 +120,7 @@ async fn run_bulk(
             .map(|(_, n, v)| (n.clone(), v.clone()))
             .collect();
         let result = match verb {
-            Verb::Yank => client.bulk_yank(reg, pkgs.clone()).await,
+            Verb::Yank => client.bulk_yank(reg, pkgs.clone(), message).await,
             Verb::Unyank => client.bulk_unyank(reg, pkgs.clone()).await,
             _ => client.bulk_delete(reg, pkgs.clone()).await,
         };
@@ -236,7 +238,7 @@ async fn dispatch(
     if matches!(verb, Verb::Block | Verb::Unblock) {
         run_moderation(verb, items, message, client, tally).await;
     } else if verb.bulk() {
-        run_bulk(verb, items, client, tally).await;
+        run_bulk(verb, items, message, client, tally).await;
     } else {
         run_each(verb, items, message, client, tally).await;
     }

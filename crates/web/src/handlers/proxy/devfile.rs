@@ -1176,6 +1176,7 @@ pub async fn devfile_publish(
         .unwrap_or_default()
         .to_owned();
     let publish = PublishRequest {
+        validator: None,
         registry,
         name: bundle.name.clone(),
         version: bundle.version.clone(),

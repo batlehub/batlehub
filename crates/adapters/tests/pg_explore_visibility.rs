@@ -74,6 +74,7 @@ async fn fixture(url: &str) -> Fixture {
 impl Fixture {
     async fn publish(&self, name: &str, visibility: Visibility) {
         let pkg = PublishedPackage {
+            yank_reason: None,
             registry: self.registry.clone(),
             name: name.to_owned(),
             version: "1.0.0".to_owned(),

@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Draft                                                         |
+| Status      | Implemented — phases 1 to 3 built 2026-12-08 → 2026-12-09 (§18); phase 4 waits on caffeine's client |
 | Short       | Caffeine packs                                                |
 | Settles     | A registry kind for caffeine packs: versions with dependencies, search, publish, import from a forge, and a policy on direct git |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -306,8 +306,9 @@ present; a field the client does not know is ignored by it [R1 §6.1].
 - **Coordinates**: `name` is one segment, `validate_package_name`, not `-`;
   `version` is semver (§15 r22), ordered by `version_order::newest_first`
   [R17]; the file name must be exactly `{name}-{version}.tar.zst`. The storage
-  key follows the local-registry shape, `local:{registry}/{name}/{version}/{file}`,
-  so `stores_files_under_version` answers `true` for the kind.
+  key is the shared `publish()`'s `artifact_storage_key`,
+  `local:{registry}/{name}/{version}` with no file name, as for Helm, so
+  `stores_files_under_version` answers `false` for the kind (§18).
 - **`latest`**: `best_latest` [R17] over held versions that are not yanked,
   unlisted, blocked by a rule, or held by a verdict; a pre-release is never
   `latest` while a release exists; `null` when none qualifies.
@@ -359,12 +360,12 @@ present; a field the client does not know is ignored by it [R1 §6.1].
      registry.
   3. `ref` must name a tag or a branch; a bare SHA is refused, and so is a name
      that is both a tag and a branch, as caffeine refuses it [R1 §4.2] (§15
-     r16). It is resolved to a commit by `ForgeRefsService` [R6], which records
+     r16). It is resolved to a commit by `forge_refs::resolve_ref` [R6], which records
      the resolution.
   4. The source tarball of **that commit** is fetched through the `from`
      registry's client (its credential, trusted origins, SSRF guard on
-     redirects [R5]): GitHub and Forgejo `tarball/{commit}`, GitLab
-     `repository/archive.tar.gz?sha={commit}`. The import caps it at 64 MiB
+     redirects [R5]): GitHub and Forgejo `{base}/{repo}/archive/{commit}.tar.gz`,
+     GitLab `repository/archive.tar.gz?sha={commit}`. The import caps it at 64 MiB
      compressed and 256 MiB / 20 000 entries decompressed, counted while
      streaming, with a 2-minute total deadline (`504`, nothing stored).
   5. Entries outside `subdir` are skipped unread. Under it, anything but a
@@ -444,7 +445,7 @@ its status mapping (`403`→4, `404`→5, `409`→6) [R19].
 $ batlehub-cli caffeine import caffeine-packs --from github acme/notify --ref v2.1.0
 imported notify 2.1.0 from https://github.com/acme/notify @ 9d01b7c4 (sha256 9b1d04c2…)
   held: SCAN_PENDING
-hint: batlehub-cli wait caffeine-packs notify 2.1.0
+hint: batlehub-cli wait caffeine-packs/notify@2.1.0
 
 $ batlehub-cli caffeine import caffeine-packs --from github acme/site-care --ref v1.4.0
 error: site-care 1.4.0 requires packs this registry does not hold or you cannot see:
@@ -549,7 +550,7 @@ The Explorer lists the registry like other local kinds; no new screen.
 ```mermaid
 flowchart TD
     P["PUT archive<br/>(16 MiB body cap)"] --> A["publish(): authorize_write,<br/>enforce_publish_policy (quota)"]
-    I["import request"] --> IA["publish on name;<br/>source:read + allowlist via the forge registry;<br/>import_from, import_repos"] --> IR["ForgeRefsService:<br/>tag/branch → commit"] --> FT["fetch tarball,<br/>streamed caps"] --> RP["repack subdir,<br/>deterministic .tar.zst"] --> A
+    I["import request"] --> IA["publish on name;<br/>source:read + allowlist via the forge registry;<br/>import_from, import_repos"] --> IR["resolve_ref:<br/>tag/branch → commit"] --> FT["fetch tarball,<br/>streamed caps"] --> RP["repack subdir,<br/>deterministic .tar.zst"] --> A
     A --> V{"validation hook<br/>(PackArchiver::validate)"}
     V -->|refused| X["revoke quota, 4xx,<br/>nothing stored"]:::refused
     V -->|ok| T["execute_publish_transaction<br/>index_metadata = pack metadata"]
@@ -592,11 +593,11 @@ never derived from the archive at read time.
   `supports_proxy_mode` false (the reverse predicate does not exist today; the
   `local_mode_support` table test gains it); and an answer in every
   per-kind dispatch: `listing_filter`, `readme_support` (the archive's
-  `README.md`), `fetchable_by_version`, `install_actions` (the rights an
-  install needs: `releases:read`), `has_package_names` (true),
+  `README.md`), `fetchable_by_version`, `install_actions` (`releases:list` and
+  `releases:read`: the `-/packs/…` reads an install starts with are list routes), `has_package_names` (true),
   `upstream_detail` (none), `owner_verbs`, `warm_artifact` (none),
   `blocking::strip` with its `FILTERED_ELSEWHERE` entry, and
-  `lifecycle::stores_files_under_version` (true). `listing_synthesis::render_listing`
+  `lifecycle::stores_files_under_version` (false, §4.3). `listing_synthesis::render`
   ends in `_ => None`, so its caffeine arm is listed here to be written, not
   found by a red test [R20].
 - `ports/`: a `PackArchiver` port (`validate(bytes, coordinate) -> PackMeta`,
@@ -618,7 +619,7 @@ never derived from the archive at read time.
 - `services/caffeine/import.rs`: `CaffeineImportService::import` — the checks
   of §4.3 import 1–2 (calling `authz::authorize_grants_public` and
   `judge_name_in` against the `from` registry's policy [R18]), then
-  `ForgeRefsService` [R6], the fetch, `PackArchiver::repack`, then
+  `forge_refs::resolve_ref` [R6], the fetch, `PackArchiver::repack`, then
   `LocalRegistryService::publish` with provenance; a per-replica semaphore of 4.
 - A migration adding a nullable `yank_reason` to the version row, and
   `yank()` taking an optional reason [R7] (§15 r18).
@@ -660,8 +661,9 @@ never derived from the archive at read time.
 ### 6.5 `server`, `cli`, `ui`
 
 - `server/src/builders.rs`: `default_upstreams` and `make_one` match every
-  kind; the caffeine arm builds no upstream client, like the Devfile arms
-  (`builders.rs:281`, `:406`), and `name_injection_probe.rs` skips it with that
+  kind; the caffeine arm builds an `OfflineRegistryClient` that refuses every
+  network call (the Devfile arms do build a real client, `builders.rs:281`,
+  `:406`), and `name_injection_probe.rs` skips it with that
   reason [R20].
 - `cli`: `batlehub-cli caffeine import <registry> --from <forge-registry>
   <owner/repo> --ref <tag|branch> [--subdir <dir>] [--name <name>]` (name
@@ -670,8 +672,8 @@ never derived from the archive at read time.
   `cli/src/coverage.rs` gains the kind's cells, each with its `cli/tests` test,
   and `task docs:cli-matrix` regenerates the tables.
 - `ui/src/config/registryTypes.ts`: the kind, its sample coordinate and the
-  install snippet `caffeine pack add hub:{name}@{version}`; locales gain its
-  label.
+  install snippet `caffeine pack add hub:{name}@{version}` (kind labels are not
+  localised: they are that file's `label`).
 
 ### 6.6 Docs
 
@@ -726,12 +728,15 @@ admin. The suite is `tests/heavy/caffeine.sh` on `lib.sh` (`heavy_init`,
 4. `PUT` of `q` 1.0.0 whose `pack.yaml` requires `{ git: … }`: `400` listing
    it; with `{ hub: p, version: 9.9.9 }`: `400` listing it; with a `p` held in
    a namespace the caller cannot see: the same text as absent.
-5. `PUT` by a token without `releases:publish`: `403`, and the server's
-   decompression counter did not move.
+5. `PUT` of another owner's pack by a user who holds `releases:publish` (every
+   `role:user` does on a local registry, RFC 0015 §10 rule 5): `403` "you are
+   not an owner of …", and nothing is stored. Ownership is the boundary a user
+   meets; withholding the verb itself needs a sealed namespace.
 6. Import of the Forgejo fixture `acme/notify` at tag `v2.1.0`: the version
    holds `provenance.commit` equal to the tag's peeled commit; a second import
    of the same commit answers `200` with the same `sha256` (determinism).
-7. Import by a token without `releases:publish` on `notify`, then by one
+7. Import by a user who does not own `notify` (every user holds
+   `releases:publish` on a local registry, as in observation 5), then by one
    without `source:read` on `acme/notify` in the forge registry, then of a
    repo outside `import_repos`: `403`, `403`, `404`; the Forgejo access log
    has **no** request for any of them.
@@ -794,7 +799,7 @@ flowchart LR
 | T8 | Info disclosure: search, metadata or the `requires` check reveal packs the caller cannot see | B1/B5 | every listing through the visibility check [R8]; `check_requires` answers "absent" and "hidden" alike | none |
 | T9 | Info disclosure: import errors leak a private repo's content | B2 | rights and `import_repos` before any fetch, so only a caller who may read the repo through the forge registry sees its `pack.yaml` errors | none |
 | T10 | Elevation on clients: a hub version depends on git code no one reviewed here | B1/B3 | `requires` accepts hub entries only, each held here | none |
-| T11 | Repudiation: who imported or published what | B1 | the shared publish audit event, plus `provenance` and an audit event per refused import | none |
+| T11 | Repudiation: who imported or published what | B1 | the version row's `publisher` and `published_at`, as for every kind (there is no publish access event, §18.2), plus `provenance` and an audit event per refused import | none |
 | T12 | Elevation on clients: a malicious but well-formed pack | B4/B5 | publish grants, `import_repos`, yank; first-sight hold with `[security]` (warned when absent); **no scanner reads prompts or scripts** (Trivy, OSV and postmortem skip the kind; YARA rules apply if the operator writes them) | accepted: the review is human; stated in the docs |
 | T13 | Tampering: a lying policy | B5 | the policy only tells clients to refuse git; it cannot add sources [R1 §5.4] | a compromised instance can already serve any pack |
 
@@ -875,10 +880,12 @@ dependencies already behind other `registry-*` features in adapters, and
 
 - **Metrics**: the existing publish and fetch counters, labelled by registry
   kind (`caffeine` is one bounded label); a new
-  `caffeine_imports_total{outcome}` (`ok`, `same`, `refused`, `forge_error`,
+  `batlehub_caffeine_imports_total{registry,outcome}` (`ok`, `same`, `refused`, `forge_error`,
   `timeout`).
-- **Logs and audit**: the shared publish audit event for `PUT` and import (with
-  `provenance`); an audit event for each refused import with its reason.
+- **Logs and audit**: a publish and an import are recorded by the version row
+  (`publisher`, `published_at`, `provenance`) and the `PackagePublished`
+  notification, as for every kind; an audit event for each refused import with
+  its reason.
 - **Alerts**: none new.
 
 ### 10.2 Failure modes
@@ -887,7 +894,7 @@ dependencies already behind other `registry-*` features in adapters, and
 | --- | --- | --- | --- |
 | forge down or rate-limited during import | forge client error | closed: `502`/`429`, nothing stored | retry later |
 | forge slow | 2-minute deadline | closed: `504`, nothing stored | retry later |
-| ref not found, or ambiguous | `ForgeRefsService` | `404` / `400` with the ref | fix the ref |
+| ref not found, or ambiguous | `resolve_ref`, `ForgeRegistry::has_branch` | `404` / `400` with the ref | fix the ref |
 | validation refuses | the hook | closed: `4xx`, quota revoked, nothing stored | fix the pack |
 | response lost after a successful publish | client retry | the identical-SHA `200` | none needed |
 | crash between reserve and commit | the pending row | `409` "publish in progress" for up to 15 minutes; the hourly sweep deletes the row; the stored bytes stay orphaned and the quota reservation is not refunded (existing behaviour for every local kind) | retry after the window; the coherence sweep |
@@ -942,7 +949,7 @@ dependencies already behind other `registry-*` features in adapters, and
 
 - **Default**: no effect until a registry of `type = "caffeine"` is declared.
 - **Migration**: one, adding the nullable `yank_reason` column; existing rows
-  read it as `null`. Its down migration drops the column.
+  read it as `null`. The project keeps no down files; the reverse `DROP COLUMN` is a comment in the migration.
 - **Prerequisites**: for import, a forge registry (`github`, `gitlab`,
   `forgejo`) already declared, and `source:read` grants on it for importers.
 - **Moving clients to `direct_git = "deny"`**: in the order of §2.P (import,
@@ -1044,48 +1051,22 @@ live in adapters behind a core port; search is its own method, not
 `search_local`; the "one import per name" lock is replaced by the row store's
 uniqueness and a per-replica semaphore; the five kind gates move to phase 1.
 
-### Still open
+Then, on the eight questions raised by the last review, each confirmed with
+the author on 2026-12-08 as recommended; the text above was already written
+with them:
 
-Raised by the last review; the text above is written with each
-recommendation, to be confirmed.
+| # | Question | Decision |
+| --- | --- | --- |
+| 15 | Import authorisation | **Both** the forge registry's funnel as the caller (`source:read` on `{repo}`, `judge_name_in`) **and** a closed-by-default `import_repos` list: `fetch_artifact` applies neither rbac nor the RFC 0051 allowlist, which live in `ProxyService` [R18]. |
+| 16 | Which refs an import accepts | **Tags and branches only**; a bare SHA (GitHub serves fork-network commits under any repo's name [R6]) and a name that is both a tag and a branch are refused. |
+| 17 | Where validation runs | **An optional validator on `PublishRequest`**, called after rights and quota, revoking quota on refusal; a 16 MiB body cap in the handler. Helm's validate-first is in §12. |
+| 18 | `yank_reason` | **A nullable column and an optional reason on yank**, one migration (§13). |
+| 19 | What a held archive answers | **`503` + `Retry-After` for a `SCAN_PENDING`-only hold**, as cargo (`hold_is_retried` [R21]); caffeine retries for up to 30 s, then reports the hold. |
+| 20 | Retrying a publish | **Same SHA-256 → `200` with the stored metadata; different → `409`**; a pending row gets its own message. |
+| 21 | Deleting a version others require | **Allowed** (yank is the normal path); the `requires` check holds at publish time, and the delete answer lists the held versions that require it. |
+| 22 | Version syntax | **Semver required.** |
 
-15. **Import authorisation (review blocker)**: the draft said the forge
-    registry's `fetch_artifact` applies its allowlist; it does not — rbac and
-    the RFC 0051 allowlist live in `ProxyService` [R18], so a direct client
-    call would let anyone with publish on a free name spend the operator's
-    credential on any repo it can read. Recommendation: **both** the forge
-    registry's funnel as the caller (`source:read` on `{repo}`,
-    `judge_name_in`) **and** a closed-by-default `import_repos` list.
-16. **Which refs an import accepts**: GitHub serves fork-network commits under
-    any repo's name, and a full SHA never reaches the forge [R6].
-    Recommendation: tags and branches only; a bare SHA and a tag-and-branch
-    name refused, as caffeine refuses the latter.
-17. **Where validation runs (review blocker)**: `publish()` has no hook between
-    policy and transaction [R9]. Recommendation: add an optional validator to
-    `PublishRequest`, called after rights and quota, revoking quota on
-    refusal; a 16 MiB body cap in the handler. The alternative, Helm's
-    validate-first, is in §12.
-18. **`yank_reason`**: it does not exist (`yank()` takes no reason [R7]), and
-    caffeine shows it [R1 §4.2]. Recommendation: a nullable column and an
-    optional reason on yank (one migration, §13), rather than dropping it from
-    both RFCs.
-19. **What a held archive answers**: the hold is `403`/`404` by visibility,
-    `503` + `Retry-After` only for cargo (`hold_is_retried` [R21]); caffeine
-    RFC 0001 says nothing about holds, so P2's publish-then-install job fails
-    with no explanation. Recommendation: `503` + `Retry-After` for a
-    `SCAN_PENDING`-only hold, as cargo, and caffeine retries for up to 30 s
-    then reports the hold; caffeine RFC 0001 gains the refusal row and mock.
-20. **Retrying a publish**: the row store answers any republish with the
-    immutability error, so a lost response burns a version number.
-    Recommendation: same SHA-256 → `200` with the stored metadata, different →
-    `409`; a pending row gets its own message.
-21. **Deleting a version others require**: nothing protects it, and a
-    `requires` check can race a delete. Recommendation: allow it (yank is the
-    normal path), state that the check holds at publish time, and have the
-    delete route list the held versions that require it in its answer.
-22. **Version syntax**: `best_latest` is semver-only, with a lexicographic
-    fallback [R17]. Recommendation: versions must be semver; caffeine's
-    `pack.yaml` `version` already is in every example [R1 §4.1].
+No question is open.
 
 ---
 
@@ -1095,7 +1076,7 @@ recommendation, to be confirmed.
 | --- | --- |
 | 1 | The kind, its config and startup validation, every per-kind dispatch of §6.1, the `builders.rs` arm, the README extractor; the `PublishRequest` validator hook; `PUT` with the full pack validation; metadata, versions and archive reads; yanked/unlisted/blocked/held behaviour; the `yank_reason` migration; the kind gates with curl-driven `closed_world.sh` and `authz.sh` phases, `air_gap.rs`, a soak entry or `NOT_SOAKED`; `kind_scope`, `dump-spec`, the UI kind entry, `docs:config-schema`; T1–T3, T6, T8, T10, T11 tests; authz matrix; the `validate_pack` fuzz target. Useful alone: caffeine can publish and install. |
 | 2 | Search and policy; the two warnings; perf entries; T12, T13 tests; docs pages and the generated tables. |
-| 3 | Import: `import_from`, `import_repos`, the forge funnel, `ForgeRefsService`, the streamed fetch and repacker, the CLI command and admin route, CLI matrix cells; T4, T5, T7, T9 tests; the repacker fuzz target. The import's controls land with it. |
+| 3 | Import: `import_from`, `import_repos`, the forge funnel, `resolve_ref`, the streamed fetch and repacker, the CLI command and admin route, CLI matrix cells; T4, T5, T7, T9 tests; the repacker fuzz target. The import's controls land with it. |
 | 4 | `tests/heavy/caffeine.sh` with the caffeine client (§6.P), in the `heavy-client` matrix; the soak entry if phase 1 declared a gap. |
 
 ---
@@ -1125,3 +1106,171 @@ recommendation, to be confirmed.
 | R19 | `cli/src/exit.rs:24-33,~170` (status to exit code, `Report::to_stderr`); `cli/src/cli/mod.rs:121,210-219` (`wait`, `import --tag`) | `942b4a0` | §4.6; §6.5 |
 | R20 | `CLAUDE.md:153-163` and `docs/contributing/adding-a-registry.md` §11 (the five kind gates, silent `_ => None`); `crates/web/tests/registry_kind_coverage.rs:52-59,200-215` (`Live`, no pending variant); `crates/web/tests/soak_kind_coverage.rs:130`; `crates/adapters/src/sbom/extractor/mod.rs:148`; `server/src/builders.rs:194-415` (`default_upstreams`, `make_one`); `crates/core/src/services/blocking/mod.rs:1041,1317`; `lifecycle.rs:1001` (`stores_files_under_version`) | `942b4a0` | §6.1; §6.3; §6.5; §6.P; §14; §16 |
 | R21 | `crates/web/src/handlers/security.rs:183-216` (`native_body`, `hold_is_always_403`, `hold_is_retried`, `PENDING_RETRY_AFTER_SECS`) | `942b4a0` | §4.3; §6.4; §15 r19 |
+
+---
+
+## 18. Implementation notes
+
+Recorded as each step lands, where the build differs from the text above.
+
+### 18.1 Phase 1, steps A and B (2026-12-08): the kind, config, publish hook, archive
+
+- **Kind**: `RegistryKind::Caffeine` with every dispatch; `supports_proxy_mode`
+  added next to `supports_local_mode`. `install_actions` is `releases:list` +
+  `releases:read` (§6.1 corrected); `stores_files_under_version` is `false`
+  (§4.3 corrected); `render` gets an explicit `(Caffeine, _) => None`, since
+  listings come from the version rows. `readme_support` stays `None` until the
+  `.tar.zst` README extractor lands (a `shortcut:` comment marks it).
+  `native_body` answers `{"error": …, "code": "denied"}`; `hold_is_retried`
+  covers cargo and caffeine (r19).
+- **Config**: the four startup refusals and two warnings of §4.4; `hybrid` is
+  refused with the same wording as `proxy`, and a `[registries.caffeine]` table
+  on another kind is refused.
+- **Publish hook** (r17): `PublishValidator` on `PublishRequest`, run after
+  policy and quota, its answer replacing `index_metadata`; a refusal revokes the
+  quota. **Republish** (r20) is decided where the row store refuses the
+  reservation, for caffeine only: same SHA-256 → success, nothing written;
+  other bytes or a tombstone → the existing `409`; no row → `409` "a publish of
+  this version is in progress"; a `monotonic` refusal keeps its own message.
+- **`yank_reason`**: migration 078; `yank(…, reason: Option<&str>)` through the
+  port and both stores, cleared by unyank. The admin route and the CLI do not
+  take a reason yet.
+- **Archive** (`registry/caffeine/`, port `ports/pack_archiver.rs`): the port
+  takes in-memory slices and its caps are constants (`PUBLISH_CAPS`,
+  `IMPORT_CAPS`), not the `(stream, caps)` of §6.1; `repack` receives the
+  expected name. `pack.yaml` is parsed in core (`PackMeta::parse`,
+  serde-saphyr, `deny_unknown_fields` as caffeine does). Beyond §4.4 it refuses
+  a backslash in a path, a path that is both a file and a directory, and
+  case-colliding paths on publish as well as import. The zstd window is capped
+  at 2^24, so an archive made with `--long` or `--ultra -22` is refused.
+- **Two `requires` lists, not one**: the archive refuses non-hub entries before
+  the database check, so a pack with both a git dependency and a missing hub
+  one lists the git ones first; the §4.6 mock shows exactly that case.
+- **Known limit**: the repack is deterministic for one zstd version. After a
+  zstd upgrade, re-importing a commit already held answers `409`, not the
+  identical-SHA `200`.
+- **Against caffeine RFC 0001**: r22 makes versions semver here, while caffeine
+  checks only the charset `A-Za-z0-9._+-`; a `version: 1.0` pack passes
+  caffeine's own check and is refused here. Caffeine RFC 0001 is to be amended.
+  Its `pack.yaml` has no `path:` source; the parser accepts one only to list it
+  in the refusal.
+
+### 18.2 Phase 1, step C1 (2026-12-09): reads, publish, README
+
+- **Routes**: the four of §4.2 that phase 1 owns, in `handlers/proxy/caffeine.rs`
+  under `kind_scope`. A fresh publish answers `201` with the metadata, a
+  repeat with the same bytes `200` with the stored metadata.
+- **The archiver reaches core from the handler**: the `PUT` builds
+  `CaffeineValidator::new(svc, Arc::new(CaffeinePackArchiver), caller)`, as the
+  Helm handler calls adapters directly, so `LocalRegistryService` gains no field.
+- **What is stored**: `index_metadata` holds `size`, `description`,
+  `keywords`, `requires` and `provenance`; `sha256` is rendered from the row's
+  checksum; the README is read from the archive by the new `.tar.zst`
+  extractor (`sbom/extractor/caffeine.rs`), and `readme_support` is `Archive`.
+- **`requires` at publish**: an entry counts when it is visible by coordinate
+  to the publisher, yanked and unlisted versions included; blocked or hidden
+  ones do not; holds are not checked, so a dependency chain published back to
+  back does not depend on scan timing.
+- **Holds** (§5.2 corrected): on the local read path the verdict gate refuses
+  as a plain `AccessDenied` (`authz/chain.rs`), and `hold_response` is only
+  reached from the proxy funnel. Every other local kind answers a hold `403`
+  with its reason. Caffeine re-reads the verdict after grants and visibility
+  passed and answers with `hold_response` (`503` + `Retry-After` for
+  `SCAN_PENDING`, r19). Known miss: an exempted hold that another rule refuses
+  is reported as the hold.
+- **Quarantine reason**: shown only to a caller holding `quarantine:read`;
+  others read "held by a security verdict". A verdict store error hides every
+  version from the list and reports the single version as held.
+- **T11** (§7.1 and §10.1 corrected): there is no publish access event for any
+  kind (`AccessAction` has none); the trail is the row and the
+  `PackagePublished` notification. A publish event for every kind would be its
+  own change.
+- **Gates**: `authz_matrix` rows, the `air_gap.rs` case and its claim,
+  `profile_routes.txt` skips, the README extractor check, `openapi_contract`
+  are green. Red until step C2: `registry_kind_coverage`'s live claim
+  (`closed_world.sh caffeine` and its CI row) and `soak_kind_coverage`; and the
+  UI's `registryTypes.docs.test.ts` until the docs page of phase 2.
+
+### 18.3 Phase 1, step C2 (2026-12-09): the kind gates, curl as the client
+
+- `closed_world.sh caffeine` (egress denied) and `authz.sh caffeine` pass,
+  each asserting status and body: publish and its SHA-256, reads and the
+  byte-equal archive, identical republish `200` and other bytes `409`, each
+  §4.4 refusal with its message (`413` for 65 MiB of zeros), `requires` held,
+  unknown and git, yank read back (not `latest`, archive still served).
+  `authz_check_kinds_covered` counts 33 kinds. No defect was found in the
+  phase-1 code.
+- §6.P observation 5 is corrected above: a local registry gives
+  `releases:publish` to every user, so both suites test ownership.
+- **Soak**: a real entry, not `NOT_SOAKED`: four arms (publish, versions,
+  metadata, archive) over a fixed 172-byte pack embedded in base64, since k6
+  cannot write zstd; every publish after the first is the identical-SHA `200`,
+  which still validates the whole archive. The four routes are `profiled` in
+  `perf/profile_routes.txt` now, not in phase 2. The soak pre-flight itself
+  has not been run locally.
+- Not covered by curl yet: the hidden-namespace `requires` (observation 4),
+  holds (no `[security]` registry in the closed world), and `yank_reason` (the
+  `bulk-yank` route takes no reason).
+
+### 18.4 Phase 2 (2026-12-09): policy, search, docs
+
+- **Policy**: `HotConfig.caffeine_policy`, built from `[registries.caffeine]`
+  at each reload, so a request reads the config in force without touching the
+  config crate. Authorised as a registry document (`_policy`) with
+  `releases:list`, as every whole-registry listing is.
+- **Search** is `LocalRegistryService::caffeine_search`: authorised as a
+  registry document (`_search`), then each candidate name through
+  `load_visible_versions_in` (the versions list's own filters, RFC 0051
+  allowlist included) and the same hold filter and `latest` as
+  `-/packs/{name}`. It does not use `visible_registry_versions` (helm's
+  one-query walk, §6.1): that reads every row of the registry, past the
+  2 000 cap. Cost: one name list, then per candidate its versions, its blocks
+  and its verdicts (2–4 queries), walked in name order and stopped at
+  `limit` hits; at worst 2 000 × that. The exact name is moved ahead of the
+  cap, so it is found on any registry size. Words are matched against the
+  `latest` version's description and keywords. No word answers `[]` without
+  reading; `limit` outside 1–50 is `400`, not clamped. A blocked-set store
+  error still fails open, as on every listing; a verdict store error hides
+  the pack.
+- **Perf**: `-/policy` and `-/search` are `skip` in `profile_routes.txt`; no
+  soak arm reaches them yet (§10.3 said they would join as gates).
+- **Docs**: `registries/caffeine.md` and its French twin, without import,
+  which lands with phase 3. The config generator learns the kind, locked to
+  `local` (`LOCAL_ONLY_TYPES`, mirroring `supports_proxy_mode`).
+
+### 18.5 Phase 3 (2026-12-09): import, and a reason on yank
+
+- **Yank reason**: `batlehub-cli package yank --reason` sends it through
+  `bulk-yank`; the route refuses one above 500 characters or with control
+  characters (`400`).
+- **Order of checks** (`services/caffeine/import.rs`), every refusal before
+  the first forge request: import configured, `import_from`, the repo grammar
+  and `import_repos` (a glob per segment: `acme/*` never matches
+  `acme/sub/project`), safe `ref` and `subdir`, bare SHA refused, then
+  `releases:publish` and ownership on the name here (`check_name_publishable`,
+  new in `publish.rs`), then `source:read` and the RFC 0051 allowlist in the
+  forge registry. Only then a slot (so a refused caller reads `403`, never
+  `429`), the 2-minute deadline around the forge part only, the ref, the
+  tarball through the forge registry's own client, the 64 MiB cap, the repack
+  in `spawn_blocking` and the same `publish()` with `provenance`.
+- **Refs**: resolution is the free function `forge_refs::resolve_ref`, which
+  answers tag-first; `ForgeRegistry` gains `has_branch` to detect a name that
+  is both, and `repo_web_url` for `provenance.url`. GitHub and Forgejo fetch
+  `{base}/{repo}/archive/{commit}.tar.gz`, not the API's `tarball/{commit}`.
+- **Audit**: a refused import is a structured `tracing::warn!` with its reason,
+  not an admin-audit action (`record_admin_action_about` records only
+  "allowed"; a new action would need its enum variant, UI and locales).
+- **Answers**: a `held` field carries the hold's reason codes so the CLI prints
+  `held: SCAN_PENDING`; `Retry-After` on `429` is 30 s; the different-SHA
+  `409` reads §4.6's text for `PUT` too. The metric is
+  `batlehub_caffeine_imports_total{registry,outcome}`.
+- **Tests**: 20 core tests with a fake forge, each refusal asserting zero forge
+  calls; the web `import` module; `closed_world.sh caffeine` drives
+  observations 6–8 against the loopback forge fixture (`aw-forge`), checking
+  the forge's access log for no request on any refused import.
+  `authz_matrix.rs` inventories only `/proxy/` routes, so the admin import
+  route is covered by the web and core tests, not by it (§14 overstated it).
+- **Not verified**: GitLab against a live forge (unit tests only); the
+  Postgres path of `yank_reason` beyond the existing pg suites. Phase 4 (the
+  real caffeine client, §6.P observations 1–5 and 9–12) waits on caffeine
+  RFC 0001 phase 4.

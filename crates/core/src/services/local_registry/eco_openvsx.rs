@@ -338,6 +338,7 @@ mod tests {
 
     fn published(name: &str, version: &str, meta: serde_json::Value) -> PublishedPackage {
         PublishedPackage {
+            yank_reason: None,
             registry: "vsx".to_owned(),
             name: name.to_owned(),
             version: version.to_owned(),

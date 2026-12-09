@@ -169,6 +169,10 @@ const COVERAGE: &[(&str, Live, AirGap)] = &[
     // `mise ls-remote`/`mise install` of a registry tool, which is the only kind
     // of tool mise lists through this host; the air-gap case asserts the `404`.
     ("mise-versions", Live::ClosedWorld("mise-versions"), AirGap::Case),
+    // No upstream: publish and every read work disconnected (RFC 0055 §6.7).
+    // The `caffeine` closed-world phase is curl-driven until caffeine's own
+    // client exists (RFC 0055 §6.P phase 4).
+    ("caffeine", Live::ClosedWorld("caffeine"), AirGap::Case),
 ];
 
 fn repo_root() -> PathBuf {

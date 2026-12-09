@@ -83,6 +83,10 @@ pub enum PackageCommand {
         /// `registry/name@version`, one or more
         #[arg(required = true)]
         coordinates: Vec<String>,
+        /// Why, stored beside each version (a caffeine pack's metadata shows
+        /// it); at most 500 characters
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Undo a yank
     Unyank {
@@ -149,7 +153,10 @@ pub async fn run(
     json: bool,
 ) -> Result<()> {
     let (verb, coordinates, message) = match cmd {
-        PackageCommand::Yank { coordinates } => (Verb::Yank, coordinates, None),
+        PackageCommand::Yank {
+            coordinates,
+            reason,
+        } => (Verb::Yank, coordinates, reason),
         PackageCommand::Unyank { coordinates } => (Verb::Unyank, coordinates, None),
         PackageCommand::Delete { coordinates } => (Verb::Delete, coordinates, None),
         PackageCommand::Pin { coordinates } => (Verb::Pin, coordinates, None),

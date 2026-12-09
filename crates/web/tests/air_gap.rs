@@ -3338,3 +3338,66 @@ async fn an_out_of_range_version_is_refused_and_not_recorded_as_missing() {
     let resp = get(&app, &tarball("4.17.21")).await;
     assert_eq!(resp.status(), 503);
 }
+
+// ── caffeine (RFC 0055 §6.7) ─────────────────────────────────────────────────
+
+const PACKS: &str = "packs";
+
+/// A caffeine registry has no upstream, so a disconnected instance publishes
+/// and serves every read, and records no miss.
+#[actix_web::test]
+async fn a_caffeine_registry_publishes_and_serves_with_no_upstream() {
+    let parts = local_registry_app_parts(PACKS, "caffeine", RegistryMode::Local, None);
+    let misses = InMemoryMissRecorder::new();
+    {
+        let mut hot = parts.proxy_svc.hot.write().await;
+        let real = Arc::clone(hot.registries.get(PACKS).expect("the fixture built one"));
+        hot.registries.insert(
+            PACKS.to_owned(),
+            Arc::new(OfflineRegistryClient::new(real, PACKS)) as Arc<dyn RegistryClient>,
+        );
+        hot.air_gap = AirGapPolicy {
+            enabled: true,
+            record_misses: true,
+            miss_retention_days: 90,
+            bundle_trusted_keys: vec!["a".repeat(64)],
+            synthesise_listings: false,
+        };
+        hot.miss_recorder = Some(Arc::clone(&misses) as Arc<dyn MissRecorder>);
+    }
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    let base = format!("/proxy/{PACKS}/caffeine");
+    let pack = caffeine_pack("notify", "2.1.0", "");
+    let resp = call_service(
+        &app,
+        TestRequest::put()
+            .uri(&format!("{base}/notify/2.1.0/notify-2.1.0.tar.zst"))
+            .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+            .set_payload(pack.clone())
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    assert_eq!(
+        get_json(&app, &format!("{base}/-/packs/notify")).await["latest"],
+        "2.1.0"
+    );
+    assert_eq!(
+        get_json(&app, &format!("{base}/-/packs/notify/2.1.0")).await["version"],
+        "2.1.0"
+    );
+    assert_eq!(
+        get_bytes(&app, &format!("{base}/notify/2.1.0/notify-2.1.0.tar.zst")).await,
+        pack
+    );
+    assert_eq!(
+        get(&app, &format!("{base}/-/packs/absent")).await.status(),
+        404,
+        "nothing to fetch: absent, not the air gap's 503"
+    );
+    assert!(misses
+        .list(&MissFilter::default())
+        .await
+        .unwrap()
+        .is_empty());
+}

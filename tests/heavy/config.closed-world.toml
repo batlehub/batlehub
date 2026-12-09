@@ -775,3 +775,24 @@ admin = ["*"]
 kind = "package_allowlist"
 packages = ["python-dateutil", "six"]
 
+
+# ── RFC 0055 §6.P phase 1: caffeine packs, curl as the client ────────────────
+#
+# Local only: there is no upstream, so what the closed world proves is that
+# publish, metadata, archive and yank all answer from this instance.
+# `cw-aw-denied-token` is the non-owner whose PUT of the admin's pack is refused.
+[[registries]]
+type = "caffeine"
+name = "caffeine-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+# §6.P obs. 6–8: imports read `acme/notify` from the loopback Forgejo above,
+# which `cw-aw-denied-token` may not read (its `user = []`).
+[registries.caffeine]
+import_from = ["aw-forge-${HEAVY_RUN}"]
+import_repos = ["acme/notify"]

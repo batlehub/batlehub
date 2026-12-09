@@ -70,6 +70,7 @@ async fn make_registry(url: &str) -> TestRegistry {
 impl TestRegistry {
     fn pkg(&self, name: &str, version: &str) -> PublishedPackage {
         PublishedPackage {
+            yank_reason: None,
             registry: self.registry.clone(),
             name: name.to_owned(),
             version: version.to_owned(),

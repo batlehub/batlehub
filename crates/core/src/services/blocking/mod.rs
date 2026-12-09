@@ -676,6 +676,9 @@ fn strip(
         // versions it removed and has no way to say "serve nothing"
         // (RFC 0028 §4.4).
         | RegistryKind::Nix
+        // Listings composed from local rows through the visibility check, so a
+        // blocked version is never in them (RFC 0055 §4.3).
+        | RegistryKind::Caffeine
         | RegistryKind::Generic => None,
     }
 }
@@ -1040,6 +1043,7 @@ mod tests {
         RegistryKind::Devfile,
         RegistryKind::Helm,
         RegistryKind::Nix,
+        RegistryKind::Caffeine,
         RegistryKind::JetbrainsMarketplace,
         RegistryKind::Openvsx,
         RegistryKind::VscodeMarketplace,

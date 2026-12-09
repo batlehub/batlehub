@@ -949,6 +949,7 @@ mod tests {
         let meta = local_metadata(
             &PackageId::new("r", "p", "1"),
             &PublishedPackage {
+                yank_reason: None,
                 registry: "r".into(),
                 name: "p".into(),
                 version: "1".into(),

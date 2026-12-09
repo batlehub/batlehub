@@ -86,6 +86,7 @@ DELETE /api/v1/admin/registries/{registry}/grants	skip: no arm yet
 GET /api/v1/admin/registries/{registry}/grants	skip: no arm yet
 PUT /api/v1/admin/registries/{registry}/grants	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/import	skip: no arm yet
+POST /api/v1/admin/registries/{registry}/caffeine/import	skip: reaches a forge; a profile arm would measure the forge fake, not this server
 GET /api/v1/admin/registries/{registry}/imports	skip: no arm yet
 GET /api/v1/admin/registries/{registry}/namespaces	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/namespaces	skip: no arm yet
@@ -244,6 +245,12 @@ GET /proxy/{registry}/api/{namespace}/{extension}/{version}/file/{filename}	skip
 PUT /proxy/{registry}/apk/upload	skip: no arm yet
 GET /proxy/{registry}/apk/{path}	profiled
 GET /proxy/{registry}/attachments/{uuid}	skip: no arm yet
+GET /proxy/{registry}/caffeine/-/policy	skip: no soak arm reaches it yet
+GET /proxy/{registry}/caffeine/-/search	skip: no soak arm reaches it yet
+GET /proxy/{registry}/caffeine/-/packs/{name}	profiled
+GET /proxy/{registry}/caffeine/-/packs/{name}/{version}	profiled
+GET /proxy/{registry}/caffeine/{name}/{version}/{file}	profiled
+PUT /proxy/{registry}/caffeine/{name}/{version}/{file}	profiled
 GET /proxy/{registry}/channeldata.json	skip: no arm yet
 PUT /proxy/{registry}/deb/pool/{distribution}/{component}/upload	skip: no arm yet
 GET /proxy/{registry}/deb/{path}	profiled

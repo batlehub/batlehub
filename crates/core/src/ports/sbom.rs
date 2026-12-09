@@ -217,6 +217,8 @@ pub const LICENSE_EXTRACTION_TYPES: &[&str] = &["cargo", "maven", "npm", "nuget"
 /// is the user-facing answer; this is the adapter-side one, and
 /// `readme_support_matches_the_extractors` keeps them from disagreeing.
 pub const README_EXTRACTION_TYPES: &[&str] = &[
+    // `README.md` at the root of the `.tar.zst` (RFC 0055 §6.3).
+    "caffeine",
     "cargo",
     "composer",
     "conda",

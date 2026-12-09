@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod auth;
 pub mod authz;
+pub mod caffeine;
 pub mod check;
 pub mod completion;
 pub mod config_cmd;
@@ -206,6 +207,11 @@ pub enum Command {
     Cache {
         #[command(subcommand)]
         cmd: groups::CacheCmd,
+    },
+    /// Caffeine packs: import one from a forge registry, as you (RFC 0055)
+    Caffeine {
+        #[command(subcommand)]
+        cmd: caffeine::CaffeineCommand,
     },
     /// Run a registry's configured release imports now (RFC 0021) [admin]
     Import {

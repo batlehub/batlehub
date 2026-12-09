@@ -290,6 +290,7 @@ dependencies = [
  "tokio",
  "url",
  "zip",
+ "zstd",
 ]
 
 [[package]]

@@ -87,10 +87,17 @@ pub trait LocalRegistryBackend: Send + Sync {
         self.commit_publish(registry, name, version).await
     }
 
-    /// Mark a version as yanked. Also updates `index_metadata.yanked`.
-    async fn yank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError>;
+    /// Mark a version as yanked, with why when the caller said (RFC 0055
+    /// §15 r18). Also updates `index_metadata.yanked`.
+    async fn yank(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        reason: Option<&str>,
+    ) -> Result<(), CoreError>;
 
-    /// Reverse a yank. Also updates `index_metadata.yanked`.
+    /// Reverse a yank, and clear its reason. Also updates `index_metadata.yanked`.
     async fn unyank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError>;
 
     /// Flag a version as deprecated with an optional message. The version stays
@@ -405,12 +412,14 @@ pub trait LocalRegistryBackend: Send + Sync {
         Ok(all)
     }
 
-    /// Yank multiple versions in one call.
-    /// The default implementation loops over `yank`. Override for efficiency.
+    /// Yank multiple versions in one call, each with `reason` (RFC 0055 §15
+    /// r18). The default implementation loops over `yank`. Override for
+    /// efficiency.
     async fn bulk_yank(
         &self,
         registry: &str,
         items: &[(String, String)],
+        reason: Option<&str>,
     ) -> Result<BulkResult, CoreError> {
         let mut result = BulkResult {
             processed: items.len(),
@@ -418,7 +427,7 @@ pub trait LocalRegistryBackend: Send + Sync {
             failed: vec![],
         };
         for (name, version) in items {
-            match self.yank(registry, name, version).await {
+            match self.yank(registry, name, version, reason).await {
                 Ok(()) => result.succeeded += 1,
                 Err(e) => result
                     .failed

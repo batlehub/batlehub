@@ -22,6 +22,8 @@ use crate::ports::{StorageBackend, StorageMeta, StoredArtifact};
 #[derive(Default)]
 pub(crate) struct InMemBackend {
     pub(crate) versions: Mutex<Vec<PublishedPackage>>,
+    /// `list_package_names` fails: a store that cannot be read.
+    pub(crate) names_down: std::sync::atomic::AtomicBool,
 }
 
 impl InMemBackend {
@@ -43,6 +45,9 @@ impl crate::ports::LocalRegistryBackend for InMemBackend {
     /// whole-registry document in this module build from no names at all — a
     /// green assertion about a document that could not have had anything in it.
     async fn list_package_names(&self, registry: &str) -> Result<Vec<String>, CoreError> {
+        if self.names_down.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(CoreError::Database("down".into()));
+        }
         let mut names: Vec<String> = self
             .versions
             .lock()
@@ -94,7 +99,7 @@ impl crate::ports::LocalRegistryBackend for InMemBackend {
         v.retain(|p| !(p.registry == registry && p.name == name && p.version == version));
         Ok(v.len() < before)
     }
-    async fn yank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+    async fn yank(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<(), CoreError> {
         Ok(())
     }
     async fn unyank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {

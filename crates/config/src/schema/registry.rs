@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::network::{RateLimitConfig, UpstreamAuthConfig, UpstreamProxyConfig, UpstreamTlsConfig};
 use super::rules::{RbacConfig, RuleConfig};
@@ -623,6 +623,53 @@ pub struct RegistryConfig {
     /// be implemented by widening that one.
     #[serde(default)]
     pub retention: Option<RetentionConfig>,
+    /// `[registries.caffeine]` — a caffeine registry's client policy and
+    /// imports (RFC 0055 §4.1). Absent: `direct_git = "allow"`, any host,
+    /// no import. Refused on any other kind.
+    #[serde(default)]
+    pub caffeine: Option<CaffeineConfig>,
+}
+
+// ── Caffeine ──────────────────────────────────────────────────────────────────
+
+/// Whether caffeine clients may install packs straight from git, as this
+/// registry tells them (RFC 0055 §4.1). A statement clients read, not a control.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum DirectGit {
+    #[default]
+    Allow,
+    Deny,
+}
+
+/// `[registries.caffeine]` (RFC 0055 §4.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaffeineConfig {
+    /// `allow` (the default) or `deny`: whether clients may fetch packs from git.
+    #[serde(default)]
+    pub direct_git: DirectGit,
+    /// With `allow`: the git hosts clients may fetch from; empty means any.
+    /// Refused with `deny`, where it means nothing.
+    #[serde(default)]
+    pub allowed_git_hosts: Vec<String>,
+    /// The forge registries (`github`, `gitlab`, `forgejo` kinds) imports may
+    /// read. Empty: no import.
+    #[serde(default)]
+    pub import_from: Vec<String>,
+    /// Repo patterns (`acme/*`) of those forges imports may read. Empty: no
+    /// import.
+    #[serde(default)]
+    pub import_repos: Vec<String>,
+}
+
+impl CaffeineConfig {
+    /// Import is on only when both lists name something (RFC 0055 §4.1).
+    pub fn imports(&self) -> bool {
+        !self.import_from.is_empty() && !self.import_repos.is_empty()
+    }
 }
 
 // ── Local retention ────────────────────────────────────────────────────────────

@@ -503,6 +503,7 @@ pub async fn helm_publish(
         hex::encode(Sha256::digest(&upload.chart))
     };
     let publish = PublishRequest {
+        validator: None,
         registry,
         name,
         version,

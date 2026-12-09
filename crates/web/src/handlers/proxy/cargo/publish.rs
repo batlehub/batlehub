@@ -113,6 +113,7 @@ pub async fn cargo_publish(
 
     let quota = local_svc
         .publish(PublishRequest {
+            validator: None,
             unlisted: false,
             registry: registry.clone(),
             name: name.clone(),
@@ -202,7 +203,7 @@ pub async fn cargo_yank(
     let name = local_crate_key(&local_svc, &registry, &name).await?;
     let actor = identity.0.user_id.clone().unwrap_or_default();
     local_svc
-        .yank(&registry, &name, &version, &identity.0)
+        .yank(&registry, &name, &version, &identity.0, None)
         .await
         .map_err(AppError::from)?;
     super::super::common::dispatch_notification(

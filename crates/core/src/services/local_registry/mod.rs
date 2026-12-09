@@ -1,3 +1,8 @@
+mod eco_caffeine;
+pub use eco_caffeine::{
+    validate_caffeine_coordinate, CaffeineGitPolicy, CaffeineHold, CaffeinePack, CaffeineSearchHit,
+    CaffeineValidator, CaffeineVersion, CAFFEINE_SEARCH_CANDIDATES,
+};
 mod eco_composer;
 mod eco_conda;
 mod eco_devfile;
@@ -405,6 +410,23 @@ pub async fn check_team_visibility(
     }
 }
 
+/// A kind's own check of the bytes being published, run by
+/// `LocalRegistryService::publish` after rights and quota and before anything
+/// is written (RFC 0055 §6.1, §15 r17).
+#[async_trait::async_trait]
+pub trait PublishValidator: Send + Sync {
+    /// The `index_metadata` to store for `package`, read from `artifact`; or
+    /// the refusal, as the error a client is answered with:
+    /// [`CoreError::InvalidInput`] (`400`) or [`CoreError::PayloadTooLarge`]
+    /// (`413`). On a refusal the quota reservation is revoked and nothing is
+    /// stored.
+    async fn validate(
+        &self,
+        artifact: &Bytes,
+        package: &PackageId,
+    ) -> Result<serde_json::Value, CoreError>;
+}
+
 /// Input to `LocalRegistryService::publish`.
 pub struct PublishRequest {
     pub registry: String,
@@ -430,6 +452,9 @@ pub struct PublishRequest {
     pub signature_bytes: Option<Vec<u8>>,
     /// Signature type from `X-Signature-Type` header, if present.
     pub signature_type: Option<String>,
+    /// The kind's check of the bytes; its answer replaces `index_metadata`.
+    /// `None` for every kind but caffeine.
+    pub validator: Option<Arc<dyn PublishValidator>>,
 }
 
 /// Authoritative local-registry service: publish, yank, index, artifact retrieval.

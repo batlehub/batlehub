@@ -101,6 +101,7 @@ pub async fn openvsx_publish(
     let registry_name = registry.clone();
     let quota = local_svc
         .publish(batlehub_core::services::PublishRequest {
+            validator: None,
             unlisted: false,
             registry,
             name: extension_id.clone(),

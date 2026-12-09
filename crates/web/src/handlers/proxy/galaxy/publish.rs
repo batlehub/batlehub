@@ -151,6 +151,7 @@ pub async fn galaxy_publish(
     let task = format!("{}-{}-{}", info.namespace, info.name, info.version);
 
     let publish = PublishRequest {
+        validator: None,
         registry: registry.clone(),
         name: package.clone(),
         version: info.version.clone(),

@@ -118,6 +118,14 @@ export function scenarios(): Scenario[] {
   }
 
   {
+    // A local-only kind (RFC 0055): `defaultRegistry` starts it in `local`
+    // with no upstream, which is the only shape the validator accepts.
+    const s = defaultState();
+    s.registries = [registry("caffeine", { name: "packs" })];
+    out.push({ name: "caffeine-local", state: s });
+  }
+
+  {
     // cve_gate with the unrated-advisory level an operator lowers on a Go
     // registry (RFC 0041 decision 22).
     const s = defaultState();

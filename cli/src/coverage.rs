@@ -38,6 +38,7 @@ pub enum Cell {
 }
 
 use Cell::{Done, NotApplicable, Print};
+
 use RegistryKind as K;
 
 pub fn cell(kind: RegistryKind, cap: Capability) -> Cell {
@@ -83,6 +84,9 @@ fn configure(kind: RegistryKind) -> Cell {
         K::Jetbrains => NotApplicable(
             "serves IDE downloads by path; `setup ide` configures the plugin marketplace",
         ),
+        K::Caffeine => NotApplicable(
+            "caffeine reads `packs.hub` and `CAFFEINE_HUB_TOKEN`; no file for the CLI to write",
+        ),
     }
 }
 
@@ -115,6 +119,9 @@ fn publish(kind: RegistryKind) -> Cell {
             NotApplicable("a vendor's releases, mirrored")
         }
         K::MiseVersions => NotApplicable("a version list, mirrored"),
+        K::Caffeine => Done(
+            "`caffeine import` from a forge registry; a `.tar.zst` is `caffeine pack publish`'s",
+        ),
     }
 }
 
@@ -151,7 +158,8 @@ fn consult(kind: RegistryKind) -> Cell {
         | K::MiseJava
         | K::Sdkman
         | K::Rustup
-        | K::MiseVersions => Done("`package versions`, `package readme`"),
+        | K::MiseVersions
+        | K::Caffeine => Done("`package versions`, `package readme`"),
     }
 }
 
@@ -185,6 +193,7 @@ fn lifecycle(kind: RegistryKind) -> Cell {
             NotApplicable("a vendor's releases: nothing published here to yank")
         }
         K::MiseVersions => NotApplicable("a version list: nothing published here to yank"),
+        K::Caffeine => Done("the generic lifecycle endpoint; `package yank --reason`"),
     }
 }
 
@@ -221,6 +230,7 @@ fn check(kind: RegistryKind) -> Cell {
         K::Deb | K::Rpm | K::Pacman | K::Apk => {
             NotApplicable("the system's package manager keeps no lockfile")
         }
+        K::Caffeine => NotApplicable("caffeine's lock is caffeine's to read; `check` does not yet"),
     }
 }
 

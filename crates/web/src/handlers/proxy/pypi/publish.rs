@@ -206,6 +206,7 @@ pub async fn pypi_publish(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry,
             name,

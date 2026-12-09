@@ -115,7 +115,15 @@ pub(super) fn readme_from_targz(
     data: &Bytes,
     want: impl Fn(&str) -> bool,
 ) -> Option<ExtractedReadme> {
-    let mut archive = open_targz(data);
+    readme_from_tar(open_targz(data), want)
+}
+
+/// The first entry of a tar, already opened over a bounded decompressor,
+/// whose path `want` accepts.
+pub(super) fn readme_from_tar(
+    mut archive: tar::Archive<impl Read>,
+    want: impl Fn(&str) -> bool,
+) -> Option<ExtractedReadme> {
     let entries = archive.entries().ok()?;
     for entry in entries.flatten() {
         let Ok(path) = entry.path() else { continue };

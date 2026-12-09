@@ -508,6 +508,14 @@ pub const UPSTREAM_AUDIT_BLOCK_WITHOUT_HOLD: &str = "upstream-audit.block-withou
 /// `[stats]` monitoring link over `http` (RFC 0044 §4.3).
 pub const STATS_MONITORING_URL_HTTP: &str = "stats.monitoring-url-http";
 
+/// A caffeine registry that imports leaves `direct_git = "allow"` with no host
+/// list: clients may bypass the imports by installing from git (RFC 0055 §4.4).
+pub const CAFFEINE_GIT_OPEN_WITH_IMPORTS: &str = "caffeine.git-open-with-imports";
+
+/// A caffeine registry without `[registries.security]`: published packs are
+/// served with no first-sight hold (RFC 0055 §4.4).
+pub const CAFFEINE_NO_SECURITY: &str = "caffeine.no-security";
+
 /// A `warning:<code>` in `[console].accepted` names no code of this release.
 /// Not refused: during a rolling upgrade or a rollback the shared config may
 /// name a code only the other release raises.
@@ -592,5 +600,7 @@ pub const ALL: &[&str] = &[
     UPSTREAM_AUDIT_NO_WORKER,
     UPSTREAM_AUDIT_BLOCK_WITHOUT_HOLD,
     STATS_MONITORING_URL_HTTP,
+    CAFFEINE_GIT_OPEN_WITH_IMPORTS,
+    CAFFEINE_NO_SECURITY,
     CONSOLE_UNKNOWN_WARNING,
 ];

@@ -154,6 +154,7 @@ default = [
   "registry-nix",
   "registry-devfile",
   "registry-helm",
+  "registry-caffeine",
   "sbom",
   "storage-fs",
   "vuln-scan"
@@ -215,6 +216,9 @@ registry-galaxy = ["dep:flate2", "dep:tar"]
 registry-devfile = []
 # helm reads Chart.yaml and README.md out of a chart archive on publish.
 registry-helm = ["dep:flate2", "dep:tar"]
+# caffeine packs (RFC 0055): `.tar.zst` validation on publish, the forge's
+# `.tar.gz` repacked on import.
+registry-caffeine = ["dep:zstd", "dep:tar", "dep:flate2"]
 registry-pypi = []
 # JetBrains IDE-archive proxy cache. Reuses the generic `PathProxyRegistryClient`
 # (shared with deb/rpm), so it needs no extra dependencies.

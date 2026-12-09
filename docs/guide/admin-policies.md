@@ -307,6 +307,8 @@ protocol has one and editing it is safe:
 | helm | ChartMuseum `api/charts` listings | yes |
 | mise-versions | `data/<tool>.toml` | yes |
 | mise-versions | `python-precompiled-<triple>.gz` | yes |
+| caffeine | pack versions (`-/packs/{name}`) | yes |
+| caffeine | search (`-/search`) | yes |
 <!-- END listing-coverage -->
 
 Filtering is invisible when it works, which is exactly when you want evidence

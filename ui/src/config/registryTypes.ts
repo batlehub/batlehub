@@ -183,6 +183,7 @@ export const EXAMPLE_COORDINATES: Record<string, { name: string; version: string
   conda: { name: "numpy", version: "1.26.4" },
   terraform: { name: "hashicorp/aws", version: "5.50.0" },
   helm: { name: "ingress-nginx", version: "4.10.1" },
+  caffeine: { name: "notify", version: "2.1.0" },
   galaxy: { name: "community.general", version: "9.0.0" },
   openvsx: { name: "redhat.java", version: "1.30.0" },
   "vscode-marketplace": { name: "redhat.java", version: "1.30.0" },
@@ -2689,6 +2690,51 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
             `# helm cm-push ./mychart batlehub`,
           ].join("\n"),
         note: `A duplicate version answers <code>409</code>, with or without <code>?force</code>: a published version is never replaced, so publish a new one. A <code>.prov</code> goes along as the <code>prov</code> field of a multipart upload beside <code>chart</code>.`,
+      },
+    ],
+  },
+  {
+    id: "caffeine",
+    group: "infra",
+    label: "Caffeine packs",
+    fileHint: "pack.yaml",
+    description:
+      `Caffeine pipeline packs (RFC 0055), hosted here and nowhere upstream: <code>local</code> ` +
+      `mode only. A version is immutable, its <code>requires</code> name only packs held here, and ` +
+      `every publish is validated server-side — archive entries, caps, <code>pack.yaml</code> ` +
+      `against the coordinate. A yanked version keeps installing from a lock that pins it.`,
+    snippets: [
+      {
+        key: "caffeine-config",
+        label: "Client setup",
+        lang: "yaml",
+        template: (ctx) =>
+          [`# caffeine's config.yaml`, `packs:`, `  hub: ${ctx.registryUrl}/caffeine`].join("\n"),
+        note: (ctx) =>
+          ctx.isAuthenticated
+            ? `caffeine reads the token from <code>CAFFEINE_HUB_TOKEN</code>: ` +
+              `<code>export CAFFEINE_HUB_TOKEN=${ctx.token}</code>.`
+            : `Reads with no <code>CAFFEINE_HUB_TOKEN</code> are anonymous. Add a token from the ` +
+              `Tokens page if this registry does not grant <code>releases:list</code> and ` +
+              `<code>releases:read</code> to anonymous callers.`,
+      },
+      {
+        key: "caffeine-install",
+        label: "Install",
+        lang: "bash",
+        template: () => `caffeine pack add hub:notify@2.1.0`,
+      },
+      {
+        key: "caffeine-publish",
+        label: "Publish",
+        lang: "bash",
+        showWhen: isPublishMode,
+        template: (ctx) =>
+          [
+            `export CAFFEINE_HUB_TOKEN=${authTokenOrPlaceholder(ctx)}`,
+            `caffeine pack publish`,
+          ].join("\n"),
+        note: `Publishing the same bytes again answers <code>200</code>; other bytes under a held version answer <code>409</code>: publish a new version.`,
       },
     ],
   },

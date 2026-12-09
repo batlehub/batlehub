@@ -266,10 +266,17 @@ impl LocalRegistryBackend for InMemoryLocalRegistry {
         }
     }
 
-    async fn yank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError> {
+    async fn yank(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        reason: Option<&str>,
+    ) -> Result<(), CoreError> {
         let mut map = self.inner.write().await;
         if let Some(r) = published_mut(&mut map, &self.pkg_key(registry, name), version) {
             r.pkg.yanked = true;
+            r.pkg.yank_reason = reason.map(str::to_owned);
             if let Some(obj) = r.pkg.index_metadata.as_object_mut() {
                 obj.insert("yanked".to_owned(), serde_json::Value::Bool(true));
             }
@@ -281,6 +288,7 @@ impl LocalRegistryBackend for InMemoryLocalRegistry {
         let mut map = self.inner.write().await;
         if let Some(r) = published_mut(&mut map, &self.pkg_key(registry, name), version) {
             r.pkg.yanked = false;
+            r.pkg.yank_reason = None;
             if let Some(obj) = r.pkg.index_metadata.as_object_mut() {
                 obj.insert("yanked".to_owned(), serde_json::Value::Bool(false));
             }
@@ -680,6 +688,7 @@ mod tests {
 
     fn pkg(registry: &str, name: &str, version: &str) -> PublishedPackage {
         PublishedPackage {
+            yank_reason: None,
             registry: registry.to_owned(),
             name: name.to_owned(),
             version: version.to_owned(),
@@ -815,10 +824,14 @@ mod tests {
         let store = InMemoryLocalRegistry::new();
         store.publish(pkg("reg", "foo", "1.0.0")).await.unwrap();
         store.commit_publish("reg", "foo", "1.0.0").await.unwrap();
-        store.yank("reg", "foo", "1.0.0").await.unwrap();
+        store
+            .yank("reg", "foo", "1.0.0", Some("broken build"))
+            .await
+            .unwrap();
 
         let versions = store.get_versions("reg", "foo").await.unwrap();
         assert!(versions[0].yanked);
+        assert_eq!(versions[0].yank_reason.as_deref(), Some("broken build"));
         assert_eq!(
             versions[0].index_metadata["yanked"],
             serde_json::Value::Bool(true)
@@ -831,11 +844,15 @@ mod tests {
         let store = InMemoryLocalRegistry::new();
         store.publish(pkg("reg", "foo", "1.0.0")).await.unwrap();
         store.commit_publish("reg", "foo", "1.0.0").await.unwrap();
-        store.yank("reg", "foo", "1.0.0").await.unwrap();
+        store
+            .yank("reg", "foo", "1.0.0", Some("broken build"))
+            .await
+            .unwrap();
         store.unyank("reg", "foo", "1.0.0").await.unwrap();
 
         let versions = store.get_versions("reg", "foo").await.unwrap();
         assert!(!versions[0].yanked);
+        assert_eq!(versions[0].yank_reason, None, "unyank clears the reason");
         assert_eq!(
             versions[0].index_metadata["yanked"],
             serde_json::Value::Bool(false)
@@ -1051,6 +1068,7 @@ mod tests {
                     ("foo".to_owned(), "1.0.0".to_owned()),
                     ("foo".to_owned(), "2.0.0".to_owned()),
                 ],
+                Some("broken"),
             )
             .await
             .unwrap();
@@ -1058,6 +1076,10 @@ mod tests {
         assert!(result.failed.is_empty());
 
         let versions = store.get_versions("reg", "foo").await.unwrap();
+        assert!(versions
+            .iter()
+            .filter(|p| p.yanked)
+            .all(|p| p.yank_reason.as_deref() == Some("broken")));
         let yanked: Vec<&str> = versions
             .iter()
             .filter(|p| p.yanked)
@@ -1080,7 +1102,7 @@ mod tests {
         for v in ["1.0.0", "2.0.0"] {
             store.publish(pkg("reg", "foo", v)).await.unwrap();
             store.commit_publish("reg", "foo", v).await.unwrap();
-            store.yank("reg", "foo", v).await.unwrap();
+            store.yank("reg", "foo", v, None).await.unwrap();
         }
 
         let result = store
@@ -1182,7 +1204,7 @@ mod tests {
         let store = InMemoryLocalRegistry::new();
         published_then_deleted(&store, "1.0.0").await;
 
-        store.yank("reg", "foo", "1.0.0").await.unwrap();
+        store.yank("reg", "foo", "1.0.0", None).await.unwrap();
         store.unlist("reg", "foo", "1.0.0").await.unwrap();
         store
             .deprecate("reg", "foo", "1.0.0", Some("gone"))

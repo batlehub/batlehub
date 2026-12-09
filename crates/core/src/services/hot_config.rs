@@ -408,6 +408,14 @@ pub struct HotConfig {
     /// the registries that set either option are here; absent means the
     /// documented defaults, which is what `NixStagingLimits::default` is.
     pub nix_staging: HashMap<String, crate::services::local_registry::NixStagingLimits>,
+    /// caffeine only: what `-/policy` tells clients about git (RFC 0055
+    /// §4.3), read on each request. Only registries with a
+    /// `[registries.caffeine]` table; absent means allow, any host.
+    pub caffeine_policy: HashMap<String, crate::services::local_registry::CaffeineGitPolicy>,
+    /// caffeine only: the forge registries and repos an import may read
+    /// (RFC 0055 §4.1). Only registries where both lists name something;
+    /// absent means import is off and the route answers `404`.
+    pub caffeine_imports: HashMap<String, crate::services::caffeine::CaffeineImportConfig>,
     /// Per-namespace rule chains, for the namespaces that override a gate
     /// (RFC 0015 §4.1).
     ///
@@ -710,6 +718,8 @@ impl Default for HotConfig {
             helm_hybrid_merge: HashMap::new(),
             nix_require_upstream_sigs: std::collections::HashSet::new(),
             nix_staging: HashMap::new(),
+            caffeine_policy: HashMap::new(),
+            caffeine_imports: HashMap::new(),
             namespace_policies: HashMap::new(),
             grants: HashMap::new(),
             instance: None,

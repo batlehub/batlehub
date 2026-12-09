@@ -934,6 +934,21 @@ admin = ["*"]
 "user:authz-reader" = ["releases:read", "releases:list", "source:read"]
 "user:authz-lister" = ["releases:list"]
 
+# RFC 0055: caffeine packs, curl as the client. Closed to everybody but the
+# reader's grant, which carries every read.
+[[registries]]
+type = "caffeine"
+name = "authz-caffeine-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"user:authz-reader" = ["releases:read", "releases:list", "source:read"]
+
 # ── RFC 0051: package_allowlist ───────────────────────────────────────────────
 #
 # A local registry the `allowlist` target publishes into — one name listed, one

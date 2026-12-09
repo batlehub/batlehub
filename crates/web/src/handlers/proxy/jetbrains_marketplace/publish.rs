@@ -205,6 +205,7 @@ pub async fn jbm_upload(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             registry,
             name: xml_id,
             version,

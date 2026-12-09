@@ -289,6 +289,7 @@ async fn seed(
     let checksum = hex::encode(Sha256::digest(&artifact));
     local_svc
         .publish(batlehub_core::services::PublishRequest {
+            validator: None,
             registry: registry.to_owned(),
             name: name.to_owned(),
             version: "1.0.0".to_owned(),

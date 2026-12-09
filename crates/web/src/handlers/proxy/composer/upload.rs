@@ -108,6 +108,7 @@ pub async fn composer_upload(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry,
             name: name.clone(),
@@ -174,7 +175,7 @@ pub async fn composer_yank(
     let name = format!("{vendor}/{package}");
     let actor = identity.0.user_id.clone().unwrap_or_default();
     local_svc
-        .yank(&registry, &name, &version, &identity.0)
+        .yank(&registry, &name, &version, &identity.0, None)
         .await
         .map_err(AppError::from)?;
 

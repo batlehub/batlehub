@@ -6,6 +6,7 @@ import {
   defaultUpstream,
   isPathAddressed,
   isProxyOnly,
+  isLocalOnly,
   defaultRegistry,
   defaultState,
   namespaceSeparator,
@@ -452,6 +453,7 @@ function onTypeChange(reg: Registry) {
   reg.upstreams = defaultUpstream[reg.type];
   // Proxy-only types can't run in local/hybrid mode; force proxy.
   if (isProxyOnly(reg)) reg.mode = "proxy";
+  if (isLocalOnly(reg)) reg.mode = "local";
   // `path_allow` is rejected outright on kinds that aren't path-addressed, and
   // is mandatory on `generic` — so it follows the type rather than persisting
   // across a switch.
@@ -1459,13 +1461,19 @@ const composerAuthSnippet = `{
                 <option value="rustup">Rust toolchain (rustup)</option>
                 <option value="devfile">Devfile registry (Che, odo)</option>
                 <option value="helm">Helm chart repository</option>
+                <option value="caffeine">Caffeine packs</option>
                 <option value="generic">Generic (raw file mirror)</option>
               </select>
             </label>
           </div>
           <div class="cg-radio-row cg-mb">
-            <label class="cg-radio"
-              ><input type="radio" v-model="reg.mode" value="proxy" />
+            <label class="cg-radio" :class="{ 'cg-disabled': isLocalOnly(reg) }"
+              ><input
+                type="radio"
+                v-model="reg.mode"
+                value="proxy"
+                :disabled="isLocalOnly(reg)"
+              />
               proxy</label
             >
             <label class="cg-radio" :class="{ 'cg-disabled': isProxyOnly(reg) }"
@@ -1482,11 +1490,15 @@ const composerAuthSnippet = `{
                 type="radio"
                 v-model="reg.mode"
                 value="hybrid"
-                :disabled="isProxyOnly(reg)"
+                :disabled="isProxyOnly(reg) || isLocalOnly(reg)"
               />
               hybrid</label
             >
           </div>
+          <p v-if="isLocalOnly(reg)" class="cg-hint">
+            {{ reg.type }} is a local-only registry (nothing upstream to mirror), so
+            mode is locked to <code>local</code>.
+          </p>
           <p v-if="isProxyOnly(reg)" class="cg-hint">
             {{ reg.type }} is a proxy-only registry (no private hosting), so mode
             is locked to <code>proxy</code>.

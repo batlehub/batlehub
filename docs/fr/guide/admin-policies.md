@@ -5,7 +5,7 @@
 # plafond, une déclaration que quelqu'un a dû écrire (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/admin-policies.md
-sourceHash: 0475ff2106ce5269
+sourceHash: 0629100dae19da26
 ---
 
 # Politiques et paquets
@@ -349,6 +349,8 @@ sans danger :
 | helm | ChartMuseum `api/charts` listings | yes |
 | mise-versions | `data/<tool>.toml` | yes |
 | mise-versions | `python-precompiled-<triple>.gz` | yes |
+| caffeine | pack versions (`-/packs/{name}`) | yes |
+| caffeine | search (`-/search`) | yes |
 <!-- END listing-coverage -->
 
 La table ci-dessus est générée depuis le code Rust et reste en anglais : ses

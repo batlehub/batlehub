@@ -32,6 +32,7 @@ batlehub-adapters = { path = "../crates/adapters", default-features = false, fea
     "registry-rubygems",
     "registry-conda",
     "registry-composer",
+    "registry-caffeine",
 ] }
 bytes = "1"
 tar = "0.4"
@@ -54,6 +55,8 @@ base64 = "0.23"
 # Only the oracle side of `fuzz_version_order`: an independent strict-semver
 # read of a version list, to hold `best_latest` to what its doc claims.
 semver = "1"
+# Only to wrap fuzz bytes in a valid frame for `fuzz_validate_pack`.
+zstd = "0.14"
 
 [[bin]]
 name = "fuzz_rbac_evaluate"
@@ -235,6 +238,20 @@ bench = false
 [[bin]]
 name = "fuzz_mise_wire_target"
 path = "fuzz_targets/fuzz_mise_wire_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_validate_pack"
+path = "fuzz_targets/fuzz_validate_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_repack_pack"
+path = "fuzz_targets/fuzz_repack_pack.rs"
 test = false
 doc = false
 bench = false

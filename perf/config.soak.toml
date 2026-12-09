@@ -484,6 +484,18 @@ anonymous = []
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
 
+# A caffeine pack registry (RFC 0055). Local only: the `caffeine_publish` arm
+# seeds it in the pre-flight, and every arm after reads what it stored.
+[[registries]]
+type = "caffeine"
+name = "perf-caffeine"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = ["releases:read", "releases:list", "releases:publish"]
+admin = ["*"]
+
 # ── The local registry: the write path ───────────────────────────────────────
 
 [[registries]]

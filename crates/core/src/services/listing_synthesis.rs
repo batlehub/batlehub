@@ -674,6 +674,10 @@ pub fn render(
         (RegistryKind::Terraform, k) if k == DocumentKind::PROVIDER_DOWNLOAD => {
             VersionDocument::json(terraform_provider_download(name, held, base)?)
         }
+        // Local only: its listings are composed from its own version rows, which
+        // an air-gapped instance carries in the bundle, never from proxy-cache
+        // `meta:` entries, so there is nothing to synthesise (RFC 0055 §6.1).
+        (RegistryKind::Caffeine, _) => return None,
         _ => return None,
     };
     Some(VersionDocument {

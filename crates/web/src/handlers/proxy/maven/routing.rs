@@ -401,6 +401,7 @@ mod tests {
         use batlehub_core::entities::{PublishedPackage, Visibility};
         use chrono::Utc;
         PublishedPackage {
+            yank_reason: None,
             registry: "maven-local".to_owned(),
             name: "com.example:mylib".to_owned(),
             version: version.to_owned(),

@@ -836,6 +836,7 @@ mod tests {
                 .0
                 .iter()
                 .map(|(v, yanked)| PublishedPackage {
+                    yank_reason: None,
                     registry: registry.to_owned(),
                     name: package.to_owned(),
                     version: (*v).to_owned(),

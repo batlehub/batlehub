@@ -6144,7 +6144,7 @@ consult_case! {
     forgejo_consult, "forgejo"; gitlab_consult, "gitlab"; generic_consult, "generic";
     nodedist_consult, "nodedist"; sdkman_consult, "sdkman"; rustup_consult, "rustup";
     godist_consult, "godist"; mise_java_consult, "mise-java";
-    mise_versions_consult, "mise-versions";
+    mise_versions_consult, "mise-versions"; caffeine_consult, "caffeine";
 }
 
 /// `package yank --yes r/pkg@1.0.0` goes to the generic lifecycle endpoint.
@@ -6175,6 +6175,156 @@ lifecycle_case! {
     openvsx_lifecycle, "openvsx"; vscode_marketplace_lifecycle, "vscode-marketplace";
     jetbrains_marketplace_lifecycle, "jetbrains-marketplace"; deb_lifecycle, "deb";
     rpm_lifecycle, "rpm"; pacman_lifecycle, "pacman"; apk_lifecycle, "apk";
+}
+
+/// `package yank --reason` sends the reason with the versions (RFC 0055 §15 r18).
+#[test]
+fn caffeine_lifecycle() {
+    let mut s = stand_in("caffeine");
+    let m = s
+        .mock("POST", "/api/v1/admin/registries/r/bulk-yank")
+        .match_body(mockito::Matcher::Json(serde_json::json!({
+            "packages": [{"name": "pkg", "version": "1.0.0"}],
+            "reason": "posts to the wrong channel",
+        })))
+        .with_body(r#"{"processed":1,"succeeded":1,"failed":[]}"#)
+        .create();
+    let (code, stdout, stderr) = cli_exit(
+        &[
+            "package",
+            "yank",
+            "--yes",
+            "--reason",
+            "posts to the wrong channel",
+            "r/pkg@1.0.0",
+        ],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("Yanked r/pkg@1.0.0"), "{stdout}");
+    m.assert();
+}
+
+const CAFFEINE_IMPORT: &str = "/api/v1/admin/registries/packs/caffeine/import";
+
+fn caffeine_imported(created: bool, held: Option<&str>) -> String {
+    serde_json::json!({
+        "created": created,
+        "held": held,
+        "pack": {
+            "name": "notify", "version": "2.1.0", "sha256": "9b1d04c2aaaaaaaa", "size": 1,
+            "provenance": {"kind": "import", "from": "github",
+                           "url": "https://github.com/acme/notify", "ref": "v2.1.0",
+                           "commit": "9d01b7c4bbbbbbbb", "subdir": null},
+        },
+    })
+    .to_string()
+}
+
+/// `caffeine import` sends the import and prints §4.6's lines; the name
+/// defaults to the repo's last segment.
+#[test]
+fn caffeine_publish() {
+    let mut s = stand_in("caffeine");
+    let m = s
+        .mock("POST", CAFFEINE_IMPORT)
+        .match_body(mockito::Matcher::Json(serde_json::json!({
+            "from": "github", "repo": "acme/notify", "ref": "v2.1.0", "subdir": null,
+            "name": "notify",
+        })))
+        .with_status(201)
+        .with_body(caffeine_imported(true, Some("SCAN_PENDING")))
+        .create();
+    let (code, stdout, stderr) = cli_exit(
+        &[
+            "caffeine",
+            "import",
+            "packs",
+            "--from",
+            "github",
+            "acme/notify",
+            "--ref",
+            "v2.1.0",
+        ],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        concat!(
+            "imported notify 2.1.0 from https://github.com/acme/notify @ 9d01b7c4 (sha256 9b1d04c2…)\n",
+            "  held: SCAN_PENDING\n",
+            "hint: batlehub-cli wait packs/notify@2.1.0\n",
+        )
+    );
+    m.assert();
+}
+
+#[test]
+fn caffeine_import_of_the_same_commit_says_so() {
+    let mut s = stand_in("caffeine");
+    s.mock("POST", CAFFEINE_IMPORT)
+        .with_body(caffeine_imported(false, None))
+        .create();
+    let (code, stdout, stderr) = cli_exit(
+        &[
+            "caffeine",
+            "import",
+            "packs",
+            "--from",
+            "github",
+            "acme/notify",
+            "--ref",
+            "v2.1.0",
+        ],
+        &s.url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "imported notify 2.1.0: already held with the same sha256 9b1d04c2…\n"
+    );
+}
+
+/// §4.6's refusals: the exit code from the status, and the hints.
+#[test]
+fn caffeine_import_refusals_map_to_exit_codes_and_hints() {
+    let cases: &[(u16, &str, i32, Option<&str>)] = &[
+        (409, "notify 2.1.0 is already held with another sha256; versions are immutable: release a new version", 6, None),
+        (404, "github: acme/notify has no tag or branch 'v9'", 5, None),
+        (403, "releases:publish on notify is required; nothing was fetched from github", 4, None),
+        (502, "github did not answer (502); nothing was stored", 1, None),
+        (400, "pack.yaml in packs/notify is named 'notifier', not 'notify'", 1, Some("hint: pass --name notifier")),
+    ];
+    for (status, message, exit, hint) in cases {
+        let mut s = stand_in("caffeine");
+        s.mock("POST", CAFFEINE_IMPORT)
+            .with_status(usize::from(*status))
+            .with_body(serde_json::json!({ "error": message }).to_string())
+            .create();
+        let (code, _, stderr) = cli_exit(
+            &[
+                "caffeine",
+                "import",
+                "packs",
+                "--from",
+                "github",
+                "acme/notify",
+                "--ref",
+                "x",
+            ],
+            &s.url(),
+            AUTH_TOKEN,
+        );
+        assert_eq!(code, *exit, "{status}: {stderr}");
+        assert!(stderr.contains(&format!("error: {message}")), "{stderr}");
+        if let Some(hint) = hint {
+            assert!(stderr.contains(hint), "{stderr}");
+        }
+    }
 }
 
 /// `download r/<coord> -o file` fetches the kind's native artifact route.

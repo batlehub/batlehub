@@ -215,8 +215,8 @@ impl LocalRegistryBackend for FlakyBackend {
     async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
         self.inner.publish(pkg).await
     }
-    async fn yank(&self, r: &str, n: &str, v: &str) -> Result<(), CoreError> {
-        self.inner.yank(r, n, v).await
+    async fn yank(&self, r: &str, n: &str, v: &str, reason: Option<&str>) -> Result<(), CoreError> {
+        self.inner.yank(r, n, v, reason).await
     }
     async fn unyank(&self, r: &str, n: &str, v: &str) -> Result<(), CoreError> {
         self.inner.unyank(r, n, v).await
@@ -263,6 +263,7 @@ impl LocalRegistryBackend for FlakyBackend {
 /// A published version, `age_days` old.
 fn pkg(name: &str, version: &str, age_days: i64) -> PublishedPackage {
     PublishedPackage {
+        yank_reason: None,
         registry: "reg".to_owned(),
         name: name.to_owned(),
         version: version.to_owned(),
@@ -349,7 +350,7 @@ impl LocalRegistryBackend for Backend {
         v.push((pkg, None));
         Ok(())
     }
-    async fn yank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+    async fn yank(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<(), CoreError> {
         Ok(())
     }
     async fn unyank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {

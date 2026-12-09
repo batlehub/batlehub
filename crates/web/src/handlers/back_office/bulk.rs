@@ -136,13 +136,15 @@ async fn authorize_lifecycle(
     }
 }
 
-/// The owner arm: one `LocalRegistryService` call per item.
+/// The owner arm: one `LocalRegistryService` call per item. `reason` is a
+/// yank's.
 async fn run_as_owner(
     local_svc: &LocalRegistryService,
     registry: &str,
     items: &[(String, String)],
     verb: LifecycleVerb,
     identity: &Identity,
+    reason: Option<&str>,
 ) -> BulkResult {
     let mut result = BulkResult {
         processed: items.len(),
@@ -151,7 +153,11 @@ async fn run_as_owner(
     };
     for (name, version) in items {
         let outcome = match verb {
-            LifecycleVerb::Yank => local_svc.yank(registry, name, version, identity).await,
+            LifecycleVerb::Yank => {
+                local_svc
+                    .yank(registry, name, version, identity, reason)
+                    .await
+            }
             LifecycleVerb::Unyank => local_svc.unyank(registry, name, version, identity).await,
         };
         match outcome {
@@ -192,6 +198,19 @@ pub struct BulkPackageRequest {
     pub packages: Vec<BulkPackageItem>,
 }
 
+/// `bulk-yank`'s body: the versions, and why (RFC 0055 §15 r18).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BulkYankRequest {
+    pub packages: Vec<BulkPackageItem>,
+    /// Stored beside each version and shown where its metadata is (caffeine's
+    /// `yank_reason`). At most 500 characters, no control characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The longest yank reason kept.
+const YANK_REASON_MAX: usize = 500;
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BulkPackageFailureDto {
     pub name: String,
@@ -212,9 +231,10 @@ pub struct BulkPackageResponse {
     path = "/api/v1/admin/registries/{registry}/bulk-yank",
     tag = "back-office",
     params(("registry" = String, Path, description = "Registry name")),
-    request_body = BulkPackageRequest,
+    request_body = BulkYankRequest,
     responses(
         (status = 200, description = "Bulk yank result", body = BulkPackageResponse),
+        (status = 400, description = "A reason above 500 characters or with control characters"),
         (status = 403, description = "`releases:yank` required, or explicit ownership of \
                                       every package on a kind whose owners may yank"),
     ),
@@ -223,7 +243,7 @@ pub struct BulkPackageResponse {
 #[post("/api/v1/admin/registries/{registry}/bulk-yank")]
 pub async fn bulk_yank(
     path: web::Path<String>,
-    body: web::Json<BulkPackageRequest>,
+    body: web::Json<BulkYankRequest>,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
@@ -242,7 +262,17 @@ pub async fn bulk_yank(
     // The owner arm (RFC 0040 §6.4) is narrower than that widening: explicit
     // ownership of every package, on a kind whose native owner route grants
     // the verb, and each item through `LocalRegistryService`.
-    let mut items = bulk_items(body);
+    let BulkYankRequest { packages, reason } = body.into_inner();
+    let reason = reason.filter(|r| !r.trim().is_empty());
+    if let Some(r) = &reason {
+        if r.chars().count() > YANK_REASON_MAX || r.chars().any(char::is_control) {
+            return Err(AppError::bad_request(format!(
+                "a yank reason is at most {YANK_REASON_MAX} characters, with no control characters"
+            )));
+        }
+    }
+    let mut items: Vec<(String, String)> =
+        packages.into_iter().map(|p| (p.name, p.version)).collect();
     let arm = authorize_lifecycle(
         &identity,
         batlehub_core::entities::Action::ReleasesYank,
@@ -261,13 +291,14 @@ pub async fn bulk_yank(
                 &items,
                 LifecycleVerb::Yank,
                 &identity.0,
+                reason.as_deref(),
             )
             .await
         }
         Arm::Admin => {
             let result = local_svc
                 .backend
-                .bulk_yank(&registry, &items)
+                .bulk_yank(&registry, &items, reason.as_deref())
                 .await
                 .map_err(AppError::from)?;
             record_bulk_lifecycle_audit(
@@ -340,6 +371,7 @@ pub async fn bulk_unyank(
                 &items,
                 LifecycleVerb::Unyank,
                 &identity.0,
+                None,
             )
             .await
         }
