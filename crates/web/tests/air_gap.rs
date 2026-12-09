@@ -3339,12 +3339,8 @@ async fn an_out_of_range_version_is_refused_and_not_recorded_as_missing() {
     assert_eq!(resp.status(), 503);
 }
 
-// ── caffeine (RFC 0055 §6.7) ─────────────────────────────────────────────────
-
 const PACKS: &str = "packs";
 
-/// A caffeine registry has no upstream, so a disconnected instance publishes
-/// and serves every read, and records no miss.
 #[actix_web::test]
 async fn a_caffeine_registry_publishes_and_serves_with_no_upstream() {
     let parts = local_registry_app_parts(PACKS, "caffeine", RegistryMode::Local, None);

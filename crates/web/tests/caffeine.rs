@@ -1,6 +1,3 @@
-//! Caffeine pack registries (RFC 0055 §4.2–§4.4): publish, the three reads,
-//! policy and search, driven through the router against the in-memory stores.
-
 use crate::common;
 #[allow(unused_imports)]
 use common::*;
@@ -47,9 +44,6 @@ fn admin() -> Identity {
     }
 }
 
-/// A local caffeine registry, and its service for the lifecycle calls the
-/// HTTP surface of this step does not carry (yank with a reason, unlist,
-/// delete).
 pub async fn make_local_caffeine_app(
     mode: RegistryMode,
 ) -> (impl TestService, Arc<LocalRegistryService>) {
@@ -176,7 +170,6 @@ async fn a_dependency_must_be_held_here() {
     assert_eq!(status, 404, "a refused publish stores nothing");
 }
 
-/// Every §4.4 archive row once, end to end, as the status the client sees.
 #[actix_web::test]
 async fn every_validation_refusal_is_answered_and_stores_nothing() {
     let (app, _) = make_local_caffeine_app(RegistryMode::Local).await;
@@ -280,9 +273,7 @@ async fn caffeine_publish_traversal_version_returns_400() {
         url("p/..%2F..%2Fetc%2Fx/p-..%2F..%2Fetc%2Fx.tar.zst"),
         url("p/1.0/p-1.0.tar.zst"),
         url("..%2Fevil/1.0.0/..%2Fevil-1.0.0.tar.zst"),
-        // `-` is the prefix of every `-/…` route, never a pack.
         url("-/1.0.0/--1.0.0.tar.zst"),
-        // The file name is exactly the coordinate's.
         url("p/1.0.0/q-1.0.0.tar.zst"),
         url("p/1.0.0/p-1.0.0.tgz"),
     ] {
@@ -400,9 +391,6 @@ async fn yanked_unlisted_blocked_and_deleted_versions() {
     );
 }
 
-/// RFC 0018 on a caffeine registry: a fresh publish is `SCAN_PENDING`, hidden
-/// from the list, described with its hold, and its archive is the `503` +
-/// `Retry-After` caffeine retries (§15 r19).
 #[actix_web::test]
 async fn a_held_version_is_unlisted_described_and_retried() {
     let parts = local_registry_app_parts(REG, "caffeine", RegistryMode::Local, None);
@@ -415,7 +403,6 @@ async fn a_held_version_is_unlisted_described_and_retried() {
         ));
         let mut policy = SecurityPolicy::defaults_for(REG);
         policy.mode = SecurityMode::Block;
-        // No age hold: the one code is SCAN_PENDING, the hold caffeine retries.
         policy.min_age = Duration::ZERO;
         let mut hot = parts.proxy_svc.hot.write().await;
         hot.policies.insert(
@@ -464,7 +451,6 @@ async fn a_held_version_is_unlisted_described_and_retried() {
     assert!(resp.headers().get("Retry-After").is_some());
     let body: Value = read_body_json(resp).await;
     assert_eq!(body["code"], "denied", "the kind's native body: {body}");
-    // A refusal that is not a hold keeps its own answer.
     assert_eq!(status_of(&app, &file("p", "9.9.9")).await.0, 404);
 }
 
@@ -521,8 +507,6 @@ async fn the_policy_is_the_registry_config_read_per_request() {
             allowed_git_hosts: vec!["github.com".into(), "git.acme.internal".into()],
         },
     );
-    // T13: built only from config — publishing packs, even one whose
-    // requires name a git host, changes nothing in it.
     assert_eq!(publish(&app, "fmt", "0.4.0", "").await.0, 201);
     assert_eq!(
         status_of(&app, &policy).await,
@@ -669,12 +653,6 @@ async fn search_never_shows_a_yanked_unlisted_blocked_or_hidden_pack() {
     );
 }
 
-// ── Import (RFC 0055 §4.3 "Import", phase 3) ────────────────────────────────
-//
-// A fake forge registry `gh` serving real GitHub-shaped source tarballs, so
-// the archiver that repacks them is the shipped one; it counts every call,
-// so "nothing was sent" is asserted, not assumed.
-
 mod import {
     use super::*;
 
@@ -778,7 +756,6 @@ mod import {
         }
     }
 
-    /// A GitHub source tarball: one `acme-notify-<sha7>/` top folder.
     fn source_tarball(commit: &str, files: &[(&str, String)]) -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());
         for (path, body) in files {
@@ -827,7 +804,6 @@ mod import {
         })
     }
 
-    /// The caffeine app with `gh` declared and imports from `acme/*` on.
     pub(super) async fn app_importing(
         forge: Arc<Forge>,
         configured: bool,
@@ -907,8 +883,6 @@ mod import {
         );
         assert_eq!(pack["publisher"], first["pack"]["publisher"]);
 
-        // What is served is the subdir alone, repacked: it validates as a
-        // pack and carries no file from outside `packs/notify`.
         let archive = get_bytes(&app, &file("notify", "2.1.0")).await;
         assert_eq!(hex::encode(Sha256::digest(&archive)), pack["sha256"]);
         let tar = zstd::stream::decode_all(&archive[..]).unwrap();
@@ -926,7 +900,6 @@ mod import {
             "{paths:?}"
         );
 
-        // The same commit again: the same bytes, nothing written (determinism).
         let (status, again) =
             import(&app, USER_TOKEN, &body("acme/notify", "v2.1.0", "notify")).await;
         assert_eq!(status, 200, "{again}");
@@ -1006,9 +979,6 @@ mod import {
             .is_none());
     }
 
-    /// T5, T6, T9: a caller who may not publish the name, or may not read the
-    /// repo through `gh`, is refused before the forge hears of it — so a
-    /// private repo's broken `pack.yaml` is never described to them.
     #[actix_web::test]
     async fn rights_come_before_any_forge_request_and_leak_nothing() {
         let gh = forge(HashMap::from([(
@@ -1017,7 +987,6 @@ mod import {
         )]));
         let (app, svc) = app_importing(Arc::clone(&gh), true).await;
 
-        // No source:read in `gh`.
         svc.hot.write().await.grants.insert(
             "gh".into(),
             anyone(RegistryKind::Github, "gh", &[Action::ReleasesRead]),
@@ -1031,7 +1000,6 @@ mod import {
         );
         assert!(!err.to_string().contains("secret-name"));
 
-        // No releases:publish here.
         svc.hot.write().await.grants.insert(
             REG.into(),
             anyone(
@@ -1048,13 +1016,10 @@ mod import {
             "releases:publish on notify is required; nothing was fetched from gh"
         );
 
-        // Outside import_repos.
         let (status, err) = import(&app, ADMIN_TOKEN, &body("evil/thing", "v1", "notify")).await;
         assert_eq!(status, 404, "{err}");
         assert_eq!(gh.calls(), 0, "the forge heard of none of them");
 
-        // The control: with both rights, the forge is asked and the error is
-        // about the pack.
         svc.hot.write().await.grants.remove("gh");
         svc.hot.write().await.grants.insert(
             REG.into(),
@@ -1067,8 +1032,6 @@ mod import {
         assert!(gh.calls() > 0);
     }
 
-    /// The route alone, with no slot free: `429` and `Retry-After`, the forge
-    /// untouched.
     #[actix_web::test]
     async fn a_full_replica_answers_429_with_retry_after() {
         let gh = standard();
@@ -1099,7 +1062,6 @@ mod import {
     }
 }
 
-/// RFC 0055 §15 r18: the yank route takes a reason, and the metadata shows it.
 #[actix_web::test]
 async fn bulk_yank_stores_its_reason_and_the_metadata_shows_it() {
     let (app, _) = make_local_caffeine_app(RegistryMode::Local).await;

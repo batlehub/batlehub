@@ -444,7 +444,6 @@ fn matrix() -> Vec<Row> {
         Row::new("helm", "/proxy/reg/helm/api/charts"),
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg"),
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg/9.8.7"),
-        // ── caffeine (RFC 0055) ──────────────────────────────────────────────
         Row::new("caffeine", "/proxy/reg/caffeine/-/search?q=pkg"),
         Row::new("caffeine", "/proxy/reg/caffeine/-/packs/pkg"),
         Row::new("caffeine", "/proxy/reg/caffeine/-/packs/pkg/9.8.7"),
@@ -2111,7 +2110,6 @@ fn helm_publish_body() -> (Vec<u8>, &'static str) {
     (gz.finish().unwrap(), "application/octet-stream")
 }
 
-/// A caffeine pack whose `pack.yaml` names the route's coordinate.
 fn caffeine_publish_body() -> (Vec<u8>, &'static str) {
     (caffeine_pack("pkg", "9.8.7", ""), "application/zstd")
 }
@@ -2319,9 +2317,6 @@ fn write_matrix() -> Vec<WriteRow> {
             empty_body,
         )
         .seeded(),
-        // ── caffeine (RFC 0055) ──────────────────────────────────────────────
-        // The archive is validated after the gate, so a refused caller never
-        // has it decompressed.
         WriteRow::new(
             "caffeine",
             Verb::Put,

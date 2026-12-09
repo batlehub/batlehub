@@ -3436,8 +3436,6 @@ pub fn make_nuget_publish_body(nupkg: &[u8]) -> (Vec<u8>, String) {
     (body, ct)
 }
 
-/// A caffeine pack (RFC 0055): `pack.yaml` with `name`, `version` and the
-/// `extra` YAML lines, one pipeline and a README, as a `.tar.zst`.
 pub fn caffeine_pack(name: &str, version: &str, extra: &str) -> Vec<u8> {
     caffeine_pack_of(&[
         (
@@ -3449,7 +3447,6 @@ pub fn caffeine_pack(name: &str, version: &str, extra: &str) -> Vec<u8> {
     ])
 }
 
-/// A `.tar.zst` of `(path, body)` regular files.
 pub fn caffeine_pack_of(files: &[(&str, String)]) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     for (path, body) in files {
