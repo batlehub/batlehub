@@ -54,7 +54,7 @@
     "eslint": "^10.16.0",
     "eslint-plugin-vue": "^10.13.0",
     "jsdom": "^31.0.1",
-    "oxfmt": "^0.79.0",
+    "oxfmt": "^0.81.0",
     "oxlint": "^1.97.0",
     "puppeteer-core": "^26.0.0",
     "tailwindcss": "^4.3.5",
