@@ -145,7 +145,11 @@ phase_repo_add() {
     [[ -n "$(awk '/^    urls:/ { u = 1; next } u && /^    - / { print; exit } { u = 0 }' "$cached")" ]] \
       || heavy_fail "found no urls: list in $cached — the check above would pass on nothing"
     [[ -z "$foreign" ]] || heavy_fail "the served index still names URLs off this host: $foreign"
-    grep -q 'oci://' "$cached" && heavy_fail "an oci:// entry survived under the default oci_entries"
+    # Only an entry's `urls:` makes it an oci entry: a `dependencies:` item may
+    # name an oci:// repository (cert-manager ≥ 1.22) and is not one.
+    local urls
+    urls="$(awk '/^    urls:/ { u = 1; next } u && /^    - / { print; next } { u = 0 }' "$cached")"
+    [[ "$urls" == *oci://* ]] && heavy_fail "an oci:// entry survived under the default oci_entries"
   done
   return 0
 }
