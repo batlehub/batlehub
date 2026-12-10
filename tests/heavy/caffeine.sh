@@ -19,13 +19,14 @@
 #       archive is refused, and caffeine refuses it at resolution (its RFC
 #       0001 §18: refused, not waited on)
 #
-# Client: `caffeine` on PATH, built from getcaffeine/caffeine at the commit the
-# workflow pins (CAFFEINE_REV in test.yaml). Ports: 8210 (server), 8211 (tap).
+# Client: `caffeine` on PATH, built from getcaffeine/caffeine b06f4633
+# (caffeine#17). Not in CI until caffeine releases the hub: run it by hand.
+# Ports: 8210 (server), 8211 (tap).
 # Environment: DATABASE_URL (required); HEAVY_PORT, HEAVY_TAP_PORT; COVERAGE.
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 heavy_init caffeine 8210 8211
-heavy_need caffeine "cargo install --git https://github.com/getcaffeine/caffeine --rev \$CAFFEINE_REV"
+heavy_need caffeine "cargo install --git https://github.com/getcaffeine/caffeine --rev b06f4633d0b3802571abe5b51d5b92cf87cef657"
 heavy_need python3 "python3"
 heavy_need curl "curl"
 heavy_need git "git"

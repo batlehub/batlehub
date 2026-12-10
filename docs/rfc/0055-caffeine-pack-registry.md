@@ -1278,10 +1278,10 @@ Recorded as each step lands, where the build differs from the text above.
 ### 18.6 Phase 4 (2026-12-10): the real client
 
 - **Client**: `caffeine` built from getcaffeine/caffeine `b06f4633`
-  (caffeine#17, RFC 0001 phases 1 to 4). The public 1.4.0 has no hub, so the
-  `heavy-client` job builds it from that commit (`CAFFEINE_REV`) with the
-  `CAFFEINE_REPO_TOKEN` secret; a release with the hub replaces the build
-  with its tarball, pinned by sha256.
+  (caffeine#17, RFC 0001 phases 1 to 4). The public 1.4.0 has no hub, so
+  the suite runs locally, not in CI: no CI job builds an unreleased client
+  from a private repository. It joins the `heavy-client` matrix with the
+  first caffeine release that ships the hub, its tarball pinned by sha256.
 - **Suite**: `tests/heavy/caffeine.sh` on `config.caffeine.toml`, ports
   8210/8211, observations 1, 2, 9, 10, 11 and 12 through the client. 3 to 8
   stay in `closed_world.sh caffeine` (curl, egress denied): they are server
