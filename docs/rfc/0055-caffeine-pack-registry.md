@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Implemented — phases 1 to 3 built 2026-12-08 → 2026-12-09 (§18); phase 4 waits on caffeine's client |
+| Status      | Accepted — phases 1 to 3 built 2026-12-08 → 2026-12-09 (§18); phase 4 waits on caffeine's client |
 | Short       | Caffeine packs                                                |
 | Settles     | A registry kind for caffeine packs: versions with dependencies, search, publish, import from a forge, and a policy on direct git |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
