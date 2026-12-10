@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/caffeine.md
-sourceHash: f88f5da561ec9692
+sourceHash: 945ccff0f18bb616
 ---
 
 # Packs caffeine
