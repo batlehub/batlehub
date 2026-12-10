@@ -651,6 +651,30 @@ async fn search_never_shows_a_yanked_unlisted_blocked_or_hidden_pack() {
         ["pk-hidden", "pk-shown"],
         "the control: a caller who may see it finds it"
     );
+
+    // §6.P obs. 11: by coordinate too, a hidden pack is a name never published.
+    for (hidden, absent) in [
+        (url("-/packs/pk-hidden"), url("-/packs/pk-absent")),
+        (
+            url("-/packs/pk-hidden/1.0.0"),
+            url("-/packs/pk-absent/1.0.0"),
+        ),
+        (file("pk-hidden", "1.0.0"), file("pk-absent", "1.0.0")),
+    ] {
+        let read = |uri: String| {
+            let app = &app;
+            async move {
+                let resp = call_service(app, anon_get(&uri)).await;
+                let status = resp.status().as_u16();
+                let body = String::from_utf8_lossy(&read_body(resp).await)
+                    .replace("pk-hidden", "pk-absent");
+                (status, body)
+            }
+        };
+        let (h, a) = (read(hidden.clone()).await, read(absent).await);
+        assert_eq!(h.0, 404, "{hidden}: {}", h.1);
+        assert_eq!(h, a, "{hidden}: the answer tells hidden from absent");
+    }
 }
 
 mod import {

@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted — phases 1 to 3 built 2026-12-08 → 2026-12-09 (§18); phase 4 waits on caffeine's client |
+| Status      | Implemented — phases 1 to 3 built 2026-12-08 → 2026-12-09, phase 4 2026-12-10 (§18) |
 | Short       | Caffeine packs                                                |
 | Settles     | A registry kind for caffeine packs: versions with dependencies, search, publish, import from a forge, and a policy on direct git |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -1274,3 +1274,42 @@ Recorded as each step lands, where the build differs from the text above.
   Postgres path of `yank_reason` beyond the existing pg suites. Phase 4 (the
   real caffeine client, §6.P observations 1–5 and 9–12) waits on caffeine
   RFC 0001 phase 4.
+
+### 18.6 Phase 4 (2026-12-10): the real client
+
+- **Client**: `caffeine` built from getcaffeine/caffeine `b06f4633`
+  (caffeine#17, RFC 0001 phases 1 to 4). The public 1.4.0 has no hub, so the
+  `heavy-client` job builds it from that commit (`CAFFEINE_REV`) with the
+  `CAFFEINE_REPO_TOKEN` secret; a release with the hub replaces the build
+  with its tarball, pinned by sha256.
+- **Suite**: `tests/heavy/caffeine.sh` on `config.caffeine.toml`, ports
+  8210/8211, observations 1, 2, 9, 10, 11 and 12 through the client. 3 to 8
+  stay in `closed_world.sh caffeine` (curl, egress denied): they are server
+  answers no client changes, so the suite does not repeat them, and needs no
+  Forgejo fixture of its own.
+- **Obs. 1 has no scan before the add.** `min_age_secs` cannot go below an
+  hour (RFC 0018), and a pack published here is dated at its publish, so on a
+  registry with `[security]` every pack is held `MIN_AGE_NOT_MET` for an hour
+  at least, not until its first scan only. The hub of obs. 1 therefore has no
+  `[security]`; a second registry with it is obs. 12. §4.3's "first-sight
+  hold" holds for that hour, and the archive's answer is the kind's `403`
+  with `MIN_AGE_NOT_MET, SCAN_PENDING`: the `503` of r19 is only for a hold
+  whose one reason is `SCAN_PENDING`, which a fresh local publish never is.
+  The registry page says so.
+- **Obs. 12**: caffeine refuses a held version at resolution, before any
+  archive request ("is held by the hub (…): try again once it is released"),
+  rather than waiting on it (its RFC 0001 §18). The registry page said it
+  waited; it now says it refuses.
+- **Obs. 11 found a defect**: a pack hidden by package visibility answered
+  `403` by coordinate while an absent name answered `404`, so its existence
+  showed. The `403` came from `check_visibility` at the end of the shared
+  read funnel, and every kind answers it that way (`authz_matrix.rs` pins
+  it); the caffeine routes now answer it as the route's own absent answer,
+  text included (`caffeine_read_access`, with `check_read_grants` split out
+  of `check_read_access`). The grants still run first, so a caller refused
+  at that tier reads the same `403` for a hidden pack as for an absent one.
+  Other kinds keep the `403`. The suite's outsider reads the whole registry
+  and the pack is `private`; a sealed namespace (`grants = {}`) was the
+  first try, and refuses the publisher too.
+- **Obs. 10**: the policy is read (`GET -/policy`) and the git source refused
+  with no git process (`GIT_TRACE` file never created).

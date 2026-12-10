@@ -443,15 +443,6 @@ export const sidebar = {
       ],
     },
     {
-      text: "Ready to build",
-      items: [
-        {
-          text: "0055 — Caffeine packs",
-          link: "/rfc/0055-caffeine-pack-registry",
-        },
-      ],
-    },
-    {
       text: "Settled",
       items: [
         {
@@ -657,6 +648,10 @@ export const sidebar = {
         {
           text: "0053 — mise bootstrap rules",
           link: "/rfc/0053-mise-bootstrap-url-replacements",
+        },
+        {
+          text: "0055 — Caffeine packs",
+          link: "/rfc/0055-caffeine-pack-registry",
         },
       ],
     },

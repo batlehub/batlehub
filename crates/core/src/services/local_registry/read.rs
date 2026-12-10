@@ -1149,6 +1149,20 @@ impl LocalRegistryService {
         identity: &Identity,
         judge_name: bool,
     ) -> Result<(), CoreError> {
+        self.check_read_grants(registry, name, identity, judge_name)
+            .await?;
+        self.check_visibility(registry, name, identity).await
+    }
+
+    /// [`Self::check_read_access`] without its last step, the visibility
+    /// check, for a kind that answers a visibility refusal as absent.
+    pub(super) async fn check_read_grants(
+        &self,
+        registry: &str,
+        name: &str,
+        identity: &Identity,
+        judge_name: bool,
+    ) -> Result<(), CoreError> {
         // RFC 0015 §4.2 — a listing's verb is `releases:list`, by definition of what a
         // listing is: *"version documents, protocol indexes and search results —
         // including the cargo sparse index, which is a version listing whatever its URL
@@ -1188,7 +1202,7 @@ impl LocalRegistryService {
             )
             .await?;
         }
-        self.check_visibility(registry, name, identity).await
+        Ok(())
     }
 
     // ── Beta channel helpers ──────────────────────────────────────────────────

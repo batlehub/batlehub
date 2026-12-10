@@ -159,12 +159,13 @@ batlehub-cli package delete <registry>/<name>@<version>
 | blocked | absent | `403` | never |
 | held by a security verdict | absent | metadata with `quarantine`; the archive is refused | never |
 | deleted | absent | `404` | never |
+| hidden from the caller (package visibility) | absent | `404`, the answer for a name never published | never |
 
 A yanked version keeps installing from a lock that pins it. `latest` is the newest version that is none of the above, a pre-release only when no release qualifies, and `null` when no version qualifies.
 
 ## Holds
 
-With `[registries.security]`, a fresh publish is held `SCAN_PENDING` until its first scan. While it is held, the versions list and search leave it out, its metadata carries `"quarantine": { "reason": … }`, and its archive answers `503` with `Retry-After`, which caffeine waits on and retries. A verdict store that cannot be read hides every version from the list and search rather than showing one nobody judged.
+With `[registries.security]`, a fresh publish is held until `min_age_secs` has passed (an hour at least: a pack published here is dated at its publish) and its first scan has answered. While it is held, the versions list and search leave it out, its metadata carries `"quarantine": { "reason": … }`, and its archive is refused `403` with the reason (`MIN_AGE_NOT_MET`, `SCAN_PENDING`) in `X-BatleHub-Reason`. caffeine reads the `quarantine` before any download and refuses the version, saying it is held: try again once it is released. A verdict store that cannot be read hides every version from the list and search rather than showing one nobody judged.
 
 No scanner reads prompts or scripts: Trivy, OSV and postmortem have nothing to say about a pack, and YARA rules apply only if you write them. The first-sight hold, publish grants and yank are the controls; reviewing what a pack makes an agent do is a human's job.
 

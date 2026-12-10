@@ -1020,6 +1020,10 @@ jobs:
           # and .NET and Terraform for RFC 0040's kinds; pnpm, yarn 4,
           # micromamba, php + composer and ansible-core are installed by the suite.
           - suite: client_setup
+          # RFC 0055 phase 4: the real `caffeine` client, built below from
+          # getcaffeine/caffeine at CAFFEINE_REV. Local registries only, no
+          # network beyond the build.
+          - suite: caffeine
     services:
       postgres:
         image: postgres:17-alpine
@@ -1048,6 +1052,11 @@ jobs:
       MISE_VERSION: "2026.11.3"
       ANSIBLE_CORE_VERSION: "2.19.3"
       UV_VERSION: "0.9.7"
+      # caffeine has no release with a hub yet (the public 1.4.0 has no
+      # `pack publish`), so the suite builds its client from this commit:
+      # getcaffeine/caffeine#17. Move to the release tarball, pinned by
+      # sha256, once one ships the hub.
+      CAFFEINE_REV: "b06f4633d0b3802571abe5b51d5b92cf87cef657"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -1185,6 +1194,23 @@ jobs:
           tar -xzf "/tmp/$asset" -C /tmp
           sudo install -m 0755 "/tmp/postmortem-${POSTMORTEM_VERSION}-x86_64-unknown-linux-gnu/postmortem" /usr/local/bin/postmortem
           postmortem --version
+      - name: Build the caffeine client
+        if: matrix.suite == 'caffeine'
+        env:
+          # Read-only access to the private getcaffeine/caffeine. A run
+          # without it (a fork) fails here rather than skipping the suite.
+          CAFFEINE_REPO_TOKEN: ${{ secrets.CAFFEINE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$CAFFEINE_REPO_TOKEN" ]] \
+            || { echo "::error::CAFFEINE_REPO_TOKEN is not set: the caffeine suite cannot build its client"; exit 1; }
+          src="$RUNNER_TEMP/caffeine-src"
+          git init -q "$src"
+          git -C "$src" -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$CAFFEINE_REPO_TOKEN" | base64 -w0)" \
+            fetch -q --depth 1 https://github.com/getcaffeine/caffeine "$CAFFEINE_REV"
+          git -C "$src" checkout -q FETCH_HEAD
+          cargo install --locked --path "$src"
+          caffeine --version
       - name: Check PHP and Composer
         if: matrix.suite == 'composer'
         run: |
@@ -1610,8 +1636,9 @@ jobs:
           - phase: devfile
           # RFC 0051: the package allowlist against npmjs and pypi.org.
           - phase: allowlist
-          # RFC 0055 phase 1: caffeine packs, local only, curl as the client
-          # until caffeine's own client exists (phase 4, `caffeine.sh`).
+          # RFC 0055: caffeine packs, local only, curl as the client with
+          # egress denied (refusals, requires, ownership, import). The real
+          # client's suite is `caffeine.sh` under heavy-client.
           - phase: caffeine
     services:
       postgres:

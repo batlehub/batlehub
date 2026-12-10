@@ -187,6 +187,12 @@ impl LocalRegistryService {
         name: &str,
         identity: &Identity,
     ) -> Result<CaffeinePack, CoreError> {
+        self.caffeine_read_access(registry, name, identity, || {
+            CoreError::NotFoundWithheld(format!(
+                "pack '{name}' not found in local registry '{registry}'"
+            ))
+        })
+        .await?;
         let versions = self
             .load_visible_versions_or_not_found(registry, name, identity, "pack")
             .await?;
@@ -365,11 +371,16 @@ impl LocalRegistryService {
         version: &str,
         identity: &Identity,
     ) -> Result<CaffeineVersion, CoreError> {
-        self.check_read_access(registry, name, identity).await?;
-        self.check_prerelease_access(registry, version, identity)
-            .await?;
         let not_found =
             || CoreError::NotFound(format!("{name} {version} is not published in '{registry}'"));
+        self.caffeine_read_access(registry, name, identity, || {
+            CoreError::NotFoundWithheld(format!(
+                "{name} {version} is not published in '{registry}'"
+            ))
+        })
+        .await?;
+        self.check_prerelease_access(registry, version, identity)
+            .await?;
         let row = self
             .get_version_meta(registry, name, version)
             .await?
@@ -392,6 +403,26 @@ impl LocalRegistryService {
             }
         }
         Ok(self.with_hold(row).await)
+    }
+
+    /// The read check of every pack route, with a visibility refusal answered
+    /// as `absent()`, the route's own answer for a name never published: a
+    /// hidden pack is absent, not forbidden (RFC 0055 §6.P obs. 11). The
+    /// grants run first, so a caller refused at that tier gets the same `403`
+    /// for a hidden pack as for an absent one.
+    pub async fn caffeine_read_access(
+        &self,
+        registry: &str,
+        name: &str,
+        identity: &Identity,
+        absent: impl FnOnce() -> CoreError,
+    ) -> Result<(), CoreError> {
+        self.check_read_grants(registry, name, identity, true)
+            .await?;
+        match self.check_visibility(registry, name, identity).await {
+            Err(CoreError::AccessDenied(_)) => Err(absent()),
+            other => other,
+        }
     }
 
     /// A version as stored, with its hold, read with no rights check — for

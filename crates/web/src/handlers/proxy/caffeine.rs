@@ -404,6 +404,13 @@ pub async fn caffeine_archive(
         {
             Ok(bytes) => Ok(HttpResponse::Ok().content_type(ZSTD).body(bytes)),
             Err(e @ CoreError::AccessDenied(_)) => {
+                local_svc
+                    .caffeine_read_access(&registry, &name, &identity.0, || {
+                        CoreError::NotFoundWithheld(format!(
+                            "{registry}/{name}@{version} not found in local registry"
+                        ))
+                    })
+                    .await?;
                 let Some(verdict) = local_svc
                     .caffeine_hold_behind(&registry, &name, &version, &identity.0)
                     .await

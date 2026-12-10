@@ -164,12 +164,13 @@ batlehub-cli package delete <registry>/<name>@<version>
 | bloquée | absente | `403` | jamais |
 | retenue par un verdict de sécurité | absente | métadonnées avec `quarantine` ; l'archive est refusée | jamais |
 | supprimée | absente | `404` | jamais |
+| masquée à l'appelant (visibilité du paquet) | absente | `404`, la réponse d'un nom jamais publié | jamais |
 
 Une version retirée continue de s'installer depuis un verrou qui l'épingle. `latest` est la version la plus récente qui n'est dans aucun des états ci-dessus, une pré-version seulement quand aucune version stable ne convient, et `null` quand aucune ne convient.
 
 ## Rétentions
 
-Avec `[registries.security]`, une publication fraîche est retenue `SCAN_PENDING` jusqu'à sa première analyse. Tant qu'elle est retenue, la liste des versions et la recherche l'omettent, ses métadonnées portent `"quarantine": { "reason": … }`, et son archive répond `503` avec `Retry-After`, que caffeine attend avant de réessayer. Un magasin de verdicts illisible masque toutes les versions de la liste et de la recherche plutôt que d'en montrer une que personne n'a jugée.
+Avec `[registries.security]`, une publication fraîche est retenue jusqu'à ce que `min_age_secs` soit écoulé (une heure au moins : un pack publié ici est daté de sa publication) et que sa première analyse ait répondu. Tant qu'elle est retenue, la liste des versions et la recherche l'omettent, ses métadonnées portent `"quarantine": { "reason": … }`, et son archive est refusée en `403` avec la raison (`MIN_AGE_NOT_MET`, `SCAN_PENDING`) dans `X-BatleHub-Reason`. caffeine lit la `quarantine` avant tout téléchargement et refuse la version en indiquant qu'elle est retenue : il faut réessayer une fois qu'elle est libérée. Un magasin de verdicts illisible masque toutes les versions de la liste et de la recherche plutôt que d'en montrer une que personne n'a jugée.
 
 Aucun scanner ne lit les prompts ni les scripts : Trivy, OSV et postmortem n'ont rien à dire d'un pack, et les règles YARA ne s'appliquent que si vous les écrivez. La rétention à la première vue, les droits de publication et le retrait sont les contrôles ; relire ce qu'un pack fait faire à un agent est le travail d'un humain.
 
