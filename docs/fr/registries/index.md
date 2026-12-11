@@ -1,6 +1,7 @@
 ---
 sourcePath: registries/index.md
-sourceHash: f073acc1be5b3405
+reference: true
+sourceHash: f51eec3975802729
 ---
 
 # Registres
@@ -109,6 +110,12 @@ cache — l'identité que le miroir générique ne sait pas donner aux mêmes oc
 |----------|--------|------------------|-------|:-----------:|------------------|
 | [Helm](./helm) | `helm` | Un dépôt de charts classique : `index.yaml` (filtré, chaque URL de chart réécrite vers cette instance) + `.tgz`/`.prov` (octet pour octet) | proxy · local · hybrid | oui | aucun — un dépôt nommé par registre |
 
+### Packs de pipelines <Badge type="tip" text="RFC 0055" />
+
+| Registre | `type` | Ce qu'il sert | Modes | Publication | Amont par défaut |
+|----------|--------|------------------|-------|:-----------:|------------------|
+| [Packs caffeine](./caffeine) | `caffeine` | Le hub de packs de caffeine : les métadonnées de chaque version, la recherche, les archives `.tar.zst` et une politique git pour les clients ; chaque publication validée côté serveur | local | oui | aucun — les packs sont publiés ici |
+
 ## Matrice des fonctionnalités
 
 Chaque registre, et la façon dont ses capacités se projettent sur les
@@ -154,6 +161,7 @@ l'explorateur de paquets. ✓ pris en charge · `—` sans objet · ⚠ partiel.
 | SDKMAN | ✓ | — | ✓ | — | ✓ | ⚠ ⁴ | ✓ | ✓ ⁵ | — |
 | Registre devfile | ✓ | — | ✓ | — | — | ⚠ ⁴ | ✓ | ✓ | — |
 | Helm | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — |
+| Packs caffeine | ✓ | — | ✓ | ✓ | — | ✓ | ✓ | — | — |
 
 > ¹ Conda n'a pas d'API dédiée de liste de versions par paquet. BatleHub en
 > synthétise une en parcourant `repodata.json` sur `noarch`, `linux-64`,
@@ -270,6 +278,7 @@ bouton désactivé — voir
 | devfile | a devfile has no readme; its description is a field of the stack index | — | versions only | yes |
 | helm | a file inside the artifact | yes | versions only | yes |
 | mise-versions | a version list carries no prose about a tool, and the tool's own documents are served by the registry that serves its bytes | — | versions only | no |
+| caffeine | a file inside the artifact | yes | neither | no |
 <!-- END readme-coverage -->
 
 La table ci-dessus est générée depuis le code Rust et reste en anglais : ses

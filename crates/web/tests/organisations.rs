@@ -569,7 +569,7 @@ async fn toml_grant_of_one_verb_does_not_open_another() {
     assert_eq!(publish(&app, MALLORY, "acme/bot", "1.0.0").await, 403);
     assert_eq!(publish(&app, BOB, "acme/bot", "1.0.0").await, 200);
     fx.local
-        .yank(REG, "acme/bot", "1.0.0", &mallory())
+        .yank(REG, "acme/bot", "1.0.0", &mallory(), None)
         .await
         .expect("the granted verb still passes the org gate");
 }
@@ -612,6 +612,7 @@ async fn team_document_is_not_replayed_to_a_non_member() {
     let artifact = bytes::Bytes::from_static(b"gem-bytes");
     fx.local
         .publish(batlehub_core::services::local_registry::PublishRequest {
+            validator: None,
             registry: GEMS.to_owned(),
             name: "acme".to_owned(),
             version: "1.0.0".to_owned(),
@@ -681,15 +682,17 @@ async fn non_member_lifecycle_verbs_refused_under_org() {
             "not the org gate: {e}"
         );
     };
-    gate(denied(fx.local.yank(REG, "acme/ui", "1.0.0", &m).await));
+    gate(denied(
+        fx.local.yank(REG, "acme/ui", "1.0.0", &m, None).await,
+    ));
     gate(denied(
         fx.local.delete_version(REG, "acme/ui", "1.0.0", &m).await,
     ));
     gate(denied(
-        fx.local.yank(REG, "acme/ui", "1.0.0", &carol()).await,
+        fx.local.yank(REG, "acme/ui", "1.0.0", &carol(), None).await,
     ));
     fx.local
-        .yank(REG, "acme/ui", "1.0.0", &bob())
+        .yank(REG, "acme/ui", "1.0.0", &bob(), None)
         .await
         .expect("a maintainer yanks");
 }
@@ -1235,6 +1238,7 @@ async fn attach_removes_owner_rows_and_grants() {
 
 async fn seed(fx: &Fx, name: &str, version: &str, at: i64) {
     let pkg = batlehub_core::entities::PublishedPackage {
+        yank_reason: None,
         registry: REG.to_owned(),
         name: name.to_owned(),
         version: version.to_owned(),

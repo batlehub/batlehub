@@ -328,6 +328,7 @@ pub async fn nuget_publish(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry: registry.clone(),
             name: id_lower.clone(),
@@ -416,6 +417,7 @@ pub async fn nuget_symbol_publish(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry: registry.clone(),
             name: format!("{id_lower}/snupkg"),
@@ -482,7 +484,7 @@ pub async fn nuget_yank(
     let actor = identity.0.user_id.clone().unwrap_or_default();
 
     local_svc
-        .yank(&registry, &id, &version, &identity.0)
+        .yank(&registry, &id, &version, &identity.0, None)
         .await
         .map_err(AppError::from)?;
 

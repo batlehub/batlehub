@@ -45,11 +45,11 @@ pub use notifications::{
     SlackChannelConfig, TeamsChannelConfig, WebhookChannelConfig,
 };
 pub use registry::{
-    default_true, BetaChannelConfig, CachePolicy, FeatureFlagsConfig, GalaxyRoleMode,
-    GrantsShadowConfig, HelmHybridMerge, HelmOciEntries, Immutable, IntegrityConfig,
-    NamespaceConfig, QuotaConfig, QuotaEnforcement, ReadmeConfig, RegistryConfig, RegistryMode,
-    RepoSigningConfig, RetentionConfig, SbomConfig, SigningConfig, UpstreamDetailConfig,
-    VersioningPolicy,
+    default_true, BetaChannelConfig, CachePolicy, CaffeineConfig, DirectGit, FeatureFlagsConfig,
+    GalaxyRoleMode, GrantsShadowConfig, HelmHybridMerge, HelmOciEntries, Immutable,
+    IntegrityConfig, NamespaceConfig, QuotaConfig, QuotaEnforcement, ReadmeConfig, RegistryConfig,
+    RegistryMode, RepoSigningConfig, RetentionConfig, SbomConfig, SigningConfig,
+    UpstreamDetailConfig, VersioningPolicy,
 };
 pub use release_imports::{ImportPrincipalConfig, ReleaseImportConfig, MIN_IMPORT_INTERVAL_SECS};
 pub use routing::{
@@ -825,6 +825,7 @@ impl AppConfig {
         self.coherence_warnings(&mut out);
         self.sdkman_warnings(&mut out);
         self.devfile_warnings(&mut out);
+        self.caffeine_warnings(&mut out);
         self.flag_source_warnings(&mut out);
         self.air_gap_warnings(&mut out);
         self.audit_warnings(&mut out);
@@ -978,6 +979,42 @@ impl AppConfig {
     /// RFC 0035 §4.5: the two ways a devfile registry can be configured and
     /// still fail its clients, both of which read as an outage rather than a
     /// setting unless something says so.
+    /// RFC 0055 §4.4: git left open beside imports, and no first-sight hold.
+    fn caffeine_warnings(&self, out: &mut Vec<ConfigWarning>) {
+        use batlehub_core::entities::RegistryKind;
+        for (index, reg) in self.registries.iter().enumerate() {
+            if reg.registry_type != RegistryKind::Caffeine {
+                continue;
+            }
+            let caffeine = reg.caffeine.clone().unwrap_or_default();
+            if caffeine.imports()
+                && caffeine.direct_git == DirectGit::Allow
+                && caffeine.allowed_git_hosts.is_empty()
+            {
+                out.push(ConfigWarning::new(
+                    warnings::CAFFEINE_GIT_OPEN_WITH_IMPORTS,
+                    format!("registries[{index}].caffeine.direct_git"),
+                    format!(
+                        "registry '{}' imports packs but leaves direct_git = \"allow\" with no \
+                         allowed_git_hosts: clients may bypass the imports by installing from git",
+                        reg.name
+                    ),
+                ));
+            }
+            if reg.security.is_none() {
+                out.push(ConfigWarning::new(
+                    warnings::CAFFEINE_NO_SECURITY,
+                    format!("registries[{index}].security"),
+                    format!(
+                        "registry '{}' has no [registries.security]: published packs are served \
+                         with no first-sight hold",
+                        reg.name
+                    ),
+                ));
+            }
+        }
+    }
+
     fn devfile_warnings(&self, out: &mut Vec<ConfigWarning>) {
         let bound: std::collections::HashSet<String> = self
             .registry_host_bindings()
@@ -2929,6 +2966,7 @@ impl AppConfig {
             Self::validate_registry_mise_java(registry, kind)?;
             Self::validate_registry_deny_components(registry, kind)?;
             Self::validate_registry_roles(registry, kind)?;
+            self.validate_registry_caffeine(registry, kind)?;
             Self::validate_registry_oci_entries(registry, kind)?;
             Self::validate_registry_hybrid_merge(registry, kind)?;
             Self::validate_registry_warm_platforms(registry, kind)?;
@@ -2990,6 +3028,16 @@ impl AppConfig {
         registry: &RegistryConfig,
         kind: batlehub_core::entities::RegistryKind,
     ) -> Result<()> {
+        if matches!(registry.mode, RegistryMode::Proxy | RegistryMode::Hybrid)
+            && !kind.supports_proxy_mode()
+        {
+            bail!(
+                "registry '{}': mode {} is not supported for {} registries",
+                registry.name,
+                registry.mode.as_str(),
+                kind
+            );
+        }
         if matches!(registry.mode, RegistryMode::Local | RegistryMode::Hybrid)
             && !kind.supports_local_mode()
         {
@@ -3017,6 +3065,14 @@ impl AppConfig {
         registry: &RegistryConfig,
         kind: batlehub_core::entities::RegistryKind,
     ) -> Result<()> {
+        if kind == batlehub_core::entities::RegistryKind::Caffeine
+            && !(registry.upstreams.is_empty() && registry.path_allow.is_empty())
+        {
+            bail!(
+                "registry '{}': caffeine registries have no upstream",
+                registry.name
+            );
+        }
         if registry.mode == RegistryMode::Proxy
             && registry.upstreams.is_empty()
             && kind.requires_explicit_upstream_in_proxy_mode()
@@ -3576,6 +3632,46 @@ impl AppConfig {
             );
         }
         let _ = roles;
+        Ok(())
+    }
+
+    /// RFC 0055 §4.4: `[registries.caffeine]` is caffeine's, its imports read
+    /// declared forge registries, and a host list means nothing under `deny`.
+    fn validate_registry_caffeine(
+        &self,
+        registry: &RegistryConfig,
+        kind: batlehub_core::entities::RegistryKind,
+    ) -> Result<()> {
+        use batlehub_core::entities::RegistryKind;
+        let Some(caffeine) = &registry.caffeine else {
+            return Ok(());
+        };
+        if kind != RegistryKind::Caffeine {
+            bail!(
+                "registry '{}': [registries.caffeine] is only meaningful on a caffeine registry, \
+                 not {}",
+                registry.name,
+                kind
+            );
+        }
+        for from in &caffeine.import_from {
+            let is_forge = self
+                .registries
+                .iter()
+                .any(|r| &r.name == from && r.registry_type.is_forge());
+            if !is_forge {
+                bail!(
+                    "registry '{}': import_from '{from}' is not a github, gitlab or forgejo registry",
+                    registry.name
+                );
+            }
+        }
+        if caffeine.direct_git == DirectGit::Deny && !caffeine.allowed_git_hosts.is_empty() {
+            bail!(
+                "registry '{}': allowed_git_hosts has no effect with direct_git = \"deny\"",
+                registry.name
+            );
+        }
         Ok(())
     }
 

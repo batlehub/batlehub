@@ -16,6 +16,7 @@ import {
   blankAuthProvider,
   PATH_ADDRESSED_TYPES,
   PROXY_ONLY_TYPES,
+  LOCAL_ONLY_TYPES,
   defaultRegistry,
   defaultState,
   defaultUpstream,
@@ -159,6 +160,13 @@ test("the generator offers every RegistryKind, with the server's modes", () => {
     [...PROXY_ONLY_TYPES].sort(),
     wireOf(kinds, localExclusions).sort(),
     "PROXY_ONLY_TYPES must mirror the kinds supports_local_mode excludes",
+  );
+
+  const proxyExclusions = variantsOf(src, "pub fn supports_proxy_mode");
+  assert.deepEqual(
+    [...LOCAL_ONLY_TYPES].sort(),
+    wireOf(kinds, proxyExclusions).sort(),
+    "LOCAL_ONLY_TYPES must mirror the kinds supports_proxy_mode excludes",
   );
 
   const pathAddressed = variantsOf(src, "pub fn is_path_addressed");

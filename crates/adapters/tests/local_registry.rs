@@ -42,6 +42,7 @@ async fn make_registry(url: &str) -> TestRegistry {
 
 fn pkg(registry: &str, name: &str, version: &str) -> PublishedPackage {
     PublishedPackage {
+        yank_reason: None,
         registry: registry.to_owned(),
         name: name.to_owned(),
         version: version.to_owned(),
@@ -384,9 +385,22 @@ async fn yank_sets_yanked_flag_and_updates_metadata() {
         .commit_publish(&t.registry, "yank-me", "1.0.0")
         .await
         .unwrap();
-    t.reg.yank(&t.registry, "yank-me", "1.0.0").await.unwrap();
+    t.reg
+        .yank(&t.registry, "yank-me", "1.0.0", Some("broken build"))
+        .await
+        .unwrap();
     let versions = t.reg.get_versions(&t.registry, "yank-me").await.unwrap();
     assert!(versions[0].yanked, "yanked DB column must be TRUE");
+    assert_eq!(versions[0].yank_reason.as_deref(), Some("broken build"));
+    let one = t
+        .reg
+        .get_version(&t.registry, "yank-me", "1.0.0")
+        .await
+        .unwrap();
+    assert_eq!(
+        one.and_then(|p| p.yank_reason).as_deref(),
+        Some("broken build")
+    );
     assert_eq!(
         versions[0].index_metadata["yanked"],
         serde_json::json!(true),
@@ -406,13 +420,17 @@ async fn unyank_clears_yanked_flag_and_updates_metadata() {
         .commit_publish(&t.registry, "unyank-me", "1.0.0")
         .await
         .unwrap();
-    t.reg.yank(&t.registry, "unyank-me", "1.0.0").await.unwrap();
+    t.reg
+        .yank(&t.registry, "unyank-me", "1.0.0", Some("broken build"))
+        .await
+        .unwrap();
     t.reg
         .unyank(&t.registry, "unyank-me", "1.0.0")
         .await
         .unwrap();
     let versions = t.reg.get_versions(&t.registry, "unyank-me").await.unwrap();
     assert!(!versions[0].yanked, "yanked DB column must be FALSE");
+    assert_eq!(versions[0].yank_reason, None, "unyank clears the reason");
     assert_eq!(
         versions[0].index_metadata["yanked"],
         serde_json::json!(false),
@@ -425,7 +443,10 @@ async fn yank_nonexistent_version_is_noop() {
     let Some(url) = db_url() else { return };
     let t = make_registry(&url).await;
     // Should not return an error even though no row matches
-    t.reg.yank(&t.registry, "ghost", "9.9.9").await.unwrap();
+    t.reg
+        .yank(&t.registry, "ghost", "9.9.9", None)
+        .await
+        .unwrap();
 }
 
 // ── exists ────────────────────────────────────────────────────────────────────

@@ -274,7 +274,8 @@ pub async fn run(
         | RegistryKind::MiseJava
         | RegistryKind::Sdkman
         | RegistryKind::Rustup
-        | RegistryKind::MiseVersions => {
+        | RegistryKind::MiseVersions
+        | RegistryKind::Caffeine => {
             // Answered by `refusal` and the devfile branch above.
             return Err(usage(format!("nothing to publish to a {kind} registry")));
         }

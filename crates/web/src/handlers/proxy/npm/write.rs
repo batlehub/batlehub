@@ -132,6 +132,7 @@ pub async fn npm_publish(
 
     let quota = local_svc
         .publish(PublishRequest {
+            validator: None,
             unlisted: false,
             registry: registry.clone(),
             name: name.clone(),

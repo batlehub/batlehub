@@ -250,6 +250,7 @@ async fn run(cli: Cli, format: Format) -> Result<()> {
         Command::Mise { cmd } => mise::run(cmd, &client, json).await?,
         Command::Proxy { cmd } => proxy::run(cmd).await?,
         Command::Vsx { cmd } => vsx::run(cmd, cli.token.as_deref()).await?,
+        Command::Caffeine { cmd } => cli::caffeine::run(cmd, &client, json).await?,
         Command::Why(args) => cli::why::run(args, &client).await?,
         Command::Wait(args) => security::run_wait(args, &client, json).await?,
         Command::Publish(args) => publish::run(args, &client, resolved.registry.as_deref()).await?,

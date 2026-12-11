@@ -62,7 +62,7 @@
 #               "json"`, as npm produces it, replayed through the shipped
 #               Sigma rules                                        (npm, uv)
 #   npm | pypi | nuget | composer | conda | openvsx | rubygems | terraform |
-#   maven | cargo
+#   maven | cargo | caffeine
 #               the pull boundary, driven by that ecosystem's real client.
 #               Both are hermetic like the rest — they have a local mode, so the
 #               run publishes its own fixture and reads it back
@@ -159,6 +159,7 @@ GENERIC_R="authz-generic-$HEAVY_RUN"
 GALAXY_R="authz-galaxy-$HEAVY_RUN"
 HELM_R="authz-helm-$HEAVY_RUN"
 RUSTUP_R="authz-rustup-$HEAVY_RUN"
+CAFFEINE_R="authz-caffeine-$HEAVY_RUN"
 
 # The kinds a *client* target drives. Declared here rather than inferred,
 # because `authz_check_kinds_covered` has to see them from a target that drives
@@ -166,7 +167,7 @@ RUSTUP_R="authz-rustup-$HEAVY_RUN"
 # so no single run can observe the whole matrix. Add a client phase, add its
 # kind here.
 AUTHZ_CLIENT_KINDS=(npm pypi nuget composer conda openvsx rubygems terraform maven cargo
-                    galaxy helm)
+                    galaxy helm caffeine)
 declare -A AUTHZ_KIND_SEEN=()
 
 T_ADMIN="$ADMIN_TOKEN"
@@ -2345,6 +2346,83 @@ phase_helm() {
   verdict="$(authz_explain "$HELM_R" "$SUBJECT_DENIED" "$VERB_RELEASES_READ" "authzchart" "9.8.7")"
   [[ "$verdict" == "deny" ]] \
     || heavy_fail "helm: explain says '$verdict' for the caller the server just refused"
+  return 0
+}
+
+# ── RFC 0055 §6.P phase 1: caffeine packs ────────────────────────────────────
+#
+# curl is the client until caffeine's own exists (phase 4). Hermetic: the run
+# publishes its own pack and reads it back. Every arm carries the identity it
+# names: the reader's reads must *succeed* (the archive byte-equal to the one
+# published), the denied user's are refused while the reader's identical
+# requests pass, and `explain` agrees with both. Publish is not a grant pair
+# here: §10 rule 5 hands `releases:publish` to every `role:user` on a local
+# registry, so the write boundary a user meets is ownership — the reader may
+# not publish a version of the admin's pack, and is told so.
+phase_caffeine() {
+  local src="$HEAVY_WORK/caffeine-src" pack="$HEAVY_WORK/authzpack-1.0.0.tar.zst"
+  local base="/proxy/$CAFFEINE_R/caffeine" code
+  mkdir -p "$src/pipelines"
+  printf 'name: authzpack\nversion: 1.0.0\n' >"$src/pack.yaml"
+  printf 'steps: []\n' >"$src/pipelines/main.yaml"
+  tar -C "$src" -cf "$pack.tar" pack.yaml pipelines
+  if command -v zstd >/dev/null 2>&1; then
+    zstd -q -f -o "$pack" "$pack.tar"
+  else
+    python3 -c 'import sys, compression.zstd as z
+open(sys.argv[2], "wb").write(z.compress(open(sys.argv[1], "rb").read()))' "$pack.tar" "$pack"
+  fi
+  local put=(-H "Content-Type: application/zstd" --data-binary "@$pack")
+  local file="$base/authzpack/1.0.0/authzpack-1.0.0.tar.zst"
+
+  heavy_mark "caffeine-publish"
+  code="$(curl -sS -o "$HEAVY_WORK/caffeine-publish.json" -w "$CURL_STATUS" -X PUT \
+    -H "Authorization: Bearer $T_ADMIN" "${put[@]}" "$HEAVY_TAP_BASE$file")"
+  [[ "$code" == 201 ]] \
+    || { cat "$HEAVY_WORK/caffeine-publish.json" >&2; heavy_fail "caffeine: the admin could not publish ($code)"; }
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+  AUTHZ_KIND_SEEN["caffeine"]=1
+
+  # A second version of the admin's pack, by the reader: refused as a non-owner.
+  local pack2="$HEAVY_WORK/authzpack-1.0.1.tar.zst"
+  printf 'name: authzpack\nversion: 1.0.1\n' >"$src/pack.yaml"
+  tar -C "$src" -cf "$pack2.tar" pack.yaml pipelines
+  if command -v zstd >/dev/null 2>&1; then
+    zstd -q -f -o "$pack2" "$pack2.tar"
+  else
+    python3 -c 'import sys, compression.zstd as z
+open(sys.argv[2], "wb").write(z.compress(open(sys.argv[1], "rb").read()))' "$pack2.tar" "$pack2"
+  fi
+  authz_note_verb releases:publish
+  code="$(curl -sS -o "$HEAVY_WORK/caffeine-nonowner.json" -w "$CURL_STATUS" -X PUT \
+    -H "Authorization: Bearer $T_READER" -H "Content-Type: application/zstd" --data-binary "@$pack2" \
+    "$HEAVY_TAP_BASE$base/authzpack/1.0.1/authzpack-1.0.1.tar.zst")"
+  [[ "$code" == 403 ]] && grep -qF "you are not an owner of 'authzpack'" "$HEAVY_WORK/caffeine-nonowner.json" \
+    || { cat "$HEAVY_WORK/caffeine-nonowner.json" >&2; heavy_fail "caffeine: the reader's publish of the admin's pack answered $code, not the ownership refusal"; }
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+
+  heavy_mark "caffeine-reader"
+  curl -fsS -o "$HEAVY_WORK/caffeine-got.tar.zst" -H "Authorization: Bearer $T_READER" "$HEAVY_TAP_BASE$file" \
+    || heavy_fail "releases:read — caffeine, the reader: the archive was refused"
+  cmp -s "$HEAVY_WORK/caffeine-got.tar.zst" "$pack" \
+    || heavy_fail "caffeine: the reader was served something other than the published archive"
+  code="$(authz_body GET "$T_READER" "$base/-/packs/authzpack" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("latest"))')"
+  [[ "$code" == 1.0.0 ]] || heavy_fail "releases:list — caffeine, the reader: -/packs/authzpack has no latest 1.0.0 ($code)"
+  heavy_wire_re_after "caffeine-reader" "GET $file -> 200" \
+    "caffeine: the reader's archive fetch did not reach this instance"
+  authz_note_verb releases:list
+  authz_note_verb "$VERB_RELEASES_READ"
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 2))
+
+  # The same three requests as the reader's, so a refusal is the identity's.
+  authz_denied releases:read "caffeine, $WHO_DENIED reads the archive" GET "$T_DENIED" "$file"
+  authz_denied releases:list "caffeine, $WHO_DENIED reads the metadata" GET "$T_DENIED" "$base/-/packs/authzpack/1.0.0"
+  authz_denied releases:list "caffeine, $WHO_DENIED lists the versions" GET "$T_DENIED" "$base/-/packs/authzpack"
+  authz_refused_anonymous releases:read "caffeine, the archive" GET "$file"
+  authz_refused_anonymous releases:list "caffeine, the versions" GET "$base/-/packs/authzpack"
+
+  authz_oracle "$VERB_RELEASES_READ" "$CAFFEINE_R" "user:authz-reader" allow authzpack 1.0.0
+  authz_oracle "$VERB_RELEASES_READ" "$CAFFEINE_R" "$SUBJECT_DENIED" deny authzpack 1.0.0
   return 0
 }
 
@@ -5171,10 +5249,11 @@ case "$TARGET" in
   composer)  phase_composer;  heavy_done "AUTHZ-HEAVY-COMPOSER-OK" ;;
   galaxy)    phase_galaxy;    heavy_done "AUTHZ-HEAVY-GALAXY-OK" ;;
   helm)      phase_helm;      heavy_done "AUTHZ-HEAVY-HELM-OK" ;;
+  caffeine)  phase_caffeine;  heavy_done "AUTHZ-HEAVY-CAFFEINE-OK" ;;
   allowlist) phase_allowlist; heavy_done "AUTHZ-HEAVY-ALLOWLIST-OK" ;;
   orgs)      phase_orgs;      heavy_done "AUTHZ-HEAVY-ORGS-OK" ;;
   *)
     heavy_fail "unknown target '$TARGET' — one of: matrix signing reads audit npm pypi nuget \
-composer conda openvsx rubygems terraform maven cargo galaxy helm allowlist orgs, or live:<kind> for one of: ${AUTHZ_LIVE_KINDS[*]}"
+composer conda openvsx rubygems terraform maven cargo galaxy helm caffeine allowlist orgs, or live:<kind> for one of: ${AUTHZ_LIVE_KINDS[*]}"
     ;;
 esac

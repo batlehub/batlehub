@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: b1939e4566d5ae12
+sourceHash: ea1b36bc60631a22
 ---
 
 # batlehub-cli
@@ -253,6 +253,7 @@ en anglais : ce sont celles que la CLI imprime.
 | devfile | print — Che's `CheCluster` is cluster configuration | yes — `devfile.yaml` or its directory | yes — by coordinate, checksum verified | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint | n.a. — editors keep no lockfile |
 | helm | print — `helm repo add`: helm rewrites its own repository file | yes — chart `.tgz` | yes — by coordinate, checksum verified | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint | yes — `Chart.lock` |
 | mise-versions | yes — mise | n.a. — a version list, mirrored | n.a. — this kind lists versions; the bytes come from the backend's own registry | yes — `package versions`, `package readme` | n.a. — a version list: nothing published here to yank | n.a. — `mise.lock` names assets, never this listing |
+| caffeine | n.a. — caffeine reads `packs.hub` and `CAFFEINE_HUB_TOKEN`; no file for the CLI to write | yes — `caffeine import` from a forge registry; a `.tar.zst` is `caffeine pack publish`'s | n.a. — a caffeine registry is local only: there is no upstream to fetch a version from | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint; `package yank --reason` | n.a. — caffeine's lock is caffeine's to read; `check` does not yet |
 <!-- cli-matrix:end -->
 
 ---
@@ -1161,6 +1162,10 @@ configuration nomme, pas sous le vôtre. Le demander exige `cache:warm` ; la
 publication elle-même exige le `releases:publish` de ce principal : un import
 peut donc être refusé en tant que publication, sous un sujet qui n'est pas le
 vôtre.
+
+`batlehub-cli caffeine import` est une autre commande : elle importe un pack
+caffeine depuis un dépôt de forge, à un tag ou une branche, en votre nom, avec
+vos droits des deux côtés — voir [Packs caffeine](/fr/registries/caffeine#importer-depuis-une-forge).
 
 ### Bandeau
 

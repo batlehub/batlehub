@@ -9,6 +9,7 @@ pub mod forge;
 pub mod governance;
 pub mod notification;
 pub mod ops;
+pub mod pack_archiver;
 pub mod readme;
 pub mod registry;
 pub mod release_import;
@@ -49,6 +50,10 @@ pub use ops::{
     InMemoryFillLeases, IpBlockStore, LeaseState, NoopWarmCoordinator, Phase, QuotaOutcome,
     QuotaRepository, QuotaUsage, RateLimitStore, Taken, UpstreamStatusPort, WarmCoordinator,
     HEARTBEAT_AFTER, LEASE_TTL,
+};
+pub use pack_archiver::{
+    PackArchiver, PackCaps, PackError, PackMeta, PackRequire, RepackedPack, IMPORT_CAPS,
+    PACK_README_MAX_BYTES, PACK_YAML_MAX_BYTES, PUBLISH_CAPS,
 };
 pub use readme::{ReadmeImageFetcher, ReadmeRepository, ReadmeSearchHit};
 pub use registry::{

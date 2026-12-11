@@ -52,6 +52,24 @@ pub trait ForgeRegistry: Send + Sync {
     /// through a lookup that did not carry them.
     async fn commit(&self, owner_repo: &str, sha: &str) -> Result<ForgeCommit, CoreError>;
 
+    /// Whether `name` is a branch of `owner_repo`. [`Self::resolve_ref`]
+    /// answers a name that is both a tag and a branch as the tag; a caffeine
+    /// import refuses that name instead (RFC 0055 §15 r16), and asks this.
+    ///
+    /// The default refuses, so an import through a client that cannot ask
+    /// refuses rather than guesses.
+    async fn has_branch(&self, _owner_repo: &str, _name: &str) -> Result<bool, CoreError> {
+        Err(CoreError::NotSupported(
+            "this forge client cannot look up a branch".to_owned(),
+        ))
+    }
+
+    /// The repository's web page, as a caffeine import's provenance names it
+    /// (RFC 0055 §4.2). `None` when the client cannot tell.
+    fn repo_web_url(&self, _owner_repo: &str) -> Option<String> {
+        None
+    }
+
     /// The repository's tags, newest first as the forge orders them
     /// (RFC 0019 §4.1 `[api_reads]`, phase 3).
     ///

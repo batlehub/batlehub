@@ -37,9 +37,11 @@
  * doing. The two spaces that were found the hard way carry their measurement
  * below; the rest are small enough to plateau within the warm-up.
  */
+import encoding from "k6/encoding";
 import {
   APK_REGISTRY,
   BASE_URL,
+  CAFFEINE_REGISTRY,
   CARGO_REGISTRY,
   COMPOSER_REGISTRY,
   CONDA_REGISTRY,
@@ -77,6 +79,16 @@ import {
   VSCODE_REGISTRY,
 } from "./config.js";
 import { npmPublishPayload } from "./helpers.js";
+
+/**
+ * `soak-pack` 1.0.0 as a `.tar.zst` (pack.yaml and pipelines/main.yaml, 172
+ * bytes): k6 has no zstd, and a fixed archive is what makes every publish
+ * after the first the identical-sha `200`.
+ */
+const CAFFEINE_PACK = encoding.b64decode(
+  "KLUv/WAAJxUFAJKHGBiAqwMAcB++/xlIkhsiV52sBwW7WWzOTQEFse6lz28qpRRhK2t1NbZWE94jTFxCqevHnBIy790AGDFK6+ICn3EHQF7LAOnl17nSUXeZnt+o8irj1ZiVdWisSjHWROkHIa9lGCBQKUlJOi0++B4QT1c9ZCq9ux4wU2iQVBoABmDVQngB1WMH4ITCqRPCGjp32xI6Ff+kNt0GBwwaYDetLg==",
+  "std",
+);
 
 const p = (path) => `${BASE_URL}${path}`;
 
@@ -1068,6 +1080,55 @@ export const ARMS = [
     expect: [200],
     doc: "that plugin's versions, filtered",
     request: () => ({ url: p(`/proxy/${JBMARKET_REGISTRY}/api/plugins/com.perf.demo/updates`) }),
+  },
+
+  // ── Caffeine packs (RFC 0055): local only, so the publish comes first ────
+  // The pre-flight's publish is the 201 the reads below need; every later one
+  // is the identical-sha 200, which still decompresses and validates the whole
+  // archive before the row store answers — a write path that writes nothing,
+  // so the workload stays stationary.
+  {
+    op: "caffeine_publish",
+    kind: "caffeine",
+    registry: CAFFEINE_REGISTRY,
+    weight: 1,
+    expect: [200, 201],
+    doc: "a pack PUT: zstd and tar read under caps, pack.yaml parsed, then the republish check",
+    request: () => ({
+      method: "PUT",
+      url: p(`/proxy/${CAFFEINE_REGISTRY}/caffeine/soak-pack/1.0.0/soak-pack-1.0.0.tar.zst`),
+      body: CAFFEINE_PACK,
+      headers: { "Content-Type": "application/zstd" },
+    }),
+  },
+  {
+    op: "caffeine_versions",
+    kind: "caffeine",
+    registry: CAFFEINE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    doc: "a pack's versions and latest, from the version rows",
+    request: () => ({ url: p(`/proxy/${CAFFEINE_REGISTRY}/caffeine/-/packs/soak-pack`) }),
+  },
+  {
+    op: "caffeine_metadata",
+    kind: "caffeine",
+    registry: CAFFEINE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    doc: "one version's metadata, verdict included",
+    request: () => ({ url: p(`/proxy/${CAFFEINE_REGISTRY}/caffeine/-/packs/soak-pack/1.0.0`) }),
+  },
+  {
+    op: "caffeine_archive",
+    kind: "caffeine",
+    registry: CAFFEINE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    doc: "the .tar.zst, from storage",
+    request: () => ({
+      url: p(`/proxy/${CAFFEINE_REGISTRY}/caffeine/soak-pack/1.0.0/soak-pack-1.0.0.tar.zst`),
+    }),
   },
 ];
 

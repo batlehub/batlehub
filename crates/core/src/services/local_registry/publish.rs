@@ -200,6 +200,29 @@ impl LocalRegistryService {
         .await
     }
 
+    /// What [`Self::publish`] refuses about `name` alone once the grant check
+    /// passed, before any version exists to ask about: an unattributable
+    /// caller, the namespace gate, ownership. A caffeine import asks this
+    /// before its first forge request (RFC 0055 §4.3 import step 2); the
+    /// publish that follows asks everything again, version included.
+    pub(crate) async fn check_name_publishable(
+        &self,
+        registry: &str,
+        name: &str,
+        publisher: &Identity,
+    ) -> Result<(), CoreError> {
+        if publisher.user_id.is_none() {
+            return Err(CoreError::credential_denied(
+                "publishing requires an identified principal",
+            ));
+        }
+        self.namespace_gate(registry, name, "", publisher, Action::ReleasesPublish)
+            .await?;
+        self.check_ownership_publish_access(registry, name, publisher)
+            .await
+            .map(|_| ())
+    }
+
     /// Returns `true` when the package is new (no existing version).
     async fn check_ownership_publish_access(
         &self,
@@ -708,7 +731,7 @@ impl LocalRegistryService {
     /// Returns a `QuotaCheck` describing the publisher's current quota state
     /// after the publish (useful for setting `X-Quota-*` response headers).
     /// Returns a zeroed `QuotaCheck` when no quota is configured.
-    pub async fn publish(&self, req: PublishRequest) -> Result<QuotaCheck, CoreError> {
+    pub async fn publish(&self, mut req: PublishRequest) -> Result<QuotaCheck, CoreError> {
         let (quota_check, is_new_package, resolved, org_ns) = self
             .enforce_publish_policy_resolved(
                 &PublishPolicyRequest {
@@ -724,6 +747,25 @@ impl LocalRegistryService {
             )
             .instrument(stage("publish_policy"))
             .await?;
+
+        // RFC 0055 §15 r17: the kind's own check of the bytes, after rights and
+        // quota so nothing is decompressed for a caller who may not publish, and
+        // before anything is written. Its answer is the metadata to store.
+        if let Some(validator) = req.validator.clone() {
+            let package = PackageId::new(&req.registry, &req.name, &req.version);
+            match validator
+                .validate(&req.artifact, &package)
+                .instrument(stage("publish_validate"))
+                .await
+            {
+                Ok(metadata) => req.index_metadata = metadata,
+                Err(e) => {
+                    self.revoke_quota(&req.publisher, &req.registry, req.artifact.len() as u64)
+                        .await;
+                    return Err(e);
+                }
+            }
+        }
 
         // Inherit the existing package visibility so that publishing a new version
         // doesn't silently reset a team/internal package back to public.
@@ -787,6 +829,7 @@ impl LocalRegistryService {
         };
 
         let pkg = PublishedPackage {
+            yank_reason: None,
             registry: req.registry.clone(),
             name: req.name.clone(),
             version: req.version.clone(),
@@ -816,8 +859,14 @@ impl LocalRegistryService {
 
         // Steps 1-3: reserve → store → commit, with rollback on each failure.
         let monotonic = resolved.versioning.monotonic && !resolved.versioning.dry_run;
-        self.execute_publish_transaction(pkg, &req, &storage_key, bytes, monotonic)
-            .await?;
+        if !self
+            .execute_publish_transaction(pkg, &req, &storage_key, bytes, monotonic)
+            .await?
+        {
+            // The same bytes are already held: nothing was written, so there is
+            // no first sight, no new owner and nothing to invalidate.
+            return Ok(quota_check);
+        }
 
         // RFC 0018 §4.2 *Local publish* (phase 2): on a `[security]` registry
         // the version is `quarantined(SCAN_PENDING)` — invisible in listings
@@ -879,8 +928,76 @@ impl LocalRegistryService {
         }
     }
 
+    /// RFC 0055 §15 r20: what a refused reservation answers on a caffeine
+    /// registry, where a client retrying a publish must not be told it failed.
+    ///
+    /// `Ok(())` when the version is held with these very bytes (same SHA-256):
+    /// the retry succeeds and the stored metadata stands. A held version with
+    /// other bytes, or a burned coordinate, keeps `refusal`. No published row
+    /// and no tombstone means a publish still in flight: its own `409`, so the
+    /// client retries rather than reads "already published" about a version
+    /// nobody can download yet. Every other kind keeps `refusal` unchanged.
+    ///
+    /// Under `monotonic` the reservation also refuses a version sorting below
+    /// a held one, with the same `Conflict`: that refusal stands too.
+    async fn republish_answer(
+        &self,
+        req: &PublishRequest,
+        refusal: CoreError,
+        monotonic: bool,
+    ) -> Result<(), CoreError> {
+        if !matches!(refusal, CoreError::Conflict(_))
+            || self.registry_kind(&req.registry).await
+                != Some(crate::entities::RegistryKind::Caffeine)
+        {
+            return Err(refusal);
+        }
+        let (registry, name, version) = (&req.registry, &req.name, &req.version);
+        let held = self.backend.get_versions(registry, name).await?;
+        if let Some(held) = held.iter().find(|p| &p.version == version) {
+            return match held.checksum.eq_ignore_ascii_case(&req.checksum) {
+                true => Ok(()),
+                false => Err(CoreError::Conflict(format!(
+                    "{name} {version} is already held with another sha256; versions are \
+                     immutable: release a new version"
+                ))),
+            };
+        }
+        let below_a_held_version = monotonic
+            && crate::services::version_order::monotonic_refusal(
+                name,
+                version,
+                held.iter().map(|p| p.version.as_str()),
+            )
+            .is_some();
+        if below_a_held_version
+            || self
+                .backend
+                .find_tombstone(registry, name, version)
+                .await?
+                .is_some()
+        {
+            return Err(refusal);
+        }
+        Err(CoreError::Conflict(format!(
+            "{name}@{version}: a publish of this version is in progress, retry after a few \
+             seconds; an interrupted one frees the version after 15 minutes"
+        )))
+    }
+
+    /// The kind `registry` is configured as, when it is configured.
+    async fn registry_kind(&self, registry: &str) -> Option<crate::entities::RegistryKind> {
+        let hot = self.hot.read().await;
+        hot.registries
+            .get(registry)
+            .and_then(|client| client.registry_type().parse().ok())
+    }
+
     /// Steps 1-3 of publish: reserve pending row → store artifact bytes → commit.
     /// Rolls back cleanly on each failure so the caller gets a pristine error.
+    ///
+    /// `Ok(false)` when nothing was written because the version is already
+    /// held with these bytes ([`Self::republish_answer`]).
     async fn execute_publish_transaction(
         &self,
         pkg: PublishedPackage,
@@ -888,7 +1005,7 @@ impl LocalRegistryService {
         storage_key: &str,
         bytes: u64,
         monotonic: bool,
-    ) -> Result<(), CoreError> {
+    ) -> Result<bool, CoreError> {
         let publisher = &req.publisher;
         let registry = req.registry.as_str();
         let name = req.name.as_str();
@@ -904,7 +1021,8 @@ impl LocalRegistryService {
         };
         if let Err(e) = reserve.instrument(stage("publish_reserve")).await {
             self.revoke_quota(publisher, registry, bytes).await;
-            return Err(e);
+            self.republish_answer(req, e, monotonic).await?;
+            return Ok(false);
         }
 
         // Step 2: persist artifact bytes. On failure, discard the pending row.
@@ -965,7 +1083,7 @@ impl LocalRegistryService {
             .instrument(stage("publish_invalidate_documents"))
             .await;
 
-        Ok(())
+        Ok(true)
     }
 
     /// The default visibility of the organisation owning the namespace the gate found.

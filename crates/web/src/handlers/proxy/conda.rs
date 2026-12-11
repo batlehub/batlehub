@@ -1660,6 +1660,7 @@ pub async fn conda_publish(
         &local_svc,
         &notification_svc,
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry,
             name: pkg_info.name.clone(),

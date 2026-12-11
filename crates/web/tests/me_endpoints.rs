@@ -234,6 +234,7 @@ async fn publish_version(
     local
         .backend
         .publish(PublishedPackage {
+            yank_reason: None,
             registry: registry.to_owned(),
             name: name.to_owned(),
             version: version.to_owned(),

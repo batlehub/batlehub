@@ -592,6 +592,7 @@ async fn org_visibility_sql_agrees_with_the_in_memory_twin() {
         for (name, vis) in *packages {
             for version in ["1.0.0", "1.1.0"] {
                 let pkg = PublishedPackage {
+                    yank_reason: None,
                     registry: REG.to_owned(),
                     name: (*name).to_owned(),
                     version: version.to_owned(),
@@ -822,6 +823,7 @@ async fn nested_orgs_sql_agrees_with_the_in_memory_twin() {
     ] {
         for version in ["1.0.0", "1.1.0"] {
             let pkg = PublishedPackage {
+                yank_reason: None,
                 registry: REG.to_owned(),
                 name: name.to_owned(),
                 version: version.to_owned(),

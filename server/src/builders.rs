@@ -283,6 +283,9 @@ fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec<String> {
         // proxy and hybrid mode, so the placeholder only backs a local registry,
         // which never reads upstream (RFC 0029 §4.1).
         RegistryKind::Helm => resolve_urls(&reg.upstreams, "https://example.invalid/helm"),
+        // Local only, and config validation refuses `upstreams` on it: the
+        // placeholder names the refusing client below, never a host.
+        RegistryKind::Caffeine => vec!["https://example.invalid/caffeine".to_owned()],
     }
 }
 
@@ -411,6 +414,15 @@ fn make_one(
         RegistryKind::Helm => Arc::new(batlehub_adapters::registry::HelmRegistryClient::new(
             url, opts,
         )?),
+        // No upstream client: a caffeine registry is local only (RFC 0055
+        // §6.5). The kind still needs a client for `registry_type`, so it gets
+        // one that refuses every call that would dial out.
+        RegistryKind::Caffeine => Arc::new(
+            batlehub_adapters::registry::offline::OfflineRegistryClient::new(
+                path_proxy("caffeine")?,
+                registry_name,
+            ),
+        ),
     };
     Ok(client)
 }

@@ -377,7 +377,7 @@ pub async fn terraform_set_yanked(
     let actor = identity.0.user_id.clone().unwrap_or_default();
     let (event_type, verb) = if req.yanked {
         local_svc
-            .yank(req.registry, req.pkg_name, req.version, &identity.0)
+            .yank(req.registry, req.pkg_name, req.version, &identity.0, None)
             .await
             .map_err(AppError::from)?;
         (NotificationEventType::PackageYanked, "yanked")

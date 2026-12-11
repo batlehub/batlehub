@@ -92,6 +92,12 @@ Typed, so a release can be *blocked* rather than merely cached — the identity 
 |----------|--------|-----------------|-------|:-------:|------------------|
 | [Helm](./helm) | `helm` | A classic chart repository: `index.yaml` (filtered, every chart URL rewritten here) + `.tgz`/`.prov` (byte-exact) | proxy · local · hybrid | yes | none — one named repository per registry |
 
+### Pipeline packs <Badge type="tip" text="RFC 0055" />
+
+| Registry | `type` | What it serves | Modes | Publish | Default upstream |
+|----------|--------|-----------------|-------|:-------:|------------------|
+| [Caffeine packs](./caffeine) | `caffeine` | caffeine's pack hub: each version's metadata, search, the `.tar.zst` archives and a git policy for clients; every publish validated server-side | local | yes | none — packs are published here |
+
 ## Feature matrix
 
 Every registry and how its capabilities map across BatleHub's features. The
@@ -131,6 +137,7 @@ Legend: **Ver.** version listing · **Src** source archive · **Bin** binary/ext
 | SDKMAN | ✓ | — | ✓ | — | ✓ | ⚠ ⁴ | ✓ | ✓ ⁵ | — |
 | Devfile registry | ✓ | — | ✓ | — | — | ⚠ ⁴ | ✓ | ✓ | — |
 | Helm | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | — |
+| Caffeine packs | ✓ | — | ✓ | ✓ | — | ✓ | ✓ | — | — |
 
 > ¹ Conda has no dedicated per-package version listing API. BatleHub synthesises one by scanning `repodata.json` across `noarch`, `linux-64`, `osx-64`, `osx-arm64`, and `win-64`; results are the union of versions found on all available platforms.
 >
@@ -207,6 +214,7 @@ any of them. The page says which rather than showing a disabled button — see
 | devfile | a devfile has no readme; its description is a field of the stack index | — | versions only | yes |
 | helm | a file inside the artifact | yes | versions only | yes |
 | mise-versions | a version list carries no prose about a tool, and the tool's own documents are served by the registry that serves its bytes | — | versions only | no |
+| caffeine | a file inside the artifact | yes | neither | no |
 <!-- END readme-coverage -->
 
 Configured per registry with

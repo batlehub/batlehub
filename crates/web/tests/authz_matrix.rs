@@ -444,6 +444,10 @@ fn matrix() -> Vec<Row> {
         Row::new("helm", "/proxy/reg/helm/api/charts"),
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg"),
         Row::new("helm", "/proxy/reg/helm/api/charts/pkg/9.8.7"),
+        Row::new("caffeine", "/proxy/reg/caffeine/-/search?q=pkg"),
+        Row::new("caffeine", "/proxy/reg/caffeine/-/packs/pkg"),
+        Row::new("caffeine", "/proxy/reg/caffeine/-/packs/pkg/9.8.7"),
+        Row::new("caffeine", "/proxy/reg/caffeine/pkg/9.8.7/pkg-9.8.7.tar.zst"),
         Row::new("cargo", "/proxy/reg/pkg/9.8.7/download").meta(cargo_index_meta),
         Row::new("npm", "/proxy/reg/pkg/9.8.7/tarball"),
         Row::new("npm", "/proxy/reg/pkg/-/pkg-9.8.7.tgz"),
@@ -1005,6 +1009,7 @@ async fn publish_fixture(
     parts
         .local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: "reg".to_owned(),
             name: name.to_owned(),
             version: version.to_owned(),
@@ -1106,6 +1111,11 @@ const ROUTE_INVENTORY: &[(&str, Coverage)] = &[
     ("/proxy/{registry}/-/v1/search", Coverage::Row),
     ("/proxy/{registry}/-/whoami", Coverage::NoPackage("echoes the caller's own identity, never a package")),
     ("/proxy/{registry}/.well-known/terraform.json", Coverage::NoPackage("Terraform service discovery; static endpoint map")),
+    ("/proxy/{registry}/caffeine/-/packs/{name}", Coverage::Row),
+    ("/proxy/{registry}/caffeine/-/policy", Coverage::NoPackage("the registry's git policy, built from its config alone (RFC 0055 T13); names no package")),
+    ("/proxy/{registry}/caffeine/-/search", Coverage::Row),
+    ("/proxy/{registry}/caffeine/-/packs/{name}/{version}", Coverage::Row),
+    ("/proxy/{registry}/caffeine/{name}/{version}/{file}", Coverage::Row),
     ("/proxy/{registry}/helm/api/charts", Coverage::Row),
     ("/proxy/{registry}/helm/api/charts/{name}", Coverage::Row),
     ("/proxy/{registry}/helm/api/charts/{name}/{version}", Coverage::Row),
@@ -2100,6 +2110,10 @@ fn helm_publish_body() -> (Vec<u8>, &'static str) {
     (gz.finish().unwrap(), "application/octet-stream")
 }
 
+fn caffeine_publish_body() -> (Vec<u8>, &'static str) {
+    (caffeine_pack("pkg", "9.8.7", ""), "application/zstd")
+}
+
 /// A devfile publish bundle (RFC 0039 §4.3): one `devfile.yaml` naming the
 /// coordinate, which the handler reads before the gate.
 fn devfile_publish_body() -> (Vec<u8>, &'static str) {
@@ -2303,6 +2317,12 @@ fn write_matrix() -> Vec<WriteRow> {
             empty_body,
         )
         .seeded(),
+        WriteRow::new(
+            "caffeine",
+            Verb::Put,
+            "/proxy/reg/caffeine/pkg/9.8.7/pkg-9.8.7.tar.zst",
+            caffeine_publish_body,
+        ),
         // ── devfile (RFC 0039) ───────────────────────────────────────────────
         // The coordinate is inside `devfile.yaml`, read before the gate. The
         // fixture is `local`, so the hybrid claim check never runs here; it has
@@ -2489,7 +2509,7 @@ async fn write_app_for(row: &WriteRow) -> (impl TestService, StateProbe) {
         parts
             .local_svc
             .backend
-            .yank("reg", row.name, row.version)
+            .yank("reg", row.name, row.version, None)
             .await
             .expect("seed yank");
     }
@@ -2714,6 +2734,7 @@ const WRITE_ROUTE_INVENTORY: &[(&str, &str, WriteCoverage)] = &[
     ("POST", "/proxy/{registry}/-/npm/v1/security/audits/quick", WriteCoverage::NoWrite("npm audit under its current path; same shape")),
     ("POST", "/proxy/{registry}/-/npm/v1/security/advisories/bulk", WriteCoverage::NoWrite("npm advisories, bulk form; same shape")),
     ("POST", "/proxy/{registry}/galaxy/api/v3/artifacts/collections/", WriteCoverage::Row),
+    ("PUT", "/proxy/{registry}/caffeine/{name}/{version}/{file}", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/helm/api/charts", WriteCoverage::Row),
     ("DELETE", "/proxy/{registry}/helm/api/charts/{name}/{version}", WriteCoverage::Row),
     // ── devfile (RFC 0039) ───────────────────────────────────────────────────

@@ -173,6 +173,7 @@ pub async fn vsix_publish(
         (registry.clone(), extension_id.clone(), version.clone());
     let quota = local_svc
         .publish(PublishRequest {
+            validator: None,
             unlisted: false,
             registry,
             name: extension_id,

@@ -5920,3 +5920,159 @@ fn postmortem_caps_ci_directories_by_default() {
         ["ci"]
     );
 }
+
+// ── RFC 0055 §4.4: caffeine registries ──────────────────────────────────────
+
+fn caffeine_config(registry: &str, caffeine: &str) -> String {
+    format!(
+        r#"
+        [[registries]]
+        type = "github"
+        name = "github"
+
+        [[registries]]
+        type = "npm"
+        name = "npm"
+
+        [[registries]]
+        type = "caffeine"
+        name = "caffeine-packs"
+{registry}
+        [registries.caffeine]
+{caffeine}
+        "#
+    )
+}
+
+fn caffeine_warning_codes(registry: &str, caffeine: &str) -> Vec<String> {
+    let cfg = parse_config(&caffeine_config(registry, caffeine));
+    cfg.validate().expect("a valid caffeine registry");
+    cfg.warnings()
+        .into_iter()
+        .map(|w| w.code)
+        .filter(|c| c.starts_with("caffeine."))
+        .collect()
+}
+
+#[test]
+fn a_local_caffeine_registry_validates() {
+    parse_config(&caffeine_config(r#"        mode = "local""#, ""))
+        .validate()
+        .expect("local, no upstream, defaults");
+}
+
+#[test]
+fn a_caffeine_registry_in_proxy_mode_is_refused_including_the_default() {
+    for mode in ["", r#"        mode = "proxy""#] {
+        let err = validation_error(&caffeine_config(mode, ""), "proxy is refused");
+        assert_eq!(
+            err,
+            "registry 'caffeine-packs': mode proxy is not supported for caffeine registries"
+        );
+    }
+    let err = validation_error(
+        &caffeine_config(r#"        mode = "hybrid""#, ""),
+        "hybrid is refused",
+    );
+    assert_eq!(
+        err,
+        "registry 'caffeine-packs': mode hybrid is not supported for caffeine registries"
+    );
+}
+
+#[test]
+fn a_caffeine_registry_takes_no_upstream_nor_path_allow() {
+    for extra in [
+        r#"        upstreams = ["https://hub.example"]"#,
+        r#"        path_allow = ["packs/**"]"#,
+    ] {
+        let err = validation_error(
+            &caffeine_config(&format!("        mode = \"local\"\n{extra}"), ""),
+            "no upstream",
+        );
+        assert_eq!(
+            err,
+            "registry 'caffeine-packs': caffeine registries have no upstream"
+        );
+    }
+}
+
+#[test]
+fn caffeine_import_from_must_name_a_forge_registry() {
+    for from in ["nowhere", "npm"] {
+        let err = validation_error(
+            &caffeine_config(
+                r#"        mode = "local""#,
+                &format!("        import_from = [\"{from}\"]"),
+            ),
+            "not a forge",
+        );
+        assert_eq!(
+            err,
+            format!(
+                "registry 'caffeine-packs': import_from '{from}' is not a github, gitlab or \
+                 forgejo registry"
+            )
+        );
+    }
+}
+
+#[test]
+fn caffeine_allowed_git_hosts_with_deny_is_refused() {
+    let err = validation_error(
+        &caffeine_config(
+            r#"        mode = "local""#,
+            "        direct_git = \"deny\"\n        allowed_git_hosts = [\"github.com\"]",
+        ),
+        "contradictory",
+    );
+    assert_eq!(
+        err,
+        "registry 'caffeine-packs': allowed_git_hosts has no effect with direct_git = \"deny\""
+    );
+}
+
+#[test]
+fn a_caffeine_table_on_another_kind_is_refused() {
+    let err = validation_error(
+        r#"
+        [[registries]]
+        type = "npm"
+        name = "npm"
+        [registries.caffeine]
+        "#,
+        "not caffeine",
+    );
+    assert!(
+        err.contains("only meaningful on a caffeine registry"),
+        "{err}"
+    );
+}
+
+#[test]
+fn caffeine_warns_when_git_stays_open_beside_imports() {
+    let imports = "        import_from = [\"github\"]\n        import_repos = [\"acme/*\"]";
+    let local = r#"        mode = "local""#;
+    assert!(caffeine_warning_codes(local, imports)
+        .contains(&warnings::CAFFEINE_GIT_OPEN_WITH_IMPORTS.to_owned()));
+    // A host list, `deny`, or no import: quiet.
+    for caffeine in [
+        format!("{imports}\n        allowed_git_hosts = [\"github.com\"]"),
+        format!("{imports}\n        direct_git = \"deny\""),
+        "        import_from = [\"github\"]".to_owned(),
+    ] {
+        assert!(!caffeine_warning_codes(local, &caffeine)
+            .contains(&warnings::CAFFEINE_GIT_OPEN_WITH_IMPORTS.to_owned()));
+    }
+}
+
+#[test]
+fn caffeine_without_security_warns_that_nothing_is_held() {
+    let local = r#"        mode = "local""#;
+    assert_eq!(
+        caffeine_warning_codes(local, ""),
+        vec![warnings::CAFFEINE_NO_SECURITY]
+    );
+    let secured = format!("{local}\n        [registries.security]\n        mode = \"block\"");
+    assert!(caffeine_warning_codes(&secured, "").is_empty());
+}

@@ -25,6 +25,7 @@ mod blocked_versions_hidden_rubygems;
 mod blocked_versions_hidden_terraform;
 mod blocked_versions_hidden_vsx;
 mod bulk_and_quota_and_cache;
+mod caffeine;
 mod cargo_and_downloads;
 mod conda_index_cache;
 mod coordinate_url_delimiters;

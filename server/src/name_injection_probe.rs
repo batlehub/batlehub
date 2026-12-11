@@ -160,6 +160,12 @@ async fn probe(guarded: bool) -> Vec<(String, String)> {
     let mut findings = Vec::new();
     let mut total = 0;
     for kind in RegistryKind::ALL {
+        // A caffeine registry builds no upstream client — every call is
+        // refused before a URL exists — so there is nothing to probe
+        // (RFC 0055 §6.5).
+        if *kind == RegistryKind::Caffeine {
+            continue;
+        }
         let (url, seen) = recorder().await;
         let reg = registry(kind.as_str(), &url);
         let built = if guarded {

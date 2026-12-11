@@ -1,3 +1,4 @@
+pub mod caffeine_import;
 pub mod eviction;
 pub mod ip_blocks;
 pub mod quota;

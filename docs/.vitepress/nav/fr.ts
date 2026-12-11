@@ -155,6 +155,10 @@ export const sidebar = {
       text: "Kubernetes",
       items: [{ text: "Helm", link: "/fr/registries/helm" }],
     },
+    {
+      text: "Packs de pipelines",
+      items: [{ text: "Packs caffeine", link: "/fr/registries/caffeine" }],
+    },
   ],
 
   // J'exploite ce serveur.

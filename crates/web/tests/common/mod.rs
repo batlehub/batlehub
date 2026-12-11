@@ -3435,3 +3435,26 @@ pub fn make_nuget_publish_body(nupkg: &[u8]) -> (Vec<u8>, String) {
     let ct = format!("multipart/form-data; boundary={boundary}");
     (body, ct)
 }
+
+pub fn caffeine_pack(name: &str, version: &str, extra: &str) -> Vec<u8> {
+    caffeine_pack_of(&[
+        (
+            "pack.yaml",
+            format!("name: {name}\nversion: {version}\ndescription: the {name} pack\n{extra}"),
+        ),
+        ("pipelines/main.yaml", "steps: []\n".to_owned()),
+        ("README.md", format!("# {name}\n")),
+    ])
+}
+
+pub fn caffeine_pack_of(files: &[(&str, String)]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, body) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, path, body.as_bytes()).unwrap();
+    }
+    zstd::stream::encode_all(&tar.into_inner().unwrap()[..], 3).unwrap()
+}

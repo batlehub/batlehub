@@ -828,8 +828,10 @@ impl BatleHubClient {
         &self,
         registry: &str,
         packages: Vec<(String, String)>,
+        reason: Option<&str>,
     ) -> Result<BulkPackageResult> {
-        self.bulk_operation(registry, "bulk-yank", packages).await
+        self.bulk_operation(registry, "bulk-yank", packages, reason)
+            .await
     }
 
     pub async fn bulk_unyank(
@@ -837,7 +839,8 @@ impl BatleHubClient {
         registry: &str,
         packages: Vec<(String, String)>,
     ) -> Result<BulkPackageResult> {
-        self.bulk_operation(registry, "bulk-unyank", packages).await
+        self.bulk_operation(registry, "bulk-unyank", packages, None)
+            .await
     }
 
     pub async fn bulk_delete(
@@ -845,7 +848,8 @@ impl BatleHubClient {
         registry: &str,
         packages: Vec<(String, String)>,
     ) -> Result<BulkPackageResult> {
-        self.bulk_operation(registry, "bulk-delete", packages).await
+        self.bulk_operation(registry, "bulk-delete", packages, None)
+            .await
     }
 
     async fn bulk_operation(
@@ -853,6 +857,7 @@ impl BatleHubClient {
         registry: &str,
         op: &str,
         packages: Vec<(String, String)>,
+        reason: Option<&str>,
     ) -> Result<BulkPackageResult> {
         #[derive(serde::Serialize)]
         struct PkgRef {
@@ -860,14 +865,17 @@ impl BatleHubClient {
             version: String,
         }
         #[derive(serde::Serialize)]
-        struct Body {
+        struct Body<'a> {
             packages: Vec<PkgRef>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reason: Option<&'a str>,
         }
         let body = Body {
             packages: packages
                 .into_iter()
                 .map(|(name, version)| PkgRef { name, version })
                 .collect(),
+            reason,
         };
         self.post(&format!("/api/v1/admin/registries/{registry}/{op}"), &body)
             .await

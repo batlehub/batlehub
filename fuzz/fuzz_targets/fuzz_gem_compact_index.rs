@@ -172,6 +172,7 @@ fuzz_target!(|input: Input| {
             version: meta.version.clone(),
             checksum: checksum.clone(),
             yanked: gem.yanked,
+            yank_reason: None,
             deprecated: false,
             deprecation_message: None,
             unlisted: false,

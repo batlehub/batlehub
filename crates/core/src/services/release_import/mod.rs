@@ -18,6 +18,7 @@
 mod coordinates;
 mod principal;
 mod run;
+pub(crate) use run::glob_matches;
 
 #[cfg(test)]
 mod tests;

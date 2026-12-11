@@ -80,7 +80,7 @@ heavy_need python3 "python3 (the wire tap)"
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
         mise-versions godist mise-java mise-core mise-http mise-backends mise-bootstrap nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
-        dnf pacman ansible devfile allowlist)
+        dnf pacman ansible devfile allowlist caffeine)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -3833,6 +3833,322 @@ phase_allowlist() {
     || { cat "$out" >&2; heavy_fail "allowlist: the bypass role was refused an unlisted package"; }
 
   heavy_log "CLOSED-WORLD-ALLOWLIST-OK (in range served, out of range refused unfetched, latest refused at its tarball, spellings folded, bypass served)"
+}
+
+# ── §28. caffeine packs ─────────────────────────────────────────────────────
+#
+# RFC 0055 §6.P phase 1. The caffeine client does not exist yet (its phase 4
+# replaces this with `tests/heavy/caffeine.sh`), so curl is the client, run
+# inside the closed world like every other phase's. The kind is local only:
+# there is no upstream, so no upstream wire to look at. What is asserted is
+# each answer's status *and body*, and the tap's transcript line for every
+# request, which proves it reached this instance. The end of the chain is the
+# archive: downloaded with egress denied, its SHA-256 the published one and the
+# one the metadata states, unpacked, its pack.yaml byte-equal to the published.
+
+CAFFEINE_REG="caffeine-$HEAVY_RUN"
+
+# cf_zst <tar> <out> — zstd with the binary when there is one, else Python ≥
+# 3.14's own zstd (as `aw_pack`).
+cf_zst() {
+  if command -v zstd >/dev/null 2>&1; then
+    zstd -q -f -o "$2" "$1"
+    return $?
+  fi
+  python3 -c 'import sys, compression.zstd as z
+open(sys.argv[2], "wb").write(z.compress(open(sys.argv[1], "rb").read()))' "$1" "$2"
+  return $?
+}
+
+# cf_src <name> <version> [pack.yaml tail] — a valid pack's folder on stdout:
+# pack.yaml, pipelines/main.yaml and a README, as Rust's `caffeine_pack`.
+cf_src() {
+  local src
+  src="$(mktemp -d "$HEAVY_WORK/cf-src.XXXX")"
+  mkdir -p "$src/pipelines"
+  printf 'name: %s\nversion: %s\ndescription: the %s pack\n%s' "$1" "$2" "$1" "${3:-}" >"$src/pack.yaml"
+  printf 'steps: []\n' >"$src/pipelines/main.yaml"
+  printf '# %s\n' "$1" >"$src/README.md"
+  echo "$src"
+}
+
+# cf_pack <out> <name> <version> [pack.yaml tail] — that folder as a .tar.zst.
+cf_pack() {
+  local out="$1" src
+  src="$(cf_src "$2" "$3" "${4:-}")"
+  tar -C "$src" -cf "$out.tar" pack.yaml pipelines README.md
+  cf_zst "$out.tar" "$out"
+}
+
+# cf_req <body-out> <method> <token|-> <path> [curl args…] — the status on
+# stdout, the body in <body-out>. With egress denied: curl is the client.
+cf_req() {
+  local out="$1" method="$2" token="$3" path="$4"
+  shift 4
+  local -a auth=()
+  [[ "$token" == "-" ]] || auth=(-H "Authorization: Bearer $token")
+  "${DENY[@]}" curl -sS -o "$out" -w '%{http_code}' -X "$method" "${auth[@]}" "$@" \
+    "$HEAVY_TAP_BASE/proxy/$CAFFEINE_REG/caffeine/$path"
+}
+
+# cf_put <out> <token> <name> <version> <archive> — publish; status on stdout.
+cf_put() {
+  cf_req "$1" PUT "$2" "$3/$4/$3-$4.tar.zst" \
+    -H 'Content-Type: application/zstd' --data-binary "@$5"
+}
+
+# cf_json <file> <python expression over `d`> — one value out of a JSON body.
+cf_json() {
+  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"
+}
+
+# cf_refused <label> <want-status> <body> <got-status> <fixed text> — a
+# refusal is the status *and* the reason, because a 400 for the wrong reason
+# (a mistyped coordinate) would pass on the status alone.
+cf_refused() {
+  local label="$1" want="$2" body="$3" got="$4" text="$5"
+  [[ "$got" == "$want" ]] || { cat "$body" >&2; heavy_fail "caffeine: $label answered $got, expected $want"; }
+  grep -qF -- "$text" "$body" \
+    || { cat "$body" >&2; heavy_fail "caffeine: $label was refused, but not with '$text'"; }
+}
+
+phase_caffeine() {
+  local dir="$HEAVY_WORK/caffeine" body code sha meta
+  mkdir -p "$dir"
+  body="$dir/body.json"
+
+  # 1. Publish, then read the version back as a client would: the list, the
+  #    metadata, then the archive.
+  cf_pack "$dir/fmt-1.0.0.tar.zst" fmt 1.0.0 $'keywords: [format]\n'
+  sha="$(sha256sum "$dir/fmt-1.0.0.tar.zst" | cut -d' ' -f1)"
+  heavy_mark caffeine-publish
+  code="$(cf_put "$body" "$ADMIN_TOKEN" fmt 1.0.0 "$dir/fmt-1.0.0.tar.zst")"
+  [[ "$code" == 201 ]] || { cat "$body" >&2; heavy_fail "caffeine: the publish of fmt 1.0.0 answered $code"; }
+  [[ "$(cf_json "$body" 'd["sha256"]')" == "$sha" ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: the publish answer does not state the archive's sha256 $sha"; }
+  heavy_wire_re_after caffeine-publish "^PUT /proxy/$CAFFEINE_REG/caffeine/fmt/1[.]0[.]0/fmt-1[.]0[.]0[.]tar[.]zst -> 201" \
+    "caffeine: the publish did not reach this instance"
+
+  heavy_mark caffeine-read
+  code="$(cf_req "$body" GET - '-/packs/fmt')"
+  [[ "$code" == 200 && "$(cf_json "$body" 'd["latest"]')" == 1.0.0 ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: -/packs/fmt answered $code without latest = 1.0.0"; }
+  meta="$dir/fmt-1.0.0.json"
+  code="$(cf_req "$meta" GET - '-/packs/fmt/1.0.0')"
+  [[ "$code" == 200 ]] || { cat "$meta" >&2; heavy_fail "caffeine: the metadata of fmt 1.0.0 answered $code"; }
+  [[ "$(cf_json "$meta" '(d["name"], d["version"], d["sha256"], d["keywords"], d["yanked"], d["provenance"]["kind"])')" \
+      == "('fmt', '1.0.0', '$sha', ['format'], False, 'publish')" ]] \
+    || { cat "$meta" >&2; heavy_fail "caffeine: the metadata of fmt 1.0.0 is not the published pack's"; }
+  code="$(cf_req "$dir/got.tar.zst" GET - 'fmt/1.0.0/fmt-1.0.0.tar.zst')"
+  [[ "$code" == 200 ]] || heavy_fail "caffeine: the archive of fmt 1.0.0 answered $code"
+  [[ "$(sha256sum "$dir/got.tar.zst" | cut -d' ' -f1)" == "$sha" ]] \
+    || heavy_fail "caffeine: the archive served is not the one published"
+  heavy_wire_re_after caffeine-read "^GET /proxy/$CAFFEINE_REG/caffeine/-/packs/fmt/1[.]0[.]0 -> 200" \
+    "caffeine: the metadata read did not reach this instance"
+  heavy_wire_re_after caffeine-read "^GET /proxy/$CAFFEINE_REG/caffeine/fmt/1[.]0[.]0/fmt-1[.]0[.]0[.]tar[.]zst -> 200" \
+    "caffeine: the archive read did not reach this instance"
+  mkdir -p "$dir/unpacked"
+  if command -v zstd >/dev/null 2>&1; then
+    zstd -q -d -c "$dir/got.tar.zst" | tar -C "$dir/unpacked" -xf -
+  else
+    python3 -c 'import sys, tarfile
+tarfile.open(sys.argv[1], "r:zst").extractall(sys.argv[2], filter="data")' "$dir/got.tar.zst" "$dir/unpacked"
+  fi
+  grep -qx 'name: fmt' "$dir/unpacked/pack.yaml" && [[ -s "$dir/unpacked/pipelines/main.yaml" ]] \
+    || heavy_fail "caffeine: the archive served does not unpack to the published pack"
+  heavy_log "CLOSED-WORLD-CAFFEINE-READ-OK (published, listed, described and served back byte-exact: $sha)"
+
+  # 2. Republish: the same bytes are 200 with the stored metadata, other bytes
+  #    are 409 and leave the stored sha256 alone.
+  heavy_mark caffeine-republish
+  code="$(cf_put "$body" "$ADMIN_TOKEN" fmt 1.0.0 "$dir/fmt-1.0.0.tar.zst")"
+  [[ "$code" == 200 && "$(cf_json "$body" 'd["sha256"]')" == "$sha" ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: the identical republish answered $code, expected 200 with the stored sha256"; }
+  cf_pack "$dir/fmt-other.tar.zst" fmt 1.0.0 $'keywords: [other]\n'
+  code="$(cf_put "$body" "$ADMIN_TOKEN" fmt 1.0.0 "$dir/fmt-other.tar.zst")"
+  [[ "$code" == 409 ]] || { cat "$body" >&2; heavy_fail "caffeine: a republish with other bytes answered $code, expected 409"; }
+  grep -q '"error"' "$body" || { cat "$body" >&2; heavy_fail "caffeine: the 409 carries no error message"; }
+  cf_req "$meta" GET - '-/packs/fmt/1.0.0' >/dev/null
+  [[ "$(cf_json "$meta" 'd["sha256"]')" == "$sha" ]] \
+    || heavy_fail "caffeine: the refused republish changed the stored sha256"
+
+  # 3. Refused archives (§4.4): each with its status and its reason.
+  heavy_mark caffeine-refused
+  local src
+  src="$(cf_src bad 1.0.0)"
+  ln -s /etc/passwd "$src/pipelines/link.yaml"
+  tar -C "$src" -cf "$dir/link.tar" pack.yaml pipelines
+  cf_zst "$dir/link.tar" "$dir/link.tar.zst"
+  code="$(cf_put "$body" "$ADMIN_TOKEN" bad 1.0.0 "$dir/link.tar.zst")"
+  cf_refused "a symlink entry" 400 "$body" "$code" "only regular files and directories are allowed"
+
+  src="$(cf_src bad 1.0.0)"
+  tar -C "$src" -cf "$dir/dup.tar" pack.yaml pipelines
+  tar -C "$src" -rf "$dir/dup.tar" pack.yaml
+  cf_zst "$dir/dup.tar" "$dir/dup.tar.zst"
+  code="$(cf_put "$body" "$ADMIN_TOKEN" bad 1.0.0 "$dir/dup.tar.zst")"
+  cf_refused "a duplicate path" 400 "$body" "$code" "pack.yaml: duplicate path"
+
+  python3 -c 'import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w", format=tarfile.USTAR_FORMAT) as t:
+    for name, data in (("pack.yaml", b"name: bad\nversion: 1.0.0\n"), ("pipelines/main.yaml", b"steps: []\n"), ("../x", b"x")):
+        i = tarfile.TarInfo(name); i.size = len(data); t.addfile(i, io.BytesIO(data))' "$dir/dotdot.tar"
+  cf_zst "$dir/dotdot.tar" "$dir/dotdot.tar.zst"
+  code="$(cf_put "$body" "$ADMIN_TOKEN" bad 1.0.0 "$dir/dotdot.tar.zst")"
+  cf_refused "a '..' entry" 400 "$body" "$code" "a '..' segment is not allowed"
+
+  src="$(cf_src bad 1.0.0)"
+  rm -r "$src/pipelines"
+  tar -C "$src" -cf "$dir/nopipe.tar" pack.yaml README.md
+  cf_zst "$dir/nopipe.tar" "$dir/nopipe.tar.zst"
+  code="$(cf_put "$body" "$ADMIN_TOKEN" bad 1.0.0 "$dir/nopipe.tar.zst")"
+  cf_refused "a pack with no pipelines/" 400 "$body" "$code" "no pipelines/ folder"
+
+  cf_pack "$dir/mismatch.tar.zst" bad 1.0.1
+  code="$(cf_put "$body" "$ADMIN_TOKEN" bad 1.0.0 "$dir/mismatch.tar.zst")"
+  cf_refused "a coordinate mismatch" 400 "$body" "$code" "pack.yaml version 1.0.1 does not match the coordinate 1.0.0"
+
+  # 65 MiB of zeros, a few KiB compressed: refused as too large unpacked.
+  src="$(cf_src bad 1.0.0)"
+  head -c $((65 * 1024 * 1024)) /dev/zero >"$src/pipelines/zero.yaml"
+  tar -C "$src" -cf "$dir/bomb.tar" pack.yaml pipelines
+  rm -r "$src"
+  cf_zst "$dir/bomb.tar" "$dir/bomb.tar.zst"
+  rm "$dir/bomb.tar"
+  code="$(cf_put "$body" "$ADMIN_TOKEN" bad 1.0.0 "$dir/bomb.tar.zst")"
+  [[ "$code" == 413 ]] || { cat "$body" >&2; heavy_fail "caffeine: a 65 MiB-unpacked archive answered $code, expected 413"; }
+
+  # A user publishing a version of a pack another publisher owns. Not §6.P
+  # obs. 5 (no `releases:publish`): §10 rule 5 gives every `role:user` that
+  # verb on a local registry, so ownership is the boundary a user meets.
+  cf_pack "$dir/fmt-2.tar.zst" fmt 2.0.0
+  code="$(cf_put "$body" cw-aw-denied-token fmt 2.0.0 "$dir/fmt-2.tar.zst")"
+  cf_refused "a user's publish of the admin's pack" 403 "$body" "$code" "you are not an owner of 'fmt'"
+  code="$(cf_req "$body" GET - 'bad/1.0.0/bad-1.0.0.tar.zst')"
+  [[ "$code" == 404 ]] || heavy_fail "caffeine: a refused pack left something behind ($code)"
+  code="$(cf_req "$body" GET - 'fmt/2.0.0/fmt-2.0.0.tar.zst')"
+  [[ "$code" == 404 ]] || heavy_fail "caffeine: the refused publish of fmt 2.0.0 left something behind ($code)"
+  heavy_wire_re_after caffeine-refused "^PUT /proxy/$CAFFEINE_REG/caffeine/fmt/2[.]0[.]0/fmt-2[.]0[.]0[.]tar[.]zst -> 403" \
+    "caffeine: the non-owner's publish was not refused by this instance"
+  heavy_log "CLOSED-WORLD-CAFFEINE-REFUSED-OK (symlink, duplicate, '..', no pipelines, mismatch: 400; bomb: 413; not the owner: 403; nothing stored)"
+
+  # 4. `requires` is checked at publish: held is accepted and recorded; not
+  #    held, or a git source, is refused listing it.
+  heavy_mark caffeine-requires
+  cf_pack "$dir/site.tar.zst" site 1.0.0 $'requires:\n  fmt: { hub: fmt, version: 1.0.0 }\n'
+  code="$(cf_put "$body" "$ADMIN_TOKEN" site 1.0.0 "$dir/site.tar.zst")"
+  [[ "$code" == 201 ]] || { cat "$body" >&2; heavy_fail "caffeine: a pack requiring a held fmt 1.0.0 answered $code"; }
+  [[ "$(cf_json "$body" 'd["requires"]')" == "{'fmt': {'hub': 'fmt', 'version': '1.0.0'}}" ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: the dependent pack's requires is not the one published"; }
+  cf_pack "$dir/site-missing.tar.zst" site 1.1.0 $'requires:\n  fmt: { hub: fmt, version: 9.9.9 }\n'
+  code="$(cf_put "$body" "$ADMIN_TOKEN" site 1.1.0 "$dir/site-missing.tar.zst")"
+  cf_refused "a requires not held" 400 "$body" "$code" "fmt (hub: fmt @ 9.9.9)"
+  cf_pack "$dir/site-git.tar.zst" site 1.1.0 $'requires:\n  tools: { git: https://github.com/acme/tools, ref: v0.3.0 }\n'
+  code="$(cf_put "$body" "$ADMIN_TOKEN" site 1.1.0 "$dir/site-git.tar.zst")"
+  cf_refused "a git requires" 400 "$body" "$code" "a hub version can only require hub packs"
+  heavy_log "CLOSED-WORLD-CAFFEINE-REQUIRES-OK (a held dependency accepted; a missing one and a git one refused, listed)"
+
+  # 5. Yank through the admin route: still described and served, never latest.
+  cf_pack "$dir/fmt-1.1.0.tar.zst" fmt 1.1.0
+  code="$(cf_put "$body" "$ADMIN_TOKEN" fmt 1.1.0 "$dir/fmt-1.1.0.tar.zst")"
+  [[ "$code" == 201 ]] || { cat "$body" >&2; heavy_fail "caffeine: the publish of fmt 1.1.0 answered $code"; }
+  cf_req "$body" GET - '-/packs/fmt' >/dev/null
+  [[ "$(cf_json "$body" 'd["latest"]')" == 1.1.0 ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: fmt 1.1.0 is not latest once published"; }
+  heavy_mark caffeine-yank
+  code="$(curl -sS -o "$body" -w '%{http_code}' -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data '{"packages":[{"name":"fmt","version":"1.1.0"}]}' \
+    "$HEAVY_TAP_BASE/api/v1/admin/registries/$CAFFEINE_REG/bulk-yank")"
+  [[ "$code" == 200 && "$(cf_json "$body" 'd["succeeded"]')" == 1 ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: the yank of fmt 1.1.0 answered $code"; }
+  code="$(cf_req "$body" GET - '-/packs/fmt')"
+  [[ "$code" == 200 && "$(cf_json "$body" '(d["latest"], [(v["version"], v["yanked"]) for v in d["versions"]])')" \
+      == "('1.0.0', [('1.1.0', True), ('1.0.0', False)])" ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: after the yank, -/packs/fmt does not list 1.1.0 yanked with latest 1.0.0"; }
+  code="$(cf_req "$body" GET - '-/packs/fmt/1.1.0')"
+  [[ "$code" == 200 && "$(cf_json "$body" 'd["yanked"]')" == True ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: the yanked version's metadata answered $code without yanked: true"; }
+  code="$(cf_req "$dir/yanked.tar.zst" GET - 'fmt/1.1.0/fmt-1.1.0.tar.zst')"
+  [[ "$code" == 200 ]] && cmp -s "$dir/yanked.tar.zst" "$dir/fmt-1.1.0.tar.zst" \
+    || heavy_fail "caffeine: a yanked version's archive is no longer served ($code), so a lock pinning it breaks"
+  heavy_wire_re_after caffeine-yank "^GET /proxy/$CAFFEINE_REG/caffeine/fmt/1[.]1[.]0/fmt-1[.]1[.]0[.]tar[.]zst -> 200" \
+    "caffeine: the yanked archive read did not reach this instance"
+
+  cf_import_phase "$dir"
+  heavy_log "CLOSED-WORLD-CAFFEINE-OK (publish, read, republish, refusals, requires, yank and import, curl with egress denied)"
+}
+
+# cf_import <body-out> <token> <json body> — POST an import; status on stdout.
+cf_import() {
+  "${DENY[@]}" curl -sS -o "$1" -w '%{http_code}' -X POST -H "Authorization: Bearer $2" \
+    -H 'Content-Type: application/json' --data "$3" \
+    "$HEAVY_TAP_BASE/api/v1/admin/registries/$CAFFEINE_REG/caffeine/import"
+}
+
+# cf_forge_quiet <label> <log-lines-before> <pattern> — the loopback forge
+# received no request matching <pattern> since <log-lines-before>.
+cf_forge_quiet() {
+  tail -n +"$(($2 + 1))" "$AW_LOG" | grep -q -- "$3" \
+    && { cat "$AW_LOG" >&2; heavy_fail "caffeine: $1 reached the forge ($3)"; }
+  return 0
+}
+
+# RFC 0055 §6.P obs. 6–8: import from `aw-forge`, a Forgejo played by the
+# loopback `aw_fixture.py`. The fixture serves files, so the repo is written
+# here: a tag, a name that is both a tag and a branch, and the archive of the
+# tag's commit with Forgejo's single top folder.
+cf_import_phase() {
+  local dir="$1" body="$1/import.json" code sha before src
+  local commit="0055005500550055005500550055005500550055"
+  local api="$AW_ROOT/api/v1/repos/acme/notify"
+  mkdir -p "$api/tags" "$api/branches" "$AW_ROOT/acme/notify/archive" "$dir/forge/notify"
+  printf '{"name":"v2.1.0","commit":{"sha":"%s","created":"2026-12-01T00:00:00Z"}}' "$commit" >"$api/tags/v2.1.0"
+  printf '{"name":"both","commit":{"sha":"%s","created":"2026-12-01T00:00:00Z"}}' "$commit" >"$api/tags/both"
+  printf '{"name":"both","commit":{"id":"%s","timestamp":"2026-12-01T00:00:00Z"}}' "$commit" >"$api/branches/both"
+  src="$(cf_src notify 2.1.0)"
+  cp -r "$src/." "$dir/forge/notify/"
+  tar -C "$dir/forge" -czf "$AW_ROOT/acme/notify/archive/$commit.tar.gz" notify
+
+  # 6. Import at a tag: provenance names the tag's commit; again, the same sha256.
+  heavy_mark caffeine-import
+  code="$(cf_import "$body" "$ADMIN_TOKEN" "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/notify\",\"ref\":\"v2.1.0\",\"name\":\"notify\"}")"
+  [[ "$code" == 201 ]] || { cat "$body" >&2; heavy_fail "caffeine: the import of acme/notify@v2.1.0 answered $code"; }
+  [[ "$(cf_json "$body" '(d["created"], d["pack"]["version"], d["pack"]["provenance"]["kind"], d["pack"]["provenance"]["commit"], d["pack"]["provenance"]["ref"])')" \
+      == "(True, '2.1.0', 'import', '$commit', 'v2.1.0')" ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: the imported version does not record the tag's commit"; }
+  sha="$(cf_json "$body" 'd["pack"]["sha256"]')"
+  grep -q "^GET /acme/notify/archive/$commit[.]tar[.]gz" "$AW_LOG" \
+    || { cat "$AW_LOG" >&2; heavy_fail "caffeine: the import never fetched the commit's archive from the forge"; }
+  code="$(cf_import "$body" "$ADMIN_TOKEN" "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/notify\",\"ref\":\"v2.1.0\",\"name\":\"notify\"}")"
+  [[ "$code" == 200 && "$(cf_json "$body" '(d["created"], d["pack"]["sha256"])')" == "(False, '$sha')" ]] \
+    || { cat "$body" >&2; heavy_fail "caffeine: a second import of the same commit answered $code, not 200 with sha256 $sha"; }
+  code="$(cf_req "$dir/imported.tar.zst" GET - 'notify/2.1.0/notify-2.1.0.tar.zst')"
+  [[ "$code" == 200 && "$(sha256sum "$dir/imported.tar.zst" | cut -d' ' -f1)" == "$sha" ]] \
+    || heavy_fail "caffeine: the imported archive is not served byte-exact ($code)"
+  heavy_wire_re_after caffeine-import "^POST /api/v1/admin/registries/$CAFFEINE_REG/caffeine/import -> 201" \
+    "caffeine: the import did not reach this instance"
+  heavy_log "CLOSED-WORLD-CAFFEINE-IMPORT-OK (acme/notify@v2.1.0 → commit $commit, sha256 $sha, twice)"
+
+  # 7. Rights and allowlist first: no request reaches the forge for any of them.
+  before="$(wc -l <"$AW_LOG")"
+  code="$(cf_import "$body" cw-aw-denied-token "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/notify\",\"ref\":\"v2.1.0\",\"name\":\"notify\"}")"
+  cf_refused "an import of another owner's pack" 403 "$body" "$code" "you are not an owner of 'notify'"
+  code="$(cf_import "$body" cw-aw-denied-token "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/notify\",\"ref\":\"v2.1.0\",\"name\":\"notify-fork\"}")"
+  cf_refused "an import without source:read in the forge registry" 403 "$body" "$code" "source:read on acme/notify in $AW_FORGE_REG is required"
+  code="$(cf_import "$body" "$ADMIN_TOKEN" "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/other\",\"ref\":\"v2.1.0\",\"name\":\"other\"}")"
+  cf_refused "an import outside import_repos" 404 "$body" "$code" "does not import from $AW_FORGE_REG:acme/other"
+  cf_forge_quiet "a refused import" "$before" "acme/"
+
+  # 8. A bare SHA never reaches the forge; a name both tag and branch is
+  #    looked up, refused, and its archive never fetched.
+  code="$(cf_import "$body" "$ADMIN_TOKEN" "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/notify\",\"ref\":\"$commit\",\"name\":\"notify\"}")"
+  [[ "$code" == 400 ]] || { cat "$body" >&2; heavy_fail "caffeine: an import at a bare SHA answered $code, expected 400"; }
+  cf_forge_quiet "an import at a bare SHA" "$before" "acme/"
+  code="$(cf_import "$body" "$ADMIN_TOKEN" "{\"from\":\"$AW_FORGE_REG\",\"repo\":\"acme/notify\",\"ref\":\"both\",\"name\":\"notify\"}")"
+  cf_refused "an import at a name both tag and branch" 400 "$body" "$code" "is both a tag and a branch"
+  cf_forge_quiet "an ambiguous import" "$before" "/archive/"
+  heavy_log "CLOSED-WORLD-CAFFEINE-IMPORT-REFUSED-OK (not the owner, no source:read: 403; outside import_repos: 404; bare SHA, tag and branch: 400; no archive fetched)"
 }
 
 for phase in "${WANTED[@]}"; do

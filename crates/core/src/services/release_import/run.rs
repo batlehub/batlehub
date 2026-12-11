@@ -15,7 +15,7 @@ use crate::services::local_registry::PublishRequest;
 /// special: an asset name is one path segment, so there is no `/` for a
 /// wildcard to be wrong about. Case-sensitive, because a release page's asset
 /// names are.
-pub(super) fn glob_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn glob_matches(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     // No wildcard at all: the pattern is the name.
     let (Some(prefix), Some(suffix)) = (parts.first(), parts.last()) else {
@@ -184,6 +184,7 @@ impl ReleaseImportService {
         let published = self
             .local
             .publish(PublishRequest {
+                validator: None,
                 registry: self.into.clone(),
                 name: name.to_owned(),
                 version: version.to_owned(),

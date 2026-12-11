@@ -1149,6 +1149,20 @@ impl LocalRegistryService {
         identity: &Identity,
         judge_name: bool,
     ) -> Result<(), CoreError> {
+        self.check_read_grants(registry, name, identity, judge_name)
+            .await?;
+        self.check_visibility(registry, name, identity).await
+    }
+
+    /// [`Self::check_read_access`] without its last step, the visibility
+    /// check, for a kind that answers a visibility refusal as absent.
+    pub(super) async fn check_read_grants(
+        &self,
+        registry: &str,
+        name: &str,
+        identity: &Identity,
+        judge_name: bool,
+    ) -> Result<(), CoreError> {
         // RFC 0015 §4.2 — a listing's verb is `releases:list`, by definition of what a
         // listing is: *"version documents, protocol indexes and search results —
         // including the cargo sparse index, which is a version listing whatever its URL
@@ -1188,7 +1202,7 @@ impl LocalRegistryService {
             )
             .await?;
         }
-        self.check_visibility(registry, name, identity).await
+        Ok(())
     }
 
     // ── Beta channel helpers ──────────────────────────────────────────────────
@@ -1258,7 +1272,7 @@ impl LocalRegistryService {
     /// too many is a policy miss the download gate still catches, while a grants
     /// blip that shows every version is the §2.3 disclosure this filter exists to
     /// prevent. The error propagates rather than degrading to a wider document.
-    async fn filter_by_grants(
+    pub(super) async fn filter_by_grants(
         &self,
         registry: &str,
         name: &str,

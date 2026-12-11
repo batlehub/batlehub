@@ -45,6 +45,7 @@ fn published_from_row(r: sqlx::postgres::PgRow) -> Result<PublishedPackage, Core
         version: r.get("version"),
         checksum: r.get("checksum"),
         yanked: r.get("yanked"),
+        yank_reason: r.get("yank_reason"),
         deprecated: r.get("deprecated"),
         deprecation_message: r.get("deprecation_message"),
         unlisted: r.get("unlisted"),
@@ -246,16 +247,24 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         Ok(())
     }
 
-    async fn yank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError> {
+    async fn yank(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        reason: Option<&str>,
+    ) -> Result<(), CoreError> {
         sqlx::query(
             "UPDATE local_packages \
              SET yanked = TRUE, \
+                 yank_reason = $4, \
                  index_metadata = jsonb_set(index_metadata, '{yanked}', 'true') \
              WHERE registry = $1 AND name = $2 AND version = $3 AND status = 'published'",
         )
         .bind(registry)
         .bind(name)
         .bind(version)
+        .bind(reason)
         .execute(&self.pool)
         .await
         .db_err()?;
@@ -266,6 +275,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         sqlx::query(
             "UPDATE local_packages \
              SET yanked = FALSE, \
+                 yank_reason = NULL, \
                  index_metadata = jsonb_set(index_metadata, '{yanked}', 'false') \
              WHERE registry = $1 AND name = $2 AND version = $3 AND status = 'published'",
         )
@@ -484,7 +494,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         name: &str,
     ) -> Result<Vec<PublishedPackage>, CoreError> {
         let rows = sqlx::query(
-            "SELECT registry, name, version, checksum, yanked, deprecated, \
+            "SELECT registry, name, version, checksum, yanked, yank_reason, deprecated, \
                     deprecation_message, unlisted, index_metadata, \
                     published_at, published_by, signature_bytes, signature_type, visibility, \
                     retention_keep \
@@ -509,7 +519,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         version: &str,
     ) -> Result<Option<PublishedPackage>, CoreError> {
         let row = sqlx::query(
-            "SELECT registry, name, version, checksum, yanked, deprecated, \
+            "SELECT registry, name, version, checksum, yanked, yank_reason, deprecated, \
                     deprecation_message, unlisted, index_metadata, \
                     published_at, published_by, signature_bytes, signature_type, visibility, \
                     retention_keep \
@@ -533,7 +543,7 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         registry: &str,
     ) -> Result<Vec<PublishedPackage>, CoreError> {
         let rows = sqlx::query(
-            "SELECT registry, name, version, checksum, yanked, deprecated, \
+            "SELECT registry, name, version, checksum, yanked, yank_reason, deprecated, \
                     deprecation_message, unlisted, index_metadata, \
                     published_at, published_by, signature_bytes, signature_type, visibility, \
                     retention_keep \

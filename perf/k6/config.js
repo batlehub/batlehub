@@ -30,6 +30,7 @@ export const APK_REGISTRY = "perf-apk";
 export const GALAXY_REGISTRY = "perf-galaxy";
 export const DEVFILE_REGISTRY = "perf-devfile";
 export const HELM_REGISTRY = "perf-helm";
+export const CAFFEINE_REGISTRY = "perf-caffeine";
 export const JETBRAINS_REGISTRY = "perf-jetbrains";
 export const PYPI_REGISTRY = "perf-pypi";
 export const NUGET_REGISTRY = "perf-nuget";

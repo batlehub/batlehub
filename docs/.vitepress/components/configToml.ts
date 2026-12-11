@@ -37,6 +37,7 @@ export type RegistryType =
   | "rustup"
   | "devfile"
   | "helm"
+  | "caffeine"
   | "generic";
 export type AuthRole = "admin" | "user" | "anonymous";
 export type StorageBackendType = "filesystem" | "s3";
@@ -508,6 +509,8 @@ export const defaultUpstream: Record<RegistryType, string> = {
   // No public default chart repository: a registry is the one the operator
   // names, and config validation refuses proxy/hybrid without it (RFC 0029 §4.1).
   helm: "",
+  // Local only: packs are published here and nowhere upstream (RFC 0055).
+  caffeine: "",
   generic: "",
 };
 
@@ -545,6 +548,12 @@ export const PROXY_ONLY_TYPES = new Set<RegistryType>([
 ]);
 export const isProxyOnly = (reg: Registry) => PROXY_ONLY_TYPES.has(reg.type);
 
+// Registry kinds that only support local mode. Mirrors
+// `RegistryKind::supports_proxy_mode`, inverted: a caffeine registry is the
+// hub itself and has nothing to mirror (RFC 0055 §4.4).
+export const LOCAL_ONLY_TYPES = new Set<RegistryType>(["caffeine"]);
+export const isLocalOnly = (reg: Registry) => LOCAL_ONLY_TYPES.has(reg.type);
+
 // `deb`/`rpm` registries are the ones that publish signed repository metadata.
 export const REPO_SIGNING_TYPES = new Set<RegistryType>(["deb", "rpm"]);
 // RFC 0020: the registry's own VSIX signature, for the two gallery kinds.
@@ -555,7 +564,7 @@ export function defaultRegistry(type: RegistryType = "npm"): Registry {
     id: seq.registry++,
     name: type,
     type,
-    mode: "proxy",
+    mode: LOCAL_ONLY_TYPES.has(type) ? "local" : "proxy",
     upstreams: defaultUpstream[type],
     storage_backend: "",
     rbac_anonymous: "releases:read, source:read",

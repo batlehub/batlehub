@@ -125,6 +125,7 @@ impl Fixture {
 
     async fn publish(&self, name: &str, version: &str, yanked: bool) {
         let pkg = PublishedPackage {
+            yank_reason: None,
             registry: self.registry.clone(),
             name: name.to_owned(),
             version: version.to_owned(),
@@ -151,7 +152,7 @@ impl Fixture {
             .expect("commit publish");
         if yanked {
             self.local
-                .yank(&self.registry, name, version)
+                .yank(&self.registry, name, version, None)
                 .await
                 .expect("yank");
         }

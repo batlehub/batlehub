@@ -135,6 +135,12 @@ pub fn native_body(kind: RegistryKind, message: &str) -> (&'static str, String) 
             serde_json::json!({ "errors": [{ "code": "DENIED", "message": message }] })
                 .to_string(),
         ),
+        // The error shape of every caffeine route (RFC 0055 §6.4); a refusal
+        // here is always a denial, so its code is constant.
+        RegistryKind::Caffeine => (
+            JSON,
+            serde_json::json!({ "error": message, "code": "denied" }).to_string(),
+        ),
         RegistryKind::Github
         | RegistryKind::Gitlab
         | RegistryKind::Forgejo
@@ -211,8 +217,11 @@ pub const PENDING_RETRY_AFTER_SECS: u64 = 2;
 /// downloading it once it is allowed. Other kinds keep their status until a
 /// real client of theirs has been run against this: npm's heavy suite reads
 /// `SCAN_PENDING` from the `403` body today.
+///
+/// caffeine retries a `503` for up to 30 s, then reports the hold
+/// (RFC 0055 §15 r19).
 pub fn hold_is_retried(kind: RegistryKind) -> bool {
-    matches!(kind, RegistryKind::Cargo)
+    matches!(kind, RegistryKind::Cargo | RegistryKind::Caffeine)
 }
 
 /// A hold that only waits for a scanner: no finding, no age, nothing a retry

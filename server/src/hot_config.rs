@@ -763,6 +763,35 @@ fn build_hot_bundle(
                 )
             })
             .collect(),
+        // caffeine only, read on every `-/policy` request (RFC 0055 §4.3).
+        caffeine_policy: cfg
+            .registries
+            .iter()
+            .filter_map(|r| {
+                let c = r.caffeine.as_ref()?;
+                Some((
+                    r.name.clone(),
+                    batlehub_core::services::local_registry::CaffeineGitPolicy {
+                        deny_direct_git: c.direct_git == batlehub_config::schema::DirectGit::Deny,
+                        allowed_git_hosts: c.allowed_git_hosts.clone(),
+                    },
+                ))
+            })
+            .collect(),
+        caffeine_imports: cfg
+            .registries
+            .iter()
+            .filter_map(|r| {
+                let c = r.caffeine.as_ref().filter(|c| c.imports())?;
+                Some((
+                    r.name.clone(),
+                    batlehub_core::services::caffeine::CaffeineImportConfig {
+                        import_from: c.import_from.clone(),
+                        import_repos: c.import_repos.clone(),
+                    },
+                ))
+            })
+            .collect(),
         grant_repo: grant_repo.clone(),
         user_providers: cfg.user_id_providers(),
         static_token_principals: cfg.static_token_principals(),

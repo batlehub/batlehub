@@ -207,6 +207,7 @@ async fn publish(local_svc: &LocalRegistryService, version: &str) {
     let checksum = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&artifact));
     local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: REGISTRY.to_owned(),
             name: GEM.to_owned(),
             version: version.to_owned(),

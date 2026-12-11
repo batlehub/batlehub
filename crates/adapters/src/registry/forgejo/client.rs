@@ -423,6 +423,26 @@ impl ForgeRegistry for ForgejoRegistryClient {
         })
     }
 
+    /// `GET /repos/{o}/{r}/branches/{name}`: `404` is no branch.
+    async fn has_branch(&self, owner_repo: &str, name: &str) -> Result<bool, CoreError> {
+        let url = format!(
+            "{}/repos/{}/branches/{}",
+            self.api_base_url,
+            percent_encode_path(owner_repo),
+            percent_encode_path(name)
+        );
+        let resp = self.api_get(&url).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        resp.error_for_status().map_err(to_registry_error)?;
+        Ok(true)
+    }
+
+    fn repo_web_url(&self, owner_repo: &str) -> Option<String> {
+        Some(format!("{}/{owner_repo}", self.base_url))
+    }
+
     async fn commit(&self, owner_repo: &str, sha: &str) -> Result<ForgeCommit, CoreError> {
         let url = format!(
             "{}/repos/{}/git/commits/{}",

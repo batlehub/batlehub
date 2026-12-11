@@ -25,6 +25,7 @@ fn request() -> PublishRequest {
     let artifact = bytes::Bytes::from_static(b"no manifest in here");
     let checksum = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&artifact));
     PublishRequest {
+        validator: None,
         registry: "local-npm".to_owned(),
         name: "my-pkg".to_owned(),
         version: "1.0.0".to_owned(),

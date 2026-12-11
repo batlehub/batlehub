@@ -74,6 +74,11 @@ pub mod helm;
 #[cfg(feature = "registry-helm")]
 pub use helm::HelmRegistryClient;
 
+#[cfg(feature = "registry-caffeine")]
+pub mod caffeine;
+#[cfg(feature = "registry-caffeine")]
+pub use caffeine::CaffeinePackArchiver;
+
 #[cfg(feature = "registry-galaxy")]
 pub mod galaxy;
 #[cfg(feature = "registry-galaxy")]

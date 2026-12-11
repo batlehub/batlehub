@@ -49,6 +49,7 @@ async fn publish(
     let checksum = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&artifact));
     local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: registry.to_owned(),
             name: name.to_owned(),
             version: version.to_owned(),
@@ -130,6 +131,7 @@ async fn a_deleted_coordinate_cannot_be_republished() {
 
     let err = local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: "local-npm".to_owned(),
             name: "my-pkg".to_owned(),
             version: "1.4.0".to_owned(),
@@ -276,6 +278,7 @@ async fn a_fully_deleted_name_may_be_republished_but_not_its_old_numbers() {
     // The number is not.
     let err = local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: "local-npm".to_owned(),
             name: "recycled".to_owned(),
             version: "1.0.0".to_owned(),
@@ -371,6 +374,7 @@ async fn a_previous_owner_holds_nothing_over_a_released_name() {
     };
     local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: "local-npm".to_owned(),
             name: "released".to_owned(),
             version: "9.0.0".to_owned(),
@@ -822,6 +826,7 @@ async fn compaction_strips_detail_and_keeps_the_claim() {
     // The claim still refuses a re-publish, which is the reason the row is kept.
     let err = local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: "local-npm".to_owned(),
             name: "old".to_owned(),
             version: "1.0.0".to_owned(),

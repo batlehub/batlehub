@@ -201,7 +201,9 @@ pub fn listing_carries_readmes(kind: RegistryKind) -> bool {
         // `description` is one line; the README is in the archive.
         | RegistryKind::Helm
         // A version list and nothing else (RFC 0043).
-        | RegistryKind::MiseVersions => false,
+        | RegistryKind::MiseVersions
+        // Local only: no upstream listing at all (RFC 0055).
+        | RegistryKind::Caffeine => false,
     }
 }
 
@@ -270,7 +272,9 @@ pub fn listing_carries_links(kind: RegistryKind) -> bool {
         // from the version's resolve, which carries the same entry.
         | RegistryKind::Helm
         // `release_url` is a release page per version, not the project's.
-        | RegistryKind::MiseVersions => false,
+        | RegistryKind::MiseVersions
+        // Local only: no upstream listing at all (RFC 0055).
+        | RegistryKind::Caffeine => false,
     }
 }
 

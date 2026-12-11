@@ -321,6 +321,7 @@ pub async fn maven_put(
                 &local_svc,
                 &notification_svc,
                 PublishRequest {
+                    validator: None,
                     unlisted: false,
                     registry: registry.clone(),
                     name: name.clone(),

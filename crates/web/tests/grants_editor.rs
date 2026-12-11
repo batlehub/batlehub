@@ -436,6 +436,7 @@ async fn gems_app_full(
         parts
             .local_svc
             .publish(PublishRequest {
+                validator: None,
                 registry: GEMS.to_owned(),
                 name: GEM.to_owned(),
                 version: v.to_owned(),

@@ -169,6 +169,7 @@ const COVERAGE: &[(&str, Live, AirGap)] = &[
     // `mise ls-remote`/`mise install` of a registry tool, which is the only kind
     // of tool mise lists through this host; the air-gap case asserts the `404`.
     ("mise-versions", Live::ClosedWorld("mise-versions"), AirGap::Case),
+    ("caffeine", Live::ClosedWorld("caffeine"), AirGap::Case),
 ];
 
 fn repo_root() -> PathBuf {

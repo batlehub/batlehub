@@ -1,3 +1,4 @@
+pub mod caffeine;
 pub mod cargo;
 pub mod common;
 pub mod composer;

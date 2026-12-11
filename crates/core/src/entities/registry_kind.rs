@@ -280,6 +280,11 @@ pub enum RegistryKind {
     /// there is no artifact — the bytes come from the backend's registry. The
     /// install beacon is answered on site and never forwarded (RFC 0043).
     MiseVersions,
+    /// Caffeine's pipeline packs, hosted here and nowhere upstream: one
+    /// `{name}-{version}.tar.zst` per semver version, published or imported
+    /// from a declared forge registry. Local mode only — there is no public
+    /// hub to mirror (RFC 0055).
+    Caffeine,
 }
 
 impl RegistryKind {
@@ -318,6 +323,7 @@ impl RegistryKind {
         Self::Devfile,
         Self::Helm,
         Self::MiseVersions,
+        Self::Caffeine,
     ];
 
     /// The kebab-case wire string for this kind (matches TOML `type = "..."`).
@@ -355,6 +361,7 @@ impl RegistryKind {
             Self::Devfile => "devfile",
             Self::Helm => "helm",
             Self::MiseVersions => "mise-versions",
+            Self::Caffeine => "caffeine",
         }
     }
 
@@ -413,6 +420,14 @@ impl RegistryKind {
                 | Self::Rustup
                 | Self::MiseVersions
         )
+    }
+
+    /// Proxy (and so hybrid) mode needs an upstream speaking the kind's
+    /// protocol. `caffeine` has none: packs live on forges, and a hub is what
+    /// this instance is (RFC 0055 §4.4), so config validation refuses any mode
+    /// but `local` for it.
+    pub fn supports_proxy_mode(&self) -> bool {
+        !matches!(self, Self::Caffeine)
     }
 
     /// `deb`/`rpm` have no universal default upstream (unlike e.g. `npm`'s
@@ -497,7 +512,8 @@ impl RegistryKind {
             | Self::Galaxy
             | Self::Devfile
             | Self::Helm
-            | Self::MiseVersions => true,
+            | Self::MiseVersions
+            | Self::Caffeine => true,
         }
     }
 
@@ -749,6 +765,14 @@ impl RegistryKind {
             ListingDocument::filtered("ChartMuseum `api/charts` listings", &[]),
         ];
 
+        // Composed from local rows through the visibility check, so a blocked,
+        // unlisted or held version is never in them and nothing travels
+        // through `strip` (RFC 0055 §4.3); `FILTERED_ELSEWHERE` records that.
+        const CAFFEINE: &[ListingDocument] = &[
+            ListingDocument::filtered("pack versions (`-/packs/{name}`)", &[]),
+            ListingDocument::filtered("search (`-/search`)", &[]),
+        ];
+
         match self {
             Self::Npm => NPM,
             Self::Nuget => NUGET,
@@ -774,6 +798,7 @@ impl RegistryKind {
             Self::Devfile => DEVFILE,
             Self::Helm => HELM,
             Self::MiseVersions => MISE_VERSIONS,
+            Self::Caffeine => CAFFEINE,
             // `generic` and `jetbrains` mirror an arbitrary file tree by path —
             // there is no listing document in the protocol at all, so there is
             // nothing to say beyond that. (JetBrains *plugins* are the separate
@@ -885,6 +910,8 @@ impl RegistryKind {
             // `README.md` at the chart root — the file `helm show readme` prints.
             // The index carries a one-line `description`, not prose.
             Self::Helm => ReadmeSupport::Archive,
+            // `README.md` at the pack root, as caffeine shows it (RFC 0055 §6.1).
+            Self::Caffeine => ReadmeSupport::Archive,
             Self::Nix => ReadmeSupport::None(
                 "a store path is a NAR and its narinfo; the protocol carries no prose, and the \
                  NAR is a filesystem image rather than a package with a manifest",
@@ -978,6 +1005,9 @@ impl RegistryKind {
             // `data/<tool>.toml`: every version with its `created_at`
             // (RFC 0043 §6.1).
             Self::MiseVersions => UpstreamDetailSupport::Document("versions"),
+            Self::Caffeine => UpstreamDetailSupport::None(
+                "a caffeine registry is local only: there is no upstream to ask",
+            ),
             Self::Nix => UpstreamDetailSupport::None(
                 "a binary cache has no index: it answers one store path at a time, and the path \
                  is computed by the client rather than listed by the cache",
@@ -1025,7 +1055,10 @@ impl RegistryKind {
             | Self::Nix
             | Self::Devfile
             | Self::Helm
-            | Self::MiseVersions => &[],
+            | Self::MiseVersions
+            // No native owner route: yank and the rest are the admin routes
+            // (RFC 0055 §4.2).
+            | Self::Caffeine => &[],
         }
     }
 
@@ -1161,6 +1194,9 @@ impl RegistryKind {
             Self::Devfile => FetchSupport::ByVersion(FetchArtifact::Fixed("layer/devfile.yaml")),
             // One archive per version, `charts/{name}-{version}.tgz`.
             Self::Helm => FetchSupport::ByVersion(FetchArtifact::Fixed("chart")),
+            Self::Caffeine => FetchSupport::None(
+                "a caffeine registry is local only: there is no upstream to fetch a version from",
+            ),
             Self::Nix => FetchSupport::None(
                 "a version is one or more store paths, each a separate build with its own \
                  32-character hash, and the hash is not derivable from the version",
@@ -1241,7 +1277,9 @@ impl RegistryKind {
             | Self::Galaxy
             | Self::Nix
             | Self::Devfile
-            | Self::Helm => &[ReleasesList, ReleasesRead],
+            | Self::Helm
+            // `-/packs/…` is `releases:list`, the archive `releases:read`.
+            | Self::Caffeine => &[ReleasesList, ReleasesRead],
             Self::Deb | Self::Rpm | Self::Pacman | Self::Apk | Self::Jetbrains | Self::Generic => {
                 &[ReleasesRead]
             }
@@ -1588,6 +1626,14 @@ mod tests {
         assert!(RegistryKind::Cargo.supports_local_mode());
         assert!(RegistryKind::Deb.supports_local_mode());
         assert!(RegistryKind::JetbrainsMarketplace.supports_local_mode());
+        // Local only: a hub is what this instance is (RFC 0055 §4.4).
+        assert!(RegistryKind::Caffeine.supports_local_mode());
+        assert!(!RegistryKind::Caffeine.supports_proxy_mode());
+        let no_proxy: Vec<_> = RegistryKind::ALL
+            .iter()
+            .filter(|k| !k.supports_proxy_mode())
+            .collect();
+        assert_eq!(no_proxy, [&RegistryKind::Caffeine]);
     }
 
     #[test]

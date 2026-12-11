@@ -110,6 +110,7 @@ async fn deny_anonymous_app() -> impl TestService {
     parts
         .local_svc
         .publish(PublishRequest {
+            validator: None,
             registry: "reg".to_owned(),
             name: "pkg".to_owned(),
             version: "9.8.7".to_owned(),

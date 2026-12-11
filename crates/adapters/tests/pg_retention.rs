@@ -179,6 +179,7 @@ impl TestEstate {
     /// `delete_version` will go looking for.
     async fn publish(&self, name: &str, version: &str, age_days: i64) {
         let pkg = PublishedPackage {
+            yank_reason: None,
             registry: self.registry.clone(),
             name: name.to_owned(),
             version: version.to_owned(),

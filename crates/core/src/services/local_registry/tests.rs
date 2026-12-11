@@ -43,6 +43,7 @@ fn svc(
 
 fn pkg(registry: &str, name: &str, version: &str) -> PublishedPackage {
     PublishedPackage {
+        yank_reason: None,
         registry: registry.to_owned(),
         name: name.to_owned(),
         version: version.to_owned(),
@@ -86,6 +87,7 @@ async fn publish_rejects_oversized_artifact() {
     let backend = InMemBackend::arc();
     let s = svc(backend, Some(10)); // 10-byte limit
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "npm".into(),
         name: "big".into(),
@@ -159,6 +161,7 @@ async fn enforce_publish_policy_accepts_valid_user_publish() {
 async fn publish_rejects_path_traversal_in_name() {
     let s = svc(InMemBackend::arc(), None);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "npm".into(),
         name: "../../../../etc/cron.d/evil".into(),
@@ -181,6 +184,7 @@ async fn publish_rejects_path_traversal_in_name() {
 async fn publish_rejects_path_traversal_in_version() {
     let s = svc(InMemBackend::arc(), None);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "npm".into(),
         name: "pkg".into(),
@@ -206,6 +210,7 @@ async fn publish_rejects_slash_in_version() {
     // version `1.0.0`), enabling cross-package overwrite. Must be rejected.
     let s = svc(InMemBackend::arc(), None);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "npm".into(),
         name: "pkg".into(),
@@ -273,7 +278,7 @@ async fn svc_under_rule_5(backend: Arc<InMemBackend>) -> LocalRegistryService {
 async fn yank_is_refused_to_a_caller_holding_no_grant() {
     let s = svc_under_rule_5(InMemBackend::arc()).await;
     let err = s
-        .yank("cargo", "serde", "1.0.0", &anon())
+        .yank("cargo", "serde", "1.0.0", &anon(), None)
         .await
         .unwrap_err();
     assert!(
@@ -300,7 +305,7 @@ async fn a_user_yanks_under_the_rule_5_translation() {
     let backend = InMemBackend::arc();
     backend.seed(pkg("cargo", "serde", "1.0.0"));
     let s = svc_under_rule_5(backend).await;
-    s.yank("cargo", "serde", "1.0.0", &user())
+    s.yank("cargo", "serde", "1.0.0", &user(), None)
         .await
         .expect("role:user holds releases:yank under rule 5");
 }
@@ -1065,6 +1070,7 @@ async fn namespace_enforcement_blocks_non_member() {
     let ns = MockTeamNamespace::with_namespace("reg", "frontend", "team-a");
     let s = svc_with_ns(backend, ns);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "reg".into(),
         name: "frontend/utils".into(),
@@ -1089,6 +1095,7 @@ async fn namespace_enforcement_allows_member() {
     let ns = MockTeamNamespace::with_namespace("reg", "frontend", "team-a");
     let s = svc_with_ns(backend, ns);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "reg".into(),
         name: "frontend/utils".into(),
@@ -1109,6 +1116,7 @@ async fn namespace_enforcement_admin_bypasses() {
     let ns = MockTeamNamespace::with_namespace("reg", "frontend", "team-a");
     let s = svc_with_ns(backend, ns);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "reg".into(),
         name: "frontend/utils".into(),
@@ -1132,6 +1140,7 @@ async fn no_namespace_claim_allows_any_user() {
     let ns = MockTeamNamespace::arc(); // no namespaces
     let s = svc_with_ns(backend, ns);
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "reg".into(),
         name: "any/package".into(),
@@ -1257,6 +1266,7 @@ async fn publish_second_version_inherits_visibility() {
     let s = svc_with_ns(backend, ns);
 
     let req = PublishRequest {
+        validator: None,
         unlisted: false,
         registry: "reg".into(),
         name: "my-pkg".into(),
@@ -1289,7 +1299,7 @@ async fn yank_blocks_non_member_in_claimed_namespace() {
     let ns = MockTeamNamespace::with_namespace("reg", "frontend", "team-a");
     let s = svc_with_ns(backend, ns);
     let err = s
-        .yank("reg", "frontend/utils", "1.0.0", &non_member())
+        .yank("reg", "frontend/utils", "1.0.0", &non_member(), None)
         .await
         .unwrap_err();
     assert!(
@@ -1305,7 +1315,7 @@ async fn yank_allows_namespace_member() {
     let ns = MockTeamNamespace::with_namespace("reg", "frontend", "team-a");
     let s = svc_with_ns(backend, ns);
     assert!(s
-        .yank("reg", "frontend/utils", "1.0.0", &member())
+        .yank("reg", "frontend/utils", "1.0.0", &member(), None)
         .await
         .is_ok());
 }
@@ -1317,7 +1327,7 @@ async fn yank_admin_bypasses_namespace() {
     let ns = MockTeamNamespace::with_namespace("reg", "frontend", "team-a");
     let s = svc_with_ns(backend, ns);
     assert!(s
-        .yank("reg", "frontend/utils", "1.0.0", &admin_id())
+        .yank("reg", "frontend/utils", "1.0.0", &admin_id(), None)
         .await
         .is_ok());
 }
@@ -1329,7 +1339,7 @@ async fn yank_unclaimed_package_allows_any_user() {
     let ns = MockTeamNamespace::arc(); // no claims
     let s = svc_with_ns(backend, ns);
     assert!(s
-        .yank("reg", "unclaimed/pkg", "1.0.0", &non_member())
+        .yank("reg", "unclaimed/pkg", "1.0.0", &non_member(), None)
         .await
         .is_ok());
 }
@@ -1343,7 +1353,10 @@ async fn yank_rejects_non_owner_of_claimed_package() {
     ownership.seed("npm", "pkg", "owner1");
     s.ownership = Some(ownership);
 
-    let err = s.yank("npm", "pkg", "1.0.0", &user()).await.unwrap_err(); // user() is "u1", not an owner
+    let err = s
+        .yank("npm", "pkg", "1.0.0", &user(), None)
+        .await
+        .unwrap_err(); // user() is "u1", not an owner
     assert!(
         matches!(err, CoreError::AccessDenied(_)),
         "yank by a non-owner of a claimed package must be denied, got {err:?}"
@@ -1359,7 +1372,7 @@ async fn yank_allows_owner_of_claimed_package() {
     ownership.seed("npm", "pkg", "u1");
     s.ownership = Some(ownership);
 
-    assert!(s.yank("npm", "pkg", "1.0.0", &user()).await.is_ok());
+    assert!(s.yank("npm", "pkg", "1.0.0", &user(), None).await.is_ok());
 }
 
 #[tokio::test]
@@ -1391,6 +1404,7 @@ async fn unyank_allows_namespace_member() {
 
 fn publish_req(registry: &str, name: &str, version: &str, publisher: Identity) -> PublishRequest {
     PublishRequest {
+        validator: None,
         unlisted: false,
         registry: registry.into(),
         name: name.into(),
@@ -1578,6 +1592,7 @@ fn seed_version(
     sig_type: Option<String>,
 ) {
     backend.seed(PublishedPackage {
+        yank_reason: None,
         registry: "npm".into(),
         name: "pkg".into(),
         version: "1.0.0".into(),
@@ -2562,8 +2577,14 @@ impl crate::ports::LocalRegistryBackend for CommitFailBackend {
     async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
         self.inner.publish(pkg).await
     }
-    async fn yank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError> {
-        self.inner.yank(registry, name, version).await
+    async fn yank(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        reason: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.inner.yank(registry, name, version, reason).await
     }
     async fn unyank(&self, registry: &str, name: &str, version: &str) -> Result<(), CoreError> {
         self.inner.unyank(registry, name, version).await
@@ -3126,6 +3147,7 @@ mod write_verbs {
 
     fn publish_req() -> PublishRequest {
         PublishRequest {
+            validator: None,
             unlisted: false,
             registry: "npm".into(),
             name: "pkg".into(),
@@ -3201,7 +3223,7 @@ mod write_verbs {
             registry_granting(&[Action::ReleasesPublish]),
         );
         let err = publisher_only
-            .yank("npm", "pkg", "1.0.0", &user())
+            .yank("npm", "pkg", "1.0.0", &user(), None)
             .await
             .unwrap_err();
         assert!(
@@ -3214,7 +3236,7 @@ mod write_verbs {
             registry_granting(&[Action::ReleasesYank]),
         );
         yanker
-            .yank("npm", "pkg", "1.0.0", &user())
+            .yank("npm", "pkg", "1.0.0", &user(), None)
             .await
             .expect("the control: releases:yank does carry yank");
         let err = yanker
@@ -4320,6 +4342,7 @@ mod version_grant_filter {
     async fn the_filter_does_not_resurrect_an_unlisted_version() {
         let backend = InMemBackend::arc();
         backend.seed(PublishedPackage {
+            yank_reason: None,
             unlisted: true,
             ..pkg("npm", "pkg", "2.0.0")
         });
@@ -5075,7 +5098,7 @@ impl crate::ports::LocalRegistryBackend for DownBackend {
     async fn commit_publish(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
         Err(down())
     }
-    async fn yank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+    async fn yank(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<(), CoreError> {
         Err(down())
     }
     async fn unyank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
@@ -5126,4 +5149,475 @@ async fn get_version_meta_is_none_for_an_absent_version() {
         .await
         .unwrap()
         .is_some());
+}
+
+// ── RFC 0055: the publish validator and caffeine's republish ─────────────────
+
+mod publish_validator {
+    use super::*;
+
+    struct Validator(Result<serde_json::Value, fn() -> CoreError>);
+
+    #[async_trait]
+    impl PublishValidator for Validator {
+        async fn validate(
+            &self,
+            _: &Bytes,
+            package: &PackageId,
+        ) -> Result<serde_json::Value, CoreError> {
+            assert_eq!(package.name, "pkg");
+            self.0.clone().map_err(|f| f())
+        }
+    }
+
+    fn quota_svc(
+        backend: Arc<dyn crate::ports::LocalRegistryBackend>,
+    ) -> (LocalRegistryService, Arc<MockQuotaRepo>, Arc<MemStore>) {
+        let mut s = svc(backend, None);
+        let repo = MockQuotaRepo::arc();
+        let mut configs = HashMap::new();
+        configs.insert(
+            "npm".to_owned(),
+            RegistryQuotaConfig {
+                max_storage_bytes_per_user: Some(1_000),
+                max_packages_per_user: None,
+                warn_threshold: 0.8,
+                enforcement: QuotaEnforcement::Block,
+            },
+        );
+        s.quota = Some(Arc::new(QuotaService::new(repo.clone(), configs)));
+        let store = MemStore::arc();
+        s.storage = store.clone();
+        (s, repo, store)
+    }
+
+    #[tokio::test]
+    async fn a_refusing_validator_revokes_the_quota_and_stores_nothing() {
+        for refusal in [
+            (|| CoreError::InvalidInput("no pack.yaml".into())) as fn() -> CoreError,
+            || CoreError::PayloadTooLarge("over 64 MiB unpacked".into()),
+        ] {
+            let backend = InMemBackend::arc();
+            let (s, repo, store) = quota_svc(backend.clone());
+            let mut req = publish_req("npm", "pkg", "1.0.0", user());
+            req.validator = Some(Arc::new(Validator(Err(refusal))));
+            let err = s.publish(req).await.unwrap_err();
+            assert_eq!(err.to_string(), refusal().to_string());
+            assert_eq!(*repo.usage.lock().unwrap(), (0, 0), "quota revoked");
+            assert!(backend.versions.lock().unwrap().is_empty(), "no row");
+            assert!(
+                !store.exists("local:npm/pkg/1.0.0").await.unwrap(),
+                "no bytes"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepting_validators_metadata_is_what_is_stored() {
+        let backend = InMemBackend::arc();
+        let (s, _, store) = quota_svc(backend.clone());
+        let mut req = publish_req("npm", "pkg", "1.0.0", user());
+        req.validator = Some(Arc::new(Validator(Ok(
+            serde_json::json!({ "description": "from pack.yaml" }),
+        ))));
+        s.publish(req).await.unwrap();
+        let stored = backend.versions.lock().unwrap()[0].index_metadata.clone();
+        assert_eq!(
+            stored,
+            serde_json::json!({ "description": "from pack.yaml" })
+        );
+        assert!(store.exists("local:npm/pkg/1.0.0").await.unwrap());
+    }
+
+    /// The row store's refusals as Postgres and the adapters' in-memory store
+    /// give them: a published row or one still pending refuses the reservation.
+    #[derive(Default)]
+    struct RowStore {
+        published: Mutex<Vec<PublishedPackage>>,
+        pending: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl crate::ports::LocalRegistryBackend for RowStore {
+        async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+            let held = self
+                .published
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.version == pkg.version);
+            if held || *self.pending.lock().unwrap() {
+                return Err(CoreError::Conflict(format!(
+                    "{}@{} already published in registry '{}'",
+                    pkg.name, pkg.version, pkg.registry
+                )));
+            }
+            self.published.lock().unwrap().push(pkg);
+            Ok(())
+        }
+        async fn get_versions(&self, _: &str, _: &str) -> Result<Vec<PublishedPackage>, CoreError> {
+            Ok(self.published.lock().unwrap().clone())
+        }
+        async fn exists(&self, _: &str, _: &str) -> Result<bool, CoreError> {
+            Ok(!self.published.lock().unwrap().is_empty())
+        }
+        async fn yank(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn unyank(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn deprecate(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn undeprecate(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn unlist(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn relist(&self, _: &str, _: &str, _: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn set_channel(&self, _: &str, _: &str, _: &str, _: &str) -> Result<bool, CoreError> {
+            Ok(false)
+        }
+    }
+
+    async fn republish(
+        kind: &'static str,
+        checksum: &str,
+        pending: bool,
+    ) -> (
+        Result<QuotaCheck, CoreError>,
+        Arc<MockQuotaRepo>,
+        Arc<RowStore>,
+    ) {
+        let backend = Arc::new(RowStore::default());
+        let (s, repo, _) = quota_svc(backend.clone());
+        s.hot.write().await.registries.insert(
+            "npm".to_owned(),
+            Arc::new(super::storage_key_collisions::KindClient(kind)),
+        );
+        let mut first = publish_req("npm", "pkg", "1.0.0", user());
+        first.index_metadata = serde_json::json!({ "stored": true });
+        s.publish(first).await.unwrap();
+        *backend.pending.lock().unwrap() = pending;
+        if pending {
+            backend.published.lock().unwrap().clear();
+        }
+        let mut again = publish_req("npm", "pkg", "1.0.0", user());
+        again.checksum = checksum.into();
+        again.index_metadata = serde_json::json!({ "stored": false });
+        (s.publish(again).await, repo, backend)
+    }
+
+    #[tokio::test]
+    async fn caffeine_republishing_the_same_bytes_succeeds_and_keeps_the_stored_metadata() {
+        let (result, repo, backend) = republish("caffeine", "ABC", false).await;
+        result.expect("same SHA-256: success");
+        let rows = backend.published.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].index_metadata,
+            serde_json::json!({ "stored": true })
+        );
+        assert_eq!(*repo.usage.lock().unwrap(), (7, 1), "charged once");
+    }
+
+    #[tokio::test]
+    async fn caffeine_republishing_other_bytes_is_the_immutability_conflict() {
+        let (result, repo, _) = republish("caffeine", "def", false).await;
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Conflict(m) if m.contains("already held with another sha256")),
+            "{err:?}"
+        );
+        assert_eq!(*repo.usage.lock().unwrap(), (7, 1));
+    }
+
+    #[tokio::test]
+    async fn caffeine_republishing_over_a_pending_row_says_retry() {
+        let (result, _, _) = republish("caffeine", "abc", true).await;
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Conflict(m) if m.contains("publish of this version is in progress, retry after")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn other_kinds_keep_the_conflict_on_the_same_bytes() {
+        let (result, _, _) = republish("npm", "abc", false).await;
+        assert!(matches!(result, Err(CoreError::Conflict(m)) if m.contains("already published")));
+    }
+}
+
+/// RFC 0055 §14, the `eco_caffeine.rs` unit row: `requires` held / not held /
+/// hidden / git, and `latest` with every version yanked, with a held version
+/// and with an unreadable verdict store.
+mod caffeine {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::entities::{SecurityMode, SecurityPolicy, Verdict, VerdictState, Visibility};
+    use crate::ports::{PackMeta, PackRequire, VerdictRepository};
+
+    fn meta(requires: &[(&str, &str)]) -> PackMeta {
+        PackMeta {
+            name: "site".into(),
+            version: "1.0.0".into(),
+            description: None,
+            keywords: vec![],
+            requires: requires
+                .iter()
+                .map(|(n, v)| {
+                    (
+                        (*n).to_owned(),
+                        PackRequire::Hub {
+                            hub: (*n).to_owned(),
+                            version: (*v).to_owned(),
+                        },
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+            readme: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn requires_lists_absent_and_hidden_alike_and_passes_held_ones() {
+        let backend = InMemBackend::arc();
+        backend.seed(pkg("reg", "base", "1.0.0"));
+        backend.seed(pkg("reg", "secret", "1.0.0"));
+        let ns = MockTeamNamespace::with_namespace("reg", "secret", "team-a");
+        ns.visibility
+            .lock()
+            .unwrap()
+            .insert(("reg".into(), "secret".into()), Visibility::Team);
+        let s = svc_with_ns(backend, ns);
+        let m = meta(&[("base", "1.0.0"), ("secret", "1.0.0"), ("gone", "2.0.0")]);
+
+        let err = s
+            .check_requires("reg", &m, &non_member())
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains("  secret (hub: secret @ 1.0.0)"), "{err}");
+        assert!(err.contains("  gone (hub: gone @ 2.0.0)"), "{err}");
+        assert!(!err.contains("base"), "{err}");
+        assert!(
+            err.contains(
+                "site 1.0.0 requires packs this registry does not hold or you cannot see:"
+            ),
+            "{err}"
+        );
+
+        let err = s
+            .check_requires("reg", &m, &member())
+            .await
+            .expect_err("gone is still absent")
+            .to_string();
+        assert!(!err.contains("secret"), "a member sees it: {err}");
+        assert!(s
+            .check_requires("reg", &meta(&[("base", "1.0.0")]), &non_member())
+            .await
+            .is_ok());
+        // A version not held is absent even when another version of it is.
+        assert!(s
+            .check_requires("reg", &meta(&[("base", "9.9.9")]), &member())
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn a_git_requires_is_the_archives_refusal_before_the_database() {
+        let mut m = meta(&[]);
+        m.requires.insert(
+            "tools".into(),
+            PackRequire::Other {
+                source: "git: https://x/t @ v1".into(),
+            },
+        );
+        assert!(m
+            .refuse_non_hub()
+            .expect_err("refused")
+            .to_string()
+            .contains("tools (git: https://x/t @ v1)"));
+    }
+
+    /// Verdicts for `held` versions, or a store that cannot be read.
+    struct Verdicts(Option<Vec<Verdict>>);
+
+    #[async_trait]
+    impl VerdictRepository for Verdicts {
+        async fn upsert(&self, _: &Verdict) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn get(&self, _: &PackageId) -> Result<Option<Verdict>, CoreError> {
+            Ok(None)
+        }
+        async fn list_for_package(&self, _: &str, _: &str) -> Result<Vec<Verdict>, CoreError> {
+            self.0
+                .clone()
+                .ok_or_else(|| CoreError::Database("down".into()))
+        }
+        async fn list_by_state(
+            &self,
+            _: &str,
+            _: VerdictState,
+            _: u64,
+        ) -> Result<Vec<Verdict>, CoreError> {
+            Ok(vec![])
+        }
+        async fn list_due_for_rescan(
+            &self,
+            _: &str,
+            _: chrono::DateTime<Utc>,
+            _: u64,
+        ) -> Result<Vec<PackageId>, CoreError> {
+            Ok(vec![])
+        }
+    }
+
+    fn held(version: &str) -> Verdict {
+        Verdict {
+            package: PackageId::new("reg", "p", version),
+            state: VerdictState::Quarantined,
+            reason_codes: vec![crate::entities::ReasonCode::ScanPending],
+            findings: vec![],
+            policy_ref: String::new(),
+            available_at: None,
+            evaluated_at: Utc::now(),
+            last_scanned_at: None,
+            scanners_done: vec![],
+        }
+    }
+
+    fn svc(rows: &[(&str, bool)], verdicts: Option<Verdicts>) -> LocalRegistryService {
+        let backend = InMemBackend::arc();
+        for (v, yanked) in rows {
+            let mut p = pkg("reg", "p", v);
+            p.yanked = *yanked;
+            backend.seed(p);
+        }
+        svc_on(backend, verdicts)
+    }
+
+    fn svc_on(backend: Arc<InMemBackend>, verdicts: Option<Verdicts>) -> LocalRegistryService {
+        let mut hot = HotConfig::default();
+        if let Some(v) = verdicts {
+            let mut policy = SecurityPolicy::defaults_for("reg");
+            policy.mode = SecurityMode::Block;
+            hot.security.insert("reg".into(), policy);
+            hot.verdicts = Some(Arc::new(v) as Arc<dyn VerdictRepository>);
+        }
+        LocalRegistryService {
+            backend,
+            storage: Arc::new(NoopStorage),
+            hot: new_hot_lock(hot),
+            quota: None,
+            ownership: None,
+            team_namespace: None,
+            sbom: None,
+            explore_cache: None,
+            package_repo: None,
+            readme: None,
+        }
+    }
+
+    fn versions(pack: &CaffeinePack) -> Vec<&str> {
+        pack.versions.iter().map(|p| p.version.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn latest_skips_yanked_held_and_pre_releases_and_a_store_error_hides_all() {
+        let all_yanked = svc(&[("1.0.0", true), ("1.1.0", true)], None);
+        let pack = all_yanked.caffeine_pack("reg", "p", &user()).await.unwrap();
+        assert_eq!(pack.latest, None);
+        assert_eq!(versions(&pack), ["1.1.0", "1.0.0"], "yanked stay listed");
+
+        let rows = [("1.0.0", false), ("1.1.0", false), ("2.0.0-rc.1", false)];
+        let pack = svc(&rows, None)
+            .caffeine_pack("reg", "p", &user())
+            .await
+            .unwrap();
+        assert_eq!(
+            pack.latest.as_deref(),
+            Some("1.1.0"),
+            "a release beats a pre-release"
+        );
+        assert_eq!(versions(&pack), ["2.0.0-rc.1", "1.1.0", "1.0.0"]);
+
+        let s = svc(&rows[..2], Some(Verdicts(Some(vec![held("1.1.0")]))));
+        let pack = s.caffeine_pack("reg", "p", &user()).await.unwrap();
+        assert_eq!(pack.latest.as_deref(), Some("1.0.0"));
+        assert_eq!(versions(&pack), ["1.0.0"], "a held version is not listed");
+        let v = s
+            .caffeine_version("reg", "p", "1.1.0", &user())
+            .await
+            .unwrap();
+        assert!(matches!(v.hold, Some(CaffeineHold::Verdict(_))));
+
+        let s = svc(&rows[..2], Some(Verdicts(None)));
+        let pack = s.caffeine_pack("reg", "p", &user()).await.unwrap();
+        assert_eq!(pack.latest, None, "fails closed");
+        assert!(pack.versions.is_empty());
+        let v = s
+            .caffeine_version("reg", "p", "1.0.0", &user())
+            .await
+            .unwrap();
+        assert!(matches!(v.hold, Some(CaffeineHold::Unknown)));
+    }
+
+    #[tokio::test]
+    async fn search_fails_closed_on_verdicts_and_loud_on_storage() {
+        let rows = [("1.0.0", false)];
+        let hits = svc(&rows, None)
+            .caffeine_search("reg", "p", 50, &user())
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1, "the control");
+        assert_eq!(hits[0].latest, "1.0.0");
+
+        let hidden = svc(&rows, Some(Verdicts(None)))
+            .caffeine_search("reg", "p", 50, &user())
+            .await
+            .unwrap();
+        assert!(hidden.is_empty(), "a verdict store error hides the pack");
+
+        let backend = InMemBackend::arc();
+        backend.seed(pkg("reg", "p", "1.0.0"));
+        backend
+            .names_down
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let err = svc_on(backend, None)
+            .caffeine_search("reg", "p", 50, &user())
+            .await
+            .expect_err("a storage error is never an empty answer");
+        assert!(matches!(err, CoreError::Database(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn search_reads_at_most_the_candidate_cap_but_always_the_exact_name() {
+        let backend = InMemBackend::arc();
+        for i in 0..=CAFFEINE_SEARCH_CANDIDATES {
+            backend.seed(pkg("reg", &format!("a{i:05}"), "1.0.0"));
+        }
+        backend.seed(pkg("reg", "zz", "1.0.0"));
+        let s = svc_on(backend, None);
+        let hits = s.caffeine_search("reg", "a", 50, &user()).await.unwrap();
+        assert_eq!(hits.len(), 50);
+        // `pkg` has no description: "zz" matches by name only, past the cap.
+        let hits = s.caffeine_search("reg", "zz", 50, &user()).await.unwrap();
+        assert_eq!(hits.len(), 1, "the exact name is read before the cap");
+        let hits = s.caffeine_search("reg", "z", 50, &user()).await.unwrap();
+        assert!(hits.is_empty(), "past the cap, a partial match is not read");
+    }
 }

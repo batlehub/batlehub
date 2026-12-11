@@ -222,6 +222,7 @@ async fn a_mixed_case_crate_stored_before_folding_stays_reachable() {
     let sha = hex::encode(Sha256::digest(&body));
     backend
         .publish(PublishedPackage {
+            yank_reason: None,
             registry: "local-cargo".into(),
             name: "MyCrate".into(),
             version: "0.1.0".into(),

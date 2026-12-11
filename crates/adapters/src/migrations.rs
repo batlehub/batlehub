@@ -311,6 +311,11 @@ pub fn embedded_migrator() -> Migrator {
             "storage key prefix indexes",
             "../migrations/077_storage_key_prefix_indexes.sql"
         ),
+        mig!(
+            78,
+            "local packages yank reason",
+            "../migrations/078_local_packages_yank_reason.sql"
+        ),
     ])
 }
 

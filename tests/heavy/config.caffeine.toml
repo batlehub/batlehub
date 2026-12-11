@@ -1,0 +1,95 @@
+# Server configuration for the heavy caffeine suite (tests/heavy/caffeine.sh),
+# RFC 0055 §6.P phase 4: the real `caffeine` client against a real instance.
+#
+# See tests/heavy/config.npm.toml for the env-var conventions: `${HEAVY_RUN}`
+# keeps each run's registries out of the last one's, and the port and storage
+# path arrive through `PROXY_CACHE__SERVER__PORT` / `PROXY_CACHE__STORAGE__PATH`.
+#
+# What curl already proves (closed_world.sh `phase_caffeine`: refused archives,
+# `requires` at publish, ownership, import) is not repeated here. This suite is
+# what only the client can say: that it installs, refuses, warns and searches
+# the way the server's answers mean.
+
+[server]
+host = "127.0.0.1"
+port = 8210
+# This process also drains the scan queue of the held hub (obs. 12).
+roles = ["proxy", "worker"]
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 5
+
+[[auth]]
+type = "token"
+
+# The publisher: `*`, so `releases:overwrite` too (obs. 2).
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+# The installer: reads through the registry grant below, nothing else.
+[[auth.tokens]]
+value = "heavy-caffeine-reader"
+role = "user"
+user_id = "caffeine-reader"
+
+# Obs. 11: reads everywhere, but `secret` is set `private` by the suite.
+[[auth.tokens]]
+value = "heavy-caffeine-outsider"
+role = "user"
+user_id = "caffeine-outsider"
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-caffeine-storage"
+
+[worker]
+max_concurrent = 2
+max_attempts = 1
+job_timeout_secs = 60
+
+# ── The hub: no direct git (obs. 1, 2, 9, 10, 11) ─────────────────────────────
+[[registries]]
+type = "caffeine"
+name = "caffeine-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"user:caffeine-reader" = ["releases:read", "releases:list", "source:read"]
+"user:caffeine-outsider" = ["releases:read", "releases:list", "source:read"]
+
+[registries.caffeine]
+direct_git = "deny"
+
+# ── The held hub (obs. 12) ────────────────────────────────────────────────────
+#
+# Every version published here is held: `min_age_secs` cannot go below an
+# hour, and a local publish is dated now. That is the state obs. 12 shows the
+# client, and why the hub above has no `[security]`.
+[[registries]]
+type = "caffeine"
+name = "caffeine-held-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"user:caffeine-reader" = ["releases:read", "releases:list", "source:read"]
+
+[registries.security]
+mode = "block"
+min_age_secs = 3600
+mature_age_secs = 3600
+scanners = ["osv"]
+max_severity = "high"

@@ -3275,7 +3275,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BulkPackageRequest"
+                "$ref": "#/components/schemas/BulkYankRequest"
               }
             }
           },
@@ -3291,6 +3291,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "A reason above 500 characters or with control characters"
           },
           "403": {
             "description": "`releases:yank` required, or explicit ownership of every package on a kind whose owners may yank"
@@ -3351,6 +3354,87 @@
           },
           "404": {
             "description": "Registry not found"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/registries/{registry}/caffeine/import": {
+      "post": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "Import a caffeine pack from a forge registry.",
+        "operationId": "caffeine_import",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "The caffeine registry imported into",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaffeineImportBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Already held with the same sha256; nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeineImportResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Imported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeineImportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an owner/repo, an unsafe ref or subdir, a commit SHA, a ref both tag and branch, or the pack refused (RFC 0055 §4.4)"
+          },
+          "403": {
+            "description": "`releases:publish` on the name here, or `source:read` on the repo in the forge registry, is missing; nothing was fetched"
+          },
+          "404": {
+            "description": "No import configured here, a forge or repo this registry does not import from, or no such tag or branch"
+          },
+          "409": {
+            "description": "Held with another sha256, burned, or a publish of it in progress"
+          },
+          "413": {
+            "description": "The tarball or the pack is above its caps"
+          },
+          "429": {
+            "description": "This replica already runs its 4 imports; see `Retry-After`"
+          },
+          "502": {
+            "description": "The forge failed; nothing was stored"
+          },
+          "504": {
+            "description": "The forge did not finish within 2 minutes; nothing was stored"
           }
         },
         "security": [
@@ -12399,6 +12483,415 @@
           },
           "404": {
             "description": "Unknown registry, or an attachment this instance has not served a release document for"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/caffeine/-/packs/{name}": {
+      "get": {
+        "tags": [
+          "proxy/caffeine"
+        ],
+        "summary": "A pack's versions, newest first, and its `latest`.",
+        "operationId": "caffeine_versions",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pack name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Listed versions; yanked ones included, never latest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeinePackVersions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a pack name"
+          },
+          "403": {
+            "description": "Access denied, or every version blocked"
+          },
+          "404": {
+            "description": "Not published here, or unknown registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/caffeine/-/packs/{name}/{version}": {
+      "get": {
+        "tags": [
+          "proxy/caffeine"
+        ],
+        "summary": "One version's metadata, yanked and unlisted versions included.",
+        "operationId": "caffeine_version",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pack name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Semver version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version's metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeinePackMetadata"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a pack coordinate"
+          },
+          "403": {
+            "description": "Access denied, or the version is blocked"
+          },
+          "404": {
+            "description": "Not published here, or unknown registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/caffeine/-/policy": {
+      "get": {
+        "tags": [
+          "proxy/caffeine"
+        ],
+        "summary": "The registry's git policy, from its config only.",
+        "operationId": "caffeine_policy",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registry's git policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeinePolicy"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/caffeine/-/search": {
+      "get": {
+        "tags": [
+          "proxy/caffeine"
+        ],
+        "summary": "Packs whose latest version matches every word of the query.",
+        "description": "A word matches the name, the description or a keyword, case-insensitively;\nthe exact name comes first, then the rest by name.",
+        "operationId": "caffeine_search",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "At most 10 words of at most 64 characters, all of which must match.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 50; 50 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching packs; [] when none or no word",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CaffeineSearchRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 10 words, a word above 64 characters, or limit outside 1-50"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry"
+          },
+          "503": {
+            "description": "The package store could not be read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/caffeine/{name}/{version}/{file}": {
+      "get": {
+        "tags": [
+          "proxy/caffeine"
+        ],
+        "summary": "The pack archive, byte-exact; a yanked version's too.",
+        "operationId": "caffeine_archive",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pack name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Semver version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "description": "Exactly {name}-{version}.tar.zst",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The .tar.zst",
+            "content": {
+              "application/zstd": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a pack coordinate or file name"
+          },
+          "403": {
+            "description": "Access denied, blocked, or held by a verdict"
+          },
+          "404": {
+            "description": "Not published here, deleted, or unknown registry"
+          },
+          "503": {
+            "description": "Waiting for its first scan; retry after Retry-After"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "proxy/caffeine"
+        ],
+        "summary": "Publish a pack version, validated against RFC 0055 §4.4.",
+        "description": "`201` with its metadata, or `200` with the stored metadata when these very\nbytes are already held.",
+        "operationId": "caffeine_publish",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pack name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Semver version, equal to pack.yaml's",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "description": "Exactly {name}-{version}.tar.zst",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The .tar.zst",
+          "content": {
+            "application/zstd": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Already held with the same sha256; nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeinePackMetadata"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaffeinePackMetadata"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a pack coordinate, or the archive refused (RFC 0055 §4.4), every missing requires listed"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Unknown registry"
+          },
+          "409": {
+            "description": "Held with other bytes, burned, or a publish of it in progress"
+          },
+          "413": {
+            "description": "Above 16 MiB, 64 MiB unpacked or 5 000 entries"
           }
         },
         "security": [
@@ -25785,6 +26278,28 @@
           }
         }
       },
+      "BulkYankRequest": {
+        "type": "object",
+        "description": "`bulk-yank`'s body: the versions, and why (RFC 0055 §15 r18).",
+        "required": [
+          "packages"
+        ],
+        "properties": {
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkPackageItem"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stored beside each version and shown where its metadata is (caffeine's\n`yank_reason`). At most 500 characters, no control characters."
+          }
+        }
+      },
       "BundleHistoryResponse": {
         "type": "object",
         "required": [
@@ -25928,6 +26443,256 @@
           },
           "serve_stale": {
             "type": "boolean"
+          }
+        }
+      },
+      "CaffeineDirectGit": {
+        "type": "string",
+        "description": "`-/policy`'s `direct_git`.",
+        "enum": [
+          "allow",
+          "deny"
+        ]
+      },
+      "CaffeineImportBody": {
+        "type": "object",
+        "required": [
+          "from",
+          "repo",
+          "ref",
+          "name"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "A forge registry (`github`, `gitlab`, `forgejo` kind) named in this\nregistry's `import_from`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The pack name; must equal the packed `pack.yaml`'s."
+          },
+          "ref": {
+            "type": "string",
+            "description": "A tag or a branch; never a commit SHA, never a name that is both."
+          },
+          "repo": {
+            "type": "string",
+            "description": "`owner/repo` (GitLab: the project path), matching `import_repos`."
+          },
+          "subdir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The pack's folder in the repository; the root when absent."
+          }
+        }
+      },
+      "CaffeineImportResponse": {
+        "type": "object",
+        "required": [
+          "created",
+          "pack"
+        ],
+        "properties": {
+          "created": {
+            "type": "boolean",
+            "description": "`false`: the version was already held with the same sha256, and\nnothing was written."
+          },
+          "held": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the version is not served yet — the hold's reason codes\n(`SCAN_PENDING`), or a sentence when the caller may not read them;\n`null` when it is served."
+          },
+          "pack": {
+            "$ref": "#/components/schemas/CaffeinePackMetadata"
+          }
+        }
+      },
+      "CaffeinePackMetadata": {
+        "type": "object",
+        "description": "One version's metadata (RFC 0055 §4.2). Every field is always present.",
+        "required": [
+          "name",
+          "version",
+          "sha256",
+          "size",
+          "keywords",
+          "requires",
+          "yanked",
+          "provenance",
+          "published_at"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "object",
+            "description": "`{ \"kind\": \"publish\" }`, or the import's source."
+          },
+          "published_at": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quarantine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaffeineQuarantine"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requires": {
+            "type": "object",
+            "description": "`{ <dep>: { hub, version } }`."
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          },
+          "yank_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "yanked": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CaffeinePackVersionRow": {
+        "type": "object",
+        "required": [
+          "version",
+          "yanked",
+          "published_at"
+        ],
+        "properties": {
+          "published_at": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "yanked": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CaffeinePackVersions": {
+        "type": "object",
+        "description": "`-/packs/{name}`.",
+        "required": [
+          "name",
+          "versions"
+        ],
+        "properties": {
+          "latest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newest listed version that is not yanked; a pre-release only when\nno release qualifies. `null` when none does."
+          },
+          "name": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaffeinePackVersionRow"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
+      "CaffeinePolicy": {
+        "type": "object",
+        "description": "`-/policy` (RFC 0055 §4.3): what the registry tells clients about git\nsources. Advice the client applies, not a control.",
+        "required": [
+          "direct_git",
+          "allowed_git_hosts"
+        ],
+        "properties": {
+          "allowed_git_hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With `allow`: the git hosts clients may fetch from; empty means any."
+          },
+          "direct_git": {
+            "$ref": "#/components/schemas/CaffeineDirectGit"
+          }
+        }
+      },
+      "CaffeineQuarantine": {
+        "type": "object",
+        "description": "Why a version is held (RFC 0018); `reason` is withheld from a caller who\nmay not read it.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "CaffeineSearchRow": {
+        "type": "object",
+        "description": "One `-/search` row.",
+        "required": [
+          "name",
+          "latest"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -35579,6 +36344,10 @@
     {
       "name": "proxy/devfile",
       "description": "Devfile registries (Eclipse Che, registry-library, odo) — the stack catalogue as a registry kind: the legacy and v2 indexes filtered registry-wide, each stack version's devfile, OCI manifest and layers relayed byte-exact and verified, a digest served only when an allowed version names it"
+    },
+    {
+      "name": "proxy/caffeine",
+      "description": "Caffeine pack registries (RFC 0055) — local only: a pack's versions and latest, each version's metadata (sha256, size, requires, yank reason, quarantine, provenance), the .tar.zst archive, and publish with server-side pack validation"
     },
     {
       "name": "proxy/helm",
