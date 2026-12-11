@@ -652,7 +652,6 @@ async fn search_never_shows_a_yanked_unlisted_blocked_or_hidden_pack() {
         "the control: a caller who may see it finds it"
     );
 
-    // §6.P obs. 11: by coordinate too, a hidden pack is a name never published.
     for (hidden, absent) in [
         (url("-/packs/pk-hidden"), url("-/packs/pk-absent")),
         (
