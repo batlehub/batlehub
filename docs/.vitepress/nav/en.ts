@@ -433,12 +433,17 @@ export const sidebar = {
           link: "/rfc/0054-rpm-epoch-storage-path",
         },
         {
-          text: "0056 — Git smart HTTP proxy",
-          link: "/rfc/0056-git-smart-http-mirrors",
-        },
-        {
           text: "0057 — Publish audit",
           link: "/rfc/0057-publish-audit-events",
+        },
+      ],
+    },
+    {
+      text: "Ready to build",
+      items: [
+        {
+          text: "0056 — Git smart HTTP proxy",
+          link: "/rfc/0056-git-smart-http-mirrors",
         },
       ],
     },
