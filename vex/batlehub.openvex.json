@@ -4,7 +4,7 @@
   "author": "BatleHub maintainers",
   "role": "Project maintainers",
   "timestamp": "2026-12-11T00:00:00Z",
-  "version": 7,
+  "version": 8,
   "tooling": "hand-maintained; validated and rendered by .github/scripts/vex.py",
   "statements": [
     {
@@ -174,9 +174,8 @@
           ]
         }
       ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_in_execute_path",
-      "impact_statement": "The worker images ship the Trivy release binary (v0.76.2, built with Go 1.27.3) and run it only as a client: `trivy ... --server <endpoint>` or a local `trivy fs`. Neither starts an HTTP server, so the net/http server path the advisory is about never runs. The Trivy server, when deployed, is the upstream sub-chart's own image, not these."
+      "status": "fixed",
+      "status_notes": "Fixed by Trivy v0.77.0 (TRIVY_VERSION in Containerfile.worker), built with Go 1.27.4; its .trivyignore.yaml entry was removed with the bump. Until then it was not_affected: the worker images ran the Trivy v0.76.2 binary only as a client (`trivy ... --server <endpoint>` or a local `trivy fs`), never as an HTTP server."
     },
     {
       "vulnerability": {

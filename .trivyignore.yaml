@@ -3,8 +3,9 @@
 # to. Every entry carries an expiry, so the gate reopens on its own and the
 # entry has to be re-justified rather than quietly outliving its reason.
 #
-# Two entries: one since #405 (2026-11-20), against the Trivy binary's Go
-# toolchain, and one since 2026-12-11 against the distroless base's glibc (below).
+# One entry since 2026-12-11, against the distroless base's glibc (below).
+# Trivy v0.77.0 (2026-12-01), built with Go 1.27.4 against klauspost/compress
+# v1.20.3, cleared CVE-2026-97054 (held here since #405) and CVE-2026-116591.
 # Trivy v0.76.2 (2026-11-07) had cleared go-jose/v4 4.1.6 (CVE-2026-116587)
 # and `x/net` v0.62.0 (CVE-2026-78661); v0.76.0 (2026-10-14) had emptied it
 # before that. The four entries this file carried
@@ -19,15 +20,6 @@
 #   go version -m /usr/local/bin/trivy | head -1
 #   curl -s https://raw.githubusercontent.com/aquasecurity/trivy/v<version>/go.mod
 vulnerabilities:
-  # Trivy v0.76.2 (the latest release, 2026-11-05) is built with Go 1.27.3;
-  # the fix is in Go 1.27.4 and no Trivy release carries it yet. The advisory is
-  # about HTTP/1 *servers* (`http.MaxBytesReader`), and the worker runs Trivy
-  # only as a CLI (`trivy fs`, `scanners/trivy.rs`), never `trivy server`.
-  - id: CVE-2026-97054
-    paths:
-      - "usr/local/bin/trivy"
-    expired_at: 2026-12-19
-    statement: Go stdlib HTTP/1 server bug in the Trivy CLI binary; no Trivy release with Go 1.27.4 yet, and the worker never runs it as a server.
   # The fix is glibc 2.36-9+deb12u15 (DLA-4975-1), only in bookworm-security:
   # distroless base-nossl-debian12:latest is still e35893f8 on 2026-12-11 and
   # carries deb12u14. Pinned to that version, so the entry stops matching once
