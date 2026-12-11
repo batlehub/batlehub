@@ -11,6 +11,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# RFC 0056: the git protocol v2 request parser and its pkt-line reader.
+batlehub-git-serve = { path = "../crates/git-serve" }
+gix-hash = "0.29"
 batlehub-core = { path = "../crates/core" }
 # The archive readers: what the scan worker extracts before a scanner runs
 # (`scanners::extract`, behind `vuln-scan`) and what the SBOM extractors read
@@ -252,6 +255,20 @@ bench = false
 [[bin]]
 name = "fuzz_repack_pack"
 path = "fuzz_targets/fuzz_repack_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_v2_request"
+path = "fuzz_targets/fuzz_git_v2_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_pkt_lines"
+path = "fuzz_targets/fuzz_git_pkt_lines.rs"
 test = false
 doc = false
 bench = false
