@@ -3,8 +3,8 @@
   "@id": "https://batleforc.git.batleforc.fr/batlehub/vex/batlehub",
   "author": "BatleHub maintainers",
   "role": "Project maintainers",
-  "timestamp": "2026-11-19T00:00:00Z",
-  "version": 6,
+  "timestamp": "2026-12-11T00:00:00Z",
+  "version": 7,
   "tooling": "hand-maintained; validated and rendered by .github/scripts/vex.py",
   "statements": [
     {
@@ -177,6 +177,24 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "The worker images ship the Trivy release binary (v0.76.2, built with Go 1.27.3) and run it only as a client: `trivy ... --server <endpoint>` or a local `trivy fs`. Neither starts an HTTP server, so the net/http server path the advisory is about never runs. The Trivy server, when deployed, is the upstream sub-chart's own image, not these."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-136270",
+        "description": "glibc: OUTPUT_CHARSET is not sanitized for AT_SECURE programs, allowing privilege escalation through a setuid program"
+      },
+      "timestamp": "2026-12-11T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub",
+          "subcomponents": [
+            { "@id": "pkg:deb/debian/libc6@2.36-9+deb12u14" }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "The server image runs on distroless base-nossl-debian12, which ships no setuid or setgid program and no shell, and the server runs as the unprivileged user 65532. The advisory needs an AT_SECURE (setuid) program to receive an attacker-chosen OUTPUT_CHARSET, and there is none in the image to exec."
     }
   ]
 }

@@ -3,7 +3,8 @@
 # to. Every entry carries an expiry, so the gate reopens on its own and the
 # entry has to be re-justified rather than quietly outliving its reason.
 #
-# One entry since #405 (2026-11-20), against the Trivy binary's Go toolchain (below).
+# Two entries: one since #405 (2026-11-20), against the Trivy binary's Go
+# toolchain, and one since 2026-12-11 against the distroless base's glibc (below).
 # Trivy v0.76.2 (2026-11-07) had cleared go-jose/v4 4.1.6 (CVE-2026-116587)
 # and `x/net` v0.62.0 (CVE-2026-78661); v0.76.0 (2026-10-14) had emptied it
 # before that. The four entries this file carried
@@ -27,3 +28,14 @@ vulnerabilities:
       - "usr/local/bin/trivy"
     expired_at: 2026-12-19
     statement: Go stdlib HTTP/1 server bug in the Trivy CLI binary; no Trivy release with Go 1.27.4 yet, and the worker never runs it as a server.
+  # The fix is glibc 2.36-9+deb12u15 (DLA-4975-1), only in bookworm-security:
+  # distroless base-nossl-debian12:latest is still e35893f8 on 2026-12-11 and
+  # carries deb12u14. Pinned to that version, so the entry stops matching once
+  # the runtime digest is bumped to a rebuilt base. The advisory needs a setuid
+  # program to pass OUTPUT_CHARSET to: the runtime has none, nor a shell, and
+  # runs as 65532.
+  - id: CVE-2026-136270
+    purls:
+      - "pkg:deb/debian/libc6@2.36-9%2Bdeb12u14"
+    expired_at: 2026-12-24
+    statement: glibc AT_SECURE env bug in the distroless base; no rebuilt base-nossl-debian12 yet, and the image has no setuid program.
