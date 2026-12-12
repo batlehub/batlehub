@@ -434,7 +434,7 @@ impl GixMirror {
         }
         let moved = self
             .heads
-            .advance(repo, current, generation, lease)
+            .advance(repo, current, generation, snapshot.pack_bytes(), lease)
             .await
             .map_err(storage_error)?;
         if !moved {
@@ -1182,11 +1182,11 @@ impl GitMirror for GixMirror {
     ) -> Result<GitObjectStream, GitMirrorError> {
         let repos: VecDeque<GitRepo> = self
             .heads
-            .list()
+            .list_for(registry)
             .await
             .map_err(storage_error)?
             .into_iter()
-            .filter(|(r, _, h)| r == registry && h.generation.is_some())
+            .filter(|(_, _, h)| h.generation.is_some())
             .filter_map(|(r, path, _)| GitRepo::parse(kind, &r, &path).ok())
             .collect();
         let state = Exporting {
@@ -1217,8 +1217,6 @@ impl GitMirror for GixMirror {
         result
     }
 
-    /// A snapshot that cannot be read counts as mirrored with no bytes: the
-    /// line is a summary, and a clone of it reports the error itself.
     async fn heads(
         &self,
         registry: &str,
@@ -1226,25 +1224,13 @@ impl GitMirror for GixMirror {
     ) -> Result<Vec<GitHeadStatus>, GitMirrorError> {
         let too_large = GitMirrorError::TooLarge.to_string();
         let mut out = Vec::new();
-        for (r, path, head) in self.heads.list().await.map_err(storage_error)? {
-            if r != registry {
-                continue;
-            }
+        for (r, path, head) in self.heads.list_for(registry).await.map_err(storage_error)? {
             let Ok(repo) = GitRepo::parse(kind, &r, &path) else {
                 continue;
             };
-            let bytes = match head.generation {
-                Some(g) => self
-                    .read_snapshot(&repo, g)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map_or(0, |s| s.pack_bytes()),
-                None => 0,
-            };
             out.push(GitHeadStatus {
                 fetched_at: head.generation.and(head.fetched_at),
-                bytes,
+                bytes: head.pack_bytes,
                 too_large: head.last_error.as_deref() == Some(too_large.as_str()),
                 repo,
             });
@@ -1610,6 +1596,7 @@ mod tests {
             fetched_at: ok_ago.map(|s| now - chrono::Duration::seconds(s)),
             last_attempt: Some(now - chrono::Duration::seconds(attempt_ago)),
             last_error: Some("upstream unreachable".into()),
+            pack_bytes: 0,
         };
         // A failed first fetch is remembered for branch_ttl (q24).
         assert_eq!(

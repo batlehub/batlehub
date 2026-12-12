@@ -178,17 +178,9 @@ impl GitStores {
             }
         };
         let mut bytes: HashMap<String, u64> = swept.keys().map(|k| (k.clone(), 0)).collect();
-        for (registry, path, _) in rows {
-            let Some(r) = swept.get(&registry) else {
-                continue;
-            };
-            let Ok(repo) = batlehub_core::entities::GitRepo::parse(r.facet.kind, &registry, &path)
-            else {
-                continue;
-            };
-            if let Ok(Some(s)) = r.mirror.snapshot(&repo).await {
-                let total = bytes.entry(registry).or_default();
-                *total = total.saturating_add(s.pack_bytes());
+        for (registry, _, head) in rows {
+            if let Some(total) = bytes.get_mut(&registry) {
+                *total = total.saturating_add(head.pack_bytes);
             }
         }
         for (registry, total) in bytes {

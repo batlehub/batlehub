@@ -1429,7 +1429,8 @@ mirror an air-gapped site still needs (§14 q12).
 - `batlehub_git_pack_bytes_total{registry}` and
   `batlehub_git_pack_generation_seconds`
 - `batlehub_git_pack_queue_depth` (gauge)
-- `batlehub_git_mirror_bytes{registry}` (gauge, read from the snapshots;
+- `batlehub_git_mirror_bytes{registry}` (gauge, the head rows' `pack_bytes`, written with
+  each generation;
   separate from the per-registry artifact gauges, whose meaning does not
   change, and not counted by `max_size_bytes` eviction)
 - `batlehub_git_budget_bytes_in_use` (gauge)

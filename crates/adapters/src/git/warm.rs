@@ -39,7 +39,11 @@ impl GitWarmJobs for PgGitWarmJobs {
         .execute(&self.pool)
         .await
         .db_err()?;
-        // A week of history is plenty for a poll; nothing reads older ones.
+        if job.finished_at.is_none() {
+            return Ok(());
+        }
+        // Pruned once per job, as it finishes: a week of history is plenty
+        // for a poll; nothing reads older ones.
         sqlx::query("DELETE FROM git_warm_jobs WHERE created_at < NOW() - INTERVAL '7 days'")
             .execute(&self.pool)
             .await

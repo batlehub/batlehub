@@ -37,6 +37,8 @@ pub struct GitHead {
     pub fetched_at: Option<DateTime<Utc>>,
     pub last_attempt: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
+    /// The head snapshot's pack bytes, written with the generation.
+    pub pack_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -53,6 +55,38 @@ fn from_db(n: Option<i64>) -> Result<Option<u64>, CoreError> {
         .transpose()
 }
 
+macro_rules! head_select {
+    ($rest:literal) => {
+        concat!(
+            "SELECT registry, repo, generation, fetched_at, last_attempt, last_error, pack_bytes \
+             FROM git_mirror_heads ",
+            $rest
+        )
+    };
+}
+
+fn head_of(r: &sqlx::postgres::PgRow) -> Result<GitHead, CoreError> {
+    Ok(GitHead {
+        generation: from_db(r.try_get("generation").db_err()?)?,
+        fetched_at: r.try_get("fetched_at").db_err()?,
+        last_attempt: r.try_get("last_attempt").db_err()?,
+        last_error: r.try_get("last_error").db_err()?,
+        pack_bytes: from_db(Some(r.try_get("pack_bytes").db_err()?))?.unwrap_or(0),
+    })
+}
+
+fn listed(rows: &[sqlx::postgres::PgRow]) -> Result<Vec<(String, String, GitHead)>, CoreError> {
+    rows.iter()
+        .map(|r| {
+            Ok((
+                r.try_get("registry").db_err()?,
+                r.try_get("repo").db_err()?,
+                head_of(r)?,
+            ))
+        })
+        .collect()
+}
+
 impl PgGitHeads {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -60,24 +94,13 @@ impl PgGitHeads {
 
     /// The head row, `None` when the repository was never attempted.
     pub async fn read(&self, repo: &GitRepo) -> Result<Option<GitHead>, CoreError> {
-        let row = sqlx::query(
-            "SELECT generation, fetched_at, last_attempt, last_error \
-             FROM git_mirror_heads WHERE registry = $1 AND repo = $2",
-        )
-        .bind(repo.registry())
-        .bind(repo.path())
-        .fetch_optional(&self.pool)
-        .await
-        .db_err()?;
-        row.map(|r| {
-            Ok(GitHead {
-                generation: from_db(r.try_get("generation").db_err()?)?,
-                fetched_at: r.try_get("fetched_at").db_err()?,
-                last_attempt: r.try_get("last_attempt").db_err()?,
-                last_error: r.try_get("last_error").db_err()?,
-            })
-        })
-        .transpose()
+        let row = sqlx::query(head_select!("WHERE registry = $1 AND repo = $2"))
+            .bind(repo.registry())
+            .bind(repo.path())
+            .fetch_optional(&self.pool)
+            .await
+            .db_err()?;
+        row.as_ref().map(head_of).transpose()
     }
 
     /// A generation number no other writer will ever name.
@@ -99,10 +122,12 @@ impl PgGitHeads {
         repo: &GitRepo,
         expected: Option<u64>,
         new: u64,
+        pack_bytes: u64,
         lease: HeadLease<'_>,
     ) -> Result<bool, CoreError> {
         let expected = expected.map(to_db).transpose()?;
         let new = to_db(new)?;
+        let pack_bytes = to_db(pack_bytes)?;
         // `FOR SHARE` holds the lease row until this statement commits, so a
         // takeover's `take` waits and then reads the head this one wrote.
         let moved: bool = sqlx::query_scalar(
@@ -114,15 +139,15 @@ impl PgGitHeads {
                 FOR SHARE
             ), moved AS (
                 INSERT INTO git_mirror_heads AS h
-                    (registry, repo, generation, fetched_at, last_attempt, last_error)
-                SELECT $1, $2, $4, NOW(), NOW(), NULL
+                    (registry, repo, generation, fetched_at, last_attempt, last_error, pack_bytes)
+                SELECT $1, $2, $4, NOW(), NOW(), NULL, $7
                 WHERE EXISTS (SELECT 1 FROM lease)
                   AND $4 > COALESCE($3::BIGINT, 0)
                   AND ($3::BIGINT IS NULL OR EXISTS (
                         SELECT 1 FROM git_mirror_heads WHERE registry = $1 AND repo = $2))
                 ON CONFLICT (registry, repo) DO UPDATE SET
                     generation = EXCLUDED.generation, fetched_at = NOW(),
-                    last_attempt = NOW(), last_error = NULL
+                    last_attempt = NOW(), last_error = NULL, pack_bytes = EXCLUDED.pack_bytes
                 WHERE h.generation IS NOT DISTINCT FROM $3::BIGINT
                   AND EXCLUDED.generation > COALESCE(h.generation, 0)
                 RETURNING 1
@@ -144,6 +169,7 @@ impl PgGitHeads {
         .bind(new)
         .bind(lease.key)
         .bind(lease.fill)
+        .bind(pack_bytes)
         .fetch_one(&self.pool)
         .await
         .db_err()?;
@@ -263,27 +289,24 @@ impl PgGitHeads {
     /// Every repository with a head row, as `(registry, repo, head)`: what the
     /// git sweep walks.
     pub async fn list(&self) -> Result<Vec<(String, String, GitHead)>, CoreError> {
-        let rows = sqlx::query(
-            "SELECT registry, repo, generation, fetched_at, last_attempt, last_error \
-             FROM git_mirror_heads ORDER BY registry, repo",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .db_err()?;
-        rows.iter()
-            .map(|r| {
-                Ok((
-                    r.try_get("registry").db_err()?,
-                    r.try_get("repo").db_err()?,
-                    GitHead {
-                        generation: from_db(r.try_get("generation").db_err()?)?,
-                        fetched_at: r.try_get("fetched_at").db_err()?,
-                        last_attempt: r.try_get("last_attempt").db_err()?,
-                        last_error: r.try_get("last_error").db_err()?,
-                    },
-                ))
-            })
-            .collect()
+        let rows = sqlx::query(head_select!("ORDER BY registry, repo"))
+            .fetch_all(&self.pool)
+            .await
+            .db_err()?;
+        listed(&rows)
+    }
+
+    /// The head rows of one registry, as [`Self::list`] gives them.
+    pub async fn list_for(
+        &self,
+        registry: &str,
+    ) -> Result<Vec<(String, String, GitHead)>, CoreError> {
+        let rows = sqlx::query(head_select!("WHERE registry = $1 ORDER BY repo"))
+            .bind(registry)
+            .fetch_all(&self.pool)
+            .await
+            .db_err()?;
+        listed(&rows)
     }
 
     /// The generations recorded for `repo` and whether each is still within
@@ -315,6 +338,8 @@ impl PgGitHeads {
 
     /// The storage keys under `prefix` recorded as being published whose lease
     /// is live, or which started less than `grace` ago: the sweep keeps them.
+    // shortcut: the `left(..) = $1` prefix filters here scan the table, which holds
+    // only in-flight publishes; index `storage_key text_pattern_ops` if it grows.
     pub async fn protected(
         &self,
         prefix: &str,

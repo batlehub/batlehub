@@ -79,11 +79,24 @@ async fn the_head_moves_under_a_live_lease_and_supersedes_the_last_generation() 
     let g1 = db.heads.next_generation().await.unwrap();
     let g2 = db.heads.next_generation().await.unwrap();
     assert!(g2 > g1);
-    assert!(db.heads.advance(&r, None, g1, lease).await.unwrap());
-    assert!(db.heads.advance(&r, Some(g1), g2, lease).await.unwrap());
+    assert!(db.heads.advance(&r, None, g1, 0, lease).await.unwrap());
+    assert!(db
+        .heads
+        .advance(&r, Some(g1), g2, 4096, lease)
+        .await
+        .unwrap());
     let head = db.heads.read(&r).await.unwrap().unwrap();
     assert_eq!(head.generation, Some(g2));
+    assert_eq!(head.pack_bytes, 4096);
     assert!(head.fetched_at.is_some());
+    let listed = db.heads.list_for(r.registry()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(db
+        .heads
+        .list_for("no-such-registry")
+        .await
+        .unwrap()
+        .is_empty());
 
     // Keyed lowercased (q17), and g1 stamped superseded, g2 not.
     let rows: Vec<(String, i64, bool)> = sqlx::query_as(
@@ -117,13 +130,13 @@ async fn refused_when_the_expected_generation_moved() {
     let g1 = db.heads.next_generation().await.unwrap();
     let g2 = db.heads.next_generation().await.unwrap();
     let g3 = db.heads.next_generation().await.unwrap();
-    assert!(db.heads.advance(&r, None, g1, lease).await.unwrap());
-    assert!(db.heads.advance(&r, Some(g1), g2, lease).await.unwrap());
+    assert!(db.heads.advance(&r, None, g1, 0, lease).await.unwrap());
+    assert!(db.heads.advance(&r, Some(g1), g2, 0, lease).await.unwrap());
 
     // A writer that read g1 before the move publishes nothing.
-    assert!(!db.heads.advance(&r, Some(g1), g3, lease).await.unwrap());
+    assert!(!db.heads.advance(&r, Some(g1), g3, 0, lease).await.unwrap());
     // Nor does one that believed no head existed.
-    assert!(!db.heads.advance(&r, None, g3, lease).await.unwrap());
+    assert!(!db.heads.advance(&r, None, g3, 0, lease).await.unwrap());
     // Nor one expecting a head on a repository that has none.
     let other = GitRepo::parse(RegistryKind::Github, "gh", "pyenv/pyenv").unwrap();
     let other_key = lease_key(&other);
@@ -133,7 +146,7 @@ async fn refused_when_the_expected_generation_moved() {
     };
     assert!(!db
         .heads
-        .advance(&other, Some(g1), g3, other_lease)
+        .advance(&other, Some(g1), g3, 0, other_lease)
         .await
         .unwrap());
     assert_eq!(db.heads.read(&other).await.unwrap(), None);
@@ -156,10 +169,10 @@ async fn the_head_never_moves_backwards() {
     };
     let g1 = db.heads.next_generation().await.unwrap();
     let g2 = db.heads.next_generation().await.unwrap();
-    assert!(db.heads.advance(&r, None, g2, lease).await.unwrap());
+    assert!(db.heads.advance(&r, None, g2, 0, lease).await.unwrap());
     // An older number, even with the right expectation and a live lease.
-    assert!(!db.heads.advance(&r, Some(g2), g1, lease).await.unwrap());
-    assert!(!db.heads.advance(&r, Some(g2), g2, lease).await.unwrap());
+    assert!(!db.heads.advance(&r, Some(g2), g1, 0, lease).await.unwrap());
+    assert!(!db.heads.advance(&r, Some(g2), g2, 0, lease).await.unwrap());
     assert_eq!(
         db.heads.read(&r).await.unwrap().unwrap().generation,
         Some(g2)
@@ -179,20 +192,20 @@ async fn refused_when_another_fill_holds_the_lease() {
         key: &key,
         fill: uuid::Uuid::new_v4(),
     };
-    assert!(!db.heads.advance(&r, None, g1, intruder).await.unwrap());
+    assert!(!db.heads.advance(&r, None, g1, 0, intruder).await.unwrap());
     // A lease on another key does not count either.
     let wrong_key = HeadLease {
         key: "git:gh/pyenv/pyenv",
         fill: holder,
     };
-    assert!(!db.heads.advance(&r, None, g1, wrong_key).await.unwrap());
+    assert!(!db.heads.advance(&r, None, g1, 0, wrong_key).await.unwrap());
     assert_eq!(db.heads.read(&r).await.unwrap(), None);
     // The holder itself can.
     let lease = HeadLease {
         key: &key,
         fill: holder,
     };
-    assert!(db.heads.advance(&r, None, g1, lease).await.unwrap());
+    assert!(db.heads.advance(&r, None, g1, 0, lease).await.unwrap());
     db.drop().await;
 }
 
@@ -210,7 +223,7 @@ async fn refused_when_the_lease_expired_between_heartbeat_and_update() {
     let g1 = db.heads.next_generation().await.unwrap();
     assert!(leases.heartbeat(&key, fill).await.unwrap());
     tokio::time::sleep(Duration::from_millis(700)).await;
-    assert!(!db.heads.advance(&r, None, g1, lease).await.unwrap());
+    assert!(!db.heads.advance(&r, None, g1, 0, lease).await.unwrap());
     assert!(!db.heads.touch(&r, g1, lease).await.unwrap());
     assert_eq!(db.heads.read(&r).await.unwrap(), None);
 
@@ -220,9 +233,9 @@ async fn refused_when_the_lease_expired_between_heartbeat_and_update() {
         key: &key,
         fill: fresh,
     };
-    assert!(db.heads.advance(&r, None, g1, taken).await.unwrap());
+    assert!(db.heads.advance(&r, None, g1, 0, taken).await.unwrap());
     let g2 = db.heads.next_generation().await.unwrap();
-    assert!(!db.heads.advance(&r, Some(g1), g2, lease).await.unwrap());
+    assert!(!db.heads.advance(&r, Some(g1), g2, 0, lease).await.unwrap());
     db.drop().await;
 }
 
@@ -247,7 +260,7 @@ async fn touch_failure_and_publishing_rows() {
     assert_eq!(head.last_error.as_deref().map(str::len), Some(512));
 
     let g1 = db.heads.next_generation().await.unwrap();
-    assert!(db.heads.advance(&r, None, g1, lease).await.unwrap());
+    assert!(db.heads.advance(&r, None, g1, 0, lease).await.unwrap());
     let head = db.heads.read(&r).await.unwrap().unwrap();
     assert_eq!((head.generation, head.last_error), (Some(g1), None));
     assert!(db.heads.touch(&r, g1, lease).await.unwrap());

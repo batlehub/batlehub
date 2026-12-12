@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS git_mirror_heads (
     fetched_at    TIMESTAMPTZ,
     last_attempt  TIMESTAMPTZ,
     last_error    TEXT,                         -- a fixed text, never an upstream message
+    pack_bytes    BIGINT NOT NULL DEFAULT 0,    -- the head snapshot's packs, for the status line and gauge
     PRIMARY KEY (registry, repo)
 );
 
@@ -29,8 +30,6 @@ CREATE TABLE IF NOT EXISTS git_mirror_generations (
     superseded_at  TIMESTAMPTZ,                 -- the sweep's grace runs from here
     PRIMARY KEY (registry, repo, generation)
 );
-CREATE INDEX IF NOT EXISTS git_mirror_generations_superseded_idx
-    ON git_mirror_generations (superseded_at) WHERE superseded_at IS NOT NULL;
 
 -- Keyed by key and fill id: a holder that took over a dead lease and uploads
 -- the same `pack-{checksum}` keeps it alive (q12).
