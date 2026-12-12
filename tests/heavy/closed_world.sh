@@ -4216,7 +4216,7 @@ RUST
   heavy_mark git-cargo
   heavy_log "cargo run with a git = dependency (libgit2), with egress denied"
   cw_step "$out" "$root/app" "${DENY[@]}" "${gitenv[@]}" CARGO_HOME="$root/cargo" \
-    CARGO_NET_GIT_FETCH_WITH_CLI=false CARGO_TARGET_DIR="$root/target" cargo run -q \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_NET_GIT_FETCH_WITH_CLI=false CARGO_TARGET_DIR="$root/target" cargo run -q \
     || { cat "$out" >&2; heavy_fail "git: cargo could not build against the git dependency inside the closed world"; }
   heavy_wire_re_after git-cargo "POST /proxy/$GIT_REG/$GIT_REPO([.]git)?/git-upload-pack -> 200" \
     "git: cargo's libgit2 fetch did not come through this instance"
