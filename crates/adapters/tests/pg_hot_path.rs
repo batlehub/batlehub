@@ -6,7 +6,9 @@
 //! - `can_publish` — no owners, a user owner, a group owner: three questions,
 //!   one statement (on the publish path);
 //! - `blocked_in_registry` — every block of a registry for a whole-registry
-//!   document, without the listing query's `access_events` counts.
+//!   document, without the listing query's `access_events` counts;
+//! - `covering_blocks` and the ref table's `get_many` / `upsert_many` — a git
+//!   advertisement's every tag in one statement each (RFC 0056 §4.2).
 //!
 //! Requires a running PostgreSQL instance. Set `DATABASE_URL` to opt in:
 //!
@@ -15,14 +17,18 @@
 
 use crate::common;
 
-use chrono::Utc;
+use chrono::{SubsecRound, Utc};
 use uuid::Uuid;
 
 use batlehub_adapters::db::packages::PoolOptions;
-use batlehub_adapters::db::{PgOwnershipStore, PgPackageRepository};
+use batlehub_adapters::db::{PgOwnershipStore, PgPackageRepository, PgRefResolutionRepository};
 use batlehub_core::{
-    entities::{AccessAction, AccessEvent, AccessResult, Identity, PackageId, PackageStatus, Role},
-    ports::{OwnerEntry, OwnershipPort, PackageRepository},
+    entities::{
+        AccessAction, AccessEvent, AccessResult, Identity, PackageId, PackageStatus, RefKind, Role,
+    },
+    ports::{
+        OwnerEntry, OwnershipPort, PackageRepository, RefResolutionRepository, StoredRefResolution,
+    },
 };
 
 async fn repo() -> Option<(PgPackageRepository, String)> {
@@ -346,6 +352,96 @@ async fn not_owned_by_counts_only_explicit_rows() {
     assert_eq!(owners.not_owned_by(&reg, &all, &nobody).await.unwrap(), all);
     assert!(owners
         .not_owned_by(&reg, &["a".to_owned()], &alice)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn covering_blocks_answers_as_covering_block_does_in_order() {
+    let Some((repo, reg)) = repo().await else {
+        return;
+    };
+    let version = PackageId::new(&reg, "pkg", "1.0.0");
+    let file = PackageId::new(&reg, "pkg", "2.0.0").with_artifact("tarball");
+    repo.set_status(&version, blocked("version")).await.unwrap();
+    repo.set_status(&file, blocked("artifact")).await.unwrap();
+    let asked = [
+        PackageId::new(&reg, "pkg", "2.0.0"),
+        version.clone().with_artifact("tarball"),
+        file.clone(),
+        version.clone(),
+        PackageId::new(&reg, "other", "1.0.0"),
+    ];
+    let mut one_by_one = Vec::new();
+    for id in &asked {
+        one_by_one.push(repo.covering_block(id).await.unwrap());
+    }
+    assert_eq!(repo.covering_blocks(&asked).await.unwrap(), one_by_one);
+    assert_eq!(
+        one_by_one,
+        [
+            None,
+            Some("version".to_owned()),
+            Some("artifact".to_owned()),
+            Some("version".to_owned()),
+            None
+        ]
+    );
+    assert!(repo.covering_blocks(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_ref_table_batches_and_keys_the_repository_case_insensitively() {
+    let Some((repo, reg)) = repo().await else {
+        return;
+    };
+    let table = PgRefResolutionRepository::new(repo.pool());
+    let row = |sha: &str, previous: Option<&str>| StoredRefResolution {
+        kind: RefKind::Tag,
+        sha: sha.to_owned(),
+        // Postgres keeps microseconds.
+        resolved_at: Utc::now().trunc_subsecs(6),
+        previous: previous.map(str::to_owned),
+    };
+    let v1 = row("aaaa", None);
+    let v2 = row("bbbb", Some("cccc"));
+    table
+        .upsert_many(
+            &reg,
+            "Owner/Repo",
+            &[("v1".to_owned(), v1.clone()), ("v2".to_owned(), v2.clone())],
+        )
+        .await
+        .unwrap();
+    // The tarball route's spelling and the git route's read the same rows.
+    assert_eq!(table.get(&reg, "owner/repo", "v1").await.unwrap(), Some(v1));
+    let many = table
+        .get_many(
+            &reg,
+            "OWNER/repo",
+            &["v2".to_owned(), "V2".to_owned(), "v3".to_owned()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(many.len(), 1, "a ref name is case-sensitive: {many:?}");
+    assert_eq!(many.get("v2"), Some(&v2));
+
+    let moved = row("dddd", Some("bbbb"));
+    table
+        .upsert_many(&reg, "owner/REPO", &[("v2".to_owned(), moved.clone())])
+        .await
+        .unwrap();
+    assert_eq!(
+        table.get(&reg, "Owner/Repo", "v2").await.unwrap(),
+        Some(moved)
+    );
+    assert_eq!(
+        table.list_for_repo(&reg, "OWNER/REPO").await.unwrap().len(),
+        2
+    );
+    assert!(table
+        .get_many(&reg, "owner/repo", &[])
         .await
         .unwrap()
         .is_empty());

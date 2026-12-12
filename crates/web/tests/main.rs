@@ -43,6 +43,7 @@ mod forge_refs;
 mod forge_security;
 mod gate_exemptions;
 mod generic_proxy;
+mod git;
 mod github_attestations;
 mod godist;
 mod grants_editor;

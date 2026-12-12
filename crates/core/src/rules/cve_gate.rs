@@ -61,11 +61,15 @@ impl Rule for CveGateRule {
         }
 
         let id = &ctx.package.id;
-        let findings = match self
-            .repo
-            .list_for_coordinate(&id.registry, &id.name, &id.version)
-            .await
-        {
+        let read = match super::batch::of(id) {
+            Some(batch) => batch.vulnerabilities(self.repo.as_ref(), id).await,
+            None => {
+                self.repo
+                    .list_for_coordinate(&id.registry, &id.name, &id.version)
+                    .await
+            }
+        };
+        let findings = match read {
             Ok(f) => f,
             Err(e) => {
                 // SECURITY: fail-open, consistent with BlockListRule — a DB outage

@@ -27,7 +27,10 @@ fuzz_target!(|data: &[u8]| {
     for pin in &pins {
         assert_eq!(pin.kind, format.kind());
         assert!(!pin.name.is_empty() && !pin.version.is_empty());
-        assert!(seen.insert((pin.name.as_str(), pin.version.as_str())), "a pin twice");
+        assert!(
+            seen.insert((pin.name.as_str(), pin.version.as_str())),
+            "a pin twice"
+        );
         // `.nvmrc` adds the `v` the dist tree spells; `.terraform.lock.hcl`
         // the `providers/` prefix. Nothing else is invented.
         assert!(pin.version.len() <= text_len + 1);

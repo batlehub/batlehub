@@ -38,6 +38,22 @@ pub struct RegistryInfo {
     /// The hosts those vendors may redirect to; informational.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirect_hosts: Vec<String>,
+    /// The registry's `[git]` facet (RFC 0056 §14 q20); absent when it is
+    /// off, and on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<RegistryGit>,
+}
+
+/// `RegistryInfo.git`: the `repos` entries the caller may clone, and the
+/// forge host the client rules rewrite (both absent for a caller who reaches
+/// none).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryGit {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 impl RegistryInfo {
@@ -144,6 +160,7 @@ mod tests {
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),
+            git: None,
         }
     }
 

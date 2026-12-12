@@ -203,6 +203,11 @@ pub async fn sweep_fills(
                         continue;
                     }
                 };
+                // A git mirror's lease stages no segments: its leftovers are
+                // packs, which the git sweep reclaims (RFC 0056 §14 q12).
+                if key.starts_with(crate::ports::GIT_LEASE_PREFIX) {
+                    continue;
+                }
                 let staged = fill_staging_key(fill, &key);
                 match storage.delete_segments(&staged, written).await {
                     Ok(()) => deleted += written as usize,
@@ -1265,6 +1270,35 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "and the row"
+        );
+    }
+
+    /// RFC 0056 §14 q12: an expired git mirror lease is reaped, but the fill
+    /// sweep touches no storage for it — its leftovers are the git sweep's.
+    #[tokio::test]
+    async fn the_sweep_reaps_a_git_lease_without_touching_storage() {
+        let ttl = std::time::Duration::from_millis(30);
+        let leases = InMemoryFillLeases::with_ttl(ttl).as_shared();
+        let (_, mem, storage) = setup();
+        let key = format!("{}gh/o/r", crate::ports::GIT_LEASE_PREFIX);
+        let Taken::Started { fill, .. } = leases.take(&key, "dead").await.unwrap() else {
+            panic!("the first take starts")
+        };
+        let staged = fill_staging_key(fill, &key);
+        storage
+            .put_segment(&staged, 0, Bytes::from_static(b"not a git segment"))
+            .await
+            .unwrap();
+        tokio::time::sleep(ttl * 2).await;
+        assert_eq!(sweep_fills(&leases, storage.as_ref(), ttl).await, 0);
+        assert!(!mem.0.lock().unwrap().is_empty(), "storage untouched");
+        assert!(
+            leases
+                .expired(std::time::Duration::ZERO)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the lease row is reaped"
         );
     }
 

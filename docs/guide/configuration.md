@@ -3221,6 +3221,55 @@ has no key.
 
 ---
 
+### 3.14 `[registries.git]` and `[server.git]` (optional) {#git-mirrors}
+
+A `github`, `gitlab` or `forgejo` registry can also serve `git clone` and
+`git fetch` for a listed set of repositories, from a mirror kept in the
+instance's storage (RFC 0056). The client side is on each forge's registry
+page, for example [GitHub § Git clone](/registries/github#git).
+
+```toml
+[[registries]]
+type     = "github"
+name     = "github"
+upstream = "https://api.github.com"
+
+[registries.git]
+enabled        = true
+repos          = ["rbenv/ruby-build", "pyenv/pyenv", "asdf-vm/*"]
+refs           = ["refs/heads/*", "refs/tags/*"]
+max_repo_bytes = 125829120
+# remote             = "https://github.com"
+# removed_grace_days = 30
+
+[server.git]
+memory_budget_bytes = 268435456
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Off, every git path answers the registry's `404` and nothing is mirrored |
+| `repos` | — | `owner/repo` globs; required and non-empty when enabled. `"*/*"` is accepted with a warning |
+| `refs` | heads and tags | The ref namespaces mirrored and advertised; only `refs/heads/` and `refs/tags/` patterns |
+| `max_repo_bytes` | 120 MiB | The packs of one repository; a fetch that would cross it is abandoned and the clone refused |
+| `remote` | derived | The git host; by default the forge's web host derived from `upstream` |
+| `removed_grace_days` | `30` | How long a repository dropped from `repos` keeps its mirror |
+| `[server.git] memory_budget_bytes` | 256 MiB | Packs held in memory at once, process-wide; read only at start |
+
+Who may clone is whoever holds `read` on the repository, through the same
+grants as a download. The registry's `[registries.refs]` settings apply:
+`branch_ttl_secs` is how stale a mirror may get before a clone refreshes it,
+and `mutable_refs = "deny"` hides branches. The upstream credential is sent to
+`remote` only, and the mirror fetch follows no redirect.
+
+The budget sits inside the process's memory limit; see the chart's
+`resources` comment for the sizing. An administrator fills mirrors ahead of the
+first clone with `batlehub-cli git warm` (`POST
+/api/v1/admin/registries/{registry}/git/warm`), and carries them across an air
+gap with `batlehub-cli git export`; see
+[Air gap § Git mirrors](/operations/air-gap#git-mirrors). With `[air_gap]`
+enabled, a mirror is never refreshed.
+
 ## 4. Permissions Reference
 
 ### Roles

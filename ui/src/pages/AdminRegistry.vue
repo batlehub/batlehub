@@ -14,8 +14,9 @@ import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { ExternalLink, RefreshCw } from "@lucide/vue";
 
-import { adminStats, adminStatsHistory, getRegistryView } from "@/client/sdk.gen";
+import { adminStats, adminStatsHistory, getGitStatus, getRegistryView } from "@/client/sdk.gen";
 import type {
+  GitMirrorStatus,
   RegistryStatsDto,
   RegistryView,
   StatsHistoryPointDto,
@@ -24,7 +25,7 @@ import type {
 import StatsTrendChart from "@/components/admin/StatsTrendChart.vue";
 import { ADMIN_PAGE_VERBS } from "@/config/adminSections";
 import { useAuth } from "@/composables/useAuth";
-import { formatDate, formatEvery } from "@/lib/format";
+import { formatBytes, formatDate, formatEvery, formatRelative } from "@/lib/format";
 import { PageHeader } from "@/components/ui/page-header";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -223,9 +224,28 @@ const authText = computed(() => {
     : t("adminRegistry.authNone");
 });
 
+// ── the git mirrors (RFC 0056 §4.4) ─────────────────────────────────────────
+
+/** The warning's code (§4.3), an identifier the docs and logs share: never translated. */
+const TOO_LARGE = "git.too-large";
+
+/** `null` with `[git]` off (a 404) or on any failure: the line is not drawn. */
+const git = ref<GitMirrorStatus | null>(null);
+
+async function loadGit() {
+  git.value = null;
+  try {
+    const { data } = await getGitStatus({ path: { registry: name.value } });
+    git.value = data ?? null;
+  } catch {
+    // A summary line: its absence is the whole failure mode.
+  }
+}
+
 function reloadAll() {
   void load();
   void loadStats();
+  void loadGit();
 }
 
 onMounted(reloadAll);
@@ -291,6 +311,35 @@ watch(
           </Button>
         </template>
       </PageHeader>
+
+      <!-- RFC 0056 §4.4: the git mirrors, and the runtime warning of §4.3's
+           table per repository refused as too large at its last refresh. -->
+      <section v-if="git" class="space-y-1 text-sm" data-testid="git-mirrors">
+        <p v-for="tl in git.too_large" :key="tl.repo" data-testid="git-too-large">
+          <span class="font-mono text-copper">⚠ {{ TOO_LARGE }}</span>
+          {{ " " }}
+          <span class="font-mono">{{ tl.repo }}</span>
+          {{
+            tl.served_from
+              ? t("adminRegistry.gitTooLargeStale", { when: formatDate(tl.served_from) })
+              : t("adminRegistry.gitTooLargeNone")
+          }}
+        </p>
+        <p data-testid="git-line">
+          <span class="font-mono text-xs uppercase tracking-wider text-muted-foreground">{{
+            t("adminRegistry.gitMirrors")
+          }}</span>
+          {{ " " }}
+          {{
+            t("adminRegistry.gitLine", {
+              entries: git.entries,
+              mirrored: git.mirrored,
+              size: formatBytes(git.bytes),
+              when: formatRelative(git.refreshed_at),
+            })
+          }}
+        </p>
+      </section>
 
       <!-- The strip: the five signals someone opens the page for, from any tab. -->
       <nav

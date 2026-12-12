@@ -14,6 +14,7 @@ pub mod eviction;
 pub mod explore_cache;
 pub mod flags;
 pub mod forge;
+pub mod git;
 pub mod grants_admin;
 pub mod hot_config;
 pub mod integrity;

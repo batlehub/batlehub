@@ -316,6 +316,18 @@ pub fn embedded_migrator() -> Migrator {
             "local packages yank reason",
             "../migrations/078_local_packages_yank_reason.sql"
         ),
+        mig!(79, "git mirrors", "../migrations/079_git_mirrors.sql"),
+        mig!(
+            80,
+            "git mirror first fetch",
+            "../migrations/080_git_mirror_first_fetch.sql"
+        ),
+        mig!(
+            81,
+            "ref resolutions lowercase repo",
+            "../migrations/081_ref_resolutions_lowercase_repo.sql"
+        ),
+        mig!(82, "git warm jobs", "../migrations/082_git_warm_jobs.sql"),
     ])
 }
 

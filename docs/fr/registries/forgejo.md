@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/forgejo.md
-sourceHash: 1c7a7b8b36fe0472
+sourceHash: 31ff30cd77fda1b0
 ---
 
 # Forgejo / Gitea
@@ -217,6 +217,31 @@ Avec `mise`, c'est la seconde règle de la paire :
 ```
 
 `batlehub-cli registry suggest --mise` écrit les deux — voir [mise](/fr/use/mise).
+
+## Clone git {#git}
+
+Avec `[registries.git]` activé, le registre sert aussi `git clone` et
+`git fetch` pour les dépôts listés dans `repos`, depuis un miroir conservé
+dans le stockage de l'instance. L'hôte git est déduit de `upstream`
+(`https://codeberg.org/api/v1` → `https://codeberg.org`), sauf si `remote` en décide autrement.
+
+```toml
+[registries.git]
+enabled = true
+repos   = ["forgejo/forgejo"]
+```
+
+Côté client, une règle `insteadOf` par entrée, que
+`batlehub-cli setup apply --only git` écrit :
+
+```ini
+[url "https://hub.example/proxy/forgejo/forgejo/forgejo"]
+	insteadOf = https://codeberg.org/forgejo/forgejo
+```
+
+Les clés sont dans [Configuration § Miroirs git](/fr/guide/configuration#git-mirrors) ;
+les identifiants, les refus et les limites sont sur
+[Cloner avec git](/fr/use/git).
 
 ## Authentification
 

@@ -144,13 +144,46 @@ pub(super) async fn prefetch_covering_blocks(
         return;
     }
     let ticket = c.ticket();
-    let mut cols: [Vec<Option<&str>>; 4] = Default::default();
+    let mut cols: BlockColumns<'_> = Default::default();
     for (r, n, v, a) in &missing {
         cols[0].push(Some(r));
         cols[1].push(Some(n));
         cols[2].push(Some(v));
         cols[3].push(a.as_deref());
     }
+    let Ok(reasons) = covering_blocks_of(pool, &cols).await else {
+        return;
+    };
+    for (key, reason) in missing.iter().zip(reasons) {
+        c.put(ticket, (*key).clone(), reason);
+    }
+}
+
+/// [`covering_block_impl`] for many coordinates in one statement, in order.
+pub(super) async fn covering_blocks_impl(
+    pool: &PgPool,
+    pkgs: &[PackageId],
+) -> Result<Vec<Option<String>>, CoreError> {
+    if pkgs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cols: BlockColumns<'_> = Default::default();
+    for p in pkgs {
+        cols[0].push(Some(&p.registry));
+        cols[1].push(Some(&p.name));
+        cols[2].push(Some(&p.version));
+        cols[3].push(p.artifact.as_deref());
+    }
+    covering_blocks_of(pool, &cols).await
+}
+
+/// Registry, name, version and artifact, one entry per coordinate.
+type BlockColumns<'a> = [Vec<Option<&'a str>>; 4];
+
+async fn covering_blocks_of(
+    pool: &PgPool,
+    cols: &BlockColumns<'_>,
+) -> Result<Vec<Option<String>>, CoreError> {
     let rows = sqlx::query(
         r#"
         SELECT q.i, b.block_reason, b.found
@@ -173,18 +206,22 @@ pub(super) async fn prefetch_covering_blocks(
     .bind(&cols[2])
     .bind(&cols[3])
     .fetch_all(pool)
-    .await;
-    let Ok(rows) = rows else { return };
+    .await
+    .db_err()?;
+    let mut out = vec![None; cols[0].len()];
     for r in rows {
-        let i = r.get::<i64, _>("i") as usize - 1;
-        let reason = r.get::<Option<bool>, _>("found").map(|_| {
-            r.get::<Option<String>, _>("block_reason")
-                .unwrap_or_default()
-        });
-        if let Some(key) = missing.get(i) {
-            c.put(ticket, (*key).clone(), reason);
+        let slot = usize::try_from(r.get::<i64, _>("i"))
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| out.get_mut(i));
+        if let Some(slot) = slot {
+            *slot = r.get::<Option<bool>, _>("found").map(|_| {
+                r.get::<Option<String>, _>("block_reason")
+                    .unwrap_or_default()
+            });
         }
     }
+    Ok(out)
 }
 
 /// Every blocked version of one package.

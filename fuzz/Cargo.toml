@@ -11,6 +11,13 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# RFC 0056: the git protocol v2 request parser, the v0 negotiation and their
+# pkt-line reader; the v0 target serves a small in-memory object source.
+batlehub-git-serve = { path = "../crates/git-serve" }
+gix-hash = "0.29"
+gix-object = "0.67"
+gix-pack = { version = "0.78", default-features = false, features = ["generate", "sha1"] }
+gix-error = "0.5"
 batlehub-core = { path = "../crates/core" }
 # The archive readers: what the scan worker extracts before a scanner runs
 # (`scanners::extract`, behind `vuln-scan`) and what the SBOM extractors read
@@ -33,6 +40,9 @@ batlehub-adapters = { path = "../crates/adapters", default-features = false, fea
     "registry-conda",
     "registry-composer",
     "registry-caffeine",
+    # `git` (RFC 0056's pack ingest) sits behind a storage backend; this one
+    # is an empty feature, no I/O crate comes with it.
+    "storage-fs",
 ] }
 bytes = "1"
 tar = "0.4"
@@ -252,6 +262,34 @@ bench = false
 [[bin]]
 name = "fuzz_repack_pack"
 path = "fuzz_targets/fuzz_repack_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_v2_request"
+path = "fuzz_targets/fuzz_git_v2_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_pkt_lines"
+path = "fuzz_targets/fuzz_git_pkt_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_v0_negotiation"
+path = "fuzz_targets/fuzz_git_v0_negotiation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_git_pack_input"
+path = "fuzz_targets/fuzz_git_pack_input.rs"
 test = false
 doc = false
 bench = false

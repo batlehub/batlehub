@@ -87,6 +87,10 @@ GET /api/v1/admin/registries/{registry}/grants	skip: no arm yet
 PUT /api/v1/admin/registries/{registry}/grants	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/import	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/caffeine/import	skip: reaches a forge; a profile arm would measure the forge fake, not this server
+GET /api/v1/admin/registries/{registry}/git	skip: no arm yet
+GET /api/v1/admin/registries/{registry}/git/export	skip: streams every held pack of a registry; an arm would measure the storage backend, and the soak's git arm drives the mirror
+POST /api/v1/admin/registries/{registry}/git/warm	skip: reaches a forge; a profile arm would measure the forge fake, not this server
+GET /api/v1/admin/registries/{registry}/git/warm/{job}	skip: no arm yet
 GET /api/v1/admin/registries/{registry}/imports	skip: no arm yet
 GET /api/v1/admin/registries/{registry}/namespaces	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/namespaces	skip: no arm yet
@@ -453,3 +457,6 @@ GET /proxy/{registry}/{project}/-/raw/{git_ref}/{path}	skip: no arm yet
 GET /proxy/{registry}/{project}/-/releases	profiled
 GET /proxy/{registry}/{project}/-/releases/{tag}	skip: no arm yet
 GET /proxy/{registry}/{project}/-/releases/{tag}/downloads/{name}	profiled
+GET /proxy/{registry}/{repo}/info/refs	profiled
+POST /proxy/{registry}/{repo}/git-upload-pack	profiled
+POST /proxy/{registry}/{repo}/git-receive-pack	skip: no arm yet

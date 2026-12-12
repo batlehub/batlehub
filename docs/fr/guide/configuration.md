@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: fe8b59be77436016
+sourceHash: 8cb6bc5afe73de17
 ---
 
 # Référence de configuration
@@ -4009,6 +4009,55 @@ le bouton Installer sur une entrée qu'il ne peut pas vérifier. La configuratio
 avertit au chargement quand la cible n'a pas de clé.
 
 ---
+
+### 3.14 `[registries.git]` et `[server.git]` (facultatif) {#git-mirrors}
+
+Un registre `github`, `gitlab` ou `forgejo` peut aussi servir `git clone` et
+`git fetch` pour une liste de dépôts, depuis un miroir conservé dans le
+stockage de l'instance (RFC 0056). Le côté client est sur la page de chaque
+forge, par exemple [GitHub § Clone git](/fr/registries/github#git).
+
+```toml
+[[registries]]
+type     = "github"
+name     = "github"
+upstream = "https://api.github.com"
+
+[registries.git]
+enabled        = true
+repos          = ["rbenv/ruby-build", "pyenv/pyenv", "asdf-vm/*"]
+refs           = ["refs/heads/*", "refs/tags/*"]
+max_repo_bytes = 125829120
+# remote             = "https://github.com"
+# removed_grace_days = 30
+
+[server.git]
+memory_budget_bytes = 268435456
+```
+
+| Clé | Défaut | Rôle |
+| --- | --- | --- |
+| `enabled` | `false` | Désactivé, chaque chemin git répond le `404` du registre et rien n'est mis en miroir |
+| `repos` | — | Motifs `owner/repo` ; obligatoire et non vide une fois activé. `"*/*"` est accepté avec un avertissement |
+| `refs` | branches et tags | Les espaces de refs mis en miroir et annoncés ; seulement des motifs sous `refs/heads/` et `refs/tags/` |
+| `max_repo_bytes` | 120 Mio | Les packs d'un dépôt ; un fetch qui le dépasserait est abandonné et le clone refusé |
+| `remote` | déduit | L'hôte git ; par défaut l'hôte web de la forge, déduit de `upstream` |
+| `removed_grace_days` | `30` | Combien de temps un dépôt retiré de `repos` garde son miroir |
+| `[server.git] memory_budget_bytes` | 256 Mio | Les packs tenus en mémoire à la fois, pour tout le processus ; lu au démarrage seulement |
+
+Peut cloner quiconque détient `read` sur le dépôt, par les mêmes droits qu'un
+téléchargement. Les réglages `[registries.refs]` du registre s'appliquent :
+`branch_ttl_secs` fixe l'âge au-delà duquel un clone rafraîchit le miroir, et
+`mutable_refs = "deny"` masque les branches. L'identifiant amont n'est envoyé
+qu'à `remote`, et le fetch du miroir ne suit aucune redirection.
+
+Le budget tient dans la limite mémoire du processus ; le commentaire
+`resources` du chart en donne le dimensionnement. Un administrateur remplit
+les miroirs avant le premier clone avec `batlehub-cli git warm` (`POST
+/api/v1/admin/registries/{registry}/git/warm`), et les transporte à travers
+une coupure avec `batlehub-cli git export` ; voir
+[Coupure réseau § Miroirs git](/fr/operations/air-gap#git-mirrors). Avec
+`[air_gap]` activé, un miroir n'est jamais rafraîchi.
 
 ## 4. Référence des permissions {#_4-permissions-reference}
 

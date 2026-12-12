@@ -2,6 +2,8 @@
 //! about a ref, where a resolution is remembered, and the rate-limit budget
 //! the proxy and the scan worker share.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
@@ -198,7 +200,10 @@ pub struct StoredRefResolution {
 
 /// Where resolutions are remembered (`ref_resolutions`, RFC 0019 §6.3).
 ///
-/// Keyed by `(registry, owner_repo, git_ref)`. The table is what makes a
+/// Keyed by `(registry, owner_repo, git_ref)`, with `owner_repo` compared
+/// case-insensitively: every forge resolves a repository path regardless of
+/// case, and the tarball route keys by the URL as typed where the git route
+/// keys by the lowercased path. The table is what makes a
 /// moved tag *detectable*: detection compares the forge's answer with the
 /// one recorded here, so the first observation is trusted and any later
 /// change is a finding.
@@ -219,6 +224,38 @@ pub trait RefResolutionRepository: Send + Sync {
         git_ref: &str,
         resolution: &StoredRefResolution,
     ) -> Result<(), CoreError>;
+
+    /// [`Self::get`] for many refs of one repository: the rows found, by
+    /// ref. The default asks for each on its own.
+    async fn get_many(
+        &self,
+        registry: &str,
+        owner_repo: &str,
+        git_refs: &[String],
+    ) -> Result<HashMap<String, StoredRefResolution>, CoreError> {
+        let mut out = HashMap::new();
+        for git_ref in git_refs {
+            if let Some(row) = self.get(registry, owner_repo, git_ref).await? {
+                out.insert(git_ref.clone(), row);
+            }
+        }
+        Ok(out)
+    }
+
+    /// [`Self::upsert`] for many refs of one repository, each ref once. The
+    /// default writes each on its own.
+    async fn upsert_many(
+        &self,
+        registry: &str,
+        owner_repo: &str,
+        rows: &[(String, StoredRefResolution)],
+    ) -> Result<(), CoreError> {
+        for (git_ref, resolution) in rows {
+            self.upsert(registry, owner_repo, git_ref, resolution)
+                .await?;
+        }
+        Ok(())
+    }
 
     /// Every ref this instance has resolved for one repository, newest
     /// resolution first — the console's *moving refs* panel (RFC 0019 §6.5).

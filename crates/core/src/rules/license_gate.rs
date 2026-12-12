@@ -84,11 +84,15 @@ impl Rule for LicenseGateRule {
         }
 
         let id = &ctx.package.id;
-        let license = match self
-            .repo
-            .get_license_for_coordinate(&id.registry, &id.name, &id.version)
-            .await
-        {
+        let read = match super::batch::of(id) {
+            Some(batch) => batch.license(self.repo.as_ref(), id).await,
+            None => {
+                self.repo
+                    .get_license_for_coordinate(&id.registry, &id.name, &id.version)
+                    .await
+            }
+        };
+        let license = match read {
             Ok(l) => l,
             Err(e) => {
                 // SECURITY: fail-open, consistent with BlockListRule and

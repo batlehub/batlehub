@@ -34,7 +34,14 @@ use serde::{Deserialize, Serialize};
 use crate::error::CoreError;
 
 /// The manifest format's own version, so a reader can refuse one it predates.
+/// What `mise export` writes: an artifact bundle stays version 1, so an
+/// instance built before RFC 0056 keeps importing it.
 pub const BUNDLE_VERSION: u32 = 1;
+
+/// The version a manifest carrying a `git-mirror` entry must declare, and the
+/// highest one this build reads (RFC 0056 §5.5, §14 q13): an older instance
+/// refuses a git bundle as too new rather than half-importing it.
+pub const BUNDLE_VERSION_GIT: u32 = 2;
 
 /// The three names inside the tar. Fixed, because an importer reads the
 /// manifest before it will read anything else and must not have to search.
@@ -54,10 +61,33 @@ pub struct BundleManifest {
     pub entries: Vec<BundleEntry>,
 }
 
+/// What a bundle entry is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BundleEntryKind {
+    /// A cached artifact, written as `artifact:{key}` with its `meta:` row.
+    #[default]
+    Artifact,
+    /// One object of a git mirror (RFC 0056 §5.5): a pack, its index or the
+    /// head snapshot, under `git/{registry}/{repo}/-/`; `package_name` is the
+    /// repository. Imported through the mirror, never as an artifact.
+    GitMirror,
+}
+
+impl BundleEntryKind {
+    pub fn is_artifact(&self) -> bool {
+        *self == Self::Artifact
+    }
+}
+
 /// One artifact: where it goes, what it is, and what the connected side
 /// learned about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleEntry {
+    /// Absent (and never written) for an artifact, so a version-1 entry
+    /// neither changes nor fails to parse.
+    #[serde(default, skip_serializing_if = "BundleEntryKind::is_artifact")]
+    pub kind: BundleEntryKind,
     pub registry: String,
     /// The storage key this occupies on import. Untrusted input: the
     /// importer validates it before writing anything.
@@ -127,13 +157,31 @@ impl BundleManifest {
     /// Refuse a manifest this build cannot read, and one whose entries are
     /// not self-consistent, before anything is written.
     pub fn validate(&self) -> Result<(), CoreError> {
-        if self.bundle_version > BUNDLE_VERSION {
+        if self.bundle_version > BUNDLE_VERSION_GIT {
             return Err(CoreError::InvalidInput(format!(
-                "bundle_version {} is newer than this build understands ({BUNDLE_VERSION})",
+                "bundle_version {} is newer than this build understands ({BUNDLE_VERSION_GIT})",
                 self.bundle_version
             )));
         }
         for entry in &self.entries {
+            if entry.kind == BundleEntryKind::GitMirror {
+                if self.bundle_version < BUNDLE_VERSION_GIT {
+                    return Err(CoreError::InvalidInput(format!(
+                        "entry '{}' is a git-mirror entry in a version-{} manifest; only version \
+                         {BUNDLE_VERSION_GIT} carries git mirrors",
+                        entry.key, self.bundle_version
+                    )));
+                }
+                if entry.package_name.as_deref().is_none_or(str::is_empty)
+                    || !entry.key.starts_with(&format!("git/{}/", entry.registry))
+                {
+                    return Err(CoreError::InvalidInput(format!(
+                        "git-mirror entry '{}' names no repository, or is not under \
+                         git/{}/",
+                        entry.key, entry.registry
+                    )));
+                }
+            }
             if !is_sha256_hex(&entry.digest) {
                 return Err(CoreError::InvalidInput(format!(
                     "entry '{}' has a digest that is not 64 hex characters",
@@ -207,6 +255,7 @@ mod tests {
 
     fn entry(key: &str, digest: &str) -> BundleEntry {
         BundleEntry {
+            kind: Default::default(),
             registry: "gh".into(),
             key: key.into(),
             digest: digest.into(),
@@ -246,8 +295,66 @@ mod tests {
     #[test]
     fn a_manifest_from_the_future_is_refused_rather_than_half_read() {
         let mut m = manifest(vec![]);
-        m.bundle_version = BUNDLE_VERSION + 1;
+        m.bundle_version = BUNDLE_VERSION_GIT;
+        assert!(m.validate().is_ok(), "the build reads its own git bundles");
+        m.bundle_version = BUNDLE_VERSION_GIT + 1;
         assert!(m.validate().is_err());
+    }
+
+    fn git_entry() -> BundleEntry {
+        BundleEntry {
+            kind: BundleEntryKind::GitMirror,
+            package_name: Some("rbenv/ruby-build".into()),
+            ..entry("git/gh/rbenv/ruby-build/-/refs/7.json", &"a".repeat(64))
+        }
+    }
+
+    #[test]
+    fn a_git_mirror_entry_needs_a_version_2_manifest() {
+        let mut m = manifest(vec![git_entry()]);
+        assert_eq!(m.bundle_version, 1);
+        let err = m.validate().unwrap_err().to_string();
+        assert!(err.contains("only version 2"), "{err}");
+        m.bundle_version = BUNDLE_VERSION_GIT;
+        assert!(m.validate().is_ok());
+        // The kind is on the wire as `git-mirror`; an artifact writes none.
+        let json = String::from_utf8(m.to_signed_bytes().unwrap()).unwrap();
+        assert!(json.contains("\"kind\": \"git-mirror\""), "{json}");
+    }
+
+    #[test]
+    fn a_git_mirror_entry_outside_its_registry_or_with_no_repository_is_refused() {
+        let elsewhere = BundleEntry {
+            key: "git/other/rbenv/ruby-build/-/refs/7.json".into(),
+            ..git_entry()
+        };
+        let nameless = BundleEntry {
+            package_name: None,
+            ..git_entry()
+        };
+        for e in [elsewhere, nameless] {
+            let mut m = manifest(vec![e]);
+            m.bundle_version = BUNDLE_VERSION_GIT;
+            assert!(m.validate().is_err());
+        }
+    }
+
+    /// A version-1 bundle written before RFC 0056, recorded: it still reads,
+    /// and the manifest it carries is written back byte for byte, so the
+    /// artifact bundle `mise export` builds did not change.
+    #[test]
+    fn a_recorded_version_1_bundle_reads_and_is_written_back_byte_identical() {
+        const RECORDED: &[u8] = include_bytes!("testdata/bundle-v1.tar");
+        let read = read_bundle(RECORDED).unwrap();
+        assert_eq!(read.manifest.bundle_version, BUNDLE_VERSION);
+        assert!(read.manifest.entries.iter().all(|e| e.kind.is_artifact()));
+        assert_eq!(read.blobs.len(), 1);
+        let mut again = Vec::new();
+        write_bundle(&mut again, &read.manifest, &read.signature, |d| {
+            read.blobs.get(d).cloned()
+        })
+        .unwrap();
+        assert_eq!(again, RECORDED);
     }
 
     #[test]
@@ -340,6 +447,37 @@ pub fn write_bundle<W: std::io::Write>(
     tar.into_inner().map_err(io)?;
     Ok(written)
 }
+
+/// The header of one tar member as [`write_bundle`] writes it, so a bundle
+/// can be streamed one object at a time (RFC 0056 §5.5's git export) rather
+/// than built in memory. `name` must fit the header's 100 bytes, which
+/// `blobs/{sha256}` and `manifest.json` do.
+pub fn tar_header(name: &str, size: u64) -> Result<[u8; 512], CoreError> {
+    let mut header = tar::Header::new_gnu();
+    header
+        .set_path(name)
+        .map_err(|e| CoreError::InvalidInput(format!("tar member '{name}': {e}")))?;
+    header.set_size(size);
+    header.set_mode(0o644);
+    header.set_mtime(0);
+    header.set_cksum();
+    Ok(*header.as_bytes())
+}
+
+/// The zeros that pad a member of `size` bytes to the next 512-byte block.
+pub fn tar_padding(size: u64) -> &'static [u8] {
+    const ZEROS: [u8; 512] = [0; 512];
+    let rest = usize::try_from(size % 512).unwrap_or(0);
+    let pad = if rest == 0 {
+        0
+    } else {
+        512usize.saturating_sub(rest)
+    };
+    ZEROS.get(..pad).unwrap_or(&[])
+}
+
+/// The two zero blocks that end a tar.
+pub const TAR_END: [u8; 1024] = [0; 1024];
 
 /// A bundle read back: the manifest, its signature, and the blobs by digest.
 #[derive(Debug)]
@@ -489,6 +627,7 @@ mod container_tests {
             source_plan: None,
             entries: vec![
                 BundleEntry {
+                    kind: Default::default(),
                     registry: "gh".into(),
                     key: "gh/cli/cli/2.60.0/gh.tar.gz".into(),
                     digest: crate::services::integrity::sha256_hex(b"one"),
@@ -503,6 +642,7 @@ mod container_tests {
                 },
                 // The same bytes under a second key: one blob.
                 BundleEntry {
+                    kind: Default::default(),
                     registry: "npm".into(),
                     key: "npm/left-pad/1.3.1/left-pad.tgz".into(),
                     digest: crate::services::integrity::sha256_hex(b"one"),
@@ -517,6 +657,26 @@ mod container_tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn a_streamed_tar_reads_back_as_the_builder_wrote_it() {
+        let mut out = Vec::new();
+        for (name, bytes) in [("blobs/x", b"hello".as_slice()), ("manifest.json", b"{}")] {
+            out.extend_from_slice(&tar_header(name, bytes.len() as u64).unwrap());
+            out.extend_from_slice(bytes);
+            out.extend_from_slice(tar_padding(bytes.len() as u64));
+        }
+        out.extend_from_slice(&TAR_END);
+        let mut archive = tar::Archive::new(&out[..]);
+        let names: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["blobs/x", "manifest.json"]);
+        assert!(tar_padding(512).is_empty());
+        assert_eq!(tar_padding(1).len(), 511);
     }
 
     #[test]

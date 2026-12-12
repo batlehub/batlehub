@@ -60,6 +60,16 @@
 #      a crate whose history carries a dormant release and a new publisher
 #      (`nu-ansi-term@0.50.3`) is denied with both codes. A postmortem that
 #      stops reading crates turns this step red instead of passing clean.
+#  15. **A clone meets the verdict.** (RFC 0056 phase 6, §14 q4.) A forge
+#      registry with `[git]` on a repository of the suite's own TLS forge: the
+#      tarball of one commit is held at first contact, and from then the tag
+#      naming that commit and `main`, which descends from it, are gone from
+#      both advertisements (v2 `ls-remote` and v0); a `git clone` gets none of
+#      the held history, `git fetch` of the commit and of `main`'s tip fails
+#      with the verdict's `ERR`, while a depth-1 fetch of that tip (the held
+#      commit below the cut) and the clean tag before it are served and pass
+#      `fsck`. The tarball is asked for as `Acme/Widget` and git asks for
+#      `acme/widget`: the verdict is found whatever the case.
 #   9. **An operator's YARA rule refuses.** (RFC 0036 §6.6.) A rule the suite
 #      writes, matching a line of left-pad's own `index.js` and carrying no
 #      `severity` meta, run by the real `yr` under `bwrap`: the version is
@@ -73,7 +83,7 @@
 #
 # Environment knobs: DATABASE_URL (required), HEAVY_PORT (8108),
 # HEAVY_TAP_PORT (8117), HEAVY_OSV_PORT (8127), HEAVY_SINK_PORT (8137),
-# HEAVY_QUARANTINE_SKIP_SANDBOX, COVERAGE. Needs yara-x's `yr` on PATH (the
+# HEAVY_GIT_FORGE_PORT (8147), HEAVY_QUARANTINE_SKIP_SANDBOX, COVERAGE. Needs yara-x's `yr` on PATH (the
 # server refuses a `[scanners.yara]` it cannot start, sandbox or not), and
 # postmortem on PATH for the same reason. Needs network: registry.npmjs.org
 # for the packages, crates.io for step 14. No step asks api.osv.dev any more (RFC 0041 phase 0): OSV
@@ -183,6 +193,44 @@ SINK_LOG="$HEAVY_WORK/sink.log"
 : > "$SINK_LOG"
 python3 tests/heavy/webhook_sink.py "$SINK_LOG" "$SINK_PORT" >"$HEAVY_WORK/sink.err" 2>&1 &
 SINK_PID=$!
+
+# Step 15's forge: git http-backend over TLS (git_fixtures.py), one repository
+# of three commits built here — `v1.0.0` and the branch `stable` at the first,
+# `v2.0.0` at the second, which the step quarantines, `main` at the third, its
+# child. Dated 2020, so the registry's `mature_age_secs` serves both tags
+# unscanned until a verdict says otherwise.
+heavy_need git "git"
+heavy_need openssl "openssl (step 15's forge certificate)"
+GIT_REG="github-git-$HEAVY_RUN"
+GQ="$HEAVY_WORK/git-quarantine"
+mkdir -p "$GQ/forge/acme" "$GQ/home"
+gq_git() {  # <args...> — git with none of the user's configuration, dates fixed
+  env -u GIT_ASKPASS -u SSH_ASKPASS -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE \
+    HOME="$GQ/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    GIT_AUTHOR_DATE="2020-01-01T00:00:00Z" GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" \
+    git -c user.name=heavy -c user.email=heavy@example.test -c init.defaultBranch=main "$@"
+}
+gq_git init -q "$GQ/src"
+echo "first" > "$GQ/src/README"
+gq_git -C "$GQ/src" add -A && gq_git -C "$GQ/src" commit -q -m first
+gq_git -C "$GQ/src" tag -a -m v1.0.0 v1.0.0
+echo "second" >> "$GQ/src/README"
+gq_git -C "$GQ/src" commit -q -am second
+gq_git -C "$GQ/src" tag -a -m v2.0.0 v2.0.0
+echo "third" >> "$GQ/src/README"
+gq_git -C "$GQ/src" commit -q -am third
+gq_git -C "$GQ/src" branch stable v1.0.0
+gq_git clone -q --bare "$GQ/src" "$GQ/forge/acme/widget.git"
+GQ_CLEAN="$(gq_git -C "$GQ/src" rev-parse "v1.0.0^{commit}")"
+GQ_HELD="$(gq_git -C "$GQ/src" rev-parse "v2.0.0^{commit}")"
+GQ_TIP="$(gq_git -C "$GQ/src" rev-parse main)"
+export HEAVY_GIT_FORGE_PORT="${HEAVY_GIT_FORGE_PORT:-8147}"
+heavy_self_signed localhost >/dev/null
+export HEAVY_GIT_CA="$HEAVY_WORK/tls-pki/ca.pem"
+python3 tests/heavy/git_fixtures.py forge "$GQ/forge.log" "$HEAVY_GIT_FORGE_PORT" \
+  "$HEAVY_WORK/tls-cert.pem" "$HEAVY_WORK/tls-key.pem" "$GQ/forge" >"$GQ/forge.err" 2>&1 &
+HEAVY_EXTRA_PIDS+=("$!")
+
 stop_fixtures() { kill "$OSV_PID" "$SINK_PID" 2>/dev/null || true; }
 trap 'stop_fixtures; heavy_cleanup' EXIT
 for _ in $(seq 1 30); do
@@ -1249,5 +1297,104 @@ else
     "step 14: the crate was not refused as denied on the wire"
   heavy_log "PM-ONLINE-OK (postmortem read the crate through this instance and its history denied it)"
 fi
+
+# ── 15. A clone meets the verdict (RFC 0056 phase 6, §14 q4) ─────────────────
+#
+# The verdict is the tarball route's own: a full SHA needs no ref resolution,
+# the forge's commit API is a dead port, so the coordinate is undated and its
+# first contact persists an open-ended `TIMESTAMP_MISSING` hold, keyed on the
+# commit (RFC 0019 §4.2). git then reads that row and nothing else: it queues
+# no scan of its own.
+
+curl -s -o /dev/null --cacert "$HEAVY_GIT_CA" "https://localhost:$HEAVY_GIT_FORGE_PORT/" \
+  || { cat "$GQ/forge.err" >&2; heavy_fail "step 15: the git forge never came up"; }
+GQ_BASE="$HEAVY_TAP_BASE/proxy/$GIT_REG/acme/widget"
+GQ_AUTH="http.extraHeader=Authorization: Bearer $USER_TOKEN"
+gq_client() {  # <stderr-file> <git args...> — git at the instance only, as a user
+  local err="$1"
+  shift
+  gq_git -c "$GQ_AUTH" "$@" 2>"$err"
+}
+
+heavy_mark "git-before"
+gq_client "$GQ/ls-before.err" ls-remote "$GQ_BASE" >"$GQ/ls-before.out" \
+  || { cat "$GQ/ls-before.err" >&2; heavy_fail "step 15: git ls-remote through the instance failed"; }
+grep -qxF "$GQ_HELD"$'\t'"refs/tags/v2.0.0^{}" "$GQ/ls-before.out" \
+  || { cat "$GQ/ls-before.out" >&2; heavy_fail "step 15: before any verdict, v2.0.0 is not advertised — the withholding below would prove nothing"; }
+grep -qxF "$GQ_TIP"$'\t'"refs/heads/main" "$GQ/ls-before.out" \
+  || { cat "$GQ/ls-before.out" >&2; heavy_fail "step 15: before any verdict, main is not advertised — the withholding below would prove nothing"; }
+
+heavy_mark "git-hold"
+GQ_TARBALL="$(curl -sS -o "$GQ/tarball.body" -w "$CURL_CODE" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$HEAVY_TAP_BASE/proxy/$GIT_REG/Acme/Widget/tarball/$GQ_HELD")"
+[[ "$GQ_TARBALL" == "403" ]] \
+  || { cat "$GQ/tarball.body" >&2; heavy_fail "step 15: the tarball of $GQ_HELD answered $GQ_TARBALL, expected the 403 hold"; }
+"$CLI" why "$GIT_REG:Acme/Widget@$GQ_HELD" >"$GQ/why.out" 2>&1 || true
+heavy_log "step 15: the tarball of $GQ_HELD is held: $(head -c 300 "$GQ/tarball.body")"
+
+heavy_mark "git-withheld"
+for proto in 2 0; do
+  gq_client "$GQ/ls-v$proto.err" -c protocol.version=$proto ls-remote "$GQ_BASE" >"$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.err" >&2; heavy_fail "step 15: git ls-remote (v$proto) failed"; }
+  ! grep -q "refs/tags/v2.0.0" "$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: the held tag v2.0.0 is still advertised (protocol v$proto)"; }
+  ! grep -qE "refs/heads/main|HEAD" "$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: main, whose history holds the held commit, is still advertised (protocol v$proto)"; }
+  grep -qxF "$GQ_CLEAN"$'\t'"refs/tags/v1.0.0^{}" "$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: the clean tag v1.0.0 left the advertisement too (protocol v$proto)"; }
+  grep -qxF "$GQ_CLEAN"$'\t'"refs/heads/stable" "$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: the clean branch stable left the advertisement too (protocol v$proto)"; }
+done
+heavy_wire_re_after "git-withheld" "GET /proxy/$GIT_REG/acme/widget/info/refs[?]service=git-upload-pack -> 200" \
+  "step 15: git's ls-remote did not reach the instance"
+
+# main descends from the held commit and is not advertised: a plain clone
+# sees stable and v1.0.0 only, and carries none of the held history.
+heavy_mark "git-clone-held"
+RC=0
+gq_client "$GQ/clone-held.err" clone -q "$GQ_BASE" "$GQ/clone-held" || RC=$?
+if [[ -d "$GQ/clone-held/.git" ]]; then
+  ! gq_git -C "$GQ/clone-held" cat-file -e "$GQ_HELD^{commit}" 2>/dev/null \
+    || heavy_fail "step 15: a plain clone carried the held commit $GQ_HELD"
+  ! gq_git -C "$GQ/clone-held" cat-file -e "$GQ_TIP^{commit}" 2>/dev/null \
+    || heavy_fail "step 15: a plain clone carried main's tip $GQ_TIP"
+fi
+heavy_log "step 15: plain clone exited $RC without the held history: $(tr '\n' ' ' < "$GQ/clone-held.err" | head -c 300)"
+
+heavy_mark "git-clone-clean"
+gq_client "$GQ/clone-clean.err" clone -q --single-branch --branch v1.0.0 "$GQ_BASE" "$GQ/clone-clean" \
+  || { cat "$GQ/clone-clean.err" >&2; heavy_fail "step 15: git clone of the clean tag v1.0.0 failed"; }
+[[ "$(gq_git -C "$GQ/clone-clean" rev-parse HEAD)" == "$GQ_CLEAN" ]] \
+  || heavy_fail "step 15: the clean clone is not at $GQ_CLEAN"
+gq_git -C "$GQ/clone-clean" fsck --strict >"$GQ/fsck.out" 2>&1 \
+  || { cat "$GQ/fsck.out" >&2; heavy_fail "step 15: git fsck of the clean clone failed"; }
+
+RC=0
+gq_client "$GQ/fetch-held.err" -C "$GQ/clone-clean" fetch -q origin "$GQ_HELD" || RC=$?
+(( RC != 0 )) || heavy_fail "step 15: git fetch of the held commit succeeded"
+grep -q "remote error: $GIT_REG/Acme/Widget@$GQ_HELD is " "$GQ/fetch-held.err" \
+  || { cat "$GQ/fetch-held.err" >&2; heavy_fail "step 15: git fetch of the held commit failed, but not with the verdict's ERR"; }
+# A descendant: main's tip, wanted by its id, would carry the held commit.
+heavy_mark "git-fetch-descendant"
+RC=0
+gq_client "$GQ/fetch-tip.err" -C "$GQ/clone-clean" fetch -q origin "$GQ_TIP" || RC=$?
+(( RC != 0 )) || heavy_fail "step 15: git fetch of main's tip $GQ_TIP, a descendant of the held commit, succeeded"
+grep -q "remote error: $GIT_REG/Acme/Widget@$GQ_HELD is " "$GQ/fetch-tip.err" \
+  || { cat "$GQ/fetch-tip.err" >&2; heavy_fail "step 15: git fetch of main's tip failed, but not with the verdict's ERR"; }
+heavy_wire_re_after "git-fetch-descendant" "POST /proxy/$GIT_REG/acme/widget/git-upload-pack -> 200" \
+  "step 15: the refused fetch did not reach the instance"
+heavy_log "step 15: fetch of a descendant refused: $(grep -m1 'remote error' "$GQ/fetch-tip.err")"
+
+# Depth 1: the held commit is below the cut, so nothing held is sent.
+gq_git init -q "$GQ/shallow"
+gq_client "$GQ/shallow.err" -C "$GQ/shallow" fetch -q --depth 1 "$GQ_BASE" "$GQ_TIP" \
+  || { cat "$GQ/shallow.err" >&2; heavy_fail "step 15: a depth-1 fetch of main's tip was refused, though the held commit is below the cut"; }
+[[ "$(gq_git -C "$GQ/shallow" rev-parse FETCH_HEAD)" == "$GQ_TIP" ]] \
+  || heavy_fail "step 15: the depth-1 fetch is not at $GQ_TIP"
+! gq_git -C "$GQ/shallow" cat-file -e "$GQ_HELD^{commit}" 2>/dev/null \
+  || heavy_fail "step 15: the depth-1 fetch carried the held commit"
+gq_git -C "$GQ/shallow" fsck --strict >"$GQ/fsck-shallow.out" 2>&1 \
+  || { cat "$GQ/fsck-shallow.out" >&2; heavy_fail "step 15: git fsck of the depth-1 fetch failed"; }
+heavy_log "GIT-QUARANTINE-OK (v2.0.0 and main, its descendant, withheld from v2 and v0, fetch of $GQ_HELD and of $GQ_TIP refused with the verdict, the depth-1 fetch of $GQ_TIP and v1.0.0 served clean)"
 
 heavy_done QUARANTINE-HEAVY-OK

@@ -30,6 +30,7 @@ fn reg(name: &str, ty: &str, mode: &str) -> RegistryInfo {
             Vec::new()
         },
         redirect_hosts: Vec::new(),
+        git: None,
     }
 }
 

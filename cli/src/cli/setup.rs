@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 
 use crate::api::registry::{host_of, RegistryInfo, RegistryTargets};
@@ -349,6 +349,9 @@ async fn run_in(
             refresh,
         } => {
             let env = machine(false)?;
+            if select.only.contains(&ClientId::Git) && !select.skip.contains(&ClientId::Git) {
+                run_git_env(global_server, &server, shell, token, &env).await?;
+            }
             run_env(global_server, select, &server, shell, refresh, &env).await
         }
     }
@@ -450,6 +453,37 @@ async fn run_env(
     }
     print!("{}", client_setup::render_env(&selected(&p.env), shell));
     Ok(0)
+}
+
+/// `setup env --only git`: asked of the server every time, never cached —
+/// the form is for CI images, which run it once.
+async fn run_git_env(
+    global_server: Option<&str>,
+    args: &ServerArgs,
+    shell: EnvShell,
+    token: Option<&str>,
+    env: &client_setup::Env,
+) -> Result<()> {
+    let server = require_server(global_server)?;
+    check_server_scheme(server, args.insecure_http)?;
+    // With the token: the repositories a closed registry lets this caller
+    // clone are listed to the caller only.
+    let client = BatleHubClient::for_trusted_document(server)?.with_token(token);
+    let registries = tokio::time::timeout(ENV_FETCH_TIMEOUT, client.list_registries())
+        .await
+        .map_err(|_| anyhow::anyhow!("{server} did not answer"))?
+        .with_context(|| format!("could not list registries on {server}"))?;
+    let all = Selection {
+        only: vec![ClientId::Git],
+        skip: Vec::new(),
+    };
+    let opts = options(server, &all, args, None, ShellRc::None)?;
+    let vars = client_setup::git_env(&registries, &opts, env, token)?;
+    if vars.is_empty() {
+        eprintln!("note: {server} lists no git mirror you can clone; nothing printed for git");
+    }
+    print!("{}", client_setup::render_env(&vars, shell));
+    Ok(())
 }
 
 fn require_server(global_server: Option<&str>) -> Result<&str> {
@@ -997,6 +1031,7 @@ mod tests {
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),
+            git: None,
         }
     }
 

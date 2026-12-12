@@ -39,7 +39,7 @@ impl RefResolutionRepository for InMemoryRefResolutionRepository {
             .await
             .get(&(
                 registry.to_owned(),
-                owner_repo.to_owned(),
+                owner_repo.to_ascii_lowercase(),
                 git_ref.to_owned(),
             ))
             .cloned())
@@ -53,7 +53,7 @@ impl RefResolutionRepository for InMemoryRefResolutionRepository {
         let rows = self.rows.read().await;
         let mut out: Vec<(String, StoredRefResolution)> = rows
             .iter()
-            .filter(|((r, o, _), _)| r == registry && o == owner_repo)
+            .filter(|((r, o, _), _)| r == registry && o.eq_ignore_ascii_case(owner_repo))
             .map(|((_, _, git_ref), v)| (git_ref.clone(), v.clone()))
             .collect();
         out.sort_by(|a, b| b.1.resolved_at.cmp(&a.1.resolved_at).then(a.0.cmp(&b.0)));
@@ -70,7 +70,7 @@ impl RefResolutionRepository for InMemoryRefResolutionRepository {
         self.rows.write().await.insert(
             (
                 registry.to_owned(),
-                owner_repo.to_owned(),
+                owner_repo.to_ascii_lowercase(),
                 git_ref.to_owned(),
             ),
             resolution.clone(),

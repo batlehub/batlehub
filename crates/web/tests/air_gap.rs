@@ -398,6 +398,7 @@ mod bundle {
 
     fn entry(key: &str, bytes: &[u8]) -> BundleEntry {
         BundleEntry {
+            kind: Default::default(),
             registry: REG.into(),
             key: key.into(),
             digest: batlehub_core::services::integrity::sha256_hex(bytes),
@@ -562,6 +563,7 @@ mod bundle {
         .into_bytes();
         let sig = b"-----BEGIN PGP SIGNATURE-----".to_vec();
         let provider = |key: &str, bytes: &[u8]| BundleEntry {
+            kind: Default::default(),
             package_name: Some("providers/hashicorp/null".into()),
             version: Some("3.2.2".into()),
             ..entry(key, bytes)
@@ -791,6 +793,7 @@ mod bundle {
         };
         let prov = b"-----BEGIN PGP SIGNED MESSAGE-----\n".to_vec();
         let file = |key: &str, bytes: &[u8]| BundleEntry {
+            kind: Default::default(),
             package_name: Some("demo".into()),
             version: Some("1.2.0".into()),
             ..entry(key, bytes)
@@ -3396,4 +3399,268 @@ async fn a_caffeine_registry_publishes_and_serves_with_no_upstream() {
         .await
         .unwrap()
         .is_empty());
+}
+
+mod git_mirror {
+    use super::*;
+    use std::collections::{BTreeMap, HashMap};
+    use std::io::Read;
+
+    use actix_web::test::read_body;
+    use batlehub_adapters::in_memory::InMemoryGitMirror;
+    use batlehub_core::entities::{GitOid, GitRef, GitRepo, GitSnapshot, RegistryKind, Role};
+    use batlehub_core::services::bundle::{
+        write_bundle, BundleEntryKind, BundleManifest, BUNDLE_VERSION, BUNDLE_VERSION_GIT,
+    };
+    use batlehub_core::services::git::GitFacet;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    const MAIN: &str = "1111111111111111111111111111111111111111";
+
+    fn signer() -> (SigningKey, String) {
+        let signing = SigningKey::from_bytes(&[5u8; 32]);
+        let public = hex::encode(signing.verifying_key().to_bytes());
+        (signing, public)
+    }
+
+    fn everyone() -> RbacFixture {
+        RbacFixture {
+            roles: HashMap::from([
+                (Role::Anonymous, vec!["source:read".to_owned()]),
+                (Role::User, vec!["source:read".to_owned()]),
+                (Role::Admin, vec!["*".to_owned()]),
+            ]),
+            groups: HashMap::new(),
+        }
+    }
+
+    async fn lab(
+        mirror: Arc<InMemoryGitMirror>,
+        air_gapped: bool,
+        public: &str,
+    ) -> impl TestService {
+        let parts = local_registry_app_parts("gh", "github", RegistryMode::Proxy, None);
+        {
+            let mut hot = parts.proxy_svc.hot.write().await;
+            hot.grants.insert(
+                "gh".to_owned(),
+                Arc::new(fixture_grants(
+                    "gh",
+                    "github",
+                    &RegistryMode::Proxy,
+                    &everyone(),
+                )),
+            );
+            hot.git.insert(
+                "gh".to_owned(),
+                Arc::new(GitFacet {
+                    kind: RegistryKind::Github,
+                    mirror,
+                    repos: vec!["rbenv/*".into()],
+                    refs: vec!["refs/heads/*".into(), "refs/tags/*".into()],
+                    max_repo_bytes: 1 << 20,
+                    remote: "https://github.com".into(),
+                }),
+            );
+            hot.air_gap = AirGapPolicy {
+                enabled: air_gapped,
+                record_misses: false,
+                miss_retention_days: 90,
+                bundle_trusted_keys: vec![public.to_owned()],
+                synthesise_listings: false,
+            };
+        }
+        build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
+    }
+
+    fn held(path: &str) -> GitSnapshot {
+        GitSnapshot {
+            repo: GitRepo::parse(RegistryKind::Github, "gh", path).unwrap(),
+            generation: 41,
+            previous: None,
+            fetched_at: chrono::Utc::now() - chrono::Duration::days(30),
+            head: Some("refs/heads/main".into()),
+            refs: vec![GitRef {
+                name: "refs/heads/main".into(),
+                target: GitOid::parse(MAIN).unwrap(),
+                peeled: None,
+                date: None,
+            }],
+            packs: Vec::new(),
+        }
+    }
+
+    fn unpack(tar_bytes: &[u8]) -> (BundleManifest, BTreeMap<String, Vec<u8>>, Vec<String>) {
+        let mut archive = tar::Archive::new(tar_bytes);
+        let mut names = Vec::new();
+        let mut blobs = BTreeMap::new();
+        let mut manifest = None;
+        for member in archive.entries().unwrap() {
+            let mut member = member.unwrap();
+            let name = member.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = Vec::new();
+            member.read_to_end(&mut bytes).unwrap();
+            if name == "manifest.json" {
+                manifest = Some(serde_json::from_slice(&bytes).unwrap());
+            } else if let Some(d) = name.strip_prefix("blobs/") {
+                assert_eq!(batlehub_core::services::integrity::sha256_hex(&bytes), d);
+                blobs.insert(d.to_owned(), bytes);
+            }
+            names.push(name);
+        }
+        (manifest.expect("a manifest"), blobs, names)
+    }
+
+    fn sign(
+        signing: &SigningKey,
+        m: &BundleManifest,
+        blobs: &BTreeMap<String, Vec<u8>>,
+    ) -> Vec<u8> {
+        let sig = signing.sign(&m.to_signed_bytes().unwrap()).to_bytes();
+        let mut out = Vec::new();
+        write_bundle(&mut out, m, &sig, |d| blobs.get(d).cloned()).unwrap();
+        out
+    }
+
+    async fn import<S: TestService>(app: &S, body: Vec<u8>) -> actix_web::dev::ServiceResponse {
+        call_service(
+            app,
+            TestRequest::post()
+                .uri("/api/v1/admin/bundle/import")
+                .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+                .insert_header(("Content-Type", "application/octet-stream"))
+                .set_payload(body)
+                .to_request(),
+        )
+        .await
+    }
+
+    async fn exported(
+        signing: &SigningKey,
+        public: &str,
+    ) -> (BundleManifest, BTreeMap<String, Vec<u8>>) {
+        let connected_mirror = Arc::new(InMemoryGitMirror::new());
+        connected_mirror.put(held("rbenv/ruby-build"));
+        let connected = lab(Arc::clone(&connected_mirror), false, public).await;
+        let resp = call_service(
+            &connected,
+            admin_get("/api/v1/admin/registries/gh/git/export"),
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "application/x-tar"
+        );
+        let (manifest, blobs, names) = unpack(&read_body(resp).await);
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some("manifest.json"),
+            "manifest last"
+        );
+        assert_eq!(manifest.bundle_version, BUNDLE_VERSION_GIT);
+        assert!(!manifest.entries.is_empty());
+        for e in &manifest.entries {
+            assert_eq!(e.kind, BundleEntryKind::GitMirror);
+            assert_eq!(e.package_name.as_deref(), Some("rbenv/ruby-build"));
+            assert!(e.key.starts_with("git/gh/rbenv/ruby-build/-/"), "{}", e.key);
+        }
+        let _ = signing;
+        (manifest, blobs)
+    }
+
+    #[actix_web::test]
+    async fn a_mirror_crosses_the_gap_and_is_served_frozen_on_the_other_side() {
+        let (signing, public) = signer();
+        let (manifest, blobs) = exported(&signing, &public).await;
+
+        let mirror = Arc::new(InMemoryGitMirror::new());
+        let disconnected = lab(Arc::clone(&mirror), true, &public).await;
+        let resp = import(&disconnected, sign(&signing, &manifest, &blobs)).await;
+        assert_eq!(resp.status(), 200);
+        let v: serde_json::Value = actix_web::test::read_body_json(resp).await;
+        assert_eq!(v["rejected"], 0, "{v}");
+        assert_eq!(v["imported"], manifest.entries.len(), "{v}");
+
+        let resp = call_service(
+            &disconnected,
+            TestRequest::get()
+                .uri("/proxy/gh/rbenv/ruby-build/info/refs?service=git-upload-pack")
+                .insert_header(("Git-Protocol", "version=2"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        let body = String::from_utf8_lossy(&read_body(resp).await).into_owned();
+        assert!(body.contains(&format!("{MAIN} refs/heads/main")), "{body}");
+        assert_eq!(
+            mirror.refresh_calls(),
+            0,
+            "an air-gapped instance never fetches"
+        );
+    }
+
+    #[actix_web::test]
+    async fn a_git_bundle_declaring_the_wrong_version_is_refused_whole() {
+        let (signing, public) = signer();
+        let (manifest, blobs) = exported(&signing, &public).await;
+        let mirror = Arc::new(InMemoryGitMirror::new());
+        let disconnected = lab(Arc::clone(&mirror), true, &public).await;
+        for version in [BUNDLE_VERSION, BUNDLE_VERSION_GIT + 1] {
+            let m = BundleManifest {
+                bundle_version: version,
+                bundle_id: format!("v{version}"),
+                ..manifest.clone()
+            };
+            let resp = import(&disconnected, sign(&signing, &m, &blobs)).await;
+            assert_eq!(resp.status(), 400, "version {version}");
+        }
+        assert_eq!(
+            batlehub_core::ports::GitMirror::snapshot(
+                mirror.as_ref(),
+                &GitRepo::parse(RegistryKind::Github, "gh", "rbenv/ruby-build").unwrap()
+            )
+            .await
+            .unwrap(),
+            None,
+            "nothing half-imported"
+        );
+    }
+
+    #[actix_web::test]
+    async fn a_repository_the_disconnected_side_does_not_list_is_rejected() {
+        let (signing, public) = signer();
+        let (mut manifest, blobs) = exported(&signing, &public).await;
+        for e in &mut manifest.entries {
+            e.package_name = Some("pyenv/pyenv".into());
+        }
+        let disconnected = lab(Arc::new(InMemoryGitMirror::new()), true, &public).await;
+        let resp = import(&disconnected, sign(&signing, &manifest, &blobs)).await;
+        assert_eq!(resp.status(), 200);
+        let v: serde_json::Value = actix_web::test::read_body_json(resp).await;
+        assert_eq!(v["imported"], 0, "{v}");
+        assert!(
+            v["rejections"][0]
+                .as_str()
+                .is_some_and(|r| r.contains("not listed")),
+            "{v}"
+        );
+    }
+
+    #[actix_web::test]
+    async fn the_export_needs_a_system_verb_and_a_git_facet() {
+        let (_, public) = signer();
+        let app = lab(Arc::new(InMemoryGitMirror::new()), false, &public).await;
+        let resp = call_service(
+            &app,
+            TestRequest::get()
+                .uri("/api/v1/admin/registries/gh/git/export")
+                .insert_header(("Authorization", bearer(USER_TOKEN)))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 403);
+        let resp = call_service(&app, admin_get("/api/v1/admin/registries/nope/git/export")).await;
+        assert_eq!(resp.status(), 404);
+    }
 }

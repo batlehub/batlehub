@@ -97,10 +97,13 @@ c = psycopg.connect(os.environ['ADMIN_DATABASE_URL'], autocommit=True)
 c.execute(sys.argv[1])" "$1"
 }
 
+# shellcheck source=perf/scripts/git_forge.sh
+source perf/scripts/git_forge.sh
 cleanup() {
   [[ -n "$SERVER_PROC" ]] && kill -KILL "$SERVER_PROC" 2>/dev/null || true
   [[ -n "$UPSTREAM_PID" ]] && kill "$UPSTREAM_PID" 2>/dev/null || true
   psql_do "DROP DATABASE IF EXISTS $COLD_DB" 2>/dev/null || true
+  git_forge_stop
   rm -rf "$WORK"
   return 0
 }
@@ -143,6 +146,7 @@ for _ in $(seq 1 60); do
 done
 curl -sf -o /dev/null "$SOAK_UPSTREAM_URL/health" \
   || { cat "$WORK/upstream.log" >&2; echo "ERROR: the mock upstream never came up" >&2; exit 1; }
+git_forge_start
 
 echo "phase,iteration,accept_ms,healthy_ms,stop_ms,in_flight" > "$SAMPLES"
 

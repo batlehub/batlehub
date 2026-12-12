@@ -191,7 +191,7 @@ fn resolve_urls(configured: &[String], default: &str) -> Vec<String> {
 }
 
 /// Every upstream this registry's clients will be built against.
-fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec<String> {
+pub(super) fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec<String> {
     match kind {
         RegistryKind::Github => resolve_urls(&reg.upstreams, "https://api.github.com"),
         RegistryKind::Forgejo => resolve_urls(&reg.upstreams, "https://codeberg.org"),

@@ -1,6 +1,8 @@
 //! PostgreSQL stores for the forge ports (RFC 0019 §5.2): remembered ref
 //! resolutions and the shared rate-limit budget.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::{PgPool, Row};
@@ -39,24 +41,37 @@ impl RefResolutionRepository for PgRefResolutionRepository {
              WHERE registry = $1 AND owner_repo = $2 AND git_ref = $3",
         )
         .bind(registry)
-        .bind(owner_repo)
+        .bind(owner_repo.to_ascii_lowercase())
         .bind(git_ref)
         .fetch_optional(&self.pool)
         .await
         .db_err()?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let kind: String = row.get("ref_kind");
-        let kind: RefKind = kind
-            .parse()
-            .map_err(|e: String| CoreError::Other(anyhow::anyhow!("ref_resolutions: {e}")))?;
-        Ok(Some(StoredRefResolution {
-            kind,
-            sha: row.get("sha"),
-            resolved_at: row.get("resolved_at"),
-            previous: row.try_get("previous_sha").ok(),
-        }))
+        row.as_ref().map(stored).transpose()
+    }
+
+    async fn get_many(
+        &self,
+        registry: &str,
+        owner_repo: &str,
+        git_refs: &[String],
+    ) -> Result<HashMap<String, StoredRefResolution>, CoreError> {
+        if git_refs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            "SELECT git_ref, ref_kind, sha, resolved_at, previous_sha
+             FROM ref_resolutions
+             WHERE registry = $1 AND owner_repo = $2 AND git_ref = ANY($3)",
+        )
+        .bind(registry)
+        .bind(owner_repo.to_ascii_lowercase())
+        .bind(git_refs)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        rows.iter()
+            .map(|row| Ok((row.get::<String, _>("git_ref"), stored(row)?)))
+            .collect()
     }
 
     async fn list_for_repo(
@@ -72,26 +87,12 @@ impl RefResolutionRepository for PgRefResolutionRepository {
              LIMIT 200",
         )
         .bind(registry)
-        .bind(owner_repo)
+        .bind(owner_repo.to_ascii_lowercase())
         .fetch_all(&self.pool)
         .await
         .db_err()?;
-        rows.into_iter()
-            .map(|row| {
-                let kind: String = row.get("ref_kind");
-                let kind: RefKind = kind.parse().map_err(|e: String| {
-                    CoreError::Other(anyhow::anyhow!("ref_resolutions: {e}"))
-                })?;
-                Ok((
-                    row.get::<String, _>("git_ref"),
-                    StoredRefResolution {
-                        kind,
-                        sha: row.get("sha"),
-                        resolved_at: row.get("resolved_at"),
-                        previous: row.try_get("previous_sha").ok(),
-                    },
-                ))
-            })
+        rows.iter()
+            .map(|row| Ok((row.get::<String, _>("git_ref"), stored(row)?)))
             .collect()
     }
 
@@ -113,7 +114,7 @@ impl RefResolutionRepository for PgRefResolutionRepository {
                  previous_sha = EXCLUDED.previous_sha",
         )
         .bind(registry)
-        .bind(owner_repo)
+        .bind(owner_repo.to_ascii_lowercase())
         .bind(git_ref)
         .bind(resolution.kind.as_str())
         .bind(&resolution.sha)
@@ -124,6 +125,58 @@ impl RefResolutionRepository for PgRefResolutionRepository {
         .db_err()?;
         Ok(())
     }
+
+    async fn upsert_many(
+        &self,
+        registry: &str,
+        owner_repo: &str,
+        rows: &[(String, StoredRefResolution)],
+    ) -> Result<(), CoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let refs: Vec<&str> = rows.iter().map(|(r, _)| r.as_str()).collect();
+        let kinds: Vec<&str> = rows.iter().map(|(_, v)| v.kind.as_str()).collect();
+        let shas: Vec<&str> = rows.iter().map(|(_, v)| v.sha.as_str()).collect();
+        let at: Vec<chrono::DateTime<Utc>> = rows.iter().map(|(_, v)| v.resolved_at).collect();
+        let previous: Vec<Option<&str>> = rows.iter().map(|(_, v)| v.previous.as_deref()).collect();
+        sqlx::query(
+            "INSERT INTO ref_resolutions
+                 (registry, owner_repo, git_ref, ref_kind, sha, resolved_at, previous_sha)
+             SELECT $1, $2, r.git_ref, r.ref_kind, r.sha, r.resolved_at, r.previous_sha
+             FROM UNNEST($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[])
+                  AS r(git_ref, ref_kind, sha, resolved_at, previous_sha)
+             ON CONFLICT (registry, owner_repo, git_ref) DO UPDATE SET
+                 ref_kind = EXCLUDED.ref_kind,
+                 sha = EXCLUDED.sha,
+                 resolved_at = EXCLUDED.resolved_at,
+                 previous_sha = EXCLUDED.previous_sha",
+        )
+        .bind(registry)
+        .bind(owner_repo.to_ascii_lowercase())
+        .bind(&refs)
+        .bind(&kinds)
+        .bind(&shas)
+        .bind(&at)
+        .bind(&previous)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(())
+    }
+}
+
+fn stored(row: &sqlx::postgres::PgRow) -> Result<StoredRefResolution, CoreError> {
+    let kind: String = row.get("ref_kind");
+    let kind: RefKind = kind
+        .parse()
+        .map_err(|e: String| CoreError::Other(anyhow::anyhow!("ref_resolutions: {e}")))?;
+    Ok(StoredRefResolution {
+        kind,
+        sha: row.get("sha"),
+        resolved_at: row.get("resolved_at"),
+        previous: row.try_get("previous_sha").ok(),
+    })
 }
 
 /// `rate_limit_budget` (migration 048).

@@ -17,6 +17,8 @@ mod pg_explore_resolution;
 mod pg_explore_visibility;
 mod pg_fill_leases;
 mod pg_fill_leases_poll;
+mod pg_git_heads;
+mod pg_git_mirror;
 mod pg_grants;
 mod pg_hot_path;
 mod pg_housekeeping;

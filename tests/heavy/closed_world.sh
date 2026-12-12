@@ -80,7 +80,7 @@ heavy_need python3 "python3 (the wire tap)"
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
         mise-versions godist mise-java mise-core mise-http mise-backends mise-bootstrap nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
-        dnf pacman ansible devfile allowlist caffeine)
+        dnf pacman ansible devfile allowlist caffeine git)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -238,6 +238,10 @@ GALAXY_REG="galaxy-$HEAVY_RUN"
 DEVFILE_REG="devfile-$HEAVY_RUN"
 MV_REG="mise-versions-$HEAVY_RUN"
 MV_GATED_REG="mise-versions-gated-$HEAVY_RUN"
+GIT_REG="git-$HEAVY_RUN"
+# The repository the `git` phase clones and builds against: small, no
+# dependencies of its own, and a macro whose expansion is the program.
+GIT_REPO="${HEAVY_CW_GIT_REPO:-rust-lang/cfg-if}"
 # RFC 0045 §6.P case 9: the loopback file host the two `aw-*` generic
 # registries mirror, read by the server from its own environment.
 export HEAVY_CW_FILES_PORT="${HEAVY_CW_FILES_PORT:-8189}"
@@ -4149,6 +4153,76 @@ cf_import_phase() {
   cf_refused "an import at a name both tag and branch" 400 "$body" "$code" "is both a tag and a branch"
   cf_forge_quiet "an ambiguous import" "$before" "/archive/"
   heavy_log "CLOSED-WORLD-CAFFEINE-IMPORT-REFUSED-OK (not the owner, no source:read: 403; outside import_repos: 404; bare SHA, tag and branch: 400; no archive fetched)"
+}
+
+# ── git: a forge's [git] facet (RFC 0056 §6.9) ──────────────────────────────
+#
+# Not a kind — the github kind's git facet — so the phase is claimed by hand in
+# `registry_kind_coverage.rs`. Two clients through one `insteadOf` rule: git
+# (protocol v2) clones the repository, then cargo (libgit2, protocol v0)
+# resolves a `git =` dependency on it, builds, and runs a program whose only
+# code path is the dependency's macro expansion. Both read the rule from the
+# run's own config — libgit2 only from `$HOME/.gitconfig` — with no askpass, no
+# prompt and none of the user's git configuration (signing, helpers).
+
+phase_git() {
+  heavy_need git "git"
+  heavy_need cargo "cargo (libgit2, protocol v0)"
+  local proxy="$HEAVY_TAP_BASE/proxy/$GIT_REG" root="$HEAVY_WORK/git-cw" out head
+  out="$(cw_out git)"
+  rm -rf "$root"
+  mkdir -p "$root/home" "$root/app/src"
+  printf '[url "%s/%s"]\n\tinsteadOf = https://github.com/%s\n' "$proxy" "$GIT_REPO" "$GIT_REPO" \
+    > "$root/gitconfig"
+  cp "$root/gitconfig" "$root/home/.gitconfig"
+  local gitenv=(env -u GIT_ASKPASS -u SSH_ASKPASS -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE
+                HOME="$root/home" GIT_CONFIG_GLOBAL="$root/gitconfig" GIT_CONFIG_NOSYSTEM=1
+                GIT_TERMINAL_PROMPT=0)
+
+  heavy_mark git
+  heavy_log "git clone https://github.com/$GIT_REPO, with egress denied"
+  cw_step "$out" "$root" "${DENY[@]}" "${gitenv[@]}" git clone -q "https://github.com/$GIT_REPO" clone \
+    || { cat "$out" >&2; heavy_fail "git: the clone failed inside the closed world"; }
+  heavy_wire_re_after git "GET /proxy/$GIT_REG/$GIT_REPO/info/refs[?]service=git-upload-pack -> 200" \
+    "git: the clone's advertisement did not come from this instance"
+  heavy_wire_re_after git "POST /proxy/$GIT_REG/$GIT_REPO/git-upload-pack -> 200" \
+    "git: the clone's pack did not come from this instance"
+  git -C "$root/clone" fsck --strict >"$out" 2>&1 || { cat "$out" >&2; heavy_fail "git: git fsck failed on the clone"; }
+  head="$(git -C "$root/clone" rev-parse HEAD)"
+
+  cat >"$root/app/Cargo.toml" <<TOML
+[package]
+name = "closed-world-git"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+cfg-if = { git = "https://github.com/$GIT_REPO" }
+TOML
+  cat >"$root/app/src/main.rs" <<'RUST'
+cfg_if::cfg_if! {
+    if #[cfg(any(unix, windows))] {
+        fn which() -> &'static str { "cfg-if" }
+    } else {
+        fn which() -> &'static str { "no-branch" }
+    }
+}
+
+fn main() {
+    println!("CLOSED-WORLD-RAN {}", which());
+}
+RUST
+  heavy_mark git-cargo
+  heavy_log "cargo run with a git = dependency (libgit2), with egress denied"
+  cw_step "$out" "$root/app" "${DENY[@]}" "${gitenv[@]}" CARGO_HOME="$root/cargo" \
+    CARGO_NET_GIT_FETCH_WITH_CLI=false CARGO_TARGET_DIR="$root/target" cargo run -q \
+    || { cat "$out" >&2; heavy_fail "git: cargo could not build against the git dependency inside the closed world"; }
+  heavy_wire_re_after git-cargo "POST /proxy/$GIT_REG/$GIT_REPO([.]git)?/git-upload-pack -> 200" \
+    "git: cargo's libgit2 fetch did not come through this instance"
+  cw_ran git "$out" "cfg-if"
+  grep -qF "git+https://github.com/$GIT_REPO#$head" "$root/app/Cargo.lock" \
+    || { cat "$root/app/Cargo.lock" >&2; heavy_fail "git: Cargo.lock does not pin the commit the instance advertised ($head)"; }
+  heavy_log "CLOSED-WORLD-GIT-OK ($GIT_REPO at $head, cloned by git and built by cargo)"
 }
 
 for phase in "${WANTED[@]}"; do

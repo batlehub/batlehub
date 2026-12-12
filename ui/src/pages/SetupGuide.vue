@@ -120,7 +120,10 @@ const selectedNames = computed<Record<string, string>>(() => {
 const activeDefs = computed(() =>
   REGISTRY_TYPE_DEFS.filter((def) => {
     const types = def.apiTypes ?? [def.id];
-    return types.some((t) => t in registriesByType.value);
+    if (!types.some((t) => t in registriesByType.value)) return false;
+    // A tab whose every snippet is conditional and hidden (GitHub's git tab
+    // with `[git]` off) is not shown at all.
+    return def.snippets.some((sn) => !sn.showWhen || sn.showWhen(ctxFor(def)));
   }),
 );
 
@@ -217,6 +220,12 @@ function primaryType(def: RegistryTypeDef): string | null {
   return def.apiTypes?.[0] ?? def.id;
 }
 
+/** The registry's `[git]` facet as the snippets read it; null when off or unreachable. */
+function gitOf(name: string): SnippetContext["git"] {
+  const git = (registries.value ?? []).find((r) => r.name === name)?.git;
+  return git?.remote && git.repos?.length ? { repos: git.repos, remote: git.remote } : null;
+}
+
 function ctxFor(def: RegistryTypeDef, forCopy = false): SnippetContext {
   const pt =
     primaryType(def) ??
@@ -240,6 +249,7 @@ function ctxFor(def: RegistryTypeDef, forCopy = false): SnippetContext {
     selectedNames: selectedNames.value,
     signedDownloads:
       (registries.value ?? []).find((r) => r.name === registryName)?.signed_downloads ?? false,
+    git: gitOf(registryName),
   };
 }
 

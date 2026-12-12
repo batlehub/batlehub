@@ -1507,3 +1507,201 @@ fn mise_plan_for_a_host_the_lock_does_not_record_plans_every_platform() {
     let plan: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(plan["entries"].as_array().map(Vec::len), Some(2));
 }
+
+// ── git warm / git export (RFC 0056 §4.4, §5.5) ──────────────────────────────
+
+const WARM: &str = "/api/v1/admin/registries/github/git/warm";
+
+fn warm_job(finished: bool, items: Value) -> String {
+    json!({
+        "id": "7f3c",
+        "registry": "github",
+        "created_at": "2026-12-12T00:00:00Z",
+        "finished_at": if finished { json!("2026-12-12T00:00:05Z") } else { Value::Null },
+        "items": items,
+    })
+    .to_string()
+}
+
+#[test]
+fn git_warm_follows_the_job_and_prints_the_mock() {
+    let mut s = mockito::Server::new();
+    let pending = json!([
+        {"repo": "rbenv/ruby-build", "result": "pending"},
+        {"repo": "pyenv/pyenv", "result": "pending"},
+        {"repo": "asdf-vm/*", "result": "skipped", "detail": "glob: name the repositories, e.g. `git warm github asdf-vm/<repo>`"},
+    ]);
+    let done = json!([
+        {"repo": "rbenv/ruby-build", "result": "updated", "bytes": 4_900_000},
+        {"repo": "pyenv/pyenv", "result": "fresh"},
+        {"repo": "asdf-vm/*", "result": "skipped", "detail": "glob: name the repositories, e.g. `git warm github asdf-vm/<repo>`"},
+    ]);
+    s.mock("POST", WARM)
+        .match_body(Matcher::Json(json!({"repos": []})))
+        .with_status(202)
+        .with_body(warm_job(false, pending))
+        .create();
+    s.mock("GET", format!("{WARM}/7f3c").as_str())
+        .with_body(warm_job(true, done))
+        .create();
+    let (code, stdout, stderr) = cli(&["git", "warm", "github"], &s.url());
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for want in [
+        "warming 'github': 2 repositories, 1 glob (job 7f3c)",
+        "rbenv/ruby-build    updated   4.9 MB",
+        "pyenv/pyenv         fresh",
+        "asdf-vm/*           skipped   glob: name the repositories",
+        "done: 1 updated, 1 fresh, 0 failed, 1 skipped",
+    ] {
+        assert!(stdout.contains(want), "missing {want:?}: {stdout}");
+    }
+}
+
+#[test]
+fn git_warm_exits_one_when_a_refresh_is_too_large() {
+    let mut s = mockito::Server::new();
+    let items = json!([{"repo": "pyenv/pyenv", "result": "too_large",
+        "detail": "pyenv/pyenv exceeds max_repo_bytes for registry 'github'"}]);
+    s.mock("POST", WARM)
+        .match_body(Matcher::Json(json!({"repos": ["pyenv/pyenv"]})))
+        .with_status(202)
+        .with_body(warm_job(true, items))
+        .create();
+    let (code, stdout, _) = cli(&["git", "warm", "github", "pyenv/pyenv"], &s.url());
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("too_large"), "{stdout}");
+    assert!(
+        stdout.contains("done: 0 updated, 0 fresh, 1 failed, 0 skipped"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn git_warm_with_nothing_listed_says_so() {
+    let mut s = mockito::Server::new();
+    s.mock("POST", WARM)
+        .with_status(202)
+        .with_body(warm_job(true, json!([])))
+        .create();
+    let (code, stdout, _) = cli(&["git", "warm", "github"], &s.url());
+    assert_eq!((code, stdout.trim()), (0, "nothing to warm"));
+}
+
+#[test]
+fn git_warm_of_an_unlisted_repository_prints_the_refusal() {
+    let mut s = mockito::Server::new();
+    s.mock("POST", WARM)
+        .with_status(400)
+        .with_body(
+            json!({"error": "bad_request",
+                "message": "'torvalds/linux' is not listed in [registries.git].repos of 'github'"})
+            .to_string(),
+        )
+        .create();
+    let (code, _, stderr) = cli(&["git", "warm", "github", "torvalds/linux"], &s.url());
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("'torvalds/linux' is not listed in [registries.git].repos of 'github'"),
+        "{stderr}"
+    );
+}
+
+/// The server's unsigned export stream: blobs first, the manifest last.
+fn export_stream(blob: &[u8], digest: &str) -> Vec<u8> {
+    let manifest = json!({
+        "bundle_version": 2,
+        "bundle_id": "git-github-x",
+        "created_at": "2026-12-12T00:00:00Z",
+        "entries": [{
+            "kind": "git-mirror", "registry": "github", "package_name": "rbenv/ruby-build",
+            "key": "git/github/rbenv/ruby-build/-/refs/1.json", "digest": digest, "size": blob.len()
+        }]
+    })
+    .to_string();
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, data) in [
+        (format!("blobs/{digest}"), blob),
+        ("manifest.json".to_owned(), manifest.as_bytes()),
+    ] {
+        let mut h = tar::Header::new_ustar();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, name, data).unwrap();
+    }
+    b.into_inner().unwrap()
+}
+
+#[test]
+fn git_export_signs_the_stream_into_a_bundle_the_import_reads() {
+    use ed25519_dalek::Verifier;
+    let blob = b"{\"refs\":[]}";
+    let digest = sha256_hex(blob);
+    let mut s = mockito::Server::new();
+    s.mock("GET", "/api/v1/admin/registries/github/git/export")
+        .with_header("content-type", "application/x-tar")
+        .with_body(export_stream(blob, &digest))
+        .create();
+    let dir = tempfile::tempdir().unwrap();
+    let key = key_file(&dir, &("0".repeat(63) + "1"));
+    let out = dir.path().join("git.bhub");
+    let (code, stdout, stderr) = cli(
+        &[
+            "git",
+            "export",
+            "github",
+            "--sign-key",
+            &key,
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &s.url(),
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1 repositories, 1 objects, bundle git-github-x"),
+        "{stdout}"
+    );
+    let read =
+        batlehub_core::services::bundle::read_bundle(std::fs::File::open(&out).unwrap()).unwrap();
+    assert_eq!(read.manifest.bundle_version, 2);
+    assert_eq!(read.blobs.get(&digest).map(Vec::as_slice), Some(&blob[..]));
+    let signing = ed25519_dalek::SigningKey::from_bytes(
+        &hex::decode("0".repeat(63) + "1")
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let sig = ed25519_dalek::Signature::from_slice(&read.signature).unwrap();
+    signing
+        .verifying_key()
+        .verify(&read.manifest.to_signed_bytes().unwrap(), &sig)
+        .unwrap();
+}
+
+#[test]
+fn git_export_refuses_a_stream_whose_blob_lies() {
+    let digest = sha256_hex(b"one");
+    let mut s = mockito::Server::new();
+    s.mock("GET", "/api/v1/admin/registries/github/git/export")
+        .with_body(export_stream(b"two", &digest))
+        .create();
+    let dir = tempfile::tempdir().unwrap();
+    let key = key_file(&dir, &("0".repeat(63) + "1"));
+    let out = dir.path().join("git.bhub");
+    let (code, _, stderr) = cli(
+        &[
+            "git",
+            "export",
+            "github",
+            "--sign-key",
+            &key,
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &s.url(),
+    );
+    assert_ne!(code, 0);
+    assert!(stderr.contains("does not match its digest"), "{stderr}");
+    assert!(!out.exists());
+}
