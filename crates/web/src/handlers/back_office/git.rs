@@ -10,7 +10,7 @@ use futures::StreamExt;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use batlehub_core::entities::{Action, GitWarmJob};
+use batlehub_core::entities::{Action, GitMirrorStatus, GitWarmJob};
 use batlehub_core::services::git::{GitCarryError, GitService, GitWarmError};
 use batlehub_core::services::ProxyService;
 
@@ -97,6 +97,38 @@ pub async fn get_git_warm(
         .filter(|job| job.registry == registry)
         .map(web::Json)
         .ok_or_else(|| AppError::not_found(format!("no warm job '{id}' for registry '{registry}'")))
+}
+
+/// A registry's git mirrors in one line, and the repositories refused as too
+/// large at their last refresh (RFC 0056 §4.4): the console's registry view.
+/// Counts only the entries and repositories the caller may clone.
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/registries/{registry}/git",
+    tag = "back-office",
+    params(("registry" = String, Path, description = "A forge registry with `[git] enabled`")),
+    responses(
+        (status = 200, description = "The mirror line and the `git.too-large` warnings", body = GitMirrorStatus),
+        (status = 403, description = "`system:read` required"),
+        (status = 404, description = "No such registry, or `[git]` off"),
+        (status = 503, description = "The head rows could not be read"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/api/v1/admin/registries/{registry}/git")]
+pub async fn get_git_status(
+    registry: web::Path<String>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+) -> Result<web::Json<GitMirrorStatus>, AppError> {
+    let registry = registry.into_inner();
+    super::require_verb(&identity, Action::SystemRead, Some(&registry), &svc.hot).await?;
+    GitService::new(Arc::clone(&svc.hot))
+        .mirror_status(&identity.0, &registry)
+        .await
+        .map_err(|e| AppError::service_unavailable(e.to_string()))?
+        .map(web::Json)
+        .ok_or_else(|| AppError::not_found(format!("registry '{registry}' has no [git] facet")))
 }
 
 /// Stream a registry's git mirrors for the air gap: an unsigned version-2

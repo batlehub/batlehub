@@ -1208,3 +1208,122 @@ async fn a_warm_is_not_held_by_the_backoff_of_a_failed_refresh() {
             .expect("a warm past the backoff"),
     );
 }
+
+fn pkts(lines: &[&str]) -> Bytes {
+    let mut out = Vec::new();
+    for l in lines {
+        match *l {
+            "0000" | "0001" => out.extend_from_slice(l.as_bytes()),
+            _ => out.extend_from_slice(format!("{:04x}{l}\n", l.len() + 5).as_bytes()),
+        }
+    }
+    Bytes::from(out)
+}
+
+async fn served_text(
+    mirror: &GixMirror,
+    snapshot: &GitSnapshot,
+    view: &GitRefView,
+    request: GitRequest,
+) -> Result<String, GitMirrorError> {
+    let mut stream = mirror.upload_pack(snapshot, view, request).await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        body.extend_from_slice(&chunk.expect("chunk"));
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// RFC 0056 §16.6: a hold is on the history, not on the commit alone. `main`
+/// descends from the held commit, so it leaves both advertisements and a
+/// fetch of it is refused, unless the shallow cut keeps the held commit out;
+/// the tag before the hold is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_commit_withholds_its_descendants() {
+    let Some(db) = db().await else { return };
+    let up = upstream("git-held-ancestry").await;
+    commit(&up.work, 1);
+    let held = git(&up.work, &["rev-parse", "HEAD"]);
+    commit(&up.work, 2);
+    let tip = git(&up.work, &["rev-parse", "HEAD"]);
+    let tag = git(&up.work, &["rev-parse", "v1.0.0"]);
+    let mirror = mirror(
+        up.port,
+        &up.ca,
+        InMemoryStorageBackend::new(),
+        db.pool.clone(),
+    );
+    let snapshot = updated(mirror.refresh(&widget(), &policy()).await.expect("refresh"));
+    let mut view = view(&snapshot);
+    view.withheld = vec![GitOid::parse(&held).expect("oid")];
+    let withheld = Some(GitMirrorError::Withheld(GitOid::parse(&held).expect("oid")));
+
+    let ls = pkts(&["command=ls-refs", "0001", "symrefs", "peel", "0000"]);
+    for request in [
+        GitRequest::UploadPack {
+            protocol: GitProtocol::V2,
+            body: ls,
+        },
+        GitRequest::InfoRefs {
+            protocol: GitProtocol::V0,
+        },
+    ] {
+        let listed = served_text(&mirror, &snapshot, &view, request)
+            .await
+            .expect("listed");
+        assert!(listed.contains("refs/tags/v1.0.0"), "{listed}");
+        assert!(!listed.contains("refs/heads/main"), "{listed}");
+        assert!(!listed.contains("HEAD"), "HEAD goes with main: {listed}");
+    }
+
+    let fetch = |extra: &[&str], want: &str| {
+        let want = format!("want {want}");
+        let mut lines = vec!["command=fetch", "0001", "ofs-delta", "done", want.as_str()];
+        lines.extend_from_slice(extra);
+        lines.push("0000");
+        GitRequest::UploadPack {
+            protocol: GitProtocol::V2,
+            body: pkts(&lines),
+        }
+    };
+    let refused = |r: Result<String, GitMirrorError>| r.err();
+    assert_eq!(
+        refused(served_text(&mirror, &snapshot, &view, fetch(&[], &tip)).await),
+        withheld,
+        "a want of a descendant carries the held commit"
+    );
+    let shallow = served_text(&mirror, &snapshot, &view, fetch(&["deepen 1"], &tip))
+        .await
+        .expect("above the cut");
+    assert!(shallow.contains("packfile"), "{shallow}");
+    assert!(served_text(&mirror, &snapshot, &view, fetch(&[], &tag))
+        .await
+        .expect("the tag before the hold")
+        .contains("packfile"));
+    let v0 = GitRequest::UploadPack {
+        protocol: GitProtocol::V0,
+        body: pkts(&[
+            &format!("want {tip} multi_ack_detailed side-band-64k ofs-delta"),
+            "0000",
+            "done",
+        ]),
+    };
+    assert_eq!(
+        refused(served_text(&mirror, &snapshot, &view, v0).await),
+        withheld
+    );
+
+    // Nothing held: main is listed again (the walk's answer is per held set).
+    view.withheld.clear();
+    let listed = served_text(
+        &mirror,
+        &snapshot,
+        &view,
+        GitRequest::InfoRefs {
+            protocol: GitProtocol::V0,
+        },
+    )
+    .await
+    .expect("listed");
+    assert!(listed.contains("refs/heads/main"), "{listed}");
+}

@@ -9,6 +9,7 @@
 
 mod carry;
 mod refresh;
+mod status;
 mod warm;
 
 use std::collections::HashMap;
@@ -486,9 +487,8 @@ impl GitService {
             stored,
             held,
         };
-        // shortcut: the opt-in per-version gates (cve_gate, license_gate, the
-        // `[security]` verdict) and an exemption read on a refused tag still
-        // ask their store per tag; batch them when git meets `[security]`.
+        // Every per-version store the chain reads, exemptions included, is
+        // read once for all the tags (`rules::batch`).
         crate::rules::batch::batched(repo.registry(), repo.path(), tags, async {
             let mut out = Vec::with_capacity(snapshots.len());
             for snapshot in snapshots {
@@ -526,15 +526,20 @@ impl GitService {
                 .filter_map(std::future::ready)
                 .collect()
                 .await;
+        // A HEAD naming a branch the snapshot does not hold at all is unborn;
+        // one naming a branch the filter left out is not advertised.
         let head = snapshot.head.as_ref().and_then(|head| {
-            kept.iter()
-                .find(|r| &r.name == head)
-                .map(|r| GitAdvertisedRef {
-                    name: "HEAD".into(),
-                    target: r.target.clone(),
-                    peeled: None,
-                    symref_target: Some(head.clone()),
-                })
+            let target = match kept.iter().find(|r| &r.name == head) {
+                Some(r) => r.target.clone(),
+                None if !snapshot.refs.iter().any(|r| &r.name == head) => GitOid::null(),
+                None => return None,
+            };
+            Some(GitAdvertisedRef {
+                name: "HEAD".into(),
+                target,
+                peeled: None,
+                symref_target: Some(head.clone()),
+            })
         });
         head.into_iter()
             .chain(kept.into_iter().map(|r| GitAdvertisedRef {

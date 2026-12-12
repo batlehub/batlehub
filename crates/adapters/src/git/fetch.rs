@@ -183,10 +183,16 @@ fn listed(advertised: Vec<Ref>, patterns: &[String]) -> Result<Listed, GitMirror
     let mut refs = Vec::new();
     for r in advertised {
         let (name, target) = match r {
+            // An unborn HEAD's branch is kept too: the snapshot serves it
+            // as `unborn HEAD` (§6).
             Ref::Symbolic {
                 full_ref_name,
                 target,
                 ..
+            }
+            | Ref::Unborn {
+                full_ref_name,
+                target,
             } if full_ref_name == "HEAD" => {
                 head = String::from_utf8(target.into())
                     .ok()

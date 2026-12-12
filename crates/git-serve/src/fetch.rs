@@ -107,11 +107,22 @@ impl io::Write for SharedBuf {
 ///   stored whole is sent whole. No thin pack is produced even when asked for:
 ///   gix-pack would make one against any base outside the pack, not only
 ///   against bases the client has.
-pub fn fetch_v2<O>(args: &FetchArgs, refs: &[Ref], objects: O) -> Result<FetchResponse, Error>
+/// * A pack that would carry one of the `held` commits is refused with
+///   [`Error::Withheld`]: a want of a descendant is refused too, while a held
+///   commit below the shallow cut, or behind the haves, is not sent and does
+///   not refuse.
+/// * A want whose tag chain ends at a tree or a blob is served: the tags, and
+///   the tree's whole contents or the blob.
+pub fn fetch_v2<O>(
+    args: &FetchArgs,
+    refs: &[Ref],
+    held: &[ObjectId],
+    objects: O,
+) -> Result<FetchResponse, Error>
 where
     O: gix_pack::Find + Send + Clone + 'static,
 {
-    let (head, counts) = plan(args, refs, &objects)?;
+    let (head, counts) = plan(args, refs, held, &objects)?;
     respond(head, counts, objects)
 }
 
@@ -172,6 +183,7 @@ where
 fn plan<O>(
     args: &FetchArgs,
     refs: &[Ref],
+    held: &[ObjectId],
     objects: &O,
 ) -> Result<(Vec<u8>, Option<Vec<output::Count>>), Error>
 where
@@ -222,15 +234,19 @@ where
         common,
         args.include_tag,
         refs,
+        held,
         &mut buf,
     )?;
     Ok((head, Some(counts)))
 }
 
-/// The wants, peeled: the tag objects on the way, and the commits they end at.
+/// The wants, peeled: the tag objects on the way, the commits they end at,
+/// and the trees and blobs a tag chain ends at instead (no history: neither
+/// depth nor haves apply to them).
 pub(crate) struct Wanted {
     pub(crate) tags: Vec<ObjectId>,
     pub(crate) tips: Vec<ObjectId>,
+    pub(crate) others: Vec<ObjectId>,
 }
 
 impl Wanted {
@@ -242,11 +258,16 @@ impl Wanted {
         let mut out = Self {
             tags: Vec::new(),
             tips: Vec::new(),
+            others: Vec::new(),
         };
         for want in wants {
-            let (tags, commit) = peel(objects, *want, buf)?;
+            let (tags, end, kind) = peel(objects, *want, buf)?;
             out.tags.extend(tags);
-            out.tips.push(commit);
+            if kind == Kind::Commit {
+                out.tips.push(end);
+            } else {
+                out.others.push(end);
+            }
         }
         Ok(out)
     }
@@ -357,7 +378,8 @@ impl Cut {
 }
 
 /// The objects to pack: the wants' history down to the cut, less the common
-/// haves' history.
+/// haves' history; [`Error::Withheld`] when that history holds a `held` commit.
+#[allow(clippy::too_many_arguments)] // the plan's parts, shared by v0 and v2
 pub(crate) fn count<O>(
     objects: &O,
     wanted: Wanted,
@@ -365,6 +387,7 @@ pub(crate) fn count<O>(
     common: Vec<ObjectId>,
     include_tag: bool,
     refs: &[Ref],
+    held: &[ObjectId],
     buf: &mut Vec<u8>,
 ) -> Result<Vec<output::Count>, Error>
 where
@@ -374,6 +397,9 @@ where
     let mut tips = wanted.tips;
     tips.extend_from_slice(&cut.extra_tips);
     let commits = ancestry(objects, tips, &excluded, &cut.grafts, buf)?;
+    if let Some(h) = held.iter().find(|h| commits.contains(*h)) {
+        return Err(Error::Withheld(*h));
+    }
     let mut tags = wanted.tags;
     if include_tag {
         for r in refs
@@ -396,6 +422,7 @@ where
         (tags, ObjectExpansion::AsIs),
         (interior, ObjectExpansion::TreeAdditionsComparedToAncestor),
         (boundary, ObjectExpansion::TreeContents),
+        (wanted.others, ObjectExpansion::TreeContents),
     ] {
         if ids.is_empty() {
             continue;
@@ -504,12 +531,13 @@ pub(crate) fn parents<O: gix_pack::Find>(
     }
 }
 
-/// Follow `want`'s tag chain: the tag objects on the way, and the commit it ends at.
+/// Follow `want`'s tag chain: the tag objects on the way, and the object it
+/// ends at (a commit, or a tree or blob such as linux's `v2.6.11-tree`).
 fn peel<O: gix_pack::Find>(
     objects: &O,
     want: ObjectId,
     buf: &mut Vec<u8>,
-) -> Result<(Vec<ObjectId>, ObjectId), Error> {
+) -> Result<(Vec<ObjectId>, ObjectId, Kind), Error> {
     let mut tags = Vec::new();
     let mut id = want;
     loop {
@@ -517,7 +545,7 @@ fn peel<O: gix_pack::Find>(
             return Err(Error::NotOurRef(want));
         };
         match data.kind {
-            Kind::Commit => return Ok((tags, id)),
+            Kind::Commit | Kind::Tree | Kind::Blob => return Ok((tags, id, data.kind)),
             Kind::Tag => {
                 tags.push(id);
                 if tags.len() > MAX_TAG_CHAIN {
@@ -527,11 +555,78 @@ fn peel<O: gix_pack::Find>(
                     .target_id()
                     .map_err(Error::Odb)?;
             }
-            // shortcut: a tag of a tree or blob (linux's v2.6.11-tree) is
-            // refused; serving it needs a second, TreeContents, count pass.
-            Kind::Tree | Kind::Blob => return Err(Error::UnsupportedWant(want)),
         }
     }
+}
+
+/// `refs` less every ref whose commit has one of the `held` commits in its
+/// history (the ref's own commit included), for an advertisement that must
+/// not list a branch or tag a fetch of it would refuse. `HEAD` goes with the
+/// branch it names. One walk for every ref together, each commit settled
+/// once, so its cost is bounded by the commits `objects` holds.
+pub fn without_held<O: gix_pack::Find>(
+    objects: &O,
+    refs: Vec<Ref>,
+    held: &[ObjectId],
+) -> Result<Vec<Ref>, Error> {
+    if held.is_empty() {
+        return Ok(refs);
+    }
+    let held: HashSet<ObjectId> = held.iter().copied().collect();
+    let mut reaches: HashMap<ObjectId, bool> = HashMap::new();
+    let mut buf = Vec::new();
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        let tip = r.peeled.unwrap_or(r.target);
+        if !reaches_held(objects, tip, &held, &mut reaches, &mut buf)? {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `tip`'s history holds a commit of `held`, memoised in `reaches`
+/// for every commit the walk settles. Post-order: a commit is settled once
+/// its parents are.
+fn reaches_held<O: gix_pack::Find>(
+    objects: &O,
+    tip: ObjectId,
+    held: &HashSet<ObjectId>,
+    reaches: &mut HashMap<ObjectId, bool>,
+    buf: &mut Vec<u8>,
+) -> Result<bool, Error> {
+    let mut stack: Vec<(ObjectId, Option<Vec<ObjectId>>)> = vec![(tip, None)];
+    while let Some((id, expanded)) = stack.pop() {
+        if reaches.contains_key(&id) {
+            continue;
+        }
+        if held.contains(&id) {
+            reaches.insert(id, true);
+            continue;
+        }
+        match expanded {
+            Some(ps) => {
+                let any = ps.iter().any(|p| reaches.get(p).copied().unwrap_or(false));
+                reaches.insert(id, any);
+            }
+            // A tree or blob (a tag of one) has no history.
+            None => match parents(objects, &id, buf)? {
+                None => {
+                    reaches.insert(id, false);
+                }
+                Some(ps) => {
+                    let todo: Vec<ObjectId> = ps
+                        .iter()
+                        .filter(|p| !reaches.contains_key(*p))
+                        .copied()
+                        .collect();
+                    stack.push((id, Some(ps)));
+                    stack.extend(todo.into_iter().map(|p| (p, None)));
+                }
+            },
+        }
+    }
+    Ok(reaches.get(&tip).copied().unwrap_or(false))
 }
 
 /// Deeper tag-of-tag chains than this are refused rather than followed.
@@ -666,6 +761,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// The plan with nothing held.
+    fn plan(
+        args: &FetchArgs,
+        refs: &[Ref],
+        objects: &Loose,
+    ) -> Result<(Vec<u8>, Option<Vec<output::Count>>), Error> {
+        super::plan(args, refs, &[], objects)
+    }
+
     fn counted(plan: Result<(Vec<u8>, Option<Vec<output::Count>>), Error>) -> HashSet<ObjectId> {
         plan.ok()
             .and_then(|(_, c)| c)
@@ -755,6 +859,7 @@ pub(crate) mod tests {
         let chunks: Vec<_> = fetch_v2(
             &args(vec![h[1].0], vec![unknown], false),
             &head_ref(h[1].0),
+            &[],
             db,
         )
         .map(|r| r.collect::<Result<Vec<_>, _>>().unwrap_or_default())
@@ -768,6 +873,7 @@ pub(crate) mod tests {
         let out: Vec<u8> = fetch_v2(
             &args(vec![h[1].0], vec![h[0].0], false),
             &head_ref(h[1].0),
+            &[],
             db,
         )
         .map(|r| r.collect::<Result<Vec<_>, _>>().unwrap_or_default())
@@ -903,5 +1009,120 @@ pub(crate) mod tests {
         let sent = counted(plan);
         assert!(sent.contains(&h[3].0) && sent.contains(&h[3].2));
         assert!(!sent.contains(&h[1].0) && !sent.contains(&h[0].0));
+    }
+
+    /// `db` plus an annotated tag `name` of `target`, a `kind` object.
+    fn with_tag_of(db: &Loose, target: ObjectId, kind: &str, name: &str) -> (Loose, ObjectId) {
+        let mut map = (*db.0).clone();
+        let data =
+            format!("object {target}\ntype {kind}\ntag {name}\ntagger A <a@b> 0 +0000\n\n{name}\n")
+                .into_bytes();
+        let id = gix_object::compute_hash(gix_hash::Kind::Sha1, Kind::Tag, &data)
+            .unwrap_or_else(|_| ObjectId::null(gix_hash::Kind::Sha1));
+        map.insert(id, (Kind::Tag, data));
+        (Loose(Arc::new(map)), id)
+    }
+
+    #[test]
+    fn a_tag_of_a_tree_or_of_a_blob_is_served_whole() {
+        let (db, h) = history(2);
+        let (db, tree_tag) = with_tag_of(&db, h[0].1, "tree", "v-tree");
+        let (db, blob_tag) = with_tag_of(&db, h[1].2, "blob", "v-blob");
+        let mut refs = head_ref(h[1].0);
+        for (name, tag, peeled) in [("v-tree", tree_tag, h[0].1), ("v-blob", blob_tag, h[1].2)] {
+            refs.push(Ref {
+                name: format!("refs/tags/{name}"),
+                target: tag,
+                peeled: Some(peeled),
+                symref_target: None,
+            });
+        }
+        assert_eq!(
+            counted(plan(&args(vec![tree_tag], vec![], true), &refs, &db)),
+            HashSet::from([tree_tag, h[0].1, h[0].2]),
+            "the tag, the tree and what it holds; no commit"
+        );
+        assert_eq!(
+            counted(plan(&args(vec![blob_tag], vec![], true), &refs, &db)),
+            HashSet::from([blob_tag, h[1].2])
+        );
+        // Beside a commit want, with a have and a depth: the tree is whole.
+        let sent = counted(plan(
+            &shallow_args(vec![h[1].0, tree_tag], vec![h[0].0], vec![], Some(1)),
+            &refs,
+            &db,
+        ));
+        assert!(sent.contains(&tree_tag) && sent.contains(&h[0].1) && sent.contains(&h[1].0));
+        // The whole response is a pack git can read.
+        let out: Vec<u8> = fetch_v2(&args(vec![tree_tag], vec![], true), &refs, &[], db)
+            .map(|r| r.collect::<Result<Vec<_>, _>>().unwrap_or_default())
+            .unwrap_or_default()
+            .concat();
+        assert!(out.windows(4).any(|w| w == b"PACK"));
+    }
+
+    #[test]
+    fn a_pack_that_would_carry_a_held_commit_is_refused() {
+        let (db, h) = history(4);
+        let refs = head_ref(h[3].0);
+        let held = [h[1].0];
+        let withheld = |a: &FetchArgs| super::plan(a, &refs, &held, &db);
+        // A want of a descendant: the held commit is in its history.
+        assert!(matches!(
+            withheld(&args(vec![h[3].0], vec![], true)),
+            Err(Error::Withheld(id)) if id == h[1].0
+        ));
+        // The client already has it: nothing held is sent.
+        assert!(withheld(&args(vec![h[3].0], vec![h[1].0], true)).is_ok());
+        // Above the shallow cut: served; down to it: refused.
+        assert!(withheld(&shallow_args(vec![h[3].0], vec![], vec![], Some(2))).is_ok());
+        assert!(matches!(
+            withheld(&shallow_args(vec![h[3].0], vec![], vec![], Some(3))),
+            Err(Error::Withheld(_))
+        ));
+        // A want behind it: served.
+        assert!(withheld(&args(vec![h[0].0], vec![], true)).is_ok());
+        assert!(Error::Withheld(h[1].0)
+            .to_string()
+            .starts_with("upload-pack: commit "));
+    }
+
+    #[test]
+    fn refs_whose_history_holds_a_held_commit_leave_the_advertisement() {
+        let (db, h) = history(4);
+        let (db, tag) = with_tag(&db, h[0].0);
+        let (db, tree_tag) = with_tag_of(&db, h[3].1, "tree", "v-tree");
+        let branch = |name: &str, id: ObjectId| Ref {
+            name: name.into(),
+            target: id,
+            peeled: None,
+            symref_target: None,
+        };
+        let refs = vec![
+            Ref {
+                symref_target: Some("refs/heads/main".into()),
+                ..branch("HEAD", h[3].0)
+            },
+            branch("refs/heads/main", h[3].0),
+            branch("refs/heads/held", h[1].0),
+            branch("refs/heads/old", h[0].0),
+            tag_ref(tag, h[0].0),
+            Ref {
+                name: "refs/tags/v-tree".into(),
+                target: tree_tag,
+                peeled: Some(h[3].1),
+                symref_target: None,
+            },
+        ];
+        let names = |refs: Vec<Ref>| refs.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert_eq!(
+            without_held(&db, refs.clone(), &[h[1].0]).map(names).ok(),
+            Some(vec![
+                "refs/heads/old".to_owned(),
+                "refs/tags/v1".to_owned(),
+                "refs/tags/v-tree".to_owned()
+            ])
+        );
+        assert_eq!(without_held(&db, refs.clone(), &[]).ok(), Some(refs));
     }
 }

@@ -63,11 +63,13 @@
 #  15. **A clone meets the verdict.** (RFC 0056 phase 6, §14 q4.) A forge
 #      registry with `[git]` on a repository of the suite's own TLS forge: the
 #      tarball of one commit is held at first contact, and from then the tag
-#      naming that commit is gone from both advertisements (v2 `ls-remote` and
-#      v0), a `git clone` whose `main` is that commit fails with the verdict's
-#      `ERR` and `git fetch` of the commit too, while the clean tag before it
-#      clones and passes `fsck`. The tarball is asked for as `Acme/Widget` and
-#      git asks for `acme/widget`: the verdict is found whatever the case.
+#      naming that commit and `main`, which descends from it, are gone from
+#      both advertisements (v2 `ls-remote` and v0); a `git clone` gets none of
+#      the held history, `git fetch` of the commit and of `main`'s tip fails
+#      with the verdict's `ERR`, while a depth-1 fetch of that tip (the held
+#      commit below the cut) and the clean tag before it are served and pass
+#      `fsck`. The tarball is asked for as `Acme/Widget` and git asks for
+#      `acme/widget`: the verdict is found whatever the case.
 #   9. **An operator's YARA rule refuses.** (RFC 0036 §6.6.) A rule the suite
 #      writes, matching a line of left-pad's own `index.js` and carrying no
 #      `severity` meta, run by the real `yr` under `bwrap`: the version is
@@ -193,10 +195,10 @@ python3 tests/heavy/webhook_sink.py "$SINK_LOG" "$SINK_PORT" >"$HEAVY_WORK/sink.
 SINK_PID=$!
 
 # Step 15's forge: git http-backend over TLS (git_fixtures.py), one repository
-# of three commits' worth of history built here — `v1.0.0` at the first, `main`
-# and `v2.0.0` at the second, which the step quarantines. Dated 2020, so the
-# registry's `mature_age_secs` serves both tags unscanned until a verdict
-# says otherwise.
+# of three commits built here — `v1.0.0` and the branch `stable` at the first,
+# `v2.0.0` at the second, which the step quarantines, `main` at the third, its
+# child. Dated 2020, so the registry's `mature_age_secs` serves both tags
+# unscanned until a verdict says otherwise.
 heavy_need git "git"
 heavy_need openssl "openssl (step 15's forge certificate)"
 GIT_REG="github-git-$HEAVY_RUN"
@@ -215,9 +217,13 @@ gq_git -C "$GQ/src" tag -a -m v1.0.0 v1.0.0
 echo "second" >> "$GQ/src/README"
 gq_git -C "$GQ/src" commit -q -am second
 gq_git -C "$GQ/src" tag -a -m v2.0.0 v2.0.0
+echo "third" >> "$GQ/src/README"
+gq_git -C "$GQ/src" commit -q -am third
+gq_git -C "$GQ/src" branch stable v1.0.0
 gq_git clone -q --bare "$GQ/src" "$GQ/forge/acme/widget.git"
 GQ_CLEAN="$(gq_git -C "$GQ/src" rev-parse "v1.0.0^{commit}")"
 GQ_HELD="$(gq_git -C "$GQ/src" rev-parse "v2.0.0^{commit}")"
+GQ_TIP="$(gq_git -C "$GQ/src" rev-parse main)"
 export HEAVY_GIT_FORGE_PORT="${HEAVY_GIT_FORGE_PORT:-8147}"
 heavy_self_signed localhost >/dev/null
 export HEAVY_GIT_CA="$HEAVY_WORK/tls-pki/ca.pem"
@@ -1315,6 +1321,8 @@ gq_client "$GQ/ls-before.err" ls-remote "$GQ_BASE" >"$GQ/ls-before.out" \
   || { cat "$GQ/ls-before.err" >&2; heavy_fail "step 15: git ls-remote through the instance failed"; }
 grep -qxF "$GQ_HELD"$'\t'"refs/tags/v2.0.0^{}" "$GQ/ls-before.out" \
   || { cat "$GQ/ls-before.out" >&2; heavy_fail "step 15: before any verdict, v2.0.0 is not advertised — the withholding below would prove nothing"; }
+grep -qxF "$GQ_TIP"$'\t'"refs/heads/main" "$GQ/ls-before.out" \
+  || { cat "$GQ/ls-before.out" >&2; heavy_fail "step 15: before any verdict, main is not advertised — the withholding below would prove nothing"; }
 
 heavy_mark "git-hold"
 GQ_TARBALL="$(curl -sS -o "$GQ/tarball.body" -w "$CURL_CODE" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -1330,22 +1338,28 @@ for proto in 2 0; do
     || { cat "$GQ/ls-v$proto.err" >&2; heavy_fail "step 15: git ls-remote (v$proto) failed"; }
   ! grep -q "refs/tags/v2.0.0" "$GQ/ls-v$proto.out" \
     || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: the held tag v2.0.0 is still advertised (protocol v$proto)"; }
+  ! grep -qE "refs/heads/main|HEAD" "$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: main, whose history holds the held commit, is still advertised (protocol v$proto)"; }
   grep -qxF "$GQ_CLEAN"$'\t'"refs/tags/v1.0.0^{}" "$GQ/ls-v$proto.out" \
     || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: the clean tag v1.0.0 left the advertisement too (protocol v$proto)"; }
+  grep -qxF "$GQ_CLEAN"$'\t'"refs/heads/stable" "$GQ/ls-v$proto.out" \
+    || { cat "$GQ/ls-v$proto.out" >&2; heavy_fail "step 15: the clean branch stable left the advertisement too (protocol v$proto)"; }
 done
 heavy_wire_re_after "git-withheld" "GET /proxy/$GIT_REG/acme/widget/info/refs[?]service=git-upload-pack -> 200" \
   "step 15: git's ls-remote did not reach the instance"
 
-# main is the held commit: the clone wants it and is refused by the verdict.
+# main descends from the held commit and is not advertised: a plain clone
+# sees stable and v1.0.0 only, and carries none of the held history.
 heavy_mark "git-clone-held"
 RC=0
 gq_client "$GQ/clone-held.err" clone -q "$GQ_BASE" "$GQ/clone-held" || RC=$?
-(( RC != 0 )) || heavy_fail "step 15: git clone of a main a verdict holds succeeded"
-grep -q "remote error: $GIT_REG/Acme/Widget@$GQ_HELD is " "$GQ/clone-held.err" \
-  || { cat "$GQ/clone-held.err" >&2; heavy_fail "step 15: git clone failed, but not with the verdict's ERR"; }
-heavy_wire_re_after "git-clone-held" "POST /proxy/$GIT_REG/acme/widget/git-upload-pack -> 200" \
-  "step 15: the refused fetch did not reach the instance"
-heavy_log "step 15: git clone refused: $(grep -m1 'remote error' "$GQ/clone-held.err")"
+if [[ -d "$GQ/clone-held/.git" ]]; then
+  ! gq_git -C "$GQ/clone-held" cat-file -e "$GQ_HELD^{commit}" 2>/dev/null \
+    || heavy_fail "step 15: a plain clone carried the held commit $GQ_HELD"
+  ! gq_git -C "$GQ/clone-held" cat-file -e "$GQ_TIP^{commit}" 2>/dev/null \
+    || heavy_fail "step 15: a plain clone carried main's tip $GQ_TIP"
+fi
+heavy_log "step 15: plain clone exited $RC without the held history: $(tr '\n' ' ' < "$GQ/clone-held.err" | head -c 300)"
 
 heavy_mark "git-clone-clean"
 gq_client "$GQ/clone-clean.err" clone -q --single-branch --branch v1.0.0 "$GQ_BASE" "$GQ/clone-clean" \
@@ -1360,6 +1374,27 @@ gq_client "$GQ/fetch-held.err" -C "$GQ/clone-clean" fetch -q origin "$GQ_HELD" |
 (( RC != 0 )) || heavy_fail "step 15: git fetch of the held commit succeeded"
 grep -q "remote error: $GIT_REG/Acme/Widget@$GQ_HELD is " "$GQ/fetch-held.err" \
   || { cat "$GQ/fetch-held.err" >&2; heavy_fail "step 15: git fetch of the held commit failed, but not with the verdict's ERR"; }
-heavy_log "GIT-QUARANTINE-OK (v2.0.0 withheld from v2 and v0, clone and fetch of $GQ_HELD refused with the verdict, v1.0.0 cloned clean)"
+# A descendant: main's tip, wanted by its id, would carry the held commit.
+heavy_mark "git-fetch-descendant"
+RC=0
+gq_client "$GQ/fetch-tip.err" -C "$GQ/clone-clean" fetch -q origin "$GQ_TIP" || RC=$?
+(( RC != 0 )) || heavy_fail "step 15: git fetch of main's tip $GQ_TIP, a descendant of the held commit, succeeded"
+grep -q "remote error: $GIT_REG/Acme/Widget@$GQ_HELD is " "$GQ/fetch-tip.err" \
+  || { cat "$GQ/fetch-tip.err" >&2; heavy_fail "step 15: git fetch of main's tip failed, but not with the verdict's ERR"; }
+heavy_wire_re_after "git-fetch-descendant" "POST /proxy/$GIT_REG/acme/widget/git-upload-pack -> 200" \
+  "step 15: the refused fetch did not reach the instance"
+heavy_log "step 15: fetch of a descendant refused: $(grep -m1 'remote error' "$GQ/fetch-tip.err")"
+
+# Depth 1: the held commit is below the cut, so nothing held is sent.
+gq_git init -q "$GQ/shallow"
+gq_client "$GQ/shallow.err" -C "$GQ/shallow" fetch -q --depth 1 "$GQ_BASE" "$GQ_TIP" \
+  || { cat "$GQ/shallow.err" >&2; heavy_fail "step 15: a depth-1 fetch of main's tip was refused, though the held commit is below the cut"; }
+[[ "$(gq_git -C "$GQ/shallow" rev-parse FETCH_HEAD)" == "$GQ_TIP" ]] \
+  || heavy_fail "step 15: the depth-1 fetch is not at $GQ_TIP"
+! gq_git -C "$GQ/shallow" cat-file -e "$GQ_HELD^{commit}" 2>/dev/null \
+  || heavy_fail "step 15: the depth-1 fetch carried the held commit"
+gq_git -C "$GQ/shallow" fsck --strict >"$GQ/fsck-shallow.out" 2>&1 \
+  || { cat "$GQ/fsck-shallow.out" >&2; heavy_fail "step 15: git fsck of the depth-1 fetch failed"; }
+heavy_log "GIT-QUARANTINE-OK (v2.0.0 and main, its descendant, withheld from v2 and v0, fetch of $GQ_HELD and of $GQ_TIP refused with the verdict, the depth-1 fetch of $GQ_TIP and v1.0.0 served clean)"
 
 heavy_done QUARANTINE-HEAVY-OK

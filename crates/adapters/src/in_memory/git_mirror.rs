@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-use batlehub_core::entities::{GitOid, GitRepo, GitSnapshot, RegistryKind};
+use batlehub_core::entities::{GitHeadStatus, GitOid, GitRepo, GitSnapshot, RegistryKind};
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{
     ByteStream, GitMirror, GitMirrorError, GitObject, GitObjectStream, GitProtocol, GitRefView,
@@ -28,6 +28,8 @@ pub struct InMemoryGitMirror {
     generations: Mutex<HashMap<GitRepo, Vec<GitSnapshot>>>,
     refresh: Mutex<Option<Refresh>>,
     refresh_calls: AtomicUsize,
+    /// The repositories whose last `refresh` was refused as too large.
+    too_large: Mutex<std::collections::HashSet<GitRepo>>,
 }
 
 impl InMemoryGitMirror {
@@ -76,7 +78,7 @@ impl GitMirror for InMemoryGitMirror {
 
     async fn refresh(
         &self,
-        _repo: &GitRepo,
+        repo: &GitRepo,
         _policy: &GitRefreshPolicy,
     ) -> Result<GitRefreshOutcome, GitMirrorError> {
         self.refresh_calls.fetch_add(1, Ordering::SeqCst);
@@ -89,6 +91,12 @@ impl GitMirror for InMemoryGitMirror {
         if let Ok(GitRefreshOutcome::Updated(s)) = &answer {
             self.put(s.clone());
         }
+        let mut too_large = self.too_large.lock().unwrap_or_else(|p| p.into_inner());
+        match &answer {
+            Err(GitMirrorError::TooLarge) => too_large.insert(repo.clone()),
+            Ok(_) => too_large.remove(repo),
+            Err(_) => false,
+        };
         answer
     }
 
@@ -168,6 +176,33 @@ impl GitMirror for InMemoryGitMirror {
             })
             .collect();
         Ok(Box::pin(futures::stream::iter(items)))
+    }
+
+    /// Every repository held or refused as too large, the head's time and
+    /// bytes from its last generation.
+    async fn heads(
+        &self,
+        registry: &str,
+        _kind: RegistryKind,
+    ) -> Result<Vec<GitHeadStatus>, GitMirrorError> {
+        let held = self.generations.lock().unwrap_or_else(|p| p.into_inner());
+        let too_large = self.too_large.lock().unwrap_or_else(|p| p.into_inner());
+        let mut repos: Vec<&GitRepo> = held.keys().chain(too_large.iter()).collect();
+        repos.sort();
+        repos.dedup();
+        Ok(repos
+            .into_iter()
+            .filter(|r| r.registry() == registry)
+            .map(|r| {
+                let head = held.get(r).and_then(|g| g.last());
+                GitHeadStatus {
+                    repo: r.clone(),
+                    fetched_at: head.map(|s| s.fetched_at),
+                    bytes: head.map_or(0, GitSnapshot::pack_bytes),
+                    too_large: too_large.contains(r),
+                }
+            })
+            .collect())
     }
 
     /// The one snapshot document carried, as the next generation; any other

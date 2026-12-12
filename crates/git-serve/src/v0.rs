@@ -28,10 +28,12 @@ const CHUNK: usize = 32 * 1024;
 /// own `# service=` header: one line per ref (its peeled target on a `^{}`
 /// line after it), the capabilities on the first, then a flush. Yielded in
 /// chunks as it is written, so a large ref list is never held whole twice.
+/// An unborn `HEAD` (a null target) is left out: v0 has no way to say it.
 pub fn advertise_v0<R: AsRef<[Ref]>>(refs: R) -> AdvertiseV0<R> {
     AdvertiseV0 {
         refs,
         next: 0,
+        started: false,
         finished: false,
     }
 }
@@ -40,15 +42,17 @@ pub fn advertise_v0<R: AsRef<[Ref]>>(refs: R) -> AdvertiseV0<R> {
 pub struct AdvertiseV0<R> {
     refs: R,
     next: usize,
+    /// The first line, which carries the capabilities, is written.
+    started: bool,
     finished: bool,
 }
 
 fn capabilities_of(refs: &[Ref]) -> String {
     let mut caps =
         String::from("multi_ack_detailed side-band-64k ofs-delta shallow no-progress include-tag");
-    let head = refs
-        .iter()
-        .find_map(|r| (r.name == "HEAD").then_some(r.symref_target.as_ref())?);
+    let head = refs.iter().find_map(|r| {
+        (r.name == "HEAD" && !r.target.is_null()).then_some(r.symref_target.as_ref())?
+    });
     if let Some(target) = head {
         caps.push_str(" symref=HEAD:");
         caps.push_str(target);
@@ -67,7 +71,8 @@ impl<R: AsRef<[Ref]>> Iterator for AdvertiseV0<R> {
         let refs = self.refs.as_ref();
         let mut out = Vec::new();
         let written = (|| {
-            if refs.is_empty() {
+            if !self.started && refs.iter().all(|r| r.target.is_null()) {
+                self.started = true;
                 let line = format!(
                     "{} capabilities^{{}}\0{}\n",
                     ObjectId::null(gix_hash::Kind::Sha1),
@@ -81,15 +86,20 @@ impl<R: AsRef<[Ref]>> Iterator for AdvertiseV0<R> {
                     self.finished = true;
                     break;
                 };
-                let line = match self.next {
-                    0 => format!("{} {}\0{}\n", r.target, r.name, capabilities_of(refs)),
-                    _ => format!("{} {}\n", r.target, r.name),
+                self.next = self.next.saturating_add(1);
+                if r.target.is_null() {
+                    continue;
+                }
+                let line = if self.started {
+                    format!("{} {}\n", r.target, r.name)
+                } else {
+                    self.started = true;
+                    format!("{} {}\0{}\n", r.target, r.name, capabilities_of(refs))
                 };
                 pkt::data(&mut out, line.as_bytes())?;
                 if let Some(p) = r.peeled {
                     pkt::data(&mut out, format!("{p} {}^{{}}\n", r.name).as_bytes())?;
                 }
-                self.next = self.next.saturating_add(1);
             }
             Ok(())
         })();
@@ -237,8 +247,14 @@ fn capabilities(caps: &mut V0Caps, line: &[u8]) -> Result<(), Error> {
 /// The answer is, in order: with `deepen`, the `shallow`/`unshallow` lines and
 /// a flush; per round, `ACK <id> common` for each have the source holds, an
 /// `ACK <id> ready` once every want reaches a common commit, and `NAK`; after
-/// `done`, `ACK <last common>` (or `NAK`) and the pack, as in v2.
-pub fn upload_pack_v0<O>(body: &[u8], refs: &[Ref], objects: O) -> Result<FetchResponse, Error>
+/// `done`, `ACK <last common>` (or `NAK`) and the pack, as in v2, refused as
+/// v2 refuses it when it would carry a `held` commit.
+pub fn upload_pack_v0<O>(
+    body: &[u8],
+    refs: &[Ref],
+    held: &[ObjectId],
+    objects: O,
+) -> Result<FetchResponse, Error>
 where
     O: gix_pack::Find + Send + Clone + 'static,
 {
@@ -300,6 +316,7 @@ where
         common,
         req.caps.include_tag,
         refs,
+        held,
         &mut buf,
     )?;
     fetch::respond(head, Some(counts), objects)
@@ -465,7 +482,7 @@ mod tests {
     }
 
     fn answer(body: &[u8], refs: &[Ref], db: crate::fetch::tests::Loose) -> Result<Vec<u8>, Error> {
-        Ok(upload_pack_v0(body, refs, db)?
+        Ok(upload_pack_v0(body, refs, &[], db)?
             .collect::<Result<Vec<_>, _>>()?
             .concat())
     }
@@ -548,6 +565,29 @@ mod tests {
             "0000000000000000000000000000000000000000 capabilities^{}\0multi_ack_detailed"
         ));
         assert!(text.ends_with("0000"));
+        // An unborn HEAD alone is the same empty advertisement, no symref.
+        let unborn = |rest: Vec<Ref>| {
+            let mut refs = vec![Ref {
+                name: "HEAD".into(),
+                target: ObjectId::null(gix_hash::Kind::Sha1),
+                peeled: None,
+                symref_target: Some("refs/heads/main".into()),
+            }];
+            refs.extend(rest);
+            advertise_v0(refs)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_default()
+                .concat()
+        };
+        assert_eq!(unborn(Vec::new()), out);
+        // Beside a branch, the branch carries the capabilities.
+        let (_, h) = history(1);
+        let text = String::from_utf8_lossy(&unborn(head_ref(h[0].0))).into_owned();
+        assert!(
+            text.contains(&format!("{} refs/heads/main\0multi_ack", h[0].0)),
+            "{text}"
+        );
+        assert!(!text.contains("HEAD"), "{text}");
     }
 
     #[test]
@@ -906,5 +946,19 @@ mod tests {
         let mut listed = filtered;
         listed.push(tag_ref(tag, h[0].0));
         assert!(answer(&req, &listed, db).is_ok());
+    }
+
+    #[test]
+    fn a_v0_pack_that_would_carry_a_held_commit_is_refused() {
+        let (db, h) = history(3);
+        let refs = head_ref(h[2].0);
+        let req = body(&[want(h[2].0), flush(), "done".into()]);
+        let held = [h[1].0];
+        assert!(matches!(
+            upload_pack_v0(&req, &refs, &held, db.clone()),
+            Err(Error::Withheld(id)) if id == h[1].0
+        ));
+        let shallow = body(&[want(h[2].0), "deepen 1".into(), flush(), "done".into()]);
+        assert!(upload_pack_v0(&shallow, &refs, &held, db).is_ok());
     }
 }

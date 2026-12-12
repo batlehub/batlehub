@@ -103,9 +103,11 @@ it as `Remote branch … not found in upstream origin`; see
 
 On a registry with `[registries.security]`, a commit whose verdict is
 quarantined or denied, the verdict its `tarball/{commit}` gets, is held for
-git too: the tags naming it leave the advertisement, and a clone or fetch
-that asks for it stops on the `ERR` above, a branch whose tip it is included.
-git reads the verdict and queues no scan.
+git too, with its history: every branch and tag whose history contains it
+leaves the advertisement, and a clone or fetch whose pack would carry it,
+asking for the commit or for a descendant of it, stops on the `ERR` above. A
+`--depth` fetch that stops above the held commit is served. git reads the
+verdict and queues no scan.
 
 ## Limits {#limits}
 

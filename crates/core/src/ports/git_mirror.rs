@@ -11,7 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-use crate::entities::{GitOid, GitRepo, GitSnapshot, GitWarmJob, RegistryKind};
+use crate::entities::{GitHeadStatus, GitOid, GitRepo, GitSnapshot, GitWarmJob, RegistryKind};
 use crate::error::CoreError;
 use crate::ports::ByteStream;
 
@@ -92,7 +92,8 @@ pub enum GitMirrorError {
     /// the caller falls back along `previous` (§5.4).
     #[error("a pack of the snapshot is missing")]
     PackMissing,
-    /// A `want` names a commit of [`GitRefView::withheld`].
+    /// The pack would carry a commit of [`GitRefView::withheld`]: a want of
+    /// it, or of a descendant whose history above the cut holds it.
     #[error("a wanted commit is held by a security verdict")]
     Withheld(GitOid),
 }
@@ -119,6 +120,8 @@ pub enum GitRequest {
 pub struct GitAdvertisedRef {
     /// `HEAD`, or a name under `refs/heads/` or `refs/tags/`.
     pub name: String,
+    /// [`GitOid::null`] for an unborn `HEAD`: one naming a branch the
+    /// repository does not have, listed as `unborn HEAD` in v2 and not in v0.
     pub target: GitOid,
     pub peeled: Option<GitOid>,
     /// For `HEAD`, the ref it points at.
@@ -132,8 +135,9 @@ pub struct GitAdvertisedRef {
 pub struct GitRefView {
     pub advertised: Vec<GitAdvertisedRef>,
     pub previous_tips: Vec<GitOid>,
-    /// Commits held by an RFC 0018 verdict (§14 q4): a `want` naming one is
-    /// [`GitMirrorError::Withheld`], however it is reachable.
+    /// Commits held by an RFC 0018 verdict (§14 q4): a fetch whose pack would
+    /// carry one is [`GitMirrorError::Withheld`], and a ref whose history
+    /// holds one leaves the advertisement.
     pub withheld: Vec<GitOid>,
 }
 
@@ -201,6 +205,16 @@ pub trait GitMirror: Send + Sync {
         max_repo_bytes: u64,
         objects: Vec<GitObject>,
     ) -> Result<GitSnapshot, GitMirrorError>;
+
+    /// Every repository of `registry` attempted, by its head: the console's
+    /// mirror line (§4.4). A mirror that keeps no heads reports none.
+    async fn heads(
+        &self,
+        _registry: &str,
+        _kind: RegistryKind,
+    ) -> Result<Vec<GitHeadStatus>, GitMirrorError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Where warm jobs live (§6.5): Postgres, so a poll that lands on another

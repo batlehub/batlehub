@@ -169,7 +169,7 @@ fuzz_target!(|data: &[u8]| {
         symref_target: None,
     }];
     let body = negotiation(data, commits);
-    match upload_pack_v0(&body, &refs, db.clone()) {
+    match upload_pack_v0(&body, &refs, &[], db.clone()) {
         Ok(chunks) => {
             let out: Vec<u8> = chunks
                 .collect::<Result<Vec<_>, _>>()

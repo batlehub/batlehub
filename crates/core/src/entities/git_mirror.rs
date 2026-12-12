@@ -96,6 +96,11 @@ impl GitOid {
         }
     }
 
+    /// The null id: the target an unborn `HEAD` is advertised with.
+    pub fn null() -> Self {
+        Self("0".repeat(40))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -198,6 +203,48 @@ pub struct GitWarmJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<DateTime<Utc>>,
     pub items: Vec<GitWarmItem>,
+}
+
+/// One repository the mirror has attempted, as its head row stands: what the
+/// console's mirror line counts (RFC 0056 §4.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHeadStatus {
+    pub repo: GitRepo,
+    /// When the snapshot served was fetched; `None` while nothing is held.
+    pub fetched_at: Option<DateTime<Utc>>,
+    /// The snapshot's pack and index bytes; `0` while nothing is held.
+    pub bytes: u64,
+    /// The last refresh was refused as larger than `max_repo_bytes` or a
+    /// fixed bound (`git.too-large`, §4.3).
+    pub too_large: bool,
+}
+
+/// A repository whose last refresh was refused as too large.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+pub struct GitTooLarge {
+    pub repo: String,
+    /// The snapshot it is served from, stale; absent when none is held and a
+    /// clone answers `ERR … exceeds max_repo_bytes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub served_from: Option<DateTime<Utc>>,
+}
+
+/// A registry's git mirrors as the console's registry view shows them (RFC
+/// 0056 §4.4): only the entries and repositories the caller may clone.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+pub struct GitMirrorStatus {
+    pub registry: String,
+    /// The `[git] repos` entries the caller may clone.
+    pub entries: u32,
+    /// The repositories with a snapshot held.
+    pub mirrored: u32,
+    /// Their snapshots' pack and index bytes.
+    pub bytes: u64,
+    /// The newest of their fetches; absent while nothing is held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<DateTime<Utc>>,
+    /// The repositories refused as too large at their last refresh.
+    pub too_large: Vec<GitTooLarge>,
 }
 
 #[cfg(test)]

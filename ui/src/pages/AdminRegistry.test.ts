@@ -1,19 +1,25 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { getRegistryViewMock, adminStatsMock, adminStatsHistoryMock, replaceMock } = vi.hoisted(
-  () => ({
-    getRegistryViewMock: vi.fn(),
-    adminStatsMock: vi.fn(),
-    adminStatsHistoryMock: vi.fn(),
-    replaceMock: vi.fn(),
-  }),
-);
+const {
+  getRegistryViewMock,
+  adminStatsMock,
+  adminStatsHistoryMock,
+  getGitStatusMock,
+  replaceMock,
+} = vi.hoisted(() => ({
+  getRegistryViewMock: vi.fn(),
+  adminStatsMock: vi.fn(),
+  adminStatsHistoryMock: vi.fn(),
+  getGitStatusMock: vi.fn(),
+  replaceMock: vi.fn(),
+}));
 
 vi.mock("@/client/sdk.gen", () => ({
   getRegistryView: getRegistryViewMock,
   adminStats: adminStatsMock,
   adminStatsHistory: adminStatsHistoryMock,
+  getGitStatus: getGitStatusMock,
 }));
 vi.mock("vue-router", async () => {
   const { reactive, defineComponent, h } = await import("vue");
@@ -123,6 +129,7 @@ describe("AdminRegistry", () => {
     getRegistryViewMock.mockReset().mockResolvedValue({ data: view(), response: { status: 200 } });
     adminStatsMock.mockReset().mockResolvedValue(stats);
     adminStatsHistoryMock.mockReset().mockResolvedValue(history([]));
+    getGitStatusMock.mockReset().mockResolvedValue({ error: {}, response: { status: 404 } });
     replaceMock.mockReset();
   });
   afterEach(() => mounted.splice(0).forEach((w) => w.unmount()));
@@ -395,5 +402,46 @@ describe("AdminRegistry", () => {
     getRegistryViewMock.mockRejectedValue(new Error("network down"));
     const w = await mountPage();
     expect(w.get('[data-testid="error"]').text()).toContain("network down");
+  });
+
+  /** RFC 0056 §4.4: the mirror line, and one `git.too-large` per refused repository. */
+  it("draws the git mirror line and the too-large warnings", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T10:44:00Z"));
+    try {
+      getGitStatusMock.mockResolvedValue({
+        data: {
+          registry: "npm-q",
+          entries: 3,
+          mirrored: 2,
+          bytes: 15_800_000,
+          refreshed_at: "2026-12-12T10:42:00Z",
+          too_large: [
+            { repo: "pyenv/pyenv", served_from: "2026-12-10T10:42:00Z" },
+            { repo: "big/one" },
+          ],
+        },
+        response: { status: 200 },
+      });
+      const w = await mountPage();
+      expect(getGitStatusMock).toHaveBeenCalledWith({ path: { registry: "npm-q" } });
+      const flat = (s: string) => s.replace(/\s+/g, " ");
+      expect(flat(w.get('[data-testid="git-line"]').text())).toBe(
+        "Git mirrors 3 entries · 2 mirrored · 15.1 MiB · refreshed: 2m ago",
+      );
+      const warnings = w.findAll('[data-testid="git-too-large"]').map((p) => flat(p.text()));
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toMatch(/^⚠ git\.too-large pyenv\/pyenv exceeded max_repo_bytes/);
+      expect(warnings[0]).toContain("(stale)");
+      expect(warnings[1]).toContain("no snapshot is held");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws nothing for git when [git] is off", async () => {
+    const w = await mountPage();
+    expect(w.find('[data-testid="strip"]').exists()).toBe(true);
+    expect(w.find('[data-testid="git-mirrors"]').exists()).toBe(false);
   });
 });

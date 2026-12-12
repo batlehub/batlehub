@@ -35,6 +35,8 @@ pub struct LsRefsArgs {
     pub peel: bool,
     /// `ref-prefix` lines; empty means every ref.
     pub ref_prefixes: Vec<String>,
+    /// `unborn`: show an unborn `HEAD` as `unborn HEAD`.
+    pub unborn: bool,
 }
 
 /// The arguments of `fetch` this server accepts.
@@ -66,7 +68,7 @@ pub fn advertise_v2() -> Vec<u8> {
     for line in [
         "version 2\n".to_owned(),
         format!("agent=batlehub/{}\n", env!("CARGO_PKG_VERSION")),
-        "ls-refs\n".to_owned(),
+        "ls-refs=unborn\n".to_owned(),
         "fetch=shallow\n".to_owned(),
         "object-format=sha1\n".to_owned(),
     ] {
@@ -161,6 +163,7 @@ fn ls_refs_arg(args: &mut LsRefsArgs, arg: &[u8]) -> Result<(), Error> {
     match arg {
         b"symrefs" => args.symrefs = true,
         b"peel" => args.peel = true,
+        b"unborn" => args.unborn = true,
         _ => {
             let prefix = arg
                 .strip_prefix(b"ref-prefix ")
@@ -245,7 +248,10 @@ pub(crate) fn object_id(hex: &[u8]) -> Result<ObjectId, Error> {
     ObjectId::from_hex(hex).map_err(|_| Error::BadObjectId)
 }
 
-/// Answer `ls-refs`: one line per ref matching a prefix, then a flush.
+/// Answer `ls-refs`: one line per ref matching a prefix, then a flush. An
+/// unborn `HEAD` (a null target) is `unborn HEAD symref-target:<branch>`, sent
+/// as git sends it: only when the client asked for both `unborn` and
+/// `symrefs`.
 pub fn ls_refs(args: &LsRefsArgs, refs: &[Ref]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     for r in refs.iter().filter(|r| {
@@ -255,7 +261,13 @@ pub fn ls_refs(args: &LsRefsArgs, refs: &[Ref]) -> Result<Vec<u8>, Error> {
                 .iter()
                 .any(|p| r.name.starts_with(p.as_str()))
     }) {
-        let mut line = format!("{} {}", r.target, r.name);
+        let mut line = if !r.target.is_null() {
+            format!("{} {}", r.target, r.name)
+        } else if args.unborn && args.symrefs && r.symref_target.is_some() {
+            format!("unborn {}", r.name)
+        } else {
+            continue;
+        };
         if let (true, Some(t)) = (args.symrefs, &r.symref_target) {
             line.push_str(" symref-target:");
             line.push_str(t);
@@ -307,7 +319,7 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap_or_default();
         assert_eq!(lines.first(), Some(&Pkt::Data(b"version 2\n")));
-        assert!(lines.contains(&Pkt::Data(b"ls-refs\n")));
+        assert!(lines.contains(&Pkt::Data(b"ls-refs=unborn\n")));
         assert!(lines.contains(&Pkt::Data(b"fetch=shallow\n")));
         assert_eq!(lines.last(), Some(&Pkt::Flush));
     }
@@ -321,6 +333,7 @@ mod tests {
             "0001",
             "peel",
             "symrefs",
+            "unborn",
             "ref-prefix HEAD",
             "ref-prefix refs/heads/",
             "0000",
@@ -328,7 +341,7 @@ mod tests {
         let Ok(Command::LsRefs(args)) = parse_request(&req) else {
             panic!("ls-refs not parsed");
         };
-        assert!(args.peel && args.symrefs);
+        assert!(args.peel && args.symrefs && args.unborn);
         assert_eq!(args.ref_prefixes, ["HEAD", "refs/heads/"]);
     }
 
@@ -384,7 +397,7 @@ mod tests {
             (&["command=fetch", "0001", "wait-for-done", "0000"], |e| {
                 matches!(e, Error::UnknownArgument)
             }),
-            (&["command=ls-refs", "0001", "unborn", "0000"], |e| {
+            (&["command=ls-refs", "0001", "unborn-all", "0000"], |e| {
                 matches!(e, Error::UnknownArgument)
             }),
             (&["command=fetch", "0001", "deepen 0", "0000"], |e| {
@@ -525,6 +538,7 @@ mod tests {
             symrefs: true,
             peel: true,
             ref_prefixes: vec!["HEAD".into(), "refs/tags/".into()],
+            unborn: false,
         };
         let out = ls_refs(&args, &refs).unwrap_or_default();
         let expected = body(&[
@@ -549,5 +563,53 @@ mod tests {
     #[test]
     fn err_pkt_is_one_line() {
         assert_eq!(Error::UnknownCommand.to_pkt(), b"0018ERR unknown command\n");
+    }
+
+    #[test]
+    fn an_unborn_head_is_listed_only_with_unborn_and_symrefs() {
+        let refs = [
+            Ref {
+                name: "HEAD".into(),
+                target: ObjectId::null(gix_hash::Kind::Sha1),
+                peeled: None,
+                symref_target: Some("refs/heads/main".into()),
+            },
+            Ref {
+                name: "refs/heads/dev".into(),
+                target: id(A),
+                peeled: None,
+                symref_target: None,
+            },
+        ];
+        let both = LsRefsArgs {
+            symrefs: true,
+            unborn: true,
+            ..LsRefsArgs::default()
+        };
+        assert_eq!(
+            ls_refs(&both, &refs).unwrap_or_default(),
+            body(&[
+                "unborn HEAD symref-target:refs/heads/main",
+                &format!("{A} refs/heads/dev"),
+                "0000"
+            ])
+        );
+        let dev = body(&[&format!("{A} refs/heads/dev"), "0000"]);
+        for args in [
+            LsRefsArgs {
+                symrefs: true,
+                ..LsRefsArgs::default()
+            },
+            LsRefsArgs {
+                unborn: true,
+                ..LsRefsArgs::default()
+            },
+            LsRefsArgs {
+                ref_prefixes: vec!["refs/".into()],
+                ..both.clone()
+            },
+        ] {
+            assert_eq!(ls_refs(&args, &refs).unwrap_or_default(), dev);
+        }
     }
 }

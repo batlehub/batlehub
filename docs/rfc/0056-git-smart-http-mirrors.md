@@ -1655,9 +1655,17 @@ are left as accepted; these notes win where they disagree.
   tree-diff mode re-sends the parent commit and root tree each diff is taken
   against — correct, slightly redundant.
 - **The pack is counted before its first byte**, then streamed.
-- **A tag of a tree or blob is refused** (`shortcut:` in `fetch.rs`), as is a
-  tag chain deeper than 16. `ls-refs=unborn` is neither advertised nor
-  accepted.
+- **A tag of a tree or blob is served** (linux's `v2.6.11-tree`): the tags,
+  then the tree's whole contents or the blob, in a count pass of their own;
+  neither depth nor haves apply to them, having no commit. A tag chain deeper
+  than 16 is refused.
+- **`ls-refs=unborn`** is advertised and the `unborn` argument accepted. A
+  `HEAD` naming a branch the snapshot does not hold (an empty repository, or a
+  default branch `[git] refs` leaves out) is `unborn HEAD symref-target:…`,
+  sent as git sends it, only to a client that asked for both `unborn` and
+  `symrefs`; v0 has no way to say it and lists no `HEAD`. A `HEAD` whose branch
+  is held or filtered out is not advertised at all. The upstream's own
+  `unborn HEAD` is kept as the snapshot's `head`.
 - The second fuzz target of phase 1 is `fuzz_git_pkt_lines`;
   `fuzz_git_v0_negotiation` came with phase 3.
 
@@ -1726,8 +1734,13 @@ are left as accepted; these notes win where they disagree.
 - **Cost**: one batched ref-table read, one batched block-list query and at
   most one batched write (first request of a generation) per request,
   whatever the tag count (`get_many`, `upsert_many`, `covering_blocks`,
-  `rules/batch.rs`). The opt-in per-version gates (`cve_gate`,
-  `license_gate`, `[security]`) still query per tag (`shortcut:`).
+  `rules/batch.rs`). The opt-in per-version gates read once for all tags
+  too: `cve_gate` through `list_for_coordinates`, `license_gate` through
+  `sbom_facts_for_versions`, the `[security]` verdict through
+  `get_many_with_findings` (two statements: verdicts, then their findings),
+  and the exemption read on a refused tag through `policy_for_versions`. The
+  verdict is taken from the batch only in an evaluate-only judgement, which
+  an advertisement is, since a batch is read before any write.
 - **Migration 081** lowercases `ref_resolutions.repo`; the git and tarball
   routes now share one moved-tag record.
 - The not-our-ref text is `ERR upload-pack: not our ref <sha>`.
@@ -1745,16 +1758,41 @@ are left as accepted; these notes win where they disagree.
   with `setup … --only git` and never written to `env.sh`.
 - `serve_stale` is `[registries.cache] serve_stale`.
 - The import half of case 17 lives in `airgap.sh git`.
-- **Not built**: the registry view's mirror line and the `git.too-large`
-  warning in the UI (no mirror-status API yet); a French `use/git.md`.
+- **The mirror line and `git.too-large`** are on the console's registry view
+  (`/admin/registry/{name}`), read from `GET
+  /api/v1/admin/registries/{registry}/git` (`system:read`; `404` with `[git]`
+  off, and the page then draws nothing). It answers `entries`, `mirrored`,
+  `bytes`, `refreshed_at` and `too_large` (`repo`, `served_from` when a stale
+  snapshot is held), counted from the head rows through `GitMirror::heads`. A
+  refusal was already persisted as the head's `last_error`, so no migration
+  was needed. Only the entries and repositories the caller may clone
+  (`source:read`) are counted, as in the Setup Guide.
+- `use/git.md` has its French page, `fr/use/git.md`.
+- **`db_calls.sh` has a git arm**: `git-info-refs`, `git-ls-refs` and
+  `git-fetch` on a forge repository of 20 tags, 3 to 4 statements a request
+  once mirrored, whatever the tag count.
 
 ### 16.6 Phase 6: quarantine
 
 - One verdict read per request (`list_for_package_any_case`), keyed by commit;
   an unreadable verdict store refuses the request.
-- **Limit**: a hold is per commit, so a `want` of a descendant still carries
-  a held ancestor's objects; a branch that contains a held commit is served.
-  The hold removes the tag, not the history under it.
+- **The hold is on the history, not on the commit alone.** A fetch whose
+  pack would carry a held commit (the commits walked down to the cut, less
+  the haves' history) is refused with the verdict's `ERR`, so a `want` of a
+  descendant is refused as a `want` of the commit is; a held commit below the
+  shallow cut, or one the client already has, is not sent and does not
+  refuse. The check runs on the commit set the pack is counted from, no
+  second walk. A ref, branch or tag, whose history holds a held commit leaves
+  the `ls-refs` and v0 advertisements, `HEAD` with its branch; the fetch path
+  still accepts its tip as a want, so the refusal names the verdict rather
+  than "not our ref".
+- The advertisement's ancestry walk is one memoised pass over every ref of
+  the snapshot, each commit settled once, run under the generation slot and
+  the byte budget a fetch takes (the packs loaded within `MAX_OBJECTS` and
+  their per-object charge): a repository past them is refused, never walked
+  unbounded. Its answer, the tips that reach a held commit, is kept per
+  generation and held set (at most 256 entries), so a request after the first
+  loads nothing for it. A repository with no hold pays nothing.
 - On a forge with `[security]`, a tag not yet scanned is withheld as
   `SCAN_PENDING`, as its tarball would be.
 - The soak's git arm runs in the shared mix, not its own scenario (q22), so

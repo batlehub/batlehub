@@ -1125,3 +1125,118 @@ async fn a_registry_without_git_has_no_warm_route() {
     assert_eq!(resp.status(), 404);
     assert!(text(resp).await.contains("has no [git] facet"));
 }
+
+// ── §4.4: the console's mirror line and `git.too-large` ─────────────────────
+
+fn status(registry: &str, token: &str) -> TestRequest {
+    TestRequest::get()
+        .uri(&format!("/api/v1/admin/registries/{registry}/git"))
+        .insert_header(("Authorization", bearer(token)))
+}
+
+fn with_pack(mut s: GitSnapshot, pack_bytes: u64, index_bytes: u64) -> GitSnapshot {
+    s.packs = vec![batlehub_core::entities::GitPack {
+        checksum: GitOid::parse(B).unwrap(),
+        pack_bytes,
+        index_bytes,
+    }];
+    s
+}
+
+async fn warmed<S: TestService>(app: &S, repo: &str) {
+    let resp = call_service(app, warm("gh", ADMIN_TOKEN, Some(&[repo])).to_request()).await;
+    let job: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    let done = finished(app, job["id"].as_str().unwrap()).await;
+    assert_eq!(done["items"][0]["result"], "too_large", "{done}");
+}
+
+#[actix_web::test]
+async fn the_mirror_line_counts_entries_snapshots_and_the_too_large() {
+    let mirror = Arc::new(InMemoryGitMirror::new());
+    let snap = |path| snapshot(RegistryKind::Github, "gh", path, 1, A);
+    mirror.put(with_pack(snap("rbenv/ruby-build"), 1000, 100));
+    // Held, older than the TTL, then refused as too large: served stale.
+    let mut old = with_pack(snap("pyenv/pyenv"), 5000, 0);
+    old.fetched_at = chrono::Utc::now() - chrono::Duration::days(2);
+    mirror.put(old);
+    mirror.on_refresh(Err(GitMirrorError::TooLarge));
+    let app = gh(&closed(), &mirror).await;
+    warmed(&app, "pyenv/pyenv").await;
+    // A glob's repository refused at its first fetch: nothing held.
+    warmed(&app, "pyenv/pyenv-virtualenv").await;
+
+    let resp = call_service(&app, status("gh", ADMIN_TOKEN).to_request()).await;
+    assert_eq!(resp.status(), 200);
+    let v: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(v["registry"], "gh");
+    assert_eq!(v["entries"], 2, "{v}");
+    assert_eq!(v["mirrored"], 2, "{v}");
+    assert_eq!(v["bytes"], 6100, "{v}");
+    assert!(v["refreshed_at"].is_string(), "{v}");
+    assert_eq!(v["too_large"][0]["repo"], "pyenv/pyenv", "{v}");
+    assert!(v["too_large"][0]["served_from"].is_string(), "{v}");
+    assert_eq!(v["too_large"][1]["repo"], "pyenv/pyenv-virtualenv", "{v}");
+    assert!(v["too_large"][1].get("served_from").is_none(), "{v}");
+    assert_eq!(v["too_large"].as_array().map(Vec::len), Some(2), "{v}");
+}
+
+#[actix_web::test]
+async fn the_mirror_line_hides_what_the_caller_cannot_clone() {
+    let mirror = Arc::new(InMemoryGitMirror::new());
+    let snap = |path| snapshot(RegistryKind::Github, "gh", path, 1, A);
+    mirror.put(with_pack(snap("rbenv/ruby-build"), 10, 0));
+    mirror.put(with_pack(snap("pyenv/pyenv"), 20, 0));
+    // A head no `repos` entry lists any more: counted for nobody.
+    mirror.put(with_pack(snap("gone/away"), 40, 0));
+    let parts = local_registry_app_parts("gh", "github", RegistryMode::Proxy, None);
+    {
+        let mut hot = parts.proxy_svc.hot.write().await;
+        let mut grants = rbenv_only();
+        // Everyone reads the registry's state; only the admin clones outside `rbenv`.
+        grants.registry = Node::new(
+            Tier::Registry,
+            "registry:gh",
+            Some(
+                GrantMap::new()
+                    .grant(
+                        SubjectMatcher::Anyone,
+                        vec![Action::ReleasesRead, Action::SystemRead],
+                    )
+                    .grant(SubjectMatcher::Role(Role::Admin), vec![Action::SourceRead]),
+            ),
+        );
+        hot.grants.insert("gh".to_owned(), Arc::new(grants));
+        hot.git.insert("gh".to_owned(), facet(&mirror));
+    }
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    let line = |v: &serde_json::Value| {
+        (
+            v["entries"].clone(),
+            v["mirrored"].clone(),
+            v["bytes"].clone(),
+        )
+    };
+    let resp = call_service(&app, status("gh", USER_TOKEN).to_request()).await;
+    assert_eq!(resp.status(), 200);
+    let user: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(line(&user), (1.into(), 1.into(), 10.into()), "{user}");
+    let resp = call_service(&app, status("gh", ADMIN_TOKEN).to_request()).await;
+    let admin: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(line(&admin), (2.into(), 2.into(), 30.into()), "{admin}");
+}
+
+/// `[git]` off is the registry's `404`, as on the warm route: the console
+/// draws no line from it.
+#[actix_web::test]
+async fn the_mirror_line_is_404_with_git_off_and_403_without_system_read() {
+    let mirror = Arc::new(InMemoryGitMirror::new());
+    let app = lab("gh", "github", &closed(), None, Arc::clone(&mirror)).await;
+    let resp = call_service(&app, status("gh", ADMIN_TOKEN).to_request()).await;
+    assert_eq!(resp.status(), 404);
+    assert!(text(resp).await.contains("has no [git] facet"));
+    let app = gh(&closed(), &mirror).await;
+    let resp = call_service(&app, status("gh", USER_TOKEN).to_request()).await;
+    assert_eq!(resp.status(), 403);
+    let resp = call_service(&app, status("nope", ADMIN_TOKEN).to_request()).await;
+    assert_eq!(resp.status(), 404);
+}

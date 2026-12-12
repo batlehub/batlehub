@@ -79,7 +79,19 @@
     "cold": 0,
     "warm": 0
   },
+  "git-info-refs": {
+    "cold": 32,
+    "warm": 4
+  },
+  "git-ls-refs": {
+    "cold": 3,
+    "warm": 3
+  },
+  "git-fetch": {
+    "cold": 6,
+    "warm": 3
+  },
   "seq_scans": {
-    "package_statuses": "the admin package list's total (GET /api/v1/packages): unfiltered it counts every row by definition, and its ILIKE '%…%' name filter cannot use a b-tree — admin-only, not a client path"
+    "package_statuses": "the admin package list's total (GET /api/v1/packages): unfiltered it counts every row by definition, and its ILIKE '%\u2026%' name filter cannot use a b-tree \u2014 admin-only, not a client path"
   }
 }

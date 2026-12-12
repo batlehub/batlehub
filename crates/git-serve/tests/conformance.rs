@@ -16,6 +16,11 @@
 //! Objects come from the packs of a bare repository the test builds with git,
 //! read through `gix_pack::Bundle`. `git` is required: without it the run
 //! fails, it does not skip.
+//!
+//! Two more repositories: a copy of the upstream with a tag of a tree and a
+//! tag of a blob (linux's `v2.6.11-tree`), which a clone wants by name; and an
+//! empty one whose `HEAD` names a branch that does not exist, which a v2
+//! clone learns through `ls-refs unborn`.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -107,6 +112,10 @@ fn clone_then_fetch() -> TestResult {
     )?;
     same_ref(&bare, &clone, "refs/heads/main", "refs/remotes/origin/main")?;
     same_ref(&bare, &clone, "refs/tags/v1", "refs/tags/v1")?;
+    expect(
+        clone_trace.contains("> unborn"),
+        "the v2 clone did not ask for unborn: ls-refs=unborn is not advertised",
+    )?;
     verify(&clone)?;
     let clone_packs = packs(&clone)?;
     expect(clone_packs.len() == 1, "clone kept no pack")?;
@@ -315,6 +324,73 @@ fn clone_then_fetch() -> TestResult {
         "the v0 shallow clone's fetch crossed its boundary",
     )?;
     verify(&shallow0)?;
+
+    // Tags of a tree and of a blob, cloned in v2 and in v0: each tag, and the
+    // tree's contents or the blob, are in the pack.
+    let tagged = root.join("tagged.git");
+    git(
+        None,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            "--no-local",
+            s(&bare)?,
+            s(&tagged)?,
+        ],
+    )?;
+    git(
+        Some(&tagged),
+        &["tag", "-a", "-m", "a tree", "vtree", "main~3^{tree}"],
+    )?;
+    git(
+        Some(&tagged),
+        &["tag", "-a", "-m", "a blob", "vblob", "main~5:f0.txt"],
+    )?;
+    git(Some(&tagged), &["repack", "-adf", "-q"])?;
+    let tagged_http = serve_http(tagged.clone())?;
+    for (name, url, v0) in [
+        ("tagged", format!("bhtest::{}", tagged.display()), false),
+        ("tagged0", format!("http://{tagged_http}/tagged.git"), true),
+    ] {
+        let dir = root.join(name);
+        let trace = root.join(format!("{name}.trace"));
+        let args = ["clone", "-q", &url, s(&dir)?];
+        if v0 {
+            run_git_v0(&trace, &args, None)?;
+        } else {
+            run_git(&path, &trace, &args, None)?;
+        }
+        for tag in ["refs/tags/vtree", "refs/tags/vblob"] {
+            same_ref(&tagged, &dir, tag, tag)?;
+        }
+        same_ref(&tagged, &dir, "vtree^{tree}", "vtree^{tree}")?;
+        verify(&dir)?;
+    }
+
+    // An empty repository whose HEAD names `trunk`: the v2 clone is told the
+    // branch through `unborn HEAD symref-target:`, not the local default.
+    let empty = root.join("empty.git");
+    git(None, &["init", "-q", "--bare", s(&empty)?])?;
+    git(Some(&empty), &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
+    let clone_empty = root.join("clone-empty");
+    let trace = root.join("unborn.trace");
+    let empty_url = format!("bhtest::{}", empty.display());
+    run_git(
+        &path,
+        &trace,
+        &["clone", "-q", &empty_url, s(&clone_empty)?],
+        None,
+    )?;
+    let t = std::fs::read_to_string(&trace)?;
+    expect(
+        t.contains("< unborn HEAD symref-target:refs/heads/trunk"),
+        &format!("no unborn HEAD in the ls-refs answer:\n{t}"),
+    )?;
+    expect(
+        git(Some(&clone_empty), &["symbolic-ref", "HEAD"])?.trim() == "refs/heads/trunk",
+        "the clone of an empty repository is not on the remote's unborn trunk",
+    )?;
     Ok(())
 }
 
@@ -541,7 +617,7 @@ fn serve(bare: &Path, input: &mut impl Read, out: &mut impl Write) -> TestResult
     while let Some(body) = read_request(input)? {
         let answer: Result<Vec<u8>, batlehub_git_serve::Error> = match parse_request(&body) {
             Ok(Req::LsRefs(args)) => ls_refs(&args, &refs),
-            Ok(Req::Fetch(args)) => fetch_v2(&args, &refs, objects.clone())
+            Ok(Req::Fetch(args)) => fetch_v2(&args, &refs, &[], objects.clone())
                 .and_then(|chunks| chunks.collect::<Result<Vec<_>, _>>())
                 .map(|c| c.concat()),
             Err(e) => Err(e),
@@ -585,7 +661,9 @@ fn read_request(input: &mut impl Read) -> Result<Option<Vec<u8>>, Box<dyn std::e
 fn read_refs(bare: &Path) -> Result<Vec<Ref>, Box<dyn std::error::Error>> {
     let oid = |hex: &str| ObjectId::from_hex(hex.as_bytes());
     let mut refs = Vec::new();
-    let head = git(Some(bare), &["rev-parse", "HEAD"])?;
+    // An unborn HEAD is a null target.
+    let head = git(Some(bare), &["rev-parse", "--verify", "-q", "HEAD"])
+        .unwrap_or_else(|_| ObjectId::null(gix_hash::Kind::Sha1).to_string());
     let head_target = git(Some(bare), &["symbolic-ref", "HEAD"])?;
     refs.push(Ref {
         name: "HEAD".into(),
@@ -780,7 +858,7 @@ fn http_answer(bare: &Path, mut stream: std::net::TcpStream) -> TestResult {
         ("advertisement", answer)
     } else if target.ends_with("/git-upload-pack") && !v2 {
         POSTS.fetch_add(1, Ordering::SeqCst);
-        let answer = upload_pack_v0(&body, &refs, Packs::open(bare)?)
+        let answer = upload_pack_v0(&body, &refs, &[], Packs::open(bare)?)
             .and_then(|chunks| chunks.collect::<Result<Vec<_>, _>>())
             .map(|c| c.concat());
         ("result", answer.unwrap_or_else(|e| e.to_pkt()))

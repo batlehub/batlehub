@@ -17,7 +17,7 @@ mod pkt;
 mod request;
 mod v0;
 
-pub use fetch::{fetch_v2, FetchResponse};
+pub use fetch::{fetch_v2, without_held, FetchResponse};
 pub use pkt::{Pkt, PktLines, MAX_DATA_LEN};
 pub use request::{
     advertise_v2, ls_refs, parse_request, Command, FetchArgs, LsRefsArgs, MAX_DEPTH, MAX_HAVES,
@@ -32,7 +32,8 @@ use gix_hash::ObjectId;
 pub struct Ref {
     /// Full name, e.g. `refs/heads/main` or `HEAD`.
     pub name: String,
-    /// The object the ref points at.
+    /// The object the ref points at; null for an unborn `HEAD`, whose
+    /// `symref_target` names a branch that does not exist.
     pub target: ObjectId,
     /// For an annotated tag, the object the tag chain ends at.
     pub peeled: Option<ObjectId>,
@@ -100,9 +101,14 @@ pub enum Error {
     /// A want that no advertised ref reaches.
     #[error("upload-pack: not our ref {0}")]
     NotOurRef(ObjectId),
-    /// A want whose tag chain ends at a tree or a blob.
+    /// A want whose tag chain is deeper than 16.
     #[error("upload-pack: unsupported want {0}")]
     UnsupportedWant(ObjectId),
+    /// The pack would carry a commit the caller holds (RFC 0018 verdict):
+    /// a want of it, or of a descendant whose history down to the cut and
+    /// beyond the haves contains it.
+    #[error("upload-pack: commit {0} is held")]
+    Withheld(ObjectId),
     /// An advertised ref too long for one pkt-line.
     #[error("line too long")]
     LineTooLong,

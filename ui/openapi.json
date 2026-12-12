@@ -3685,6 +3685,52 @@
         ]
       }
     },
+    "/api/v1/admin/registries/{registry}/git": {
+      "get": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "A registry's git mirrors in one line, and the repositories refused as too\nlarge at their last refresh (RFC 0056 §4.4): the console's registry view.\nCounts only the entries and repositories the caller may clone.",
+        "operationId": "get_git_status",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "A forge registry with `[git] enabled`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mirror line and the `git.too-large` warnings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitMirrorStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`system:read` required"
+          },
+          "404": {
+            "description": "No such registry, or `[git]` off"
+          },
+          "503": {
+            "description": "The head rows could not be read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/registries/{registry}/git/export": {
       "get": {
         "tags": [
@@ -30066,6 +30112,75 @@
           }
         ],
         "description": "Everything the instance holds about a data subject (Art. 15)."
+      },
+      "GitMirrorStatus": {
+        "type": "object",
+        "description": "A registry's git mirrors as the console's registry view shows them (RFC\n0056 §4.4): only the entries and repositories the caller may clone.",
+        "required": [
+          "registry",
+          "entries",
+          "mirrored",
+          "bytes",
+          "too_large"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their snapshots' pack and index bytes.",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `[git] repos` entries the caller may clone.",
+            "minimum": 0
+          },
+          "mirrored": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The repositories with a snapshot held.",
+            "minimum": 0
+          },
+          "refreshed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The newest of their fetches; absent while nothing is held."
+          },
+          "registry": {
+            "type": "string"
+          },
+          "too_large": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitTooLarge"
+            },
+            "description": "The repositories refused as too large at their last refresh."
+          }
+        }
+      },
+      "GitTooLarge": {
+        "type": "object",
+        "description": "A repository whose last refresh was refused as too large.",
+        "required": [
+          "repo"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "served_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The snapshot it is served from, stale; absent when none is held and a\nclone answers `ERR … exceeds max_repo_bytes`."
+          }
+        }
       },
       "GitWarmItem": {
         "type": "object",

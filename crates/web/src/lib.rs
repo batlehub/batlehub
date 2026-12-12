@@ -516,6 +516,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
                                                          // RFC 0056 §5.5, §14 q19 — the git mirrors' warm path and export.
     cfg.service(crate::handlers::back_office::git::start_git_warm); // POST /api/v1/admin/registries/{registry}/git/warm
     cfg.service(crate::handlers::back_office::git::get_git_warm); // GET  …/git/warm/{job}
+    cfg.service(crate::handlers::back_office::git::get_git_status); // GET  …/git
     cfg.service(crate::handlers::back_office::git::export_git_mirrors); // GET  …/git/export
     cfg.service(crate::handlers::flags::push_flags); // POST   /api/v1/flags/{source}
     cfg.service(crate::handlers::flags::revoke_flag); // DELETE /api/v1/flags/{source}/{external_id}

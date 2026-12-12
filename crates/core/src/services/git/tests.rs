@@ -20,6 +20,8 @@ struct Fake {
     prev: Mutex<Option<GitSnapshot>>,
     refresh: Mutex<Option<Result<GitRefreshOutcome, GitMirrorError>>>,
     calls: AtomicUsize,
+    /// The last ref view `upload_pack` was handed.
+    seen: Mutex<Option<GitRefView>>,
 }
 
 #[async_trait]
@@ -52,6 +54,7 @@ impl GitMirror for Fake {
         refs: &GitRefView,
         request: GitRequest,
     ) -> Result<ByteStream, GitMirrorError> {
+        *self.seen.lock().unwrap() = Some(refs.clone());
         if let GitRequest::UploadPack { body, .. } = &request {
             let body = String::from_utf8_lossy(body);
             if let Some(h) = refs
@@ -158,6 +161,26 @@ async fn the_advertisement_holds_only_configured_refs_with_head_first() {
         .unwrap();
     assert_eq!(text(out).await, "HEAD,refs/heads/main");
     assert_eq!(fake.calls.load(Ordering::SeqCst), 0, "fresh: no refresh");
+}
+
+#[tokio::test]
+async fn a_head_naming_a_branch_the_snapshot_lacks_is_unborn() {
+    let fake = Arc::new(Fake::default());
+    let mut s = snapshot(chrono::Duration::zero());
+    s.head = Some("refs/heads/trunk".into());
+    *fake.head.lock().unwrap() = Some(s);
+    let svc = service(Arc::clone(&fake), &["refs/heads/*"]);
+    let out = svc
+        .fetch(&anyone(), "gh", "o/r", GitProtocol::V2, Bytes::new())
+        .await
+        .unwrap();
+    assert_eq!(text(out).await, "HEAD,refs/heads/main");
+    let seen = fake.seen.lock().unwrap().clone().unwrap();
+    assert_eq!(seen.advertised[0].target, GitOid::null());
+    assert_eq!(
+        seen.advertised[0].symref_target.as_deref(),
+        Some("refs/heads/trunk")
+    );
 }
 
 #[tokio::test]
@@ -631,6 +654,369 @@ async fn a_request_reads_each_store_once_whatever_the_number_of_tags() {
     }
 }
 
+// ── the opt-in per-version gates are batched too ─────────────────────────────
+
+/// Calls per store method, by name.
+#[derive(Default)]
+struct Calls(Mutex<std::collections::HashMap<&'static str, usize>>);
+
+impl Calls {
+    fn hit(&self, what: &'static str) {
+        *self.0.lock().unwrap().entry(what).or_default() += 1;
+    }
+    fn of(&self, what: &str) -> usize {
+        self.0.lock().unwrap().get(what).copied().unwrap_or(0)
+    }
+}
+
+/// A critical finding on `t1`, nothing elsewhere.
+struct CountingVulns(Arc<Calls>);
+
+#[async_trait]
+impl crate::ports::VulnerabilityRepository for CountingVulns {
+    async fn replace_findings_for_artifact(
+        &self,
+        _: &str,
+        _: Vec<crate::entities::ArtifactVulnerability>,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn list_for_coordinate(
+        &self,
+        r: &str,
+        n: &str,
+        v: &str,
+    ) -> Result<Vec<crate::entities::ArtifactVulnerability>, CoreError> {
+        self.0.hit("list_for_coordinate");
+        Ok(finding(r, n, v).into_iter().collect())
+    }
+    async fn list_for_coordinates(
+        &self,
+        coordinates: &[PackageId],
+    ) -> Result<Vec<(PackageId, Vec<crate::entities::ArtifactVulnerability>)>, CoreError> {
+        self.0.hit("list_for_coordinates");
+        Ok(coordinates
+            .iter()
+            .filter_map(|p| Some((p.clone(), vec![finding(&p.registry, &p.name, &p.version)?])))
+            .collect())
+    }
+}
+
+fn finding(r: &str, n: &str, v: &str) -> Option<crate::entities::ArtifactVulnerability> {
+    (v == "t1").then(|| crate::entities::ArtifactVulnerability {
+        id: uuid::Uuid::new_v4(),
+        artifact_key: format!("artifact:{r}/{n}/{v}"),
+        registry: r.into(),
+        package_name: n.into(),
+        version: v.into(),
+        osv_id: "GHSA-test".into(),
+        severity: crate::entities::Severity::Critical,
+        summary: String::new(),
+        fixed_version: None,
+        purl: String::new(),
+        detected_at: chrono::Utc::now(),
+    })
+}
+
+/// `GPL-3.0` on `t2`, `MIT` elsewhere.
+struct CountingSboms(Arc<Calls>);
+
+fn license_of(v: &str) -> &'static str {
+    if v == "t2" {
+        "GPL-3.0"
+    } else {
+        "MIT"
+    }
+}
+
+#[async_trait]
+impl crate::ports::SbomRepository for CountingSboms {
+    async fn upsert_sbom(&self, _: crate::entities::ArtifactSbom) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn get_sbom(
+        &self,
+        _: &str,
+        _: &crate::entities::SbomFormat,
+    ) -> Result<Option<crate::entities::ArtifactSbom>, CoreError> {
+        Ok(None)
+    }
+    async fn get_sbom_by_coordinates(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &crate::entities::SbomFormat,
+    ) -> Result<Option<crate::entities::ArtifactSbom>, CoreError> {
+        Ok(None)
+    }
+    async fn sbom_facts_for_versions(
+        &self,
+        _: &str,
+        _: &str,
+        versions: &[String],
+    ) -> Result<std::collections::HashMap<String, crate::ports::SbomFacts>, CoreError> {
+        self.0.hit("sbom_facts_for_versions");
+        Ok(versions
+            .iter()
+            .map(|v| {
+                let facts = crate::ports::SbomFacts {
+                    license: Some(license_of(v).into()),
+                    formats: Vec::new(),
+                };
+                (v.clone(), facts)
+            })
+            .collect())
+    }
+    async fn get_license_for_coordinate(
+        &self,
+        _: &str,
+        _: &str,
+        v: &str,
+    ) -> Result<Option<String>, CoreError> {
+        self.0.hit("get_license_for_coordinate");
+        Ok(Some(license_of(v).into()))
+    }
+    async fn list_sboms_for_export(
+        &self,
+        _: Option<&str>,
+        _: Option<chrono::DateTime<chrono::Utc>>,
+        _: Option<chrono::DateTime<chrono::Utc>>,
+        _: u64,
+        _: u64,
+    ) -> Result<Vec<crate::entities::ArtifactSbom>, CoreError> {
+        Ok(Vec::new())
+    }
+}
+
+/// An exemption of `t1` from `cve_gate`.
+struct CountingPolicies(Arc<Calls>);
+
+fn exemption_of(package: &str, v: &str) -> Vec<crate::ports::StoredPolicy> {
+    if v != "t1" {
+        return Vec::new();
+    }
+    let mut row = crate::ports::StoredPolicy::new(
+        "gh",
+        crate::ports::NodeKind::Version,
+        crate::ports::version_node_key(package, v),
+    );
+    row.rules = vec![crate::entities::RuleOverride {
+        gate: "cve_gate".into(),
+        settings: serde_json::json!({
+            "exempt": true,
+            "gate": "cve_gate",
+            "exempt_until": chrono::Utc::now() + chrono::Duration::days(7),
+            "reason": "accepted risk",
+        }),
+    }];
+    vec![row]
+}
+
+#[async_trait]
+impl crate::ports::PolicyRepository for CountingPolicies {
+    async fn policy_for(
+        &self,
+        _: &str,
+        package: &str,
+        version: Option<&str>,
+    ) -> Result<Vec<crate::ports::StoredPolicy>, CoreError> {
+        self.0.hit("policy_for");
+        Ok(exemption_of(package, version.unwrap_or_default()))
+    }
+    async fn policy_for_versions(
+        &self,
+        _: &str,
+        package: &str,
+        versions: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<crate::ports::StoredPolicy>>, CoreError> {
+        self.0.hit("policy_for_versions");
+        Ok(versions
+            .iter()
+            .map(|v| (v.clone(), exemption_of(package, v)))
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect())
+    }
+    async fn put_policy(&self, _: crate::ports::StoredPolicy) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn delete_policy(
+        &self,
+        _: &str,
+        _: crate::ports::NodeKind,
+        _: &str,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn policy_on_node(
+        &self,
+        _: &str,
+        _: crate::ports::NodeKind,
+        _: &str,
+    ) -> Result<Option<crate::ports::StoredPolicy>, CoreError> {
+        Ok(None)
+    }
+    async fn exemptions_in_registry(
+        &self,
+        _: &str,
+    ) -> Result<Vec<crate::ports::StoredPolicy>, CoreError> {
+        Ok(Vec::new())
+    }
+    async fn delete_package_policy(&self, _: &str, _: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+/// One request against `n` tags under `cve_gate` and `license_gate`, an
+/// exemption store beside them: the calls, and the advertisement.
+async fn gated(n: usize) -> (Arc<Calls>, String) {
+    let calls = Arc::new(Calls::default());
+    let fake = Arc::new(Fake::default());
+    *fake.head.lock().unwrap() = Some(many_tags(n, 2));
+    *fake.prev.lock().unwrap() = Some(many_tags(n, 1));
+    let svc = service(fake, &["refs/heads/*", "refs/tags/*"]);
+    {
+        let mut hot = svc.hot.write().await;
+        hot.policies.insert(
+            "gh".into(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: None,
+                rules: vec![
+                    Box::new(crate::rules::CveGateRule::new(
+                        Arc::new(CountingVulns(Arc::clone(&calls))),
+                        crate::entities::Severity::High,
+                        Vec::new(),
+                        true,
+                    )),
+                    Box::new(crate::rules::LicenseGateRule::new(
+                        Arc::new(CountingSboms(Arc::clone(&calls))),
+                        Vec::new(),
+                        vec!["GPL-3.0".into()],
+                        true,
+                        Vec::new(),
+                        true,
+                    )),
+                ],
+                firewall_only: false,
+                serve_stale_metadata: true,
+                artifact_ttl: None,
+            }),
+        );
+        hot.policy_repo = Some(Arc::new(CountingPolicies(Arc::clone(&calls))));
+    }
+    let out = text(
+        svc.fetch(&anyone(), "gh", "o/r", GitProtocol::V2, Bytes::new())
+            .await
+            .unwrap(),
+    )
+    .await;
+    (calls, out)
+}
+
+#[tokio::test]
+async fn the_cve_licence_and_exemption_reads_are_one_each_whatever_the_number_of_tags() {
+    for n in [3, 300] {
+        let (calls, out) = gated(n).await;
+        for (batched, per_tag) in [
+            ("list_for_coordinates", "list_for_coordinate"),
+            ("sbom_facts_for_versions", "get_license_for_coordinate"),
+            ("policy_for_versions", "policy_for"),
+        ] {
+            assert_eq!(calls.of(batched), 1, "{n} tags: {batched}");
+            assert_eq!(calls.of(per_tag), 0, "{n} tags: {per_tag}");
+        }
+        // Each tag judged as its own read would: t1's finding is exempted,
+        // t2's licence refused.
+        assert!(out.contains("refs/tags/t0,refs/tags/t1"), "{out}");
+        assert!(!out.split(',').any(|r| r == "refs/tags/t2"), "{out}");
+    }
+}
+
+#[tokio::test]
+async fn the_verdict_gate_reads_the_tags_verdicts_once() {
+    for n in [3, 300] {
+        let store = Arc::new(Verdicts::default());
+        let fake = Arc::new(Fake::default());
+        *fake.head.lock().unwrap() = Some(many_tags(n, 2));
+        let svc = service(fake, &["refs/heads/*", "refs/tags/*"]);
+        {
+            let mut hot = svc.hot.write().await;
+            let verdicts = crate::services::verdict::VerdictService::new(
+                Arc::clone(&store) as Arc<dyn crate::ports::VerdictRepository>,
+                Arc::new(NoQueue),
+            );
+            hot.policies.insert(
+                "gh".into(),
+                Arc::new(RegistryPolicy {
+                    metadata_ttl: None,
+                    rules: vec![Box::new(crate::rules::VerdictGateRule::new(
+                        Arc::new(verdicts),
+                        crate::entities::SecurityPolicy::defaults_for("gh"),
+                        None,
+                    ))],
+                    firewall_only: false,
+                    serve_stale_metadata: true,
+                    artifact_ttl: None,
+                }),
+            );
+        }
+        let out = text(
+            svc.fetch(&anyone(), "gh", "o/r", GitProtocol::V2, Bytes::new())
+                .await
+                .unwrap(),
+        )
+        .await;
+        // Thirty days old: past `mature_age`, served unscanned.
+        assert!(out.contains("refs/tags/t0,refs/tags/t1"), "{out}");
+        assert_eq!(store.gets.load(Ordering::SeqCst), 0, "{n} tags");
+        assert_eq!(store.batch_gets.load(Ordering::SeqCst), 1, "{n} tags");
+        assert!(store.rows.lock().unwrap().is_empty(), "nothing written");
+    }
+}
+
+/// An advertisement queues nothing.
+struct NoQueue;
+
+#[async_trait]
+impl crate::ports::ScanQueue for NoQueue {
+    async fn try_lead(&self, _: i64) -> Result<bool, CoreError> {
+        Ok(true)
+    }
+    async fn enqueue(
+        &self,
+        _: &PackageId,
+        _: Option<chrono::DateTime<chrono::Utc>>,
+        _: crate::entities::ScanTrigger,
+    ) -> Result<bool, CoreError> {
+        unreachable!("an advertisement queues no scan")
+    }
+    async fn lease(
+        &self,
+        _: &str,
+        _: &[String],
+        _: u32,
+        _: u64,
+        _: u32,
+    ) -> Result<Vec<crate::entities::ScanJob>, CoreError> {
+        Ok(vec![])
+    }
+    async fn heartbeat(&self, _: uuid::Uuid, _: u64) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn complete(&self, _: uuid::Uuid, _: Option<&str>) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn fail(&self, _: uuid::Uuid, _: &str, _: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn exhausted(&self, _: u32, _: u32) -> Result<Vec<crate::entities::ScanJob>, CoreError> {
+        Ok(vec![])
+    }
+    async fn queued(&self) -> Result<Vec<crate::ports::QueuedCount>, CoreError> {
+        Ok(vec![])
+    }
+}
+
 // ── §14 q4: a commit a verdict holds ──────────────────────────────────────────
 
 /// Verdicts by coordinate, counting the per-repository reads.
@@ -639,6 +1025,8 @@ struct Verdicts {
     rows: Mutex<Vec<crate::entities::Verdict>>,
     reads: AtomicUsize,
     broken: bool,
+    gets: AtomicUsize,
+    batch_gets: AtomicUsize,
 }
 
 #[async_trait]
@@ -648,7 +1036,15 @@ impl crate::ports::VerdictRepository for Verdicts {
         Ok(())
     }
     async fn get(&self, _: &PackageId) -> Result<Option<crate::entities::Verdict>, CoreError> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
         Ok(None)
+    }
+    async fn get_many_with_findings(
+        &self,
+        coords: &[PackageId],
+    ) -> Result<Vec<Option<crate::entities::Verdict>>, CoreError> {
+        self.batch_gets.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![None; coords.len()])
     }
     async fn list_for_package(
         &self,

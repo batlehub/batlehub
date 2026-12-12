@@ -7,6 +7,8 @@
 //! with each other". `crates/adapters/tests/pg_policy.rs` asserts the same
 //! properties against both.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
@@ -185,6 +187,46 @@ impl PolicyRepository for PgPolicyRepository {
         .db_err()?;
 
         rows.iter().map(row_to_policy).collect()
+    }
+
+    async fn policy_for_versions(
+        &self,
+        registry: &str,
+        package: &str,
+        versions: &[String],
+    ) -> Result<HashMap<String, Vec<StoredPolicy>>, CoreError> {
+        if package.is_empty() || versions.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // `policy_for`'s statement with every version's key at once.
+        let mut keys = vec![package.to_owned()];
+        keys.extend(versions.iter().map(|v| version_node_key(package, v)));
+        let rows = sqlx::query(
+            "SELECT registry, node_kind, node_key, visibility, prerelease_visibility, \
+                    versioning, quota, rules, set_by \
+             FROM policy \
+             WHERE registry = $1 AND node_key = ANY($2) \
+             ORDER BY node_kind",
+        )
+        .bind(registry)
+        .bind(&keys)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        let rows: Vec<StoredPolicy> = rows.iter().map(row_to_policy).collect::<Result<_, _>>()?;
+        let mut out = HashMap::new();
+        for v in versions {
+            let own = version_node_key(package, v);
+            let mine: Vec<StoredPolicy> = rows
+                .iter()
+                .filter(|r| r.node_key == package || r.node_key == own)
+                .cloned()
+                .collect();
+            if !mine.is_empty() {
+                out.insert(v.clone(), mine);
+            }
+        }
+        Ok(out)
     }
 
     async fn put_policy(&self, policy: StoredPolicy) -> Result<(), CoreError> {

@@ -18,6 +18,29 @@ export DB_CALLS_MOCK_PORT="${DB_CALLS_MOCK_PORT:-8142}"
 python3 tests/heavy/db_calls.py mock "$DB_CALLS_MOCK_PORT" &
 HEAVY_EXTRA_PIDS+=($!)
 
+# RFC 0056: the git arm's forge, one repository with 20 tagged commits, so a
+# per-tag query on the advertisement shows up as 20 statements, not one.
+export DB_CALLS_GIT_PORT="${DB_CALLS_GIT_PORT:-8162}"
+fgit() {  # <dir> <args...> — git with nothing of the user's configuration (no signing)
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$1" -c user.name=heavy -c user.email=heavy@example.test "${@:2}"
+}
+GW="$HEAVY_WORK/git"
+mkdir -p "$GW/forge/acme"
+fgit . init -q --bare -b main "$GW/forge/acme/widget.git"
+fgit . init -q -b main "$GW/src"
+for i in $(seq 1 20); do
+  echo "$i" > "$GW/src/n"
+  fgit "$GW/src" add -A && fgit "$GW/src" commit -q -m "c$i" && fgit "$GW/src" tag -a "v1.0.$i" -m "v1.0.$i"
+done
+fgit "$GW/src" push -q --follow-tags "$GW/forge/acme/widget.git" main
+export DB_CALLS_GIT_HEAD="$(fgit "$GW/src" rev-parse HEAD)"
+heavy_self_signed localhost >/dev/null
+export DB_CALLS_GIT_CA="$HEAVY_WORK/tls-pki/ca.pem"
+python3 tests/heavy/git_fixtures.py forge "$HEAVY_LOG" "$DB_CALLS_GIT_PORT" \
+  "$HEAVY_WORK/tls-cert.pem" "$HEAVY_WORK/tls-key.pem" "$GW/forge" >"$GW/forge.err" 2>&1 &
+HEAVY_EXTRA_PIDS+=($!)
+
 # Every statement, and nothing else at debug: the count is read from this log.
 # The request span is INFO: without it enabled, no statement carries its
 # request_id and a handler's own queries cannot be told from the workers'.

@@ -50,8 +50,8 @@ pub use forge::{
     FORGE_RESOLVED_COMMIT, SCRIPT_EXTENSIONS, UNKNOWN_TAG,
 };
 pub use git_mirror::{
-    GitOid, GitOidError, GitPack, GitRef, GitRepo, GitRepoError, GitSnapshot, GitWarmItem,
-    GitWarmJob, GitWarmResult, GIT_MAX_NESTED_SEGMENTS,
+    GitHeadStatus, GitMirrorStatus, GitOid, GitOidError, GitPack, GitRef, GitRepo, GitRepoError,
+    GitSnapshot, GitTooLarge, GitWarmItem, GitWarmJob, GitWarmResult, GIT_MAX_NESTED_SEGMENTS,
 };
 pub use grant::{
     namespace_matches, namespace_separator, pat_is_within_owner, readable_in, resolve,

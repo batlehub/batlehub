@@ -17,12 +17,22 @@ fuzz_target!(|body: &[u8]| {
         }
         Ok(Command::LsRefs(args)) => {
             assert!(args.ref_prefixes.len() <= MAX_REF_PREFIXES);
-            let refs = [Ref {
-                name: "refs/heads/main".into(),
-                target: gix_hash::ObjectId::null(gix_hash::Kind::Sha1),
-                peeled: None,
-                symref_target: None,
-            }];
+            // An unborn HEAD (a null target) and a branch: `unborn`,
+            // `symrefs` and the prefixes decide which are listed.
+            let refs = [
+                Ref {
+                    name: "HEAD".into(),
+                    target: gix_hash::ObjectId::null(gix_hash::Kind::Sha1),
+                    peeled: None,
+                    symref_target: Some("refs/heads/trunk".into()),
+                },
+                Ref {
+                    name: "refs/heads/main".into(),
+                    target: gix_hash::ObjectId::empty_tree(gix_hash::Kind::Sha1),
+                    peeled: None,
+                    symref_target: None,
+                },
+            ];
             let out = ls_refs(&args, &refs).expect("a short ref always fits a pkt-line");
             assert!(out.ends_with(b"0000"));
         }

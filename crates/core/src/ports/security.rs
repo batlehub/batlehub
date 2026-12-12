@@ -29,6 +29,21 @@ pub trait VerdictRepository: Send + Sync {
         Ok(out)
     }
 
+    /// [`Self::get`] of every one of `coords`, findings loaded, one entry per
+    /// coordinate in order — what a git advertisement judges its tags from
+    /// (RFC 0056 §4.2). The default asks one at a time; the Postgres store
+    /// answers in two statements, whatever the number.
+    async fn get_many_with_findings(
+        &self,
+        coords: &[PackageId],
+    ) -> Result<Vec<Option<Verdict>>, CoreError> {
+        let mut out = Vec::with_capacity(coords.len());
+        for c in coords {
+            out.push(self.get(c).await?);
+        }
+        Ok(out)
+    }
+
     /// Every verdict recorded for one package — what the listing filter reads
     /// to hide held versions (RFC 0018 §4.2 *Listings*). Findings may be
     /// omitted: the filter reads states and clocks, not content.

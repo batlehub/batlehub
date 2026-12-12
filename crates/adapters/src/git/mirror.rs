@@ -4,9 +4,9 @@
 //! snapshot's packs from storage into memory and answers through
 //! `batlehub_git_serve`. No local directory, no on-disk repository.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -15,7 +15,9 @@ use futures::StreamExt;
 use gix_hash::ObjectId;
 use gix_object::Kind;
 
-use batlehub_core::entities::{GitOid, GitPack, GitRef, GitRepo, GitSnapshot, RegistryKind};
+use batlehub_core::entities::{
+    GitHeadStatus, GitOid, GitPack, GitRef, GitRepo, GitSnapshot, RegistryKind,
+};
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{
     heartbeat_every, ByteStream, FillId, FillLeases, GitMirror, GitMirrorError, GitObject,
@@ -50,6 +52,13 @@ const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 /// Deeper tag-of-tag chains than this are not followed for a ref's date.
 const MAX_TAG_CHAIN: usize = 16;
 
+/// Generations whose held-ancestry answer is kept; the cache is emptied past it.
+const HELD_CACHE: usize = 256;
+
+/// Per generation, the held commits an answer was walked for, and the ref
+/// tips whose history holds one of them.
+type HeldTips = HashMap<(GitRepo, u64), (Vec<GitOid>, Arc<HashSet<GitOid>>)>;
+
 /// The forge credential, sent as a header to the remote's host only.
 #[derive(Clone)]
 pub enum GitCredential {
@@ -80,6 +89,7 @@ pub struct GixMirror {
     limits: Arc<GitLimits>,
     holder: String,
     consolidate_above: usize,
+    held_tips: Arc<Mutex<HeldTips>>,
 }
 
 impl GixMirror {
@@ -118,6 +128,7 @@ impl GixMirror {
             limits,
             holder: format!("git-mirror-{}", std::process::id()),
             consolidate_above: MAX_PACKS,
+            held_tips: Arc::default(),
         })
     }
 
@@ -615,12 +626,20 @@ impl GixMirror {
             .load_packs(&snapshot.repo, snapshot, &mut permit)
             .await?;
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, CoreError>>(8);
+        let (planned, withheld) = tokio::sync::oneshot::channel::<Option<ObjectId>>();
         let registry = snapshot.repo.registry().to_owned();
         tokio::task::spawn_blocking(move || {
             let _held = (slot, permit);
             let started = Instant::now();
             let mut sent = 0u64;
-            match answer(packs) {
+            let answer = answer(packs);
+            let _ = planned.send(match &answer {
+                Err(batlehub_git_serve::Error::Withheld(id)) => Some(*id),
+                _ => None,
+            });
+            match answer {
+                // The service answers with the verdict's own text.
+                Err(batlehub_git_serve::Error::Withheld(_)) => {}
                 Err(e) => {
                     let _ = tx.blocking_send(Ok(Bytes::from(e.to_pkt())));
                 }
@@ -648,6 +667,9 @@ impl GixMirror {
             metrics::histogram!("batlehub_git_pack_generation_seconds")
                 .record(started.elapsed().as_secs_f64());
         });
+        if let Ok(Some(id)) = withheld.await {
+            return Err(GitMirrorError::Withheld(oid(&id)?));
+        }
         Ok(Box::pin(futures::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         })))
@@ -655,6 +677,96 @@ impl GixMirror {
 }
 
 impl GixMirror {
+    /// `refs.advertised`, less every ref whose history holds a commit of
+    /// `refs.withheld` (§14 q4), `HEAD` with the branch it names. The tips
+    /// that hold one are walked once per generation and held set, from the
+    /// snapshot's packs, under the generation slot and the byte budget that
+    /// bound a fetch: a repository past them is refused, never walked
+    /// unbounded.
+    async fn advertisement(
+        &self,
+        snapshot: &GitSnapshot,
+        refs: &GitRefView,
+    ) -> Result<Vec<batlehub_git_serve::Ref>, GitMirrorError> {
+        let advertised = serve_refs(&refs.advertised)?;
+        if refs.withheld.is_empty() {
+            return Ok(advertised);
+        }
+        let mut held = refs.withheld.clone();
+        held.sort();
+        held.dedup();
+        let key = (snapshot.repo.clone(), snapshot.generation);
+        let cached = self
+            .held_tips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .filter(|(h, _)| *h == held)
+            .map(|(_, tips)| Arc::clone(tips));
+        let tainted = match cached {
+            Some(tips) => tips,
+            None => {
+                let tips = Arc::new(self.held_tips_of(snapshot, &held).await?);
+                let mut cache = self
+                    .held_tips
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if cache.len() >= HELD_CACHE {
+                    cache.clear();
+                }
+                cache.insert(key, (held, Arc::clone(&tips)));
+                tips
+            }
+        };
+        Ok(refs
+            .advertised
+            .iter()
+            .zip(advertised)
+            .filter(|(r, _)| !tainted.contains(r.peeled.as_ref().unwrap_or(&r.target)))
+            .map(|(_, r)| r)
+            .collect())
+    }
+
+    /// The tips of `snapshot`'s refs whose history holds a commit of `held`.
+    async fn held_tips_of(
+        &self,
+        snapshot: &GitSnapshot,
+        held: &[GitOid],
+    ) -> Result<HashSet<GitOid>, GitMirrorError> {
+        let held: Vec<ObjectId> = held.iter().map(object_id).collect::<Result<_, _>>()?;
+        let all: Vec<batlehub_git_serve::Ref> = snapshot
+            .refs
+            .iter()
+            .map(|r| {
+                Ok(batlehub_git_serve::Ref {
+                    name: r.name.clone(),
+                    target: object_id(&r.target)?,
+                    peeled: r.peeled.as_ref().map(object_id).transpose()?,
+                    symref_target: None,
+                })
+            })
+            .collect::<Result<_, GitMirrorError>>()?;
+        let tip = |r: &batlehub_git_serve::Ref| r.peeled.unwrap_or(r.target);
+        let tips: HashSet<ObjectId> = all.iter().map(tip).collect();
+        let _slot = self.limits.generation_slot().await?;
+        let mut permit = self.limits.charge(snapshot.pack_bytes())?;
+        let packs = self
+            .load_packs(&snapshot.repo, snapshot, &mut permit)
+            .await?;
+        let kept = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            batlehub_git_serve::without_held(&packs, all, &held)
+        })
+        .await
+        .map_err(|_| GitMirrorError::Storage)?
+        .map_err(|e| {
+            tracing::error!(repo = %snapshot.repo, error = %e, "git mirror: the held-ancestry walk failed");
+            GitMirrorError::InvalidSnapshot
+        })?;
+        let kept: HashSet<ObjectId> = kept.iter().map(tip).collect();
+        tips.difference(&kept).map(oid).collect()
+    }
+
     /// §5.5: what a bundle carried for `repo`, published as a new generation
     /// under the lease. Nothing the snapshot says about sizes, dates or peeled
     /// commits is kept: every pack is re-indexed and every ref described again
@@ -1002,11 +1114,11 @@ impl GitMirror for GixMirror {
                 // The smart-HTTP header precedes a v0 ref list (never a v2
                 // one), then the list, streamed as it is written (§5.1).
                 let head = Bytes::from_static(b"001e# service=git-upload-pack\n0000");
-                let list = batlehub_git_serve::advertise_v0(serve_refs(&refs.advertised)?).map(
-                    |chunk| -> Result<Bytes, CoreError> {
-                        Ok(Bytes::from(chunk.unwrap_or_else(|e| e.to_pkt())))
-                    },
-                );
+                let list =
+                    batlehub_git_serve::advertise_v0(self.advertisement(snapshot, refs).await?)
+                        .map(|chunk| -> Result<Bytes, CoreError> {
+                            Ok(Bytes::from(chunk.unwrap_or_else(|e| e.to_pkt())))
+                        });
                 return Ok(Box::pin(futures::stream::iter(
                     std::iter::once(Ok(head)).chain(list),
                 )));
@@ -1015,8 +1127,12 @@ impl GitMirror for GixMirror {
         };
         // A want may also name a tip of the previous generation (§14 q18): a
         // ref no client sees, used only to check wants.
-        let advertised = serve_refs(&refs.advertised)?;
-        let mut wantable = advertised.clone();
+        let mut wantable = serve_refs(&refs.advertised)?;
+        let held: Vec<ObjectId> = refs
+            .withheld
+            .iter()
+            .map(object_id)
+            .collect::<Result<_, _>>()?;
         for tip in &refs.previous_tips {
             wantable.push(batlehub_git_serve::Ref {
                 name: "refs/batlehub/previous".into(),
@@ -1033,14 +1149,17 @@ impl GitMirror for GixMirror {
                     Ok(parsed) => withheld_want(&parsed.wants, &refs.withheld)?,
                 }
                 self.serve_fetch(snapshot, move |packs| {
-                    batlehub_git_serve::upload_pack_v0(&body, &wantable, packs)
+                    batlehub_git_serve::upload_pack_v0(&body, &wantable, &held, packs)
                 })
                 .await
             }
             GitProtocol::V2 => match batlehub_git_serve::parse_request(&body) {
                 Err(e) => Ok(once(e.to_pkt())),
                 Ok(batlehub_git_serve::Command::LsRefs(args)) => Ok(once(
-                    match batlehub_git_serve::ls_refs(&args, &advertised) {
+                    match batlehub_git_serve::ls_refs(
+                        &args,
+                        &self.advertisement(snapshot, refs).await?,
+                    ) {
                         Ok(bytes) => bytes,
                         Err(e) => e.to_pkt(),
                     },
@@ -1048,7 +1167,7 @@ impl GitMirror for GixMirror {
                 Ok(batlehub_git_serve::Command::Fetch(args)) => {
                     withheld_want(&args.wants, &refs.withheld)?;
                     self.serve_fetch(snapshot, move |packs| {
-                        batlehub_git_serve::fetch_v2(&args, &wantable, packs)
+                        batlehub_git_serve::fetch_v2(&args, &wantable, &held, packs)
                     })
                     .await
                 }
@@ -1096,6 +1215,41 @@ impl GitMirror for GixMirror {
         metrics::counter!("batlehub_git_mirror_refresh_total", "registry" => repo.registry().to_owned(), "result" => label)
             .increment(1);
         result
+    }
+
+    /// A snapshot that cannot be read counts as mirrored with no bytes: the
+    /// line is a summary, and a clone of it reports the error itself.
+    async fn heads(
+        &self,
+        registry: &str,
+        kind: RegistryKind,
+    ) -> Result<Vec<GitHeadStatus>, GitMirrorError> {
+        let too_large = GitMirrorError::TooLarge.to_string();
+        let mut out = Vec::new();
+        for (r, path, head) in self.heads.list().await.map_err(storage_error)? {
+            if r != registry {
+                continue;
+            }
+            let Ok(repo) = GitRepo::parse(kind, &r, &path) else {
+                continue;
+            };
+            let bytes = match head.generation {
+                Some(g) => self
+                    .read_snapshot(&repo, g)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map_or(0, |s| s.pack_bytes()),
+                None => 0,
+            };
+            out.push(GitHeadStatus {
+                fetched_at: head.generation.and(head.fetched_at),
+                bytes,
+                too_large: head.last_error.as_deref() == Some(too_large.as_str()),
+                repo,
+            });
+        }
+        Ok(out)
     }
 }
 

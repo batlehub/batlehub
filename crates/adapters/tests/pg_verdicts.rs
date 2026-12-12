@@ -222,6 +222,69 @@ async fn jobs_for_and_get_many_answer_per_coordinate_in_order() {
     assert_eq!(many[1].as_ref().unwrap().state, VerdictState::Allowed);
 }
 
+/// RFC 0056 §4.2: a git advertisement judges every tag from one read, so
+/// the batch carries what `get` carries — the findings — per coordinate, in
+/// order.
+#[tokio::test]
+async fn get_many_with_findings_answers_as_get_per_coordinate() {
+    let Some(url) = db_url() else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+    let (pool, reg) = fixture(&url).await;
+    let repo = PgVerdictRepository::new(pool);
+    let coord = |v: &str| PackageId::new(&reg, "repo", v);
+    let finding = |id: &str| {
+        Finding::new(
+            "osv",
+            FindingKind::Vulnerability,
+            ReasonCode::Vulnerability,
+            Severity::High,
+            id,
+        )
+    };
+    for (v, findings) in [
+        ("v1", vec![finding("GHSA-1"), finding("GHSA-2")]),
+        ("v2", vec![]),
+        ("v3", vec![finding("GHSA-3")]),
+    ] {
+        repo.upsert(&Verdict {
+            package: coord(v),
+            state: VerdictState::Denied,
+            reason_codes: vec![ReasonCode::Vulnerability],
+            findings,
+            policy_ref: format!("{reg}/default"),
+            available_at: None,
+            evaluated_at: Utc::now(),
+            last_scanned_at: Some(Utc::now()),
+            scanners_done: vec!["osv".into()],
+        })
+        .await
+        .unwrap();
+    }
+    let asked = [
+        coord("v3"),
+        coord("none"),
+        coord("v1"),
+        coord("v2"),
+        coord("v1"),
+    ];
+    let many = repo.get_many_with_findings(&asked).await.unwrap();
+    assert_eq!(many.len(), asked.len());
+    for (c, got) in asked.iter().zip(&many) {
+        assert_eq!(got, &repo.get(c).await.unwrap(), "{c}");
+    }
+    let ids = |v: &Option<Verdict>| -> Vec<String> {
+        v.as_ref()
+            .map(|v| v.findings.iter().map(|f| f.summary.clone()).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(ids(&many[2]), ["GHSA-1", "GHSA-2"]);
+    assert_eq!(ids(&many[0]), ["GHSA-3"]);
+    assert!(many[1].is_none());
+    assert!(repo.get_many_with_findings(&[]).await.unwrap().is_empty());
+}
+
 /// RFC 0044 phase 2: the Scans page reads open jobs scanning first, and as
 /// failed only a coordinate whose **latest** closed job is exhausted and that
 /// has no open job.
