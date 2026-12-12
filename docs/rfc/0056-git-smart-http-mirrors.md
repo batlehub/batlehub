@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted                                                      |
+| Status      | Implemented — phases 1 to 6 built 2026-12-11 → 2026-12-12 (§16) |
 | Short       | Git smart HTTP proxy                                          |
 | Settles     | How git clone and git fetch reach a forge through BatleHub: a read-only smart-HTTP surface on the forge registries, served in-process from a mirror whose packs live in storage |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -387,7 +387,9 @@ only the tags that do not contain it.
 `object-format=sha1` and `agent`; v0 advertises `multi_ack_detailed`,
 `side-band-64k`, `ofs-delta` (required of a v0 client, §14 q3), `shallow`,
 `no-progress`, `include-tag`, `symref=HEAD:…` and `agent`. Neither advertises
-`filter`; `thin-pack` is honoured only when the client asks; `wait-for-done`,
+`filter`; `thin-pack` is accepted but never produced (gix-pack's thin mode
+deltas against any base outside the pack, not only one the client holds),
+and `ofs-delta` is required in v2 as in v0; `wait-for-done`,
 `server-option`, `packfile-uris` and `bundle-uri` are not advertised. A client
 asking `--filter=blob:none` therefore warns that filtering is not recognised by
 the server and receives a full clone (§6.9 case 12). `deepen <n>` is served for
@@ -961,7 +963,9 @@ side's own rule chain, as every listing is (RFC 0008-bis).
   over packs read from a bare repository the test builds) and a ref view (the
   filtered advertisement). Depends on `gix-packetline`, `gix-pack`
   (`generate`, and `streaming-input` for index writing and thin-pack
-  completion), `gix-hash`, `gix-object`, `gix-revwalk`, `gix-zlib`.
+  completion), `gix-hash`, `gix-object`, and `gix-parallel`, `gix-utils`,
+  `gix-error`, which `generate` needs; the ancestry walks are plain parent
+  loops, so neither `gix-revwalk` nor `gix-zlib` is a dependency (phase 1).
 - Entry points: `advertise_v2()`, `advertise_v0(refs)`, `ls_refs(args, refs)`,
   `fetch_v2(args, refs, objects)` returning a stream of side-band chunks, and
   `upload_pack_v0(body, refs, objects)`.
@@ -1323,7 +1327,8 @@ The other proofs the surface owes, one line each:
 - The protocol parser is the new attack surface: every length is bounded
   (§6.1), unknown commands and arguments are `ERR`, and the crate gets a
   `cargo-fuzz` target per entry point (`fuzz_git_v2_request`,
-  `fuzz_git_v0_negotiation`) under `task fuzz:check`.
+  `fuzz_git_pkt_lines` from phase 1, `fuzz_git_v0_negotiation` with phase 3)
+  under `task fuzz:check`.
 - Request bodies are read as a bounded stream, gzip ones through a bounded
   decompressor (§6.5).
 - `ERR` texts are fixed strings (§4.2); the forge credential never appears in
@@ -1514,8 +1519,8 @@ mirror an air-gapped site still needs (§14 q12).
 - **Conformance** (`crates/git-serve`, real `git` as a dev dependency): clone,
   shallow clone and incremental fetch, v2 and v0, against the crate over a
   pipe; the pack `git index-pack --strict` accepts.
-- **Fuzz** (`fuzz/fuzz_targets/`): `fuzz_git_v2_request`,
-  `fuzz_git_v0_negotiation`, and a pack-input target seeded with the zip-bomb
+- **Fuzz** (`fuzz/fuzz_targets/`): `fuzz_git_v2_request`, `fuzz_git_pkt_lines`,
+  `fuzz_git_v0_negotiation` (phase 3), and a pack-input target seeded with the zip-bomb
   blob of q10; `task fuzz:check` in every PR.
 - **Unit** (`crates/adapters/src/git/`): a bundle written without
   `?git=true` byte-identical to today's version-1 bundle, and a recorded
@@ -1625,3 +1630,133 @@ None.
 
 Phase 2 needs 1; 3, 4, 5 and 6 need 2 (phase 3's cases run through the
 routes and the suite phase 2 adds). Phase 4 lifts the validation of §14 q26.
+
+## 16. Implementation notes
+
+Where the build differs from the text above, phase by phase. Sections 4–15
+are left as accepted; these notes win where they disagree.
+
+### 16.1 Phase 1: `crates/git-serve`
+
+- **Dependencies**: `gix-pack` 0.78 (`generate`, `sha1`), `gix-packetline`,
+  `gix-hash`, `gix-object`, plus `gix-parallel`, `gix-utils` and `gix-error`,
+  which `generate` needs. The ancestry walks are plain parent loops, so
+  neither `gix-revwalk` nor `gix-zlib` is a dependency. gitoxide is on
+  `parking_lot` 0.13 while crossterm and sqlx still hold 0.12: four `skip`
+  entries in `deny.toml` name the holders.
+- **The object source is `gix_pack::Find` alone**, not also
+  `gix_object::Find`.
+- **No thin pack is produced**, even when asked: gix-pack's thin mode deltas
+  against any base outside the pack, not only one the client holds. A delta
+  whose base is not in the pack is sent whole.
+- **`ofs-delta` is required in v2 as in v0** (gix-pack writes only offset
+  deltas).
+- **The haves' subtraction is not exact at the edge**: gix-pack's
+  tree-diff mode re-sends the parent commit and root tree each diff is taken
+  against — correct, slightly redundant.
+- **The pack is counted before its first byte**, then streamed.
+- **A tag of a tree or blob is refused** (`shortcut:` in `fetch.rs`), as is a
+  tag chain deeper than 16. `ls-refs=unborn` is neither advertised nor
+  accepted.
+- The second fuzz target of phase 1 is `fuzz_git_pkt_lines`;
+  `fuzz_git_v0_negotiation` came with phase 3.
+
+### 16.2 Phase 2: mirror, routes, guards
+
+- **Layout**: `git/{registry}/{repo}/-/packs/…` and `…/-/refs/{gen}.json` —
+  the `-` segment keeps GitLab's `a/b/packs` out of `a/b`'s prefix. A
+  snapshot stores pack checksums only, with a `format`, the registry and the
+  repository, so "a pack outside its prefix" cannot be written.
+- **Migrations** 079 (head, generations, publishing rows) and 080
+  (`first_attempt`, for the hourly quota).
+- **gix-protocol 0.69 / gix-transport 0.63**, the train that matches
+  gix-pack 0.78, not 0.68 / 0.62; `gix-url` is a direct dependency.
+- **Redirects** (q15): `FollowRedirects::None` hands the 3xx back unfollowed
+  and the fetch fails with a misleading error, so the mirror sets `All` and
+  always installs a `configure_request` hook; gix-transport then answers any
+  redirect with an error inside reqwest's redirect policy, before the next
+  request is sent. Case 15 proves the token never reaches the target.
+- **Delta charge** (q25): `depth × 16 MiB` would refuse ordinary
+  repositories, so each chain is charged its real decoded sizes, capped at
+  16 MiB an object.
+- **Budget** is try-acquire: a full budget answers `Busy` at once rather than
+  waiting.
+- **Backoff** is the time since the last success, clamped between
+  `branch_ttl_secs` and one hour (the head row has no failure count).
+  `branch_ttl_secs` has a 10-second floor.
+- **Consolidation** runs as a background task, in two passes (count, then
+  stream to storage), inside the validated `2 × max_repo_bytes + 16 MiB`.
+- **Glob guards** (q24): the 20 new mirrors an hour count every
+  never-mirrored repository, not only glob matches; the negative cache is the
+  head row's backoff. A refusal is `RateLimited`, not counted in
+  `refresh_total`.
+- **Grants**: the verb is `source:read`, as for the tarball route a clone
+  duplicates, not `releases:read`.
+- **Routes** are registered last in each forge scope; no forge route matches
+  `…/info/refs` or `…/git-*-pack`, and none can shadow them.
+- **Metrics**: `command="info-refs"` for the GET; results `ok`, `refused`,
+  `denied`. Git routes also emit `batlehub_requests_total`. The mirror-bytes
+  gauge is set by the sweep leader, every 15 minutes.
+- **`ERR` texts** carry the validated, lowercased repository path. A missing
+  pack falls back once to the previous generation.
+- **Waiters** (q19): 10 s with a snapshot held, 120 s for a first clone,
+  retrying the lease once a second.
+- **Defects the tests found**: a refresh that found nothing new did not move
+  the cap; consolidation ran inline under a refresh slot and could deadlock;
+  consolidation held three times the repository.
+
+### 16.3 Phase 3: shallow and v0
+
+- **"32 v0 rounds"** is per request body: a stateless server cannot count the
+  POSTs of one negotiation, and git sends one round per POST.
+- **A v0 client must ask for `multi_ack_detailed` and `side-band-64k`**, as
+  well as `ofs-delta`; git refuses stateless-rpc without the first anyway.
+- **mise** has a third path: with `gix` off it clones through libgit2; the
+  git CLI needs `MISE_GIX=false` and `MISE_LIBGIT2=false`.
+- **cargo** shows an allowlist `ERR` as "spurious network error" and retries
+  three times; its libgit2 fetcher ignores the `GIT_CONFIG_*` environment, so
+  `CARGO_NET_GIT_FETCH_WITH_CLI=true` is required (`docs/use/git.md`).
+
+### 16.4 Phase 4: policy on the advertisement
+
+- The chain is `authz::evaluate_chain`, which adds the exemptions, not
+  `rules::evaluate_rules`.
+- **Moves are recorded for tags only**: a branch that advances is RFC 0019's
+  `MUTABLE_REF`, not a move.
+- **Cost**: one batched ref-table read, one batched block-list query and at
+  most one batched write (first request of a generation) per request,
+  whatever the tag count (`get_many`, `upsert_many`, `covering_blocks`,
+  `rules/batch.rs`). The opt-in per-version gates (`cve_gate`,
+  `license_gate`, `[security]`) still query per tag (`shortcut:`).
+- **Migration 081** lowercases `ref_resolutions.repo`; the git and tarball
+  routes now share one moved-tag record.
+- The not-our-ref text is `ERR upload-pack: not our ref <sha>`.
+- q26 is lifted: `[git]` sits beside a block list, an age gate or
+  `tag_moved = "deny"` (the default).
+
+### 16.5 Phase 5: air gap and operations
+
+- **Migration 082** holds the warm jobs.
+- `import` takes `max_repo_bytes`, `export` takes the kind; export is not
+  charged to the budget.
+- **Warm** skips the hourly quota and the failure backoff. Warm and export
+  need `SystemWrite`, reading a warm job `SystemRead`.
+- `RegistryGitInfo` gained `remote`. The git environment form is printed only
+  with `setup … --only git` and never written to `env.sh`.
+- `serve_stale` is `[registries.cache] serve_stale`.
+- The import half of case 17 lives in `airgap.sh git`.
+- **Not built**: the registry view's mirror line and the `git.too-large`
+  warning in the UI (no mirror-status API yet); a French `use/git.md`.
+
+### 16.6 Phase 6: quarantine
+
+- One verdict read per request (`list_for_package_any_case`), keyed by commit;
+  an unreadable verdict store refuses the request.
+- **Limit**: a hold is per commit, so a `want` of a descendant still carries
+  a held ancestor's objects; a branch that contains a held commit is served.
+  The hold removes the tag, not the history under it.
+- On a forge with `[security]`, a tag not yet scanned is withheld as
+  `SCAN_PENDING`, as its tarball would be.
+- The soak's git arm runs in the shared mix, not its own scenario (q22), so
+  every perf script that reads the soak config starts the git fixture forge.
+
