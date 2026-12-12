@@ -38,6 +38,17 @@ pub trait VerdictRepository: Send + Sync {
         package: &str,
     ) -> Result<Vec<Verdict>, CoreError>;
 
+    /// [`Self::list_for_package`] with the name matched without case: a git
+    /// repository is keyed lowercased (RFC 0056 §14 q17), a forge tarball's
+    /// verdict as the client spelled the repository.
+    async fn list_for_package_any_case(
+        &self,
+        registry: &str,
+        package: &str,
+    ) -> Result<Vec<Verdict>, CoreError> {
+        self.list_for_package(registry, package).await
+    }
+
     async fn list_by_state(
         &self,
         registry: &str,

@@ -4,8 +4,7 @@ use libfuzzer_sys::fuzz_target;
 
 use batlehub_git_serve::{Pkt, PktLines, MAX_DATA_LEN};
 
-// Stands in for RFC 0056's `fuzz_git_v0_negotiation` until v0 exists (phase
-// 3): the pkt-line framing every request goes through. Read to the end, the
+// RFC 0056 §7.3: the pkt-line framing every request, v2 or v0, goes through. Read to the end, the
 // lines account for every byte of a well-formed body, no data line is longer
 // than the format allows, and a malformed one ends the iteration.
 fuzz_target!(|body: &[u8]| {

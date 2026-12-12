@@ -796,3 +796,21 @@ admin = ["*"]
 [registries.caffeine]
 import_from = ["aw-forge-${HEAVY_RUN}"]
 import_repos = ["acme/notify"]
+
+# ── git: the github kind's [git] facet (RFC 0056), the `git` phase ───────────
+#
+# git and cargo clone `rust-lang/cfg-if` through one `insteadOf` rule; the
+# mirror is the only process that reaches github.com.
+[[registries]]
+type = "github"
+name = "git-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.git]
+enabled = true
+repos = ["rust-lang/cfg-if"]

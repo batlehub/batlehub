@@ -161,13 +161,15 @@ url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/847341906"
 provenance = "github-attestations"
 
 [[tools.python]]
-version = "3.15.3"
+version = "3.12.8"
 backend = "core:python"
 
+[tools.python.options]
+compile = "true"
+
 [tools.python."platforms.linux-x64"]
-checksum = "blake3:106016ceeb51b8180609543c9a87c16dd30e915fd984d6c8f7608bd9c556bbbd"
-url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.15.3+20261208-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-provenance = "github-attestations"
+checksum = "sha256:34a5a1619aba16544ec8d6f225be59b333d650f58983eeca25193722dc9016fd"
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20250115/cpython-3.12.8+20250115-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 
 [[tools.rust]]
 version = "1.100.1"

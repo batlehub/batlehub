@@ -8,6 +8,7 @@ pub mod explore;
 pub mod exposure;
 pub mod flags;
 pub mod gdpr;
+pub mod git;
 pub mod governance;
 pub mod health;
 pub mod instance_security;

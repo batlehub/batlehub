@@ -1,7 +1,7 @@
 //! `fetch`: want validation, negotiation, and the pack, copied from the
 //! object source's own packs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -96,6 +96,8 @@ impl io::Write for SharedBuf {
 /// * Without `done`: the haves the source holds are acknowledged and the pack
 ///   follows (`ready`); with none in common the answer is `NAK` alone and the
 ///   client sends another round.
+/// * `deepen <n>` and the client's `shallow` lines cut the history (see
+///   [`Cut`]); the `shallow-info` section then precedes `packfile`.
 /// * The commits reachable from the common haves are subtracted from the
 ///   wants'; trees and blobs are diffed against each sent commit's parents,
 ///   so what the client holds through a have is not resent — except, as
@@ -110,6 +112,19 @@ where
     O: gix_pack::Find + Send + Clone + 'static,
 {
     let (head, counts) = plan(args, refs, &objects)?;
+    respond(head, counts, objects)
+}
+
+/// The response: `head` first, then, when `counts` is given, the pack in
+/// side-band-64k band 1 and the closing flush.
+pub(crate) fn respond<O>(
+    head: Vec<u8>,
+    counts: Option<Vec<output::Count>>,
+    objects: O,
+) -> Result<FetchResponse, Error>
+where
+    O: gix_pack::Find + Send + Clone + 'static,
+{
     let Some(counts) = counts else {
         return Ok(FetchResponse {
             head: Some(head),
@@ -170,6 +185,7 @@ where
     }
     let mut buf = Vec::new();
     check_reachable(objects, &args.wants, refs, &mut buf)?;
+    let wanted = Wanted::peel(objects, &args.wants, &mut buf)?;
 
     let common: Vec<ObjectId> = args
         .haves
@@ -192,48 +208,218 @@ where
         pkt::write(&mut head, b"ready\n");
         head.extend_from_slice(pkt::DELIM);
     }
+    let cut = Cut::new(objects, &wanted.tips, &args.shallows, args.depth, &mut buf)?;
+    if args.depth.is_some() || !args.shallows.is_empty() {
+        pkt::write(&mut head, b"shallow-info\n");
+        cut.write_lines(&mut head);
+        head.extend_from_slice(pkt::DELIM);
+    }
     pkt::write(&mut head, b"packfile\n");
-
-    let excluded = ancestry(objects, common, &HashSet::new(), &mut buf)?;
-    let mut inputs = Vec::new();
-    let mut tips = Vec::new();
-    for want in &args.wants {
-        let (tags, commit) = peel(objects, *want, &mut buf)?;
-        inputs.extend(tags);
-        tips.push(commit);
-    }
-    let commits = ancestry(objects, tips, &excluded, &mut buf)?;
-    if args.include_tag {
-        let sent: HashSet<&ObjectId> = commits.iter().collect();
-        inputs.extend(
-            refs.iter()
-                .filter(|r| r.peeled.is_some_and(|p| sent.contains(&p)))
-                .map(|r| r.target),
-        );
-    }
-    inputs.extend(commits);
-
-    // Each sent commit's tree is diffed against its parents' trees, so what a
-    // have already carries is not counted again.
-    let interrupt = AtomicBool::new(false);
-    let (counts, _) = output::count::objects(
-        objects.clone(),
-        Box::new(inputs.into_iter().map(Ok)),
-        &gix_utils::progress::Discard,
-        &interrupt,
-        output::count::objects::Options {
-            thread_limit: Some(1),
-            input_object_expansion:
-                output::count::objects::ObjectExpansion::TreeAdditionsComparedToAncestor,
-            ..Default::default()
-        },
-    )
-    .map_err(Error::Odb)?;
+    let counts = count(
+        objects,
+        wanted,
+        &cut,
+        common,
+        args.include_tag,
+        refs,
+        &mut buf,
+    )?;
     Ok((head, Some(counts)))
 }
 
+/// The wants, peeled: the tag objects on the way, and the commits they end at.
+pub(crate) struct Wanted {
+    pub(crate) tags: Vec<ObjectId>,
+    pub(crate) tips: Vec<ObjectId>,
+}
+
+impl Wanted {
+    pub(crate) fn peel<O: gix_pack::Find>(
+        objects: &O,
+        wants: &[ObjectId],
+        buf: &mut Vec<u8>,
+    ) -> Result<Self, Error> {
+        let mut out = Self {
+            tags: Vec::new(),
+            tips: Vec::new(),
+        };
+        for want in wants {
+            let (tags, commit) = peel(objects, *want, buf)?;
+            out.tags.extend(tags);
+            out.tips.push(commit);
+        }
+        Ok(out)
+    }
+}
+
+/// Where the history sent stops, as git's `upload-pack` cuts it.
+///
+/// With `deepen <n>`, the commits at most `n - 1` parents from a want are
+/// sent, and those at exactly `n - 1` are the new boundary (`shallow`); a
+/// client boundary that now falls inside is `unshallow`ed and its parents
+/// become wants. Every boundary, the client's and the new one, is a graft for
+/// the walks: a commit whose parents are not followed, and whose whole tree
+/// is sent, since no parent's tree is there to diff against.
+#[derive(Default)]
+pub(crate) struct Cut {
+    grafts: HashSet<ObjectId>,
+    shallow: Vec<ObjectId>,
+    unshallow: Vec<ObjectId>,
+    extra_tips: Vec<ObjectId>,
+}
+
+impl Cut {
+    pub(crate) fn new<O: gix_pack::Find>(
+        objects: &O,
+        tips: &[ObjectId],
+        client: &[ObjectId],
+        depth: Option<u32>,
+        buf: &mut Vec<u8>,
+    ) -> Result<Self, Error> {
+        // A shallow line the source does not hold as a commit is ignored, as
+        // git ignores one it does not have.
+        let mut client_set = HashSet::new();
+        let mut client_order = Vec::new();
+        for id in client {
+            if parents(objects, id, buf)?.is_some() && client_set.insert(*id) {
+                client_order.push(*id);
+            }
+        }
+        let Some(depth) = depth else {
+            return Ok(Self {
+                grafts: client_set,
+                ..Self::default()
+            });
+        };
+        // Breadth first, so a commit is first met at its shortest distance.
+        let mut dist: HashMap<ObjectId, u32> = HashMap::new();
+        let mut queue = VecDeque::new();
+        for tip in tips {
+            if dist.insert(*tip, 0).is_none() {
+                queue.push_back(*tip);
+            }
+        }
+        let mut interior = HashSet::new();
+        let mut boundary = Vec::new();
+        while let Some(id) = queue.pop_front() {
+            let d = dist.get(&id).copied().unwrap_or_default();
+            if d.saturating_add(1) >= depth {
+                boundary.push(id);
+                continue;
+            }
+            let Some(ps) = parents(objects, &id, buf)? else {
+                continue;
+            };
+            interior.insert(id);
+            for p in ps {
+                if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(p) {
+                    e.insert(d.saturating_add(1));
+                    queue.push_back(p);
+                }
+            }
+        }
+        let shallow = boundary
+            .iter()
+            .filter(|b| !client_set.contains(*b))
+            .copied()
+            .collect();
+        let unshallow: Vec<ObjectId> = client_order
+            .into_iter()
+            .filter(|c| interior.contains(c))
+            .collect();
+        let mut extra_tips = Vec::new();
+        for id in &unshallow {
+            extra_tips.extend(parents(objects, id, buf)?.unwrap_or_default());
+        }
+        let mut grafts = client_set;
+        grafts.extend(boundary);
+        Ok(Self {
+            grafts,
+            shallow,
+            unshallow,
+            extra_tips,
+        })
+    }
+
+    /// The `shallow` and `unshallow` lines, as both protocol versions send them.
+    pub(crate) fn write_lines(&self, out: &mut Vec<u8>) {
+        for id in &self.shallow {
+            pkt::write(out, format!("shallow {id}\n").as_bytes());
+        }
+        for id in &self.unshallow {
+            pkt::write(out, format!("unshallow {id}\n").as_bytes());
+        }
+    }
+
+    pub(crate) fn extra_tips(&self) -> &[ObjectId] {
+        &self.extra_tips
+    }
+}
+
+/// The objects to pack: the wants' history down to the cut, less the common
+/// haves' history.
+pub(crate) fn count<O>(
+    objects: &O,
+    wanted: Wanted,
+    cut: &Cut,
+    common: Vec<ObjectId>,
+    include_tag: bool,
+    refs: &[Ref],
+    buf: &mut Vec<u8>,
+) -> Result<Vec<output::Count>, Error>
+where
+    O: gix_pack::Find + Send + Clone,
+{
+    let excluded = ancestry(objects, common, &HashSet::new(), &cut.grafts, buf)?;
+    let mut tips = wanted.tips;
+    tips.extend_from_slice(&cut.extra_tips);
+    let commits = ancestry(objects, tips, &excluded, &cut.grafts, buf)?;
+    let mut tags = wanted.tags;
+    if include_tag {
+        for r in refs
+            .iter()
+            .filter(|r| r.peeled.is_some_and(|p| commits.contains(&p)))
+        {
+            tags.extend(peel(objects, r.target, buf)?.0);
+        }
+    }
+    let (boundary, interior): (Vec<ObjectId>, Vec<ObjectId>) =
+        commits.into_iter().partition(|c| cut.grafts.contains(c));
+
+    // Tags as they are (their commits are counted below); each inner commit's
+    // tree diffed against its parents', so what a have already carries is not
+    // counted again; a boundary commit's tree whole.
+    use output::count::objects::ObjectExpansion;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (ids, expansion) in [
+        (tags, ObjectExpansion::AsIs),
+        (interior, ObjectExpansion::TreeAdditionsComparedToAncestor),
+        (boundary, ObjectExpansion::TreeContents),
+    ] {
+        if ids.is_empty() {
+            continue;
+        }
+        let interrupt = AtomicBool::new(false);
+        let (counts, _) = output::count::objects(
+            objects.clone(),
+            Box::new(ids.into_iter().map(Ok)),
+            &gix_utils::progress::Discard,
+            &interrupt,
+            output::count::objects::Options {
+                thread_limit: Some(1),
+                input_object_expansion: expansion,
+                ..Default::default()
+            },
+        )
+        .map_err(Error::Odb)?;
+        out.extend(counts.into_iter().filter(|c| seen.insert(c.id)));
+    }
+    Ok(out)
+}
+
 /// Refuse a want that is neither an advertised tip nor an ancestor of one.
-fn check_reachable<O: gix_pack::Find>(
+pub(crate) fn check_reachable<O: gix_pack::Find>(
     objects: &O,
     wants: &[ObjectId],
     refs: &[Ref],
@@ -276,12 +462,14 @@ fn check_reachable<O: gix_pack::Find>(
     }
 }
 
-/// Every commit reachable from `starts` and not in `stop`, starts included.
-/// A start that is not a commit the source holds is skipped.
+/// Every commit reachable from `starts` and not in `stop`, starts included,
+/// not following the parents of a graft. A start that is not a commit the
+/// source holds is skipped.
 fn ancestry<O: gix_pack::Find>(
     objects: &O,
     starts: Vec<ObjectId>,
     stop: &HashSet<ObjectId>,
+    grafts: &HashSet<ObjectId>,
     buf: &mut Vec<u8>,
 ) -> Result<HashSet<ObjectId>, Error> {
     let mut seen = HashSet::new();
@@ -292,14 +480,16 @@ fn ancestry<O: gix_pack::Find>(
         }
         if let Some(parents) = parents(objects, &id, buf)? {
             seen.insert(id);
-            queue.extend(parents);
+            if !grafts.contains(&id) {
+                queue.extend(parents);
+            }
         }
     }
     Ok(seen)
 }
 
 /// A commit's parents, or `None` if `id` is not a commit the source holds.
-fn parents<O: gix_pack::Find>(
+pub(crate) fn parents<O: gix_pack::Find>(
     objects: &O,
     id: &ObjectId,
     buf: &mut Vec<u8>,
@@ -348,7 +538,7 @@ fn peel<O: gix_pack::Find>(
 const MAX_TAG_CHAIN: usize = 16;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use gix_pack::data::entry::Location;
@@ -358,7 +548,7 @@ mod tests {
 
     /// Loose objects only: every entry is deflated from its data.
     #[derive(Clone, Default)]
-    struct Loose(Arc<HashMap<ObjectId, (Kind, Vec<u8>)>>);
+    pub(crate) struct Loose(Arc<HashMap<ObjectId, (Kind, Vec<u8>)>>);
 
     impl gix_pack::Find for Loose {
         fn contains(&self, id: &gix_hash::oid) -> bool {
@@ -406,7 +596,7 @@ mod tests {
 
     /// A linear history, one file whose content changes per commit:
     /// returns the source and, per commit, (commit, tree, blob).
-    fn history(n: usize) -> (Loose, Vec<(ObjectId, ObjectId, ObjectId)>) {
+    pub(crate) fn history(n: usize) -> (Loose, Vec<(ObjectId, ObjectId, ObjectId)>) {
         let mut db = HashMap::new();
         let mut add = |kind: Kind, data: Vec<u8>| {
             let id = gix_object::compute_hash(gix_hash::Kind::Sha1, kind, &data)
@@ -436,7 +626,28 @@ mod tests {
         (Loose(Arc::new(db)), out)
     }
 
-    fn head_ref(id: ObjectId) -> Vec<Ref> {
+    /// `db` plus an annotated tag `v1` on `commit`, and the tag's id.
+    pub(crate) fn with_tag(db: &Loose, commit: ObjectId) -> (Loose, ObjectId) {
+        let mut map = (*db.0).clone();
+        let data = format!("object {commit}\ntype commit\ntag v1\ntagger A <a@b> 0 +0000\n\nv1\n")
+            .into_bytes();
+        let id = gix_object::compute_hash(gix_hash::Kind::Sha1, Kind::Tag, &data)
+            .unwrap_or_else(|_| ObjectId::null(gix_hash::Kind::Sha1));
+        map.insert(id, (Kind::Tag, data));
+        (Loose(Arc::new(map)), id)
+    }
+
+    /// The ref `with_tag` names.
+    pub(crate) fn tag_ref(tag: ObjectId, commit: ObjectId) -> Ref {
+        Ref {
+            name: "refs/tags/v1".into(),
+            target: tag,
+            peeled: Some(commit),
+            symref_target: None,
+        }
+    }
+
+    pub(crate) fn head_ref(id: ObjectId) -> Vec<Ref> {
         vec![Ref {
             name: "refs/heads/main".into(),
             target: id,
@@ -520,6 +731,22 @@ mod tests {
         ));
     }
 
+    /// RFC 0056 §4.2: a tag the caller's ref view filtered out is not
+    /// wantable by its object id, though its commit is reachable from a branch.
+    #[test]
+    fn a_want_on_a_tag_left_out_of_the_refs_is_refused() {
+        let (db, h) = history(2);
+        let (db, tag) = with_tag(&db, h[0].0);
+        let filtered = head_ref(h[1].0);
+        assert!(matches!(
+            plan(&args(vec![tag], vec![], true), &filtered, &db),
+            Err(Error::NotOurRef(id)) if id == tag
+        ));
+        let mut listed = filtered;
+        listed.push(tag_ref(tag, h[0].0));
+        assert!(plan(&args(vec![tag], vec![], true), &listed, &db).is_ok());
+    }
+
     #[test]
     fn without_done_and_nothing_in_common_the_answer_is_nak_alone() {
         let (db, h) = history(2);
@@ -581,5 +808,100 @@ mod tests {
             plan(&args(vec![], vec![], true), &head_ref(h[0].0), &db),
             Err(Error::NoWant)
         ));
+    }
+
+    fn shallow_args(
+        wants: Vec<ObjectId>,
+        haves: Vec<ObjectId>,
+        shallows: Vec<ObjectId>,
+        depth: Option<u32>,
+    ) -> FetchArgs {
+        FetchArgs {
+            shallows,
+            depth,
+            ..args(wants, haves, true)
+        }
+    }
+
+    #[test]
+    fn deepen_one_sends_the_tip_alone_and_names_it_shallow() {
+        let (db, h) = history(5);
+        let plan = plan(
+            &shallow_args(vec![h[4].0], vec![], vec![], Some(1)),
+            &head_ref(h[4].0),
+            &db,
+        );
+        let head = plan
+            .as_ref()
+            .map(|(head, _)| head.clone())
+            .unwrap_or_default();
+        let lines: Vec<Pkt<'_>> = PktLines::new(&head)
+            .collect::<Result<_, _>>()
+            .unwrap_or_default();
+        let shallow = format!("shallow {}\n", h[4].0);
+        assert_eq!(
+            lines,
+            [
+                Pkt::Data(b"shallow-info\n"),
+                Pkt::Data(shallow.as_bytes()),
+                Pkt::Delim,
+                Pkt::Data(b"packfile\n"),
+            ]
+        );
+        // The tip, its tree and blob; not its parent, which the boundary cuts.
+        assert_eq!(counted(plan), HashSet::from([h[4].0, h[4].1, h[4].2]));
+    }
+
+    #[test]
+    fn deepen_n_sends_n_commits_with_the_boundary_s_whole_tree() {
+        let (db, h) = history(6);
+        let sent = counted(plan(
+            &shallow_args(vec![h[5].0], vec![], vec![], Some(3)),
+            &head_ref(h[5].0),
+            &db,
+        ));
+        let expected: HashSet<ObjectId> =
+            h[3..].iter().flat_map(|(c, t, b)| [*c, *t, *b]).collect();
+        assert_eq!(sent, expected);
+    }
+
+    #[test]
+    fn deepening_unshallows_the_client_boundary_and_sends_only_what_is_behind_it() {
+        let (db, h) = history(6);
+        let plan = plan(
+            &shallow_args(vec![h[5].0], vec![h[5].0], vec![h[5].0], Some(3)),
+            &head_ref(h[5].0),
+            &db,
+        );
+        let head = plan
+            .as_ref()
+            .map(|(head, _)| head.clone())
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(&head).into_owned();
+        assert!(text.contains(&format!("shallow {}", h[3].0)), "{text}");
+        assert!(text.contains(&format!("unshallow {}", h[5].0)), "{text}");
+        let expected: HashSet<ObjectId> =
+            h[3..5].iter().flat_map(|(c, t, b)| [*c, *t, *b]).collect();
+        assert_eq!(counted(plan), expected);
+    }
+
+    #[test]
+    fn a_shallow_client_s_boundary_cuts_the_haves_closure_and_the_walk() {
+        let (db, h) = history(4);
+        // The client holds h[2] alone (a depth-1 clone): a fetch of h[3]
+        // sends h[3] only, and an empty shallow-info section.
+        let plan = plan(
+            &shallow_args(vec![h[3].0], vec![h[2].0], vec![h[2].0], None),
+            &head_ref(h[3].0),
+            &db,
+        );
+        let head = plan
+            .as_ref()
+            .map(|(head, _)| head.clone())
+            .unwrap_or_default();
+        assert!(head.starts_with(b"0011shallow-info\n0001000dpackfile\n"));
+        let sent = counted(plan);
+        assert!(sent.contains(&h[3].0) && sent.contains(&h[3].2));
+        assert!(!sent.contains(&h[1].0) && !sent.contains(&h[0].0));
     }
 }

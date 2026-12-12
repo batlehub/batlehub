@@ -1,7 +1,7 @@
 ---
 title: Procédure de coupure réseau
 sourcePath: operations/air-gap.md
-sourceHash: 2750151cd48ffe60
+sourceHash: 75ba2c347813c16c
 ---
 
 # Procédure de coupure réseau
@@ -270,6 +270,43 @@ n'a pas de `,direct`, un bloc dont le registre a quitté la liste reste sur son
 URL morte, et une liste de registres vide est refusée. Les options, les
 fichiers écrits, les codes de sortie, la règle sur root et chacun de ces
 comportements sont dans la [référence de la CLI](/fr/use/cli#setup-apply).
+
+## Miroirs git {#git-mirrors}
+
+Un registre de forge avec `[git]` activé (voir [Cloner avec git](/use/git),
+en anglais) traverse la coupure dans son propre bundle. Côté connecté,
+remplissez les miroirs, puis exportez-les :
+
+```bash
+batlehub-cli git warm github
+batlehub-cli git export github --sign-key ./estate.key -o git.bhub
+```
+
+Le serveur diffuse chaque pack, index et instantané de refs détenu par le
+registre ; le CLI vérifie chaque objet contre son empreinte, signe le
+manifeste avec la même clé qu'un `mise export` et affiche la moitié publique.
+Importez-le côté déconnecté comme n'importe quel autre bundle :
+
+```bash
+batlehub-cli mise import git.bhub
+```
+
+L'import ne fait pas confiance aux faits du bundle : il réindexe chaque pack,
+recalcule les tailles et les dates des commits depuis les packs eux-mêmes,
+vérifie que l'instantané des refs est complet, et refuse un dépôt que les
+`repos` du registre déconnecté ne listent pas, ou qui dépasse son
+`max_repo_bytes`. Un miroir importé est servi figé : avec `[air_gap]` activé,
+l'instance n'essaie jamais de le rafraîchir, quel que soit son âge.
+
+Un bundle git déclare `bundle_version` 2. Une instance antérieure aux miroirs
+git le refuse en entier comme trop récent ; un bundle `mise export` reste en
+version 1 et s'importe partout. Le registre déconnecté doit avoir `[git]`
+activé, avec les mêmes dépôts listés.
+
+**Sauvegardes.** Les packs d'un miroir sont dans le stockage, et la génération
+qu'il sert est une ligne de Postgres. Restaurez les deux ensemble, au même
+instant : une base plus ancienne que le stockage désigne une génération dont
+le balayage a pu supprimer les packs.
 
 ## Les organisations de l'autre côté de la coupure
 

@@ -5,6 +5,7 @@ pub mod audit_seal;
 pub mod banner;
 pub mod explore;
 pub mod forge;
+pub mod git_mirror;
 pub mod grant;
 pub mod identity;
 pub mod links;
@@ -47,6 +48,10 @@ pub use forge::{
     ForgeRefsPolicy, RawPolicy, RefAction, RefKind, ResolvedRef, ScriptAction, FORGE_ASSET_DIGEST,
     FORGE_EXTRA_KEY, FORGE_PREVIOUS_COMMIT, FORGE_PROVENANCE, FORGE_REF_KIND, FORGE_REQUESTED_REF,
     FORGE_RESOLVED_COMMIT, SCRIPT_EXTENSIONS, UNKNOWN_TAG,
+};
+pub use git_mirror::{
+    GitOid, GitOidError, GitPack, GitRef, GitRepo, GitRepoError, GitSnapshot, GitWarmItem,
+    GitWarmJob, GitWarmResult, GIT_MAX_NESTED_SEGMENTS,
 };
 pub use grant::{
     namespace_matches, namespace_separator, pat_is_within_owner, readable_in, resolve,

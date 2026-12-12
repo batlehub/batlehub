@@ -73,6 +73,10 @@
 # (1.3.0), HEAVY_NPM_UNHELD_VERSION (1.2.0), HEAVY_PIP_PKG (six), HEAVY_PIP_VERSION (1.17.0), HEAVY_PIP_WHEEL
 # (six-1.17.0-py2.py3-none-any.whl), HEAVY_MISE_TOOL (github:cli/cli),
 # HEAVY_MISE_VERSION (2.60.0), HEAVY_MISE_UNHELD_VERSION (2.59.0).
+#
+# `airgap.sh git` runs only the git-mirror phase (tests/heavy/airgap_git.sh):
+# a mirror warmed and exported on one instance, imported and cloned on the
+# other, the forge stopped in between. Its knob: HEAVY_AG_GIT_FORGE_PORT (8124).
 set -euo pipefail
 
 # shellcheck source=tests/heavy/lib.sh
@@ -81,6 +85,12 @@ HTTP_CODE_FMT='%{http_code}'
 
 heavy_init airgap 8110 8119
 heavy_need curl "curl"
+# `airgap.sh git`: the git-mirror phase alone (RFC 0056 §6.9), its own two
+# servers and forge; none of the clients below is needed for it.
+if [[ "${1:-}" == git ]]; then
+  # shellcheck source=tests/heavy/airgap_git.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/airgap_git.sh"
+fi
 heavy_need npm "nodejs"
 heavy_need python3 "python3 with venv (the tap, and pip)"
 heavy_runner_for mise "mise@latest"

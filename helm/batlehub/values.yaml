@@ -126,7 +126,13 @@ preStopSleepSeconds: 10
 # grants in-flight downloads after SIGTERM.
 terminationGracePeriodSeconds: 90
 
-# -- Resource requests and limits for the proxy container.
+# -- Resource requests and limits for the proxy container. The default
+# `[server.git] memory_budget_bytes` (256 MiB) fits inside the 512Mi limit, so
+# a default install serves little git; a replica with sustained git traffic
+# (`[registries.git]`, RFC 0056) raises `limits.memory` to the budget plus
+# about 384Mi. A first clone of a large repository waits for the mirror fetch
+# and can meet the ingress idle timeout; `batlehub-cli git warm` fills the
+# mirrors ahead of time instead.
 resources:
   requests:
     cpu: 100m

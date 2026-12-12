@@ -516,6 +516,16 @@ pub struct HotConfig {
     /// registry with no entry serves none — the routes answer `404`, which
     /// is what an un-opted-in registry has always done.
     pub forge_api_reads: HashMap<String, Vec<crate::entities::ApiReadFamily>>,
+    /// Per-registry `[registries.git]` (RFC 0056), only where `enabled`: the
+    /// mirror and what the git funnel matches against. Absent, every git path
+    /// is the registry's `404`.
+    pub git: HashMap<String, Arc<crate::services::git::GitFacet>>,
+    /// The running mirror refreshes, carried across reloads so a reload never
+    /// starts a second refresh beside one a request is waiting on.
+    pub git_refreshes: Arc<crate::services::git::GitRefreshes>,
+    /// Where the admin warm path's jobs live (§14 q19): Postgres on a server,
+    /// carried across reloads like `git_refreshes`.
+    pub git_warm_jobs: Arc<dyn crate::ports::GitWarmJobs>,
     /// RFC 0008 §4.1 — whether this instance will dial out at all, and what
     /// it does with a miss. The default is today's behaviour.
     pub air_gap: crate::entities::AirGapPolicy,
@@ -738,6 +748,9 @@ impl Default for HotConfig {
             accepted_warnings: std::collections::BTreeSet::new(),
             forge_raw: HashMap::new(),
             forge_api_reads: HashMap::new(),
+            git: HashMap::new(),
+            git_refreshes: Arc::default(),
+            git_warm_jobs: Arc::new(crate::ports::InProcessGitWarmJobs::default()),
             air_gap: crate::entities::AirGapPolicy::default(),
             miss_recorder: None,
             internal_scanners: HashMap::new(),

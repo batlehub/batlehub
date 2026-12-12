@@ -80,6 +80,26 @@ pub struct RegistryInfo {
     /// anonymous `releases:read`. `batlehub-cli setup apply` writes the mise
     /// rule for it only when this is `true`.
     pub attestations: bool,
+    /// The registry's `[registries.git]` facet (RFC 0056 §14 q20), omitted
+    /// when it is off: what the Setup Guide prints one `insteadOf` per entry
+    /// from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<RegistryGitInfo>,
+}
+
+/// `RegistryInfo.git`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RegistryGitInfo {
+    pub enabled: bool,
+    /// The `[git] repos` entries the caller may clone: a namespace grant on
+    /// `rbenv` sees the `rbenv/…` entries only, and a caller who reaches none
+    /// sees `enabled` alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+    /// The forge's git host (`https://github.com`), the URL each client
+    /// `insteadOf` rule rewrites to the instance; omitted with `repos`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// List configured registries visible to the current user.
@@ -173,6 +193,22 @@ pub async fn list_registries(
             }
         }
     }
+    let mut git = std::collections::HashMap::new();
+    if let Some(svc) = svc.as_ref() {
+        let service = batlehub_core::services::git::GitService::new(svc.hot.clone());
+        for (name, _) in map.entries() {
+            if let Some(v) = service.visibility(&identity, &name).await {
+                git.insert(
+                    name,
+                    RegistryGitInfo {
+                        enabled: v.enabled,
+                        remote: (!v.repos.is_empty()).then_some(v.remote),
+                        repos: v.repos,
+                    },
+                );
+            }
+        }
+    }
     let mut registries: Vec<RegistryInfo> = map
         .entries()
         .into_iter()
@@ -209,6 +245,7 @@ pub async fn list_registries(
                 signed_downloads: signed.get(&name).copied().unwrap_or(false),
                 installable: access.installable,
                 attestations: attesting.contains(&name),
+                git: git.remove(&name),
                 name,
                 registry_type: registry_type.as_str().to_owned(),
             }

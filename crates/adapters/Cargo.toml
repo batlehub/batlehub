@@ -70,6 +70,23 @@ futures.workspace = true
 # `glob` has no transitive dependencies, so unconditional inclusion is free.
 glob.workspace = true
 hex.workspace = true
+# Ref names read from a forge or a mirror snapshot (RFC 0056 §4.2); already in
+# the graph through crates/git-serve's gix crates.
+gix-validate = "0.13"
+# The git mirror (RFC 0056 §6.3): the fetch is gix-protocol over gix-transport's
+# blocking reqwest client (rustls, the workspace's aws-lc provider), never the
+# `gix` crate; packs are indexed and served in memory with gix-pack.
+batlehub-git-serve = { path = "../git-serve" }
+gix-error = "0.5"
+gix-hash = { version = "0.29", features = ["sha1"] }
+gix-object = "0.67"
+gix-pack = { version = "0.78", default-features = false, features = ["generate", "streaming-input", "sha1"] }
+gix-parallel = "0.50"
+gix-protocol = { version = "0.69", default-features = false, features = ["blocking-client", "sha1"] }
+gix-transport = { version = "0.63", default-features = false, features = ["blocking-client", "http-client-reqwest-rust-tls"] }
+gix-url = "0.41"
+gix-utils = { version = "0.5", features = ["progress"] }
+gix-zlib = "0.4"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"], optional = true }
 metrics.workspace = true
 rand = "0.10"

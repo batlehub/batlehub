@@ -51,10 +51,12 @@ export function everyArm() {
       res = http.request(method, req.url, req.body || null, { headers });
     }
 
-    const ok = arm.expect.includes(res.status);
+    const statusOk = arm.expect.includes(res.status);
+    const ok = statusOk && (!arm.verify || arm.verify(res));
     check(res, { [`${arm.op} → ${arm.expect.join("|")}`]: () => ok });
     if (!ok) {
-      broken.push(`${arm.op} (${arm.kind}): ${method} ${req.url} → ${res.status}`);
+      const why = statusOk ? `${res.status}, body refused by verify` : `${res.status}`;
+      broken.push(`${arm.op} (${arm.kind}): ${method} ${req.url} → ${why}`);
     }
   }
 

@@ -6,6 +6,7 @@ pub mod check;
 pub mod completion;
 pub mod config_cmd;
 pub mod download;
+pub mod git;
 pub mod groups;
 pub mod java;
 pub mod journeys;
@@ -155,6 +156,12 @@ pub enum Command {
     Mise {
         #[command(subcommand)]
         cmd: mise::MiseCommand,
+    },
+    /// A forge registry's git mirrors: fill them ahead of time, carry them
+    /// across an air gap (RFC 0056) [admin]
+    Git {
+        #[command(subcommand)]
+        cmd: git::GitCommand,
     },
     /// The local gallery proxy for editors that cannot send a credential
     /// (RFC 0011 §4.4)

@@ -3,7 +3,7 @@ name = "batlehub-git-serve"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The server half of git's protocol v2 upload-pack over gitoxide primitives (RFC 0056)"
+description = "The server half of git's upload-pack, protocols v2 and v0, over gitoxide primitives (RFC 0056)"
 
 [dependencies]
 gix-error = "0.5"
@@ -16,11 +16,13 @@ gix-utils = { version = "0.5", features = ["progress"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 gix-zlib = "0.4"
 tempfile.workspace = true
 
 # Conformance: drives the real `git` binary, and doubles as the remote helper
-# that binary spawns, so it owns `main` (see the file's header).
+# that binary spawns (v2) beside a smart-HTTP server (v0), so it owns `main`
+# (see the file's header).
 [[test]]
 name = "conformance"
 harness = false

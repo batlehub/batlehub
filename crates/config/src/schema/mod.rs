@@ -34,7 +34,10 @@ fn truncate_key(key: &str) -> String {
     }
 }
 pub use flag_sources::FlagSourceConfig;
-pub use forge::{valid_repo_glob, ApiReadsConfig, RawConfig, RefsConfig, MIN_BRANCH_TTL_SECS};
+pub use forge::{
+    valid_git_ref_pattern, valid_git_repo_glob, valid_repo_glob, ApiReadsConfig, GitConfig,
+    GitServerConfig, RawConfig, RefsConfig, GIT_RESOLVING_OBJECT_BYTES, MIN_BRANCH_TTL_SECS,
+};
 pub use network::{
     BasicAuthConfig, BearerAuthConfig, GroupRateLimitConfig, HeaderAuthConfig, IpBlockingConfig,
     RateLimitConfig, RateLimitEnforcement, UpstreamAuthConfig, UpstreamProxyConfig,
@@ -818,6 +821,7 @@ impl AppConfig {
         self.nix_signing_warnings(&mut out);
         self.release_import_warnings(&mut out);
         self.forge_warnings(&mut out);
+        self.git_warnings(&mut out);
         self.security_warnings(&mut out);
         self.upstream_audit_warnings(&mut out);
         self.tiered_policy_warnings(&mut out);
@@ -1367,6 +1371,57 @@ impl AppConfig {
     /// instead, which is the same policy delivered to the person who can act
     /// on it.
     ///
+    /// RFC 0056 §4.3: the states `[registries.git]` serves but an operator
+    /// should know about.
+    fn git_warnings(&self, out: &mut Vec<ConfigWarning>) {
+        for (index, registry) in self.registries.iter().enumerate() {
+            let Some(git) = registry.git.as_ref().filter(|g| g.enabled) else {
+                continue;
+            };
+            let name = &registry.name;
+            let path = format!("registries[{index}].git");
+            if git.repos.iter().any(|r| r == "*/*") {
+                out.push(ConfigWarning::new(
+                    warnings::GIT_ANY_REPOSITORY,
+                    format!("{path}.repos"),
+                    format!(
+                        "registry '{name}': git.repos holds \"*/*\" — every clone of the forge \
+                         through this instance becomes a mirror in storage"
+                    ),
+                ));
+            }
+            if !registry.cache.serve_stale {
+                out.push(ConfigWarning::new(
+                    warnings::GIT_NO_STALE,
+                    format!("registries[{index}].cache.serve_stale"),
+                    format!(
+                        "registry '{name}': git is enabled with cache.serve_stale = false, so any \
+                         forge outage fails every clone instead of serving the mirror held"
+                    ),
+                ));
+            }
+            let anonymous_reads = batlehub_core::entities::expand_patterns(
+                &registry.rbac.anonymous,
+                batlehub_core::entities::WildcardScope::Legacy,
+            )
+            .is_ok_and(|a| a.contains(&batlehub_core::entities::Action::SourceRead));
+            if anonymous_reads
+                && registry.upstream_auth.is_some()
+                && git.repos.iter().any(|r| r.contains('*'))
+            {
+                out.push(ConfigWarning::new(
+                    warnings::GIT_GLOB_PRIVATE_EXPOSURE,
+                    format!("{path}.repos"),
+                    format!(
+                        "registry '{name}': a glob in git.repos, an upstream credential and \
+                         anonymous reads together serve to anonymous callers any private \
+                         repository the token reads under the glob (RFC 0056 §14 q24)"
+                    ),
+                ));
+            }
+        }
+    }
+
     /// RFC 0019 §4.3: a forge registry with no upstream token.
     ///
     /// Anonymous GitHub is 60 requests an hour, and ref resolution spends one
@@ -2979,6 +3034,7 @@ impl AppConfig {
             // opposite of what the operator asked for.
             Self::validate_registry_raw(registry, kind)?;
             Self::validate_registry_api_reads(registry, kind)?;
+            self.validate_registry_git(registry, kind)?;
             self.validate_registry_security(registry)?;
             Self::validate_registry_readme(registry)?;
             Self::validate_registry_upstream_detail(registry)?;
@@ -4813,6 +4869,79 @@ impl AppConfig {
                     registry.name
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// `[registries.git]` (RFC 0056 §4.3).
+    fn validate_registry_git(
+        &self,
+        registry: &RegistryConfig,
+        kind: batlehub_core::entities::RegistryKind,
+    ) -> Result<()> {
+        let Some(git) = &registry.git else {
+            return Ok(());
+        };
+        let name = &registry.name;
+        if !kind.is_forge() {
+            bail!(
+                "registry '{name}': '[registries.git]' is only meaningful on a git-forge registry \
+                 (github, gitlab, forgejo), not {kind}"
+            );
+        }
+        let nested = kind == batlehub_core::entities::RegistryKind::Gitlab;
+        for pattern in &git.repos {
+            if !valid_git_repo_glob(pattern, nested) {
+                bail!(
+                    "registry '{name}': git.repos entry '{pattern}' is not {}; each segment is \
+                     '*' or letters, digits, '.', '_' and '-', and never '.', '..' or '-'",
+                    if nested {
+                        "a group[/subgroup…]/repo glob"
+                    } else {
+                        "an owner/repo glob"
+                    }
+                );
+            }
+        }
+        for pattern in &git.refs {
+            if !valid_git_ref_pattern(pattern) {
+                bail!(
+                    "registry '{name}': git.refs pattern '{pattern}' is not under refs/heads/ or \
+                     refs/tags/; refs/pull/* and its kin carry unreviewed commits"
+                );
+            }
+        }
+        if let Some(remote) = &git.remote {
+            let https = url::Url::parse(remote).is_ok_and(|u| {
+                u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty())
+            });
+            if !https {
+                bail!(
+                    "registry '{name}': git.remote = '{remote}' is not an https:// URL; the mirror \
+                     fetch carries the forge token"
+                );
+            }
+        }
+        if git.max_repo_bytes == 0 {
+            bail!("registry '{name}': git.max_repo_bytes = 0 can hold no mirror");
+        }
+        let budget = self.server.git.memory_budget_bytes;
+        if !git.fits_budget(budget) {
+            bail!(
+                "registry '{name}': 2 × git.max_repo_bytes ({}) + 16 MiB exceeds \
+                 [server.git] memory_budget_bytes = {budget}; such a repository could never be \
+                 consolidated. Lower max_repo_bytes or raise the budget",
+                git.max_repo_bytes
+            );
+        }
+        if !git.enabled {
+            return Ok(());
+        }
+        if git.repos.is_empty() {
+            bail!(
+                "registry '{name}': git.enabled = true with an empty git.repos; empty is not \
+                 'any repository' — list them, or write \"*/*\" on purpose"
+            );
         }
         Ok(())
     }

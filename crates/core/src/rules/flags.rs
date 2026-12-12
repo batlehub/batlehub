@@ -73,11 +73,15 @@ impl Rule for FlagsRule {
     async fn evaluate(&self, ctx: &RuleContext<'_>) -> RuleDecision {
         let id = &ctx.package.id;
         let now = Utc::now();
-        let flags = match self
-            .repo
-            .live_flags_for_package(&id.registry, &id.name, now)
-            .await
-        {
+        let read = match super::batch::of(id) {
+            Some(batch) => batch.live_flags(self.repo.as_ref(), now).await,
+            None => {
+                self.repo
+                    .live_flags_for_package(&id.registry, &id.name, now)
+                    .await
+            }
+        };
+        let flags = match read {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!(package = %id, error = %e, "FlagsRule: flag store unreadable, failing open");

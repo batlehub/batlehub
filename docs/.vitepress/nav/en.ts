@@ -224,6 +224,7 @@ export const sidebar = {
         { text: "Publishing packages", link: "/use/publishing" },
         { text: "Organisations", link: "/use/organisations" },
         { text: "Command-line client", link: "/use/cli" },
+        { text: "Cloning with git", link: "/use/git" },
       ],
     },
     {
@@ -439,15 +440,6 @@ export const sidebar = {
       ],
     },
     {
-      text: "Ready to build",
-      items: [
-        {
-          text: "0056 — Git smart HTTP proxy",
-          link: "/rfc/0056-git-smart-http-mirrors",
-        },
-      ],
-    },
-    {
       text: "Settled",
       items: [
         {
@@ -657,6 +649,10 @@ export const sidebar = {
         {
           text: "0055 — Caffeine packs",
           link: "/rfc/0055-caffeine-pack-registry",
+        },
+        {
+          text: "0056 — Git smart HTTP proxy",
+          link: "/rfc/0056-git-smart-http-mirrors",
         },
       ],
     },

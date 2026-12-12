@@ -359,6 +359,7 @@ mod tests {
             upstreams: Vec::new(),
             vendor_hosts: Vec::new(),
             redirect_hosts: Vec::new(),
+            git: None,
         }
     }
 

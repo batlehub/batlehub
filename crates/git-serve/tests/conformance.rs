@@ -1,22 +1,33 @@
-//! Conformance: real `git` clones and fetches from this crate in protocol v2.
+//! Conformance: real `git` clones, shallow-clones and fetches from this crate,
+//! in protocol v2 and in protocol v0.
 //!
-//! Transport: a custom remote helper speaking `stateless-connect`, the same
+//! v2 transport: a custom remote helper speaking `stateless-connect`, the same
 //! mode `git-remote-https` uses for v2, so git's side of the exchange is the
 //! one it has over HTTP: each request ends with a flush, each response with a
 //! `0002` response-end the helper adds. The helper is this very binary
 //! (`harness = false`), re-run through a `git-remote-bhtest` shim when the
-//! `BH_GIT_SERVE_HELPER` variable is set. Objects come from the packs of a bare
-//! repository the test builds with git, read through `gix_pack::Bundle`.
+//! `BH_GIT_SERVE_HELPER` variable is set.
 //!
-//! `git` is required: without it the run fails, it does not skip.
+//! v0 transport: smart HTTP, from a minimal server on 127.0.0.1 in this
+//! process. A helper cannot stand in here: git speaks v0 to a helper over
+//! `connect`, which is stateful, while the server under test is stateless —
+//! each round is its own `POST`, as `git-remote-http` sends it.
+//!
+//! Objects come from the packs of a bare repository the test builds with git,
+//! read through `gix_pack::Bundle`. `git` is required: without it the run
+//! fails, it does not skip.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use batlehub_git_serve::{advertise_v2, fetch_v2, ls_refs, parse_request, Command as Req, Ref};
+use batlehub_git_serve::{
+    advertise_v0, advertise_v2, fetch_v2, ls_refs, parse_request, upload_pack_v0, Command as Req,
+    Ref,
+};
 use gix_hash::ObjectId;
 use gix_pack::data::entry::Location;
 
@@ -31,9 +42,9 @@ fn main() {
         return;
     }
     match clone_then_fetch() {
-        Ok(()) => println!("test clone_then_incremental_fetch ... ok"),
+        Ok(()) => println!("test clone_shallow_clone_and_incremental_fetch_v2_and_v0 ... ok"),
         Err(e) => {
-            println!("test clone_then_incremental_fetch ... FAILED: {e}");
+            println!("test clone_shallow_clone_and_incremental_fetch_v2_and_v0 ... FAILED: {e}");
             std::process::exit(1);
         }
     }
@@ -71,7 +82,8 @@ fn clone_then_fetch() -> TestResult {
     let work = root.join("work");
     let bare = root.join("upstream.git");
     git(None, &["init", "-q", "-b", "main", s(&work)?])?;
-    commit_series(&work, 0..12)?;
+    // More than 16 commits: git sends its first v0 round of haves at 16.
+    commit_series(&work, 0..24)?;
     git(Some(&work), &["tag", "-a", "-m", "v1", "v1"])?;
     git(
         None,
@@ -107,8 +119,106 @@ fn clone_then_fetch() -> TestResult {
         "the clone pack holds no delta: the mirror's deltas were not copied",
     )?;
 
+    // Shallow, v2: a depth-1 clone, then deepened to 5.
+    let shallow = root.join("shallow");
+    let trace = root.join("shallow.trace");
+    run_git(
+        &path,
+        &trace,
+        &["clone", "-q", "--depth", "1", &url, s(&shallow)?],
+        None,
+    )?;
+    let t = std::fs::read_to_string(&trace)?;
+    expect(
+        t.contains("> deepen 1"),
+        "the shallow clone sent no deepen 1",
+    )?;
+    expect(t.contains("< shallow-info"), "no shallow-info section")?;
+    expect(
+        shallow_lines(&shallow)? == 1,
+        ".git/shallow does not hold one line",
+    )?;
+    expect(
+        commits(&shallow)? == 1,
+        "a depth-1 clone holds more than one commit",
+    )?;
+    same_ref(&bare, &shallow, "refs/heads/main", "HEAD")?;
+    verify(&shallow)?;
+    let trace = root.join("deepen.trace");
+    run_git(
+        &path,
+        &trace,
+        &["fetch", "-q", "--depth", "5", "origin"],
+        Some(&shallow),
+    )?;
+    let t = std::fs::read_to_string(&trace)?;
+    expect(
+        t.contains("> deepen 5") && t.contains("< unshallow "),
+        "the deepening fetch did not unshallow",
+    )?;
+    expect(
+        commits(&shallow)? == 5,
+        "the deepened clone does not hold five commits",
+    )?;
+    verify(&shallow)?;
+
+    // v0 over smart HTTP: a clone and a shallow clone.
+    let http = serve_http(bare.clone())?;
+    let http_url = format!("http://{http}/upstream.git");
+    let clone0 = root.join("clone0");
+    let trace = root.join("clone0.trace");
+    run_git_v0(&trace, &["clone", "-q", &http_url, s(&clone0)?], None)?;
+    let t = std::fs::read_to_string(&trace)?;
+    expect(!t.contains("version 2"), "the v0 clone spoke v2")?;
+    expect(
+        t.lines()
+            .any(|l| l.contains("> want ") && l.contains("multi_ack_detailed")),
+        "the v0 clone did not negotiate multi_ack_detailed",
+    )?;
+    same_ref(
+        &bare,
+        &clone0,
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+    )?;
+    same_ref(&bare, &clone0, "refs/tags/v1", "refs/tags/v1")?;
+    verify(&clone0)?;
+    let shallow0 = root.join("shallow0");
+    let trace = root.join("shallow0.trace");
+    run_git_v0(
+        &trace,
+        &["clone", "-q", "--depth", "1", &http_url, s(&shallow0)?],
+        None,
+    )?;
+    let t = std::fs::read_to_string(&trace)?;
+    expect(
+        t.contains("> deepen 1") && t.contains("< shallow "),
+        "the v0 shallow clone was not cut",
+    )?;
+    expect(
+        shallow_lines(&shallow0)? == 1 && commits(&shallow0)? == 1,
+        "the v0 shallow clone holds more than its tip",
+    )?;
+    verify(&shallow0)?;
+    let trace = root.join("deepen0.trace");
+    run_git_v0(
+        &trace,
+        &["fetch", "-q", "--depth", "4", "origin"],
+        Some(&shallow0),
+    )?;
+    let t = std::fs::read_to_string(&trace)?;
+    expect(
+        t.contains("< unshallow "),
+        "the v0 deepening fetch did not unshallow",
+    )?;
+    expect(
+        commits(&shallow0)? == 4,
+        "the deepened v0 clone does not hold four commits",
+    )?;
+    verify(&shallow0)?;
+
     // Upstream moves on: new commits in a second pack, a new tag.
-    commit_series(&work, 12..15)?;
+    commit_series(&work, 24..27)?;
     git(Some(&work), &["tag", "-a", "-m", "v2", "v2"])?;
     git(Some(&work), &["push", "-q", s(&bare)?, "main", "v2"])?;
     git(Some(&bare), &["repack", "-d", "-q"])?;
@@ -142,7 +252,87 @@ fn clone_then_fetch() -> TestResult {
         fetched > 0 && fetched * 2 < total,
         &format!("the incremental pack holds {fetched} of {total} objects: the haves were not subtracted"),
     )?;
+
+    // Incremental fetch from the shallow v2 clone: the new commits only.
+    let trace = root.join("shallow-fetch.trace");
+    run_git(&path, &trace, &["fetch", "-q", "origin"], Some(&shallow))?;
+    same_ref(
+        &bare,
+        &shallow,
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+    )?;
+    expect(
+        commits_of(&shallow, "origin/main")? == 8,
+        "the shallow clone's fetch crossed its boundary",
+    )?;
+    verify(&shallow)?;
+
+    // Incremental fetch in v0, from a clone holding 20 local commits the
+    // server lacks: git sends haves in rounds of 16, so the first round is all
+    // unknown (`NAK`), and each later POST restates the wants and the haves
+    // acknowledged common — the stateless rounds.
+    git(Some(&clone0), &["checkout", "-q", "-b", "local"])?;
+    commit_series(&clone0, 100..120)?;
+    let trace = root.join("fetch0.trace");
+    let before = POSTS.load(Ordering::SeqCst);
+    run_git_v0(&trace, &["fetch", "-q", "origin"], Some(&clone0))?;
+    let t = std::fs::read_to_string(&trace)?;
+    let posts = POSTS.load(Ordering::SeqCst) - before;
+    expect(
+        posts >= 2,
+        &format!("the v0 fetch made {posts} POST(s): no stateless round\n{t}"),
+    )?;
+    expect(
+        t.contains("fetch-pack< NAK"),
+        "the v0 fetch's first round was not NAKed",
+    )?;
+    expect(
+        t.contains(" common"),
+        &format!("the v0 fetch saw no ACK common:\n{t}"),
+    )?;
+    expect(t.contains("fetch-pack> done"), "the v0 fetch sent no done")?;
+    same_ref(
+        &bare,
+        &clone0,
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+    )?;
+    same_ref(&bare, &clone0, "refs/tags/v2", "refs/tags/v2")?;
+    verify(&clone0)?;
+
+    // And from the v0 shallow clone.
+    let trace = root.join("shallow-fetch0.trace");
+    run_git_v0(&trace, &["fetch", "-q", "origin"], Some(&shallow0))?;
+    same_ref(
+        &bare,
+        &shallow0,
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+    )?;
+    expect(
+        commits_of(&shallow0, "origin/main")? == 7,
+        "the v0 shallow clone's fetch crossed its boundary",
+    )?;
+    verify(&shallow0)?;
     Ok(())
+}
+
+fn shallow_lines(repo: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    let file = git(Some(repo), &["rev-parse", "--git-path", "shallow"])?;
+    Ok(std::fs::read_to_string(repo.join(file.trim()))?
+        .lines()
+        .count())
+}
+
+fn commits(repo: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    commits_of(repo, "HEAD")
+}
+
+fn commits_of(repo: &Path, rev: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(git(Some(repo), &["rev-list", "--count", rev])?
+        .trim()
+        .parse()?)
 }
 
 fn commit_series(work: &Path, range: std::ops::Range<u32>) -> TestResult {
@@ -247,6 +437,33 @@ fn run_git(path: &str, trace: &Path, args: &[&str], dir: Option<&Path>) -> TestR
         .args([
             "-c",
             "protocol.version=2",
+            "-c",
+            "transfer.unpackLimit=1",
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "transfer.fsckObjects=true",
+        ])
+        .args(args);
+    let out = cmd.output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {args:?} failed: {}\n--- trace ---\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            std::fs::read_to_string(trace).unwrap_or_default()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// git against the v0 smart-HTTP server, as `run_git` otherwise.
+fn run_git_v0(trace: &Path, args: &[&str], dir: Option<&Path>) -> TestResult {
+    let mut cmd = base_git(dir);
+    cmd.env("GIT_TRACE_PACKET", trace)
+        .args([
+            "-c",
+            "protocol.version=0",
             "-c",
             "transfer.unpackLimit=1",
             "-c",
@@ -472,4 +689,116 @@ impl gix_pack::Find for Packs {
             version: bundle.pack.version(),
         })
     }
+}
+
+// ── the v0 smart-HTTP server ────────────────────────────────────────────────
+
+/// `POST git-upload-pack` requests answered, one per stateless round.
+static POSTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Serve `bare` over smart HTTP on 127.0.0.1, one request per connection,
+/// re-reading its refs and packs on every request; returns `host:port`.
+fn serve_http(bare: PathBuf) -> Result<String, Box<dyn std::error::Error>> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            if let Err(e) = http_answer(&bare, stream) {
+                eprintln!("v0 server: {e}");
+            }
+        }
+    });
+    Ok(addr)
+}
+
+fn http_answer(bare: &Path, mut stream: std::net::TcpStream) -> TestResult {
+    let mut reader = std::io::BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut line)?;
+    let target = line
+        .split(' ')
+        .nth(1)
+        .ok_or("no request target")?
+        .to_owned();
+    let mut headers = HashMap::new();
+    loop {
+        let mut h = String::new();
+        std::io::BufRead::read_line(&mut reader, &mut h)?;
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        }
+    }
+    if headers
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+    }
+    let mut body = Vec::new();
+    if headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.contains("chunked"))
+    {
+        loop {
+            let mut size = String::new();
+            std::io::BufRead::read_line(&mut reader, &mut size)?;
+            let n = usize::from_str_radix(size.trim(), 16)?;
+            let mut chunk = vec![0u8; n + 2];
+            reader.read_exact(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    } else if let Some(n) = headers.get("content-length") {
+        body.resize(n.parse()?, 0);
+        reader.read_exact(&mut body)?;
+    }
+    if headers.get("content-encoding").is_some_and(|v| v == "gzip") {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut out)?;
+        body = out;
+    }
+    let v2 = headers
+        .get("git-protocol")
+        .is_some_and(|v| v.contains("version=2"));
+    let refs = read_refs(bare)?;
+    let (kind, answer) = if target.contains("/info/refs?service=git-upload-pack") {
+        let answer = if v2 {
+            advertise_v2()
+        } else {
+            let mut out = b"001e# service=git-upload-pack\n0000".to_vec();
+            for chunk in advertise_v0(&refs[..]) {
+                out.extend_from_slice(&chunk?);
+            }
+            out
+        };
+        ("advertisement", answer)
+    } else if target.ends_with("/git-upload-pack") && !v2 {
+        POSTS.fetch_add(1, Ordering::SeqCst);
+        let answer = upload_pack_v0(&body, &refs, Packs::open(bare)?)
+            .and_then(|chunks| chunks.collect::<Result<Vec<_>, _>>())
+            .map(|c| c.concat());
+        ("result", answer.unwrap_or_else(|e| e.to_pkt()))
+    } else {
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return Ok(());
+    };
+    stream.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-{kind}\r\n\
+             Cache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            answer.len()
+        )
+        .as_bytes(),
+    )?;
+    stream.write_all(&answer)?;
+    stream.flush()?;
+    Ok(())
 }

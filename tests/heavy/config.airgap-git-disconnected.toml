@@ -1,0 +1,51 @@
+# The disconnected half of `tests/heavy/airgap.sh git`: the same registry
+# under the same name, `[air_gap]` on and the bundle's key trusted. Its
+# remote is the suite's forge, which the phase stops before the import: a
+# refresh that dialled anyway would fail, and the metric says so.
+
+[server]
+host = "127.0.0.1"
+port = 8120
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 5
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-airgap-git-disconnected-storage"
+
+[air_gap]
+enabled = true
+bundle_trusted_keys = ["${HEAVY_BUNDLE_PUBKEY}"]
+
+[[registries]]
+type = "github"
+name = "gh-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.refs]
+# Ten seconds, the floor: past it, only `[air_gap]` keeps the imported mirror from refreshing.
+branch_ttl_secs = 10
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/tool"]
+remote = "https://localhost:${HEAVY_AG_GIT_FORGE_PORT}"

@@ -521,11 +521,17 @@ pub async fn import_bundle(
         bundle_id: &read.manifest.bundle_id,
         created_at: read.manifest.created_at,
     };
-    for entry in &read.manifest.entries {
+    for entry in read
+        .manifest
+        .entries
+        .iter()
+        .filter(|e| e.kind.is_artifact())
+    {
         if ctx.import_entry(entry, &read.blobs, &mut rejections).await {
             imported += 1;
         }
     }
+    imported += import_git_mirrors(&svc, &read, &mut rejections).await;
 
     let record = BundleImport {
         bundle_id: read.manifest.bundle_id.clone(),
@@ -559,6 +565,67 @@ pub async fn import_bundle(
         rejections,
         already_imported: false,
     }))
+}
+
+/// RFC 0056 §5.5: the `git-mirror` entries, one repository at a time through
+/// the registry's mirror, which takes the refresh lease, checks every key,
+/// re-indexes the packs and recomputes what the snapshot says about them. No
+/// `meta:` row and no verdict are written. A repository is all or nothing:
+/// its entries count as imported only once its head has moved.
+async fn import_git_mirrors(
+    svc: &ProxyService,
+    read: &batlehub_core::services::bundle::ReadBundle,
+    rejections: &mut Vec<String>,
+) -> u64 {
+    use std::collections::BTreeMap;
+    let mut repos: BTreeMap<(&str, &str), Vec<&batlehub_core::services::bundle::BundleEntry>> =
+        BTreeMap::new();
+    for entry in read
+        .manifest
+        .entries
+        .iter()
+        .filter(|e| !e.kind.is_artifact())
+    {
+        // `validate` refused a git-mirror entry without a repository.
+        let Some(repo) = entry.package_name.as_deref() else {
+            continue;
+        };
+        repos
+            .entry((&entry.registry, repo))
+            .or_default()
+            .push(entry);
+    }
+    let git = batlehub_core::services::git::GitService::new(Arc::clone(&svc.hot));
+    let mut imported = 0u64;
+    for ((registry, repo), entries) in repos {
+        let mut objects = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            match read.blobs.get(&entry.digest) {
+                Some(bytes) => objects.push(batlehub_core::ports::GitObject {
+                    key: entry.key.clone(),
+                    bytes: bytes::Bytes::from(bytes.clone()),
+                }),
+                None => rejections.push(format!(
+                    "{}: the bundle carries no blob for digest {}",
+                    entry.key, entry.digest
+                )),
+            }
+        }
+        if objects.len() != entries.len() {
+            rejections.push(format!(
+                "{registry}/{repo}: git mirror not imported, a blob is missing"
+            ));
+            continue;
+        }
+        match git.import(registry, repo, objects).await {
+            Ok(snapshot) => {
+                tracing::info!(%registry, %repo, generation = snapshot.generation, "air gap: git mirror imported");
+                imported = imported.saturating_add(entries.len() as u64);
+            }
+            Err(e) => rejections.push(format!("{registry}/{repo}: git mirror not imported: {e}")),
+        }
+    }
+    imported
 }
 
 /// The request body, capped. A bundle arrives as one upload, so the cap is

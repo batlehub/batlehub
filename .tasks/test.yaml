@@ -438,6 +438,11 @@ tasks:
     cmds:
       - bash tests/heavy/airgap.sh
 
+  test:airgap-git-heavy:
+    desc: "Heavy air-gap git phase (RFC 0056 §6.9): a mirror filled from the suite's own forge, warmed and exported on one instance, the forge stopped, the bundle imported and cloned on a second `[air_gap]` instance with no refresh attempted (needs DATABASE_URL; no network)"
+    cmds:
+      - bash tests/heavy/airgap.sh git
+
   test:cargo-heavy:
     desc: "Heavy cargo integration (RFC 0018 §4.4): a blocked crate version marked yanked in the sparse index, a pinned Cargo.lock refused at download with 403 and 404, the same CARGO_HOME recovering after the unblock, `cargo publish` to a local registry on 200 and on a rewritten 202 (needs DATABASE_URL + network)"
     cmds:
@@ -457,6 +462,11 @@ tasks:
     desc: "Heavy closed-world suite: BatleHub keeps its egress, every client process is denied all of it, and each registry kind then resolves from this instance, builds, and runs what it built — go, node, python, java, ruby, dotnet, php, conda, terraform, mise, nvm, sdkman, ovsx, helm, apt, forgejo, gitlab, jbr, vscode, jbplugin, dnf, pacman. One phase per kind: `task test:closed-world-heavy -- go`, or no argument for all of them (needs DATABASE_URL + network; Rust's closed world is `task test:rustup-heavy`, which proves the toolchain too). The dnf and pacman phases run their client inside an AlmaLinux 9 / Arch image (podman or docker), because a distribution package only runs in its own userland. HEAVY_CW_SKIP_RPM / HEAVY_CW_SKIP_PACMAN / HEAVY_CW_SKIP_JB=1 leave a row unmeasured on a runner without an engine or the disk, and say so in the banner"
     cmds:
       - bash tests/heavy/closed_world.sh {{.CLI_ARGS}}
+
+  test:git-heavy:
+    desc: "Heavy git integration (RFC 0056 §6.9, phase 2's cases 1, 2, 4, 5, 7, 8, 10, 12, 14a, 15, 16): real git and mise (gix) clone through `insteadOf` from mirrors of github.com, with the mirror's egress on a CONNECT tap — one fetch per repository, a fresh mirror and a refused repository contacting nobody, an incremental fetch negotiating, a push refused, a credential challenged, a filter ignored, a redirecting forge refused without its credential leaving, and two inflation bombs refused inside the budget (needs DATABASE_URL + network + git + mise)"
+    cmds:
+      - bash tests/heavy/git.sh
 
   test:go-heavy:
     desc: "Heavy Go integration (RFC 0018 §4.4): a blocked module version hidden from @v/list and @latest, a pinned go.mod refused with 403 and 404, GOPROXY=proxy,direct measured on both, the checksum database routed through the proxy, the same module cache recovering after the unblock (needs DATABASE_URL + network)"

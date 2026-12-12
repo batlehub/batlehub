@@ -387,13 +387,22 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     kind_scope(
         cfg,
         &[K::Forgejo],
-        &[forgejo_routes, forge_api_routes, gh_routes],
+        &[forgejo_routes, forge_api_routes, gh_routes, git_routes],
     );
-    kind_scope(cfg, &[K::Gitlab], &[gitlab_routes, forge_api_routes]);
+    kind_scope(
+        cfg,
+        &[K::Gitlab],
+        &[gitlab_routes, forge_api_routes, git_routes],
+    );
     kind_scope(
         cfg,
         &[K::Github],
-        &[gh_attestation_routes, forge_api_routes, gh_routes],
+        &[
+            gh_attestation_routes,
+            forge_api_routes,
+            gh_routes,
+            git_routes,
+        ],
     );
     kind_scope(cfg, &[K::Deb], &[deb_routes]);
     kind_scope(cfg, &[K::Rpm], &[rpm_routes]);
@@ -504,6 +513,10 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(crate::handlers::air_gap::unmirrored_sink); // GET  /_air-gap/unmirrored/{tail}
     cfg.service(crate::handlers::air_gap::import_bundle); // POST /api/v1/admin/bundle/import
     cfg.service(crate::handlers::air_gap::list_bundles); // GET  /api/v1/admin/bundle
+                                                         // RFC 0056 §5.5, §14 q19 — the git mirrors' warm path and export.
+    cfg.service(crate::handlers::back_office::git::start_git_warm); // POST /api/v1/admin/registries/{registry}/git/warm
+    cfg.service(crate::handlers::back_office::git::get_git_warm); // GET  …/git/warm/{job}
+    cfg.service(crate::handlers::back_office::git::export_git_mirrors); // GET  …/git/export
     cfg.service(crate::handlers::flags::push_flags); // POST   /api/v1/flags/{source}
     cfg.service(crate::handlers::flags::revoke_flag); // DELETE /api/v1/flags/{source}/{external_id}
     cfg.service(get_warming_status);
@@ -763,6 +776,14 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(download_tarball);
         cfg.service(download_zipball);
         cfg.service(download_raw);
+    }
+    fn git_routes(cfg: &mut UtoipaServiceConfig) {
+        // RFC 0056 §4.2 — last in each forge scope: no RFC 0019 route matches
+        // a path ending in `info/refs` or `git-*-pack`, and a raw file whose
+        // path does keeps routing to the raw route registered before these.
+        cfg.service(handlers::proxy::git::git_info_refs); // GET  …/{repo}/info/refs?service=…
+        cfg.service(handlers::proxy::git::git_upload_pack); // POST …/{repo}/git-upload-pack
+        cfg.service(handlers::proxy::git::git_receive_pack); // POST …/{repo}/git-receive-pack (403)
     }
     fn deb_routes(cfg: &mut UtoipaServiceConfig) {
         // Deb / RPM repositories: publish (PUT) before the catch-all read (GET).

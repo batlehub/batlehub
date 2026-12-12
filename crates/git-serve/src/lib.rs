@@ -1,4 +1,4 @@
-//! The server half of git's smart protocol, version 2 (RFC 0056 §6.1).
+//! The server half of git's smart protocol, versions 2 and 0 (RFC 0056 §6.1).
 //!
 //! No I/O of its own: the caller hands in the request body, the ref view (an
 //! already filtered list of [`Ref`]) and an object source implementing
@@ -6,20 +6,24 @@
 //! transport framing that is not git's own (HTTP, or the `0002` response-end
 //! packet a stateless-connect helper adds) is the caller's.
 //!
-//! Phase 1 scope: the capability advertisement, `ls-refs`, and `fetch` without
-//! shallow. `deepen`, `shallow`, `filter` and every other unknown argument are
-//! refused with `ERR`, never ignored.
+//! v2: the capability advertisement, `ls-refs` and `fetch`; v0: the ref
+//! advertisement and the stateless `multi_ack_detailed` negotiation. Both
+//! serve `deepen <n>` and `shallow`; `deepen-since`, `deepen-not`,
+//! `deepen-relative`, `filter` and every other unknown argument are refused
+//! with `ERR`, never ignored.
 
 mod fetch;
 mod pkt;
 mod request;
+mod v0;
 
 pub use fetch::{fetch_v2, FetchResponse};
 pub use pkt::{Pkt, PktLines, MAX_DATA_LEN};
 pub use request::{
-    advertise_v2, ls_refs, parse_request, Command, FetchArgs, LsRefsArgs, MAX_HAVES,
-    MAX_REF_PREFIXES, MAX_WANTS,
+    advertise_v2, ls_refs, parse_request, Command, FetchArgs, LsRefsArgs, MAX_DEPTH, MAX_HAVES,
+    MAX_REF_PREFIXES, MAX_SHALLOWS, MAX_WANTS,
 };
+pub use v0::{advertise_v0, parse_v0, upload_pack_v0, AdvertiseV0, V0Caps, V0Request, MAX_ROUNDS};
 
 use gix_hash::ObjectId;
 
@@ -67,9 +71,19 @@ pub enum Error {
     /// A command argument this server does not know or did not advertise.
     #[error("unknown argument")]
     UnknownArgument,
-    /// `shallow`, `deepen`, `deepen-since`, `deepen-not` or `deepen-relative`.
-    #[error("shallow fetches are not supported")]
-    Shallow,
+    /// `deepen-since`, `deepen-not` or `deepen-relative` (§14 q5).
+    #[error("deepen-since, deepen-not and deepen-relative are not supported")]
+    DeepenUnsupported,
+    /// A `deepen` outside `1..2^31`, or not a decimal number.
+    #[error("deepen must be between 1 and 2147483647")]
+    Depth,
+    /// A v0 client that did not ask for `multi_ack_detailed`, the only
+    /// negotiation a stateless server can hold.
+    #[error("multi_ack_detailed is required")]
+    MultiAckRequired,
+    /// A v0 client that did not ask for `side-band-64k`.
+    #[error("side-band-64k is required")]
+    SideBandRequired,
     /// More lines of one kind than §6.1 allows.
     #[error("too many {0} lines")]
     TooMany(&'static str),

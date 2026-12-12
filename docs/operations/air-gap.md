@@ -260,6 +260,43 @@ empty registry list is refused. The flags, the files written, the exit codes,
 the root rule and each of those behaviours are in the
 [CLI reference](/use/cli#setup-apply).
 
+## Git mirrors {#git-mirrors}
+
+A forge registry with `[git]` enabled (see [Cloning with git](/use/git))
+crosses the gap as its own bundle. On the connected side, fill the mirrors,
+then export them:
+
+```bash
+batlehub-cli git warm github
+batlehub-cli git export github --sign-key ./estate.key -o git.bhub
+```
+
+The server streams every held pack, index and ref snapshot of the registry;
+the CLI checks each object against its digest, signs the manifest with the
+same key as a `mise export`, and prints the public half. Import it on the
+disconnected side as any other bundle:
+
+```bash
+batlehub-cli mise import git.bhub
+```
+
+The import does not trust the bundle's facts: it re-indexes every pack,
+recomputes sizes and commit dates from the packs themselves, checks that the
+ref snapshot is complete, and refuses a repository the disconnected
+registry's `repos` does not list, or one over its `max_repo_bytes`. An
+imported mirror is served frozen: with `[air_gap]` enabled the instance never
+tries to refresh it, whatever its age.
+
+A git bundle declares `bundle_version` 2. An instance built before git
+mirrors refuses it whole as too new; a `mise export` bundle is still version
+1 and imports anywhere. The disconnected registry needs `[git]` enabled with
+the same repositories listed.
+
+**Backups.** A mirror's packs are in storage, and the generation it serves is
+a row in Postgres. Restore the two together, from the same point in time: a
+database older than the storage names a generation whose packs the sweep may
+already have removed.
+
 ## Organisations inside the gap
 
 [Organisations](/use/organisations) need nothing from outside: they are

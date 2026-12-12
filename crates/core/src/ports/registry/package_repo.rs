@@ -76,6 +76,16 @@ pub trait PackageRepository: Send + Sync {
         })
     }
 
+    /// [`Self::covering_block`] for many coordinates, answered in order. The
+    /// default asks for each on its own.
+    async fn covering_blocks(&self, pkgs: &[PackageId]) -> Result<Vec<Option<String>>, CoreError> {
+        let mut out = Vec::with_capacity(pkgs.len());
+        for pkg in pkgs {
+            out.push(self.covering_block(pkg).await?);
+        }
+        Ok(out)
+    }
+
     /// Warm whatever cache backs [`Self::covering_block`] for many coordinates
     /// at once, so a batch reads them in one statement. The default does
     /// nothing: the batch then reads each coordinate on its own.

@@ -11,6 +11,11 @@ pub const MAX_WANTS: usize = 8_192;
 pub const MAX_HAVES: usize = 65_536;
 /// At most this many `ref-prefix` lines per `ls-refs`.
 pub const MAX_REF_PREFIXES: usize = 64;
+/// At most this many `shallow` lines per request.
+pub const MAX_SHALLOWS: usize = 8_192;
+/// The deepest `deepen <n>` served: `1 ≤ n < 2^31` (RFC 0056 §4.2). git's
+/// `--unshallow` sends exactly this, its "infinite" depth.
+pub const MAX_DEPTH: u32 = 0x7fff_ffff;
 
 /// A parsed v2 command request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +54,10 @@ pub struct FetchArgs {
     pub include_tag: bool,
     /// `ofs-delta`: the client reads offset deltas.
     pub ofs_delta: bool,
+    /// `shallow` lines: the commits the client's history is cut at.
+    pub shallows: Vec<ObjectId>,
+    /// `deepen <n>`.
+    pub depth: Option<u32>,
 }
 
 /// The capability advertisement, the body of the `info/refs` answer in v2.
@@ -58,7 +67,7 @@ pub fn advertise_v2() -> Vec<u8> {
         "version 2\n".to_owned(),
         format!("agent=batlehub/{}\n", env!("CARGO_PKG_VERSION")),
         "ls-refs\n".to_owned(),
-        "fetch\n".to_owned(),
+        "fetch=shallow\n".to_owned(),
         "object-format=sha1\n".to_owned(),
     ] {
         pkt::write(&mut out, line.as_bytes());
@@ -184,10 +193,12 @@ fn fetch_arg(args: &mut FetchArgs, arg: &[u8]) -> Result<(), Error> {
                     return Err(Error::TooMany("have"));
                 }
                 args.haves.push(object_id(id)?);
-            } else if arg.starts_with(b"shallow ") || arg.starts_with(b"deepen") {
-                // shortcut: shallow is RFC 0056 phase 3; refused until then.
-                return Err(Error::Shallow);
+            } else if let Some(id) = arg.strip_prefix(b"shallow ") {
+                push_shallow(&mut args.shallows, id)?;
+            } else if let Some(n) = arg.strip_prefix(b"deepen ") {
+                args.depth = Some(depth(n)?);
             } else {
+                deepen_variant(arg)?;
                 return Err(Error::UnknownArgument);
             }
         }
@@ -195,7 +206,39 @@ fn fetch_arg(args: &mut FetchArgs, arg: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn object_id(hex: &[u8]) -> Result<ObjectId, Error> {
+pub(crate) fn push_shallow(shallows: &mut Vec<ObjectId>, hex: &[u8]) -> Result<(), Error> {
+    if shallows.len() >= MAX_SHALLOWS {
+        return Err(Error::TooMany("shallow"));
+    }
+    shallows.push(object_id(hex)?);
+    Ok(())
+}
+
+/// `deepen <n>`: decimal digits only, `1..=MAX_DEPTH`.
+pub(crate) fn depth(n: &[u8]) -> Result<u32, Error> {
+    if n.is_empty() || n.len() > 10 || !n.iter().all(u8::is_ascii_digit) {
+        return Err(Error::Depth);
+    }
+    std::str::from_utf8(n)
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (1..=MAX_DEPTH).contains(n))
+        .ok_or(Error::Depth)
+}
+
+/// `deepen-since`, `deepen-not` and `deepen-relative` are refused by name
+/// (§14 q5), so the client is told why rather than "unknown argument".
+pub(crate) fn deepen_variant(arg: &[u8]) -> Result<(), Error> {
+    if arg.starts_with(b"deepen-since ")
+        || arg.starts_with(b"deepen-not ")
+        || arg == b"deepen-relative"
+    {
+        return Err(Error::DeepenUnsupported);
+    }
+    Ok(())
+}
+
+pub(crate) fn object_id(hex: &[u8]) -> Result<ObjectId, Error> {
     if hex.len() != 40 {
         return Err(Error::BadObjectId);
     }
@@ -265,7 +308,7 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(lines.first(), Some(&Pkt::Data(b"version 2\n")));
         assert!(lines.contains(&Pkt::Data(b"ls-refs\n")));
-        assert!(lines.contains(&Pkt::Data(b"fetch\n")));
+        assert!(lines.contains(&Pkt::Data(b"fetch=shallow\n")));
         assert_eq!(lines.last(), Some(&Pkt::Flush));
     }
 
@@ -344,11 +387,20 @@ mod tests {
             (&["command=ls-refs", "0001", "unborn", "0000"], |e| {
                 matches!(e, Error::UnknownArgument)
             }),
-            (&["command=fetch", "0001", "deepen 1", "0000"], |e| {
-                matches!(e, Error::Shallow)
+            (&["command=fetch", "0001", "deepen 0", "0000"], |e| {
+                matches!(e, Error::Depth)
             }),
             (&["command=fetch", "0001", "deepen-since 1", "0000"], |e| {
-                matches!(e, Error::Shallow)
+                matches!(e, Error::DeepenUnsupported)
+            }),
+            (&["command=fetch", "0001", "deepen-not v1", "0000"], |e| {
+                matches!(e, Error::DeepenUnsupported)
+            }),
+            (&["command=fetch", "0001", "deepen-relative", "0000"], |e| {
+                matches!(e, Error::DeepenUnsupported)
+            }),
+            (&["command=fetch", "0001", "shallow 12", "0000"], |e| {
+                matches!(e, Error::BadObjectId)
             }),
             (&["command=fetch", "0001", "want 12", "0000"], |e| {
                 matches!(e, Error::BadObjectId)
@@ -371,9 +423,46 @@ mod tests {
     }
 
     #[test]
-    fn shallow_lines_are_refused() {
-        let req = fetch_with("shallow", 1);
-        assert!(matches!(parse_request(&req), Err(Error::Shallow)));
+    fn shallow_bound_holds_at_and_past_the_limit() {
+        let Ok(Command::Fetch(args)) = parse_request(&fetch_with("shallow", MAX_SHALLOWS)) else {
+            panic!("shallow lines not parsed");
+        };
+        assert_eq!(args.shallows.len(), MAX_SHALLOWS);
+        assert!(matches!(
+            parse_request(&fetch_with("shallow", MAX_SHALLOWS + 1)),
+            Err(Error::TooMany("shallow"))
+        ));
+    }
+
+    #[test]
+    fn deepen_is_served_from_one_to_the_bound_and_refused_outside() {
+        let deepen = |n: &str| {
+            parse_request(&body(&[
+                "command=fetch",
+                "0001",
+                &format!("deepen {n}"),
+                "0000",
+            ]))
+        };
+        for (n, expected) in [("1", 1), ("2147483647", MAX_DEPTH)] {
+            let Ok(Command::Fetch(args)) = deepen(n) else {
+                panic!("deepen {n} refused");
+            };
+            assert_eq!(args.depth, Some(expected));
+        }
+        for n in [
+            "0",
+            "2147483648",
+            "4294967296",
+            "99999999999",
+            "-1",
+            "+1",
+            "1a",
+            "",
+            " 1",
+        ] {
+            assert!(matches!(deepen(n), Err(Error::Depth)), "deepen {n:?}");
+        }
     }
 
     #[test]

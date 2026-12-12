@@ -31,6 +31,12 @@ export interface SnippetContext {
    * closed and working is the kind of wrong that gets followed.
    */
   signedDownloads: boolean;
+  /**
+   * The selected registry's `[git]` facet (RFC 0056 §14 q20): the `repos`
+   * entries the reader may clone and the forge host the rules rewrite;
+   * absent when git is off or the reader reaches no entry.
+   */
+  git?: { repos: string[]; remote: string } | null;
 }
 
 export interface SnippetDef {
@@ -65,6 +71,80 @@ export interface RegistryTypeDef {
   /** API `type` values that activate this tab. Defaults to `[id]`. */
   apiTypes?: string[];
   snippets: SnippetDef[];
+}
+
+/**
+ * The `insteadOf` rules of RFC 0056 §4.1, one per `repos` entry: the exact URL
+ * for `owner/repo`, the owner prefix for `owner/*`, the whole forge for
+ * `*` + `/*`. An entry that starts with a glob cannot be a prefix and gets none.
+ */
+export function gitRules(ctx: SnippetContext): { to: string; from: string }[] {
+  const git = ctx.git;
+  if (!git) return [];
+  const remote = git.remote.replace(/\/+$/, "");
+  const rules: { to: string; from: string }[] = [];
+  for (const entry of git.repos) {
+    let path: string;
+    if (entry === "*/*") path = "";
+    else if (entry.endsWith("/*") && !entry.slice(0, -2).includes("*")) path = entry.slice(0, -1);
+    else if (entry.includes("*")) continue;
+    else path = entry;
+    rules.push({ to: `${ctx.registryUrl}/${path}`, from: `${remote}/${path}` });
+  }
+  return rules;
+}
+
+const hasGit = (ctx: SnippetContext) => gitRules(ctx).length > 0;
+
+/** The git tab of a forge registry with `[git]` enabled (RFC 0056 §4.4). */
+function gitSnippets(prefix: string): SnippetDef[] {
+  return [
+    {
+      key: `${prefix}-git-config`,
+      label: "global gitconfig",
+      lang: "bash",
+      showWhen: hasGit,
+      template: (ctx) => {
+        const rules = gitRules(ctx);
+        const lines = [
+          ...rules.map((r) => `git config --global url."${r.to}".insteadOf "${r.from}"`),
+          ...rules.map((r) => `git config --global url."${r.from}".pushInsteadOf "${r.from}"`),
+        ];
+        if (ctx.isAuthenticated) {
+          lines.push(
+            ``,
+            `# only when the registry is not anonymous-readable`,
+            `git config --global credential."https://${ctx.netrcHost}".helper store`,
+            `printf 'protocol=https\\nhost=${ctx.netrcHost}\\nusername=token\\npassword=%s\\n\\n' "${ctx.token}" | git credential approve`,
+          );
+        }
+        return lines.join("\n");
+      },
+      note: (ctx) => {
+        const globs = (ctx.git?.repos ?? []).filter((e) => e.includes("*"));
+        return (
+          `Entries you cannot read are not shown. Each rule has a <code>pushInsteadOf</code> ` +
+          `beside it, so a push still goes to the forge.` +
+          (globs.length
+            ? ` <code>${globs.join("</code>, <code>")}</code>: a glob is ruled by its owner ` +
+              `prefix; one that starts with a glob gets no rule.`
+            : "")
+        );
+      },
+    },
+    {
+      key: `${prefix}-git-ci`,
+      label: "CI environment",
+      lang: "bash",
+      showWhen: hasGit,
+      template: () => `eval "$(batlehub-cli setup env --only git)"`,
+      note:
+        `Prints the same rules as <code>GIT_CONFIG_KEY_n</code>/<code>GIT_CONFIG_VALUE_n</code>, ` +
+        `numbered after any <code>GIT_CONFIG_COUNT</code> already set, and the token as ` +
+        `<code>http.&lt;url&gt;.extraHeader</code>. For cargo, ` +
+        `<code>CARGO_NET_GIT_FETCH_WITH_CLI=true</code> if it does not pick them up.`,
+    },
+  ];
 }
 
 const isPublishMode = (ctx: SnippetContext) => ctx.mode === "local" || ctx.mode === "hybrid";
@@ -1511,6 +1591,19 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
     ],
   },
 
+  // ── GitHub (git mirrors) ─────────────────────────────────────────────────────
+  {
+    id: "github",
+    group: "forges",
+    label: "GitHub",
+    fileHint: "git",
+    description:
+      `Clone the repositories a <a href="https://github.com">GitHub</a> registry mirrors ` +
+      `with <code>[git]</code> enabled through this instance. Releases and archives are ` +
+      `configured in the mise tab.`,
+    snippets: gitSnippets("github"),
+  },
+
   // ── Forgejo / Gitea (releases) ───────────────────────────────────────────────
   {
     id: "forgejo",
@@ -1522,6 +1615,7 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
       `<a href="https://forgejo.org">Forgejo</a> ` +
       `or Gitea instance. Forgejo registries reuse the GitHub-style URL scheme.`,
     snippets: [
+      ...gitSnippets("forgejo"),
       {
         key: "forgejo-curl",
         label: "Download release assets & archives",
@@ -1571,6 +1665,7 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
       `may include nested groups; the release sub-path is separated by ` +
       `<code>/-/</code>, mirroring GitLab's own URLs.`,
     snippets: [
+      ...gitSnippets("gitlab"),
       {
         key: "gitlab-curl",
         label: "Download releases & archives",

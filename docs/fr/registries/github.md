@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/github.md
-sourceHash: ad07b1f64e83d3d6
+sourceHash: d413790f5da3a1f4
 ---
 
 # GitHub
@@ -185,6 +185,31 @@ postmortem, et la politique raw s'y applique sans changement.
 d'API propres à la forge sont retirés. Un client qui lit le document de release
 plutôt que de construire un chemin — `mise`, `gh` — reste donc derrière le proxy,
 avec sa politique, son cache et sa piste d'audit.
+
+## Clone git {#git}
+
+Avec `[registries.git]` activé, le registre sert aussi `git clone` et
+`git fetch` pour les dépôts listés dans `repos`, depuis un miroir conservé
+dans le stockage de l'instance. L'hôte git est déduit de `upstream`
+(`https://api.github.com` → `https://github.com`), sauf si `remote` en décide autrement.
+
+```toml
+[registries.git]
+enabled = true
+repos   = ["rbenv/ruby-build"]
+```
+
+Côté client, une règle `insteadOf` par entrée, que
+`batlehub-cli setup apply --only git` écrit :
+
+```ini
+[url "https://hub.example/proxy/github/rbenv/ruby-build"]
+	insteadOf = https://github.com/rbenv/ruby-build
+```
+
+Les clés sont dans [Configuration § Miroirs git](/fr/guide/configuration#git-mirrors) ;
+les identifiants, les refus et les limites sont sur
+[Cloner avec git](/use/git) (en anglais).
 
 ## Authentification
 

@@ -67,6 +67,9 @@ pub struct ServerConfig {
     /// pod's `terminationGracePeriodSeconds`, minus the `preStop` sleep.
     #[serde(default = "default_shutdown_timeout_secs")]
     pub shutdown_timeout_secs: u64,
+    /// `[server.git]` — the process-wide git byte budget (RFC 0056 §6.6).
+    #[serde(default)]
+    pub git: super::forge::GitServerConfig,
 }
 
 fn default_shutdown_timeout_secs() -> u64 {

@@ -458,6 +458,29 @@ anonymous = []
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
 
+# git over smart HTTP (RFC 0056): a fourth forge registry, because its upstream
+# is not the mock. `remote` is https-only, so the mirrors fetch from
+# `perf/scripts/git_forge.sh`'s TLS forge, which every script starting this
+# config runs and which exports the two variables below. Three repositories
+# that never change: each refresh past the branch TTL finds nothing new.
+[[registries]]
+type = "github"
+name = "perf-git"
+upstreams = ["${SOAK_UPSTREAM_URL}/github"]
+
+[registries.rbac]
+anonymous = []
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.tls]
+ca_cert_path = "${SOAK_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["soak/git0", "soak/git1", "soak/git2"]
+remote = "https://localhost:${SOAK_GIT_FORGE_PORT}"
+
 # ── The two editor marketplaces ─────────────────────────────────────────────
 #
 # Neither is addressed like a package registry — VS Code has one POST endpoint

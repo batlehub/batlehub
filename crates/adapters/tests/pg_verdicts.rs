@@ -932,3 +932,43 @@ async fn hold_counts_and_hard_blocks_come_from_every_held_row() {
     assert_eq!(hard.len(), 1);
     assert_eq!(hard[0].package.version, "1.0.0");
 }
+
+/// RFC 0056 §14 q4: git reads a repository's verdicts lowercased, the tarball
+/// route wrote them as the client spelled the repository.
+#[tokio::test]
+async fn a_package_s_verdicts_are_listed_whatever_the_case() {
+    let Some(url) = db_url() else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+    let (pool, reg) = fixture(&url).await;
+    let repo = PgVerdictRepository::new(pool);
+    let commit = "a".repeat(40);
+    for name in ["Acme/Widget", "acme/other"] {
+        repo.upsert(&Verdict {
+            package: PackageId::new(&reg, name, &commit),
+            state: VerdictState::Quarantined,
+            reason_codes: vec![ReasonCode::ScanPending],
+            findings: Vec::new(),
+            policy_ref: format!("{reg}/default"),
+            available_at: None,
+            evaluated_at: Utc::now(),
+            last_scanned_at: None,
+            scanners_done: Vec::new(),
+        })
+        .await
+        .unwrap();
+    }
+    let found = repo
+        .list_for_package_any_case(&reg, "acme/widget")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].package.name, "Acme/Widget");
+    assert_eq!(found[0].package.version, commit);
+    assert!(repo
+        .list_for_package(&reg, "acme/widget")
+        .await
+        .unwrap()
+        .is_empty());
+}

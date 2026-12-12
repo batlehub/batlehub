@@ -25,6 +25,9 @@
  *                Mostly `[200]`; the miss arm is allowed its `404`.
  *   - `request`  `(n) => {url, method?, body?, headers?}`, where `n` is a
  *                rotation index bounded by the arm's own coordinate space.
+ *   - `verify`   optional `(res) => bool`, the pre-flight's second check for
+ *                an arm whose failure is a `200` too: git answers a refusal
+ *                as an `ERR` pkt-line in a `200`.
  *
  * **Every coordinate space is bounded, and that is load-bearing.** A space that
  * grows with the run adds a cache entry, a metadata row and a stored object per
@@ -54,6 +57,7 @@ import {
   GENERIC_REGISTRY,
   GITHUB_REGISTRY,
   GITLAB_REGISTRY,
+  GIT_REGISTRY,
   GO_DIST_REGISTRY,
   MISE_JAVA_REGISTRY,
   GO_REGISTRY,
@@ -141,6 +145,25 @@ const MISS_SPACE = Number(__ENV.BATLEHUB_SOAK_MISS_SPACE || 500);
  * the body parse, the quota check and the existence check on every request.
  */
 const PUBLISH_SPACE = Number(__ENV.BATLEHUB_SOAK_PUBLISH_SPACE || 100);
+
+/**
+ * The git arms' repositories (`perf/scripts/git_forge.sh`): three, and their
+ * `main` commits, which the forge's fixed dates make the same on every run and
+ * the script exports. A `want` with no commit is a refused fetch, which the
+ * fetch arm's `verify` turns into a failed pre-flight.
+ */
+const GIT_REPOS = 3;
+const GIT_COMMITS = (__ENV.BATLEHUB_SOAK_GIT_COMMITS || "").split(",");
+const gitRepo = (n) => `soak/git${n % GIT_REPOS}`;
+/** One pkt-line: four hex digits of length, the length included. */
+const pkt = (line) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+/** A protocol v2 command: the command, a delimiter, its arguments, a flush. */
+const gitCommand = (n, command, args) => ({
+  method: "POST",
+  url: p(`/proxy/${GIT_REGISTRY}/${gitRepo(n)}/git-upload-pack`),
+  body: `${pkt(`command=${command}\n`)}0001${args.map(pkt).join("")}0000`,
+  headers: { "Git-Protocol": "version=2", "Content-Type": "application/x-git-upload-pack-request" },
+});
 
 /** The three versions every mock protocol publishes, so an arm can rotate. */
 const VERSIONS = ["1.0.0", "1.1.0", "1.2.0"];
@@ -1080,6 +1103,53 @@ export const ARMS = [
     expect: [200],
     doc: "that plugin's versions, filtered",
     request: () => ({ url: p(`/proxy/${JBMARKET_REGISTRY}/api/plugins/com.perf.demo/updates`) }),
+  },
+
+  // ── git over smart HTTP (RFC 0056): one clone's three requests ────────────
+  // Each reads the mirror's head row and snapshot; the fetch also reads the
+  // packs from storage into the byte budget and writes a pack. Nothing is held
+  // after the response (§14 q6: no local cache), which is what this measures.
+  {
+    op: "git_info_refs",
+    kind: "github",
+    registry: GIT_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: GIT_REPOS,
+    doc: "the v2 capability advertisement, after the grants and the mirror's freshness",
+    request: (n) => ({
+      url: p(`/proxy/${GIT_REGISTRY}/${gitRepo(n)}/info/refs?service=git-upload-pack`),
+      headers: { "Git-Protocol": "version=2" },
+    }),
+    verify: (res) => String(res.body).includes("version 2\n"),
+  },
+  {
+    op: "git_ls_refs",
+    kind: "github",
+    registry: GIT_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: GIT_REPOS,
+    doc: "the ref list, filtered through the rule chain and the ref table",
+    request: (n) => gitCommand(n, "ls-refs", ["peel\n", "symrefs\n"]),
+    verify: (res) => String(res.body).includes("refs/tags/v1.0.0"),
+  },
+  {
+    op: "git_fetch",
+    kind: "github",
+    registry: GIT_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: GIT_REPOS,
+    doc: "a full clone's pack: the packs read from storage, walked and copied",
+    request: (n) =>
+      gitCommand(n, "fetch", [
+        "ofs-delta\n",
+        "no-progress\n",
+        `want ${GIT_COMMITS[n % GIT_REPOS]}\n`,
+        "done\n",
+      ]),
+    verify: (res) => String(res.body).includes("packfile\n") && String(res.body).includes("PACK"),
   },
 
   // ── Caffeine packs (RFC 0055): local only, so the publish comes first ────
