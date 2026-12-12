@@ -28,9 +28,11 @@ AGW="$HEAVY_WORK/airgap-git"
 mkdir -p "$AGW/forge/acme" "$AGW/home"
 
 agit() {  # <dir> <args...> — git with nothing of the user's configuration
+  local dir="$1"
+  shift
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    git -C "$1" -c user.name=heavy -c user.email=heavy@example.test -c commit.gpgSign=false \
-    -c tag.gpgSign=false "${@:2}"
+    git -C "$dir" -c user.name=heavy -c user.email=heavy@example.test -c commit.gpgSign=false \
+    -c tag.gpgSign=false "$@"
 }
 # client <stderr> <cmd...> — no prompt, no askpass, no route out but loopback.
 client() {
@@ -44,7 +46,8 @@ client() {
     "$@" 2>"$err"
 }
 metric() {  # <base> <label-ere> → summed batlehub_git_mirror_refresh_total
-  curl -fsS "$1/metrics" | awk -v re="$2" '
+  local base="$1" labels="$2"
+  curl -fsS "$base/metrics" | awk -v re="$labels" '
     index($0, "batlehub_git_mirror_refresh_total") == 1 && $0 ~ re { s += $NF } END { printf "%d\n", s }'
 }
 

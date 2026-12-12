@@ -61,13 +61,19 @@ impl GitRefreshes {
     /// Whether this caller is the one to record `generation` of `repo`: true
     /// once per generation per process, until [`Self::unclaim`].
     pub(super) fn claim_record(&self, repo: &GitRepo, generation: u64) -> bool {
-        let mut recorded = self.recorded.lock().unwrap_or_else(|p| p.into_inner());
+        let mut recorded = self
+            .recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         recorded.insert(repo.clone(), generation) != Some(generation)
     }
 
     /// A record that failed: the next request tries again.
     pub(super) fn unclaim(&self, repo: &GitRepo, generation: u64) {
-        let mut recorded = self.recorded.lock().unwrap_or_else(|p| p.into_inner());
+        let mut recorded = self
+            .recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if recorded.get(repo) == Some(&generation) {
             recorded.remove(repo);
         }
@@ -88,7 +94,10 @@ impl GitRefreshes {
         repo: &GitRepo,
         policy: &GitRefreshPolicy,
     ) -> watch::Receiver<Outcome> {
-        let mut running = self.running.lock().unwrap_or_else(|p| p.into_inner());
+        let mut running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(rx) = running.get(repo) {
             return rx.clone();
         }
@@ -103,7 +112,7 @@ impl GitRefreshes {
             let _ = tx.send(Some(outcome));
             running
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&repo);
         });
         rx

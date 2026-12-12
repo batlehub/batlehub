@@ -42,8 +42,7 @@ git_forge_start() {
   for tool in git openssl python3; do
     command -v "$tool" >/dev/null || { echo "ERROR: the git forge needs $tool" >&2; return 1; }
   done
-  local upstream_port="${SOAK_UPSTREAM_URL##*:}"
-  SOAK_GIT_FORGE_PORT="${SOAK_GIT_FORGE_PORT:-$(( upstream_port + 2 ))}"
+  SOAK_GIT_FORGE_PORT="${SOAK_GIT_FORGE_PORT:-$(( ${SOAK_UPSTREAM_URL##*:} + 2 ))}"
   GIT_FORGE_DIR="$(mktemp -d)"
   local d="$GIT_FORGE_DIR" repo work commits=""
   mkdir -p "$d/forge/soak"

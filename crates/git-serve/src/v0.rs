@@ -369,7 +369,7 @@ impl<O: gix_pack::Find> Negotiation<'_, O> {
         if self.common.is_empty() {
             return Ok(false);
         }
-        Ok(self.reach(buf)?.is_some_and(|r| r.all()))
+        Ok(self.reach(buf)?.is_some_and(Reach::all))
     }
 
     fn reach(&mut self, buf: &mut Vec<u8>) -> Result<Option<&Reach>, Error> {

@@ -39,7 +39,10 @@ impl InMemoryGitMirror {
 
     /// Hold `snapshot` as its repository's head.
     pub fn put(&self, snapshot: GitSnapshot) {
-        let mut held = self.generations.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self
+            .generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         held.entry(snapshot.repo.clone())
             .or_default()
             .push(snapshot);
@@ -48,7 +51,10 @@ impl InMemoryGitMirror {
     /// What every later `refresh` answers; an `Updated` snapshot also becomes
     /// the head. Unset, `refresh` fails with [`GitMirrorError::Upstream`].
     pub fn on_refresh(&self, answer: Refresh) {
-        *self.refresh.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
+        *self
+            .refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
     }
 
     /// How many times `refresh` was called: a refused request must not fetch.
@@ -60,7 +66,10 @@ impl InMemoryGitMirror {
 #[async_trait]
 impl GitMirror for InMemoryGitMirror {
     async fn snapshot(&self, repo: &GitRepo) -> Result<Option<GitSnapshot>, GitMirrorError> {
-        let held = self.generations.lock().unwrap_or_else(|p| p.into_inner());
+        let held = self
+            .generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(held.get(repo).and_then(|g| g.last()).cloned())
     }
 
@@ -69,7 +78,10 @@ impl GitMirror for InMemoryGitMirror {
         repo: &GitRepo,
         generation: u64,
     ) -> Result<Option<GitSnapshot>, GitMirrorError> {
-        let held = self.generations.lock().unwrap_or_else(|p| p.into_inner());
+        let held = self
+            .generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(held
             .get(repo)
             .and_then(|g| g.iter().find(|s| s.generation == generation))
@@ -85,13 +97,16 @@ impl GitMirror for InMemoryGitMirror {
         let answer = self
             .refresh
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .unwrap_or(Err(GitMirrorError::Upstream));
         if let Ok(GitRefreshOutcome::Updated(s)) = &answer {
             self.put(s.clone());
         }
-        let mut too_large = self.too_large.lock().unwrap_or_else(|p| p.into_inner());
+        let mut too_large = self
+            .too_large
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &answer {
             Err(GitMirrorError::TooLarge) => too_large.insert(repo.clone()),
             Ok(_) => too_large.remove(repo),
@@ -160,7 +175,10 @@ impl GitMirror for InMemoryGitMirror {
         _kind: RegistryKind,
     ) -> Result<GitObjectStream, GitMirrorError> {
         let heads: Vec<GitSnapshot> = {
-            let held = self.generations.lock().unwrap_or_else(|p| p.into_inner());
+            let held = self
+                .generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             held.iter()
                 .filter(|(repo, _)| repo.registry() == registry)
                 .filter_map(|(_, g)| g.last().cloned())
@@ -185,8 +203,14 @@ impl GitMirror for InMemoryGitMirror {
         registry: &str,
         _kind: RegistryKind,
     ) -> Result<Vec<GitHeadStatus>, GitMirrorError> {
-        let held = self.generations.lock().unwrap_or_else(|p| p.into_inner());
-        let too_large = self.too_large.lock().unwrap_or_else(|p| p.into_inner());
+        let held = self
+            .generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let too_large = self
+            .too_large
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut repos: Vec<&GitRepo> = held.keys().chain(too_large.iter()).collect();
         repos.sort();
         repos.dedup();

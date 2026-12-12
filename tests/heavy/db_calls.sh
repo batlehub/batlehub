@@ -22,8 +22,10 @@ HEAVY_EXTRA_PIDS+=($!)
 # per-tag query on the advertisement shows up as 20 statements, not one.
 export DB_CALLS_GIT_PORT="${DB_CALLS_GIT_PORT:-8162}"
 fgit() {  # <dir> <args...> — git with nothing of the user's configuration (no signing)
+  local dir="$1"
+  shift
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    git -C "$1" -c user.name=heavy -c user.email=heavy@example.test "${@:2}"
+    git -C "$dir" -c user.name=heavy -c user.email=heavy@example.test "$@"
 }
 GW="$HEAVY_WORK/git"
 mkdir -p "$GW/forge/acme"

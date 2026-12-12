@@ -81,7 +81,8 @@ export interface RegistryTypeDef {
 export function gitRules(ctx: SnippetContext): { to: string; from: string }[] {
   const git = ctx.git;
   if (!git) return [];
-  const remote = git.remote.replace(/\/+$/, "");
+  let remote = git.remote;
+  while (remote.endsWith("/")) remote = remote.slice(0, -1);
   const rules: { to: string; from: string }[] = [];
   for (const entry of git.repos) {
     let path: string;
@@ -115,7 +116,7 @@ function gitSnippets(prefix: string): SnippetDef[] {
             ``,
             `# only when the registry is not anonymous-readable`,
             `git config --global credential."https://${ctx.netrcHost}".helper store`,
-            `printf 'protocol=https\\nhost=${ctx.netrcHost}\\nusername=token\\npassword=%s\\n\\n' "${ctx.token}" | git credential approve`,
+            String.raw`printf 'protocol=https\nhost=${ctx.netrcHost}\nusername=token\npassword=%s\n\n' "${ctx.token}" | git credential approve`,
           );
         }
         return lines.join("\n");

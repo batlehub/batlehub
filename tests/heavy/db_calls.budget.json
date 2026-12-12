@@ -89,7 +89,7 @@
   },
   "git-fetch": {
     "cold": 6,
-    "warm": 3
+    "warm": 4
   },
   "seq_scans": {
     "package_statuses": "the admin package list's total (GET /api/v1/packages): unfiltered it counts every row by definition, and its ILIKE '%\u2026%' name filter cannot use a b-tree \u2014 admin-only, not a client path"

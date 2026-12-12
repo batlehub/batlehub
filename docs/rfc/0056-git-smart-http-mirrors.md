@@ -1698,6 +1698,10 @@ are left as accepted; these notes win where they disagree.
   never-mirrored repository, not only glob matches; the negative cache is the
   head row's backoff. A refusal is `RateLimited`, not counted in
   `refresh_total`.
+- **A bearer goes as Basic to GitHub and GitLab**: their git endpoints answer
+  `401` to `Authorization: Bearer`, so a `github` registry's token is sent as
+  `x-access-token:<token>` and a `gitlab` one's as `oauth2:<token>`; Forgejo
+  keeps the bearer. Found by the closed-world `git` phase on CI.
 - **Grants**: the verb is `source:read`, as for the tarball route a clone
   duplicates, not `releases:read`.
 - **Routes** are registered last in each forge scope; no forge route matches

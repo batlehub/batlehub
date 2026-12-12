@@ -191,7 +191,7 @@ async fn fetch_registries(server: &str, timeout: std::time::Duration) -> Result<
     let client = BatleHubClient::for_trusted_document(server)?;
     match tokio::time::timeout(timeout, client.list_registries()).await {
         Ok(Ok(registries)) => Ok(registries),
-        Ok(Err(e)) => Err(e.context(format!("could not list registries on {server}"))),
+        Ok(Err(e)) => Err(e).with_context(|| format!("could not list registries on {server}")),
         Err(_) => anyhow::bail!("{server} did not answer within {}s", timeout.as_secs()),
     }
 }

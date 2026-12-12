@@ -161,7 +161,7 @@ const pkt = (line) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}
 const gitCommand = (n, command, args) => ({
   method: "POST",
   url: p(`/proxy/${GIT_REGISTRY}/${gitRepo(n)}/git-upload-pack`),
-  body: `${pkt(`command=${command}\n`)}0001${args.map(pkt).join("")}0000`,
+  body: pkt("command=" + command + "\n") + "0001" + args.map(pkt).join("") + "0000",
   headers: { "Git-Protocol": "version=2", "Content-Type": "application/x-git-upload-pack-request" },
 });
 

@@ -2244,7 +2244,7 @@ phase_mise-backends() {
   env "${menv[@]}" "$HEAVY_CLI" --server "$HEAVY_TAP_BASE" setup apply --yes \
     --only mise --only nuget \
     --pick "mise-versions=$MV_REG" --pick "nodedist=$NODEDIST_REG" \
-    --pick "npm=$NPM_REG" \
+    --pick "npm=$NPM_REG" --pick "github=$GITHUB_REG" \
     >"$base/setup.out" 2>&1 </dev/null || code=$?
   [[ "$code" == 0 ]] || { cat "$base/setup.out" >&2; heavy_fail "mise-backends: setup apply exited $code"; }
   local conf="$home/.config/mise/conf.d/batlehub.toml" nugetconf="$home/.nuget/NuGet/NuGet.Config"
@@ -2391,7 +2391,8 @@ phase_mise-bootstrap() {
 [settings.url_replacements]
 "https://mise-versions.jdx.dev/" = "$HEAVY_TAP_BASE/proxy/$MV_REG/mise-versions/"
 EOF
-  local picks=(--pick "mise-versions=$MV_REG" --pick "nodedist=$NODEDIST_REG" --pick "npm=$NPM_REG")
+  local picks=(--pick "mise-versions=$MV_REG" --pick "nodedist=$NODEDIST_REG" --pick "npm=$NPM_REG"
+    --pick "github=$GITHUB_REG")
 
   # mb_home <arm> — a fresh HOME and mise state per arm. Attestations are RFC
   # 0052's subject, off here so a fork without a token runs the phase too.

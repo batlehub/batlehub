@@ -237,7 +237,10 @@ const IN_PROCESS_WARM_JOBS: usize = 64;
 #[async_trait]
 impl GitWarmJobs for InProcessGitWarmJobs {
     async fn save(&self, job: &GitWarmJob) -> Result<(), CoreError> {
-        let mut jobs = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut jobs = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !jobs.contains_key(&job.id) && jobs.len() >= IN_PROCESS_WARM_JOBS {
             if let Some(oldest) = jobs
                 .values()
@@ -255,7 +258,7 @@ impl GitWarmJobs for InProcessGitWarmJobs {
         Ok(self
             .0
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .cloned())
     }

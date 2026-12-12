@@ -36,6 +36,9 @@ heavy_init git 8220 8221
 heavy_need git "git"
 heavy_need mise "mise (case 10: gix; case 13)"
 heavy_need cargo "cargo (case 9: libgit2, protocol v0)"
+EGRESS='^EGRESS '
+# The clients run with their own HOME; rustup must still find its toolchains.
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 heavy_need cc "a C toolchain (case 13: ruby and python built from source)"
 heavy_need make "make (case 13)"
 heavy_need python3 "python3 (the taps and the forge)"
@@ -66,8 +69,10 @@ fixture_repo() {  # <name> — an empty bare repository and a work tree pushing 
   fgit "$work" remote add origin "$bare"
 }
 fgit() {  # <dir> <args...> — git with nothing of the user's configuration (no signing)
+  local dir="$1"
+  shift
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    git -C "$1" -c user.name=heavy -c user.email=heavy@example.test "${@:2}"
+    git -C "$dir" -c user.name=heavy -c user.email=heavy@example.test "$@"
 }
 
 fixture_repo widget
@@ -154,9 +159,9 @@ direct() {
 }
 
 metric() {  # <name> <label-ere> → the summed value on stdout, 0 when absent
-  local page
+  local name="$1" labels="$2" page
   page="$(curl -fsS "$HEAVY_BASE/metrics")" || heavy_fail "GET /metrics failed"
-  printf '%s\n' "$page" | awk -v n="$1" -v re="$2" '
+  printf '%s\n' "$page" | awk -v n="$name" -v re="$labels" '
     index($0, n) == 1 && $0 ~ re { s += $NF } END { printf "%d\n", s }'
 }
 
@@ -195,7 +200,7 @@ client "$GW/c1b.err" git clone -q "$BASE/ASDF-VM/Asdf-NodeJS" "$GW/c1b" || rc=$?
 [[ "$(git -C "$GW/c1b" rev-parse HEAD)" == "$upstream_head" ]] || heavy_fail "case 1: the mixed-case clone is another HEAD"
 heavy_wire_re_after case1-case "GET /proxy/$REG/ASDF-VM/Asdf-NodeJS/info/refs[?]service=git-upload-pack -> 200" \
   "case 1: the mixed-case path was not answered"
-[[ "$(heavy_wire_count_after case1-case '^EGRESS ')" == 0 ]] \
+[[ "$(heavy_wire_count_after case1-case "$EGRESS")" == 0 ]] \
   || heavy_fail "case 1: the mixed-case path opened a tunnel: it was keyed as another mirror"
 toml_head="$(heavy_retry 3 "ls-remote github.com" direct git ls-remote https://github.com/BurntSushi/toml HEAD | cut -f1)"
 heavy_mark case1-capitals
@@ -214,7 +219,7 @@ rc=0
 client "$GW/c2.err" git clone -q "https://github.com/$NODEJS" "$GW/c2" || rc=$?
 (( rc == 0 )) || { cat "$GW/c2.err" >&2; heavy_fail "case 2: git clone exited $rc"; }
 heavy_wire_re_after case2 "$POST_RE" "case 2: the clone never reached the instance"
-[[ "$(heavy_wire_count_after case2 '^EGRESS ')" == 0 ]] || heavy_fail "case 2: a fresh mirror opened a tunnel upstream"
+[[ "$(heavy_wire_count_after case2 "$EGRESS")" == 0 ]] || heavy_fail "case 2: a fresh mirror opened a tunnel upstream"
 fresh_after="$(metric batlehub_git_mirror_refresh_total "result=\"fresh\"")"
 (( fresh_after > fresh_before )) || heavy_fail "case 2: refresh_total{result=\"fresh\"} did not move ($fresh_before → $fresh_after)"
 heavy_log "CASE 2 OK (no tunnel; fresh $fresh_before → $fresh_after)"
@@ -233,7 +238,7 @@ grep -qE "(clone|fetch)< shallow $upstream_head\$" "$GW/c3.trace" || heavy_fail 
 [[ "$(git -C "$GW/c3" rev-parse HEAD)" == "$upstream_head" ]] || heavy_fail "case 3: HEAD is not github.com's"
 git -C "$GW/c3" fsck --strict >"$GW/c3.fsck" 2>&1 || { cat "$GW/c3.fsck" >&2; heavy_fail "case 3: git fsck failed"; }
 heavy_wire_re_after case3 "$POST_RE .*Git-Protocol: version=2" "case 3: no v2 POST at the instance"
-[[ "$(heavy_wire_count_after case3 '^EGRESS ')" == 0 ]] || heavy_fail "case 3: a fresh mirror opened a tunnel"
+[[ "$(heavy_wire_count_after case3 "$EGRESS")" == 0 ]] || heavy_fail "case 3: a fresh mirror opened a tunnel"
 heavy_log "CASE 3 OK (deepen 1, shallow-info naming the tip, one commit, fsck clean)"
 
 # ── 4. Incremental fetch: haves, acknowledgments, ready ────────────────────
@@ -281,7 +286,7 @@ heavy_client_must_say "$GW/c5.err" "fatal: remote error: repository allowlist: '
   "case 5: git did not print the allowlist refusal"
 heavy_wire_re_after case5 "GET /proxy/$REG/rbenv/rbenv/info/refs[?]service=git-upload-pack -> 200" \
   "case 5: the refusal is not a 200 ERR"
-[[ "$(heavy_wire_count_after case5 '^EGRESS ')" == 0 ]] || heavy_fail "case 5: a refused repository opened a tunnel"
+[[ "$(heavy_wire_count_after case5 "$EGRESS")" == 0 ]] || heavy_fail "case 5: a refused repository opened a tunnel"
 heavy_client_said "$GW/c5.err" "fatal"
 heavy_log "CASE 5 OK"
 
@@ -401,10 +406,12 @@ printf '[http "https://github.com/"]\n\tproxy = http://127.0.0.1:1\n' >> "$GW/gi
 open_client() {  # <stderr-file> <cmd...> — client() with the network open
   local err="$1"
   shift
-  env -u GIT_ASKPASS -u SSH_ASKPASS -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE \
+  # Out of the checkout: mise would otherwise write what it installs into the
+  # repository's own mise.lock.
+  ( cd "$GW" && env -u GIT_ASKPASS -u SSH_ASKPASS -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE \
     -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy \
     HOME="$GW/home" GIT_CONFIG_GLOBAL="$GW/gitconfig-13" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    "$@" 2>"$err"
+    "$@" 2>"$err" )
 }
 # Headers for the builds: the system's, else mise's conda packages, installed
 # into this run's mise directories (case 10's) so no shim reaches the user's.
@@ -414,7 +421,7 @@ if [[ -f /usr/include/openssl/ssl.h && -f /usr/include/zlib.h && -f /usr/include
 else
   prefixes=()
   for pkg in conda:openssl@3 conda:zlib conda:libffi conda:yaml; do
-    mise install -q "$pkg" >/dev/null 2>&1 || heavy_fail "case 13: no system headers, and mise could not install $pkg"
+    (cd "$GW" && mise install -q "$pkg") >/dev/null 2>&1 || heavy_fail "case 13: no system headers, and mise could not install $pkg"
     prefixes+=("$(mise where "$pkg")")
   done
   cppflags="" ldflags=""
@@ -432,7 +439,7 @@ fi
 # python-build applies its patches with patch(1). Run, not looked up: a
 # mise shim named patch can be on PATH with nothing behind it.
 if ! patch --version >/dev/null 2>&1; then
-  mise install -q conda:patch >/dev/null 2>&1 || heavy_fail "case 13: no patch(1), and mise could not install conda:patch"
+  (cd "$GW" && mise install -q conda:patch) >/dev/null 2>&1 || heavy_fail "case 13: no patch(1), and mise could not install conda:patch"
   build_env+=(PATH="$(mise where conda:patch)/bin:$PATH")
   heavy_log "case 13: patch(1) from mise's conda:patch"
 fi
@@ -528,7 +535,7 @@ curl -sS -o "$GW/c14.body" -w '%{http_code}' -X POST \
   --data-binary @"$GW/c14.req" "$BASE/rbenv/rbenv.git/git-upload-pack" > "$GW/c14.code"
 [[ "$(cat "$GW/c14.code")" == 200 ]] || heavy_fail "case 14: answered $(cat "$GW/c14.code"), not a 200 carrying ERR"
 grep -q "ERR repository allowlist: 'rbenv/rbenv'" "$GW/c14.body" || heavy_fail "case 14: no ERR in $(head -c 200 "$GW/c14.body")"
-[[ "$(heavy_wire_count_after case14 '^EGRESS ')" == 0 ]] || heavy_fail "case 14: the cold POST opened a tunnel"
+[[ "$(heavy_wire_count_after case14 "$EGRESS")" == 0 ]] || heavy_fail "case 14: the cold POST opened a tunnel"
 heavy_log "CASE 14 (first half) OK"
 
 # The second half: a want naming the blocked tag's object, which no filtered
@@ -553,7 +560,7 @@ client "$GW/c14b-kept.err" git -C "$GW/c14b" fetch -q "$BASE/$RUBY_BUILD" "$KEPT
 [[ "$(fgit "$GW/c14b" cat-file -t "$KEPT_OBJ")" == tag ]] || heavy_fail "case 14: the kept tag object did not arrive"
 heavy_wire_re_after case14-blocked "POST /proxy/$REG/$RUBY_BUILD/git-upload-pack -> 200 .*Git-Protocol: version=2" \
   "case 14: git's fetch by id never reached the instance"
-[[ "$(heavy_wire_count_after case14-blocked '^EGRESS ')" == 0 ]] || heavy_fail "case 14: a want on a fresh mirror opened a tunnel"
+[[ "$(heavy_wire_count_after case14-blocked "$EGRESS")" == 0 ]] || heavy_fail "case 14: a want on a fresh mirror opened a tunnel"
 heavy_log "CASE 14 (second half) OK (ERR not our ref $TAG_OBJ, by curl and by git fetch; $KEPT_OBJ fetched)"
 
 # ── 15. An upstream that redirects: refused, the credential stays home ─────
@@ -564,7 +571,7 @@ client "$GW/c15.err" git clone -q "$HEAVY_TAP_BASE/proxy/$MOVED/acme/moved" "$GW
 (( rc == 128 )) || { cat "$GW/c15.err" >&2; heavy_fail "case 15: expected exit 128, got $rc"; }
 heavy_client_must_say "$GW/c15.err" "fatal: remote error: upstream redirected the mirror fetch of acme/moved" \
   "case 15: git did not print the fixed redirect refusal"
-heavy_wire_re_after case15 "^FORGE GET /acme/moved[.]git/info/refs[?]service=git-upload-pack host=localhost:$HEAVY_GIT_FORGE_PORT [|] Authorization: Bearer" \
+heavy_wire_re_after case15 "^FORGE GET /acme/moved[.]git/info/refs[?]service=git-upload-pack host=localhost:$HEAVY_GIT_FORGE_PORT [|] Authorization: Basic" \
   "case 15: the mirror fetch never reached the configured forge with its credential"
 [[ "$(heavy_wire_count_after case15 '^FORGE .*/elsewhere')" == 0 ]] \
   || heavy_fail "case 15: the redirect was followed to the other host"
@@ -657,15 +664,17 @@ printf '[package]\nname = "heavy-git-dep-closed"\nversion = "0.1.0"\nedition = "
   "$FORGE" > "$GW/c18/Cargo.toml"
 : > "$GW/c18/src/lib.rs"
 c18() {  # <mark> <stderr> <fetch-with-cli> — cargo fetch with only the env form
-  heavy_mark "$1"
+  local mark="$1" err="$2" cli="$3"
+  heavy_mark "$mark"
   # shellcheck source=/dev/null
   ( set -a; . "$GW/c18.env"; set +a
     export GIT_CONFIG_KEY_0=core.askPass GIT_CONFIG_VALUE_0=
-    CARGO_HOME="$GW/cargo18-$3" CARGO_NET_GIT_FETCH_WITH_CLI="$3" CLIENT_GITCONFIG=/dev/null \
-      client "$2" cargo fetch --manifest-path "$GW/c18/Cargo.toml" )
+    CARGO_HOME="$GW/cargo18-$cli" CARGO_NET_GIT_FETCH_WITH_CLI="$cli" CLIENT_GITCONFIG=/dev/null \
+      client "$err" cargo fetch --manifest-path "$GW/c18/Cargo.toml" )
 }
 c18_reached() {
-  heavy_wire_re_seen_after "$1" "POST /proxy/$PRIVATE/acme/crate([.]git)?/git-upload-pack -> 200 .*Authorization: Bearer"
+  local mark="$1"
+  heavy_wire_re_seen_after "$mark" "POST /proxy/$PRIVATE/acme/crate([.]git)?/git-upload-pack -> 200 .*Authorization: Bearer"
 }
 rc=0
 c18 case18 "$GW/c18.err" false || rc=$?

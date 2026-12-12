@@ -111,7 +111,10 @@ impl GitStores {
             );
             facets.insert(reg.name.clone(), facet);
         }
-        *self.swept.write().unwrap_or_else(|p| p.into_inner()) = swept;
+        *self
+            .swept
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = swept;
         Ok(facets)
     }
 
@@ -140,7 +143,11 @@ impl GitStores {
     }
 
     async fn sweep_once(&self) {
-        let swept = self.swept.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let swept = self
+            .swept
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let heads = PgGitHeads::new(self.pool.clone());
         let off = days(GitConfig::default().removed_grace_days);
         let removal_grace =
@@ -221,10 +228,21 @@ fn git_remote(reg: &RegistryConfig, git: &GitConfig) -> anyhow::Result<String> {
 }
 
 /// The forge credential, as a header to the remote only. A custom header
-/// credential has no git form and is not sent.
+/// credential has no git form and is not sent. GitHub's and GitLab's git
+/// endpoints refuse a bearer (401), so their token goes as Basic.
 fn credential(reg: &RegistryConfig) -> Option<GitCredential> {
     match &reg.upstream_auth {
-        Some(UpstreamAuthConfig::Bearer(b)) => Some(GitCredential::Bearer(b.token.clone())),
+        Some(UpstreamAuthConfig::Bearer(b)) => Some(match reg.registry_type {
+            RegistryKind::Github => GitCredential::Basic {
+                username: "x-access-token".into(),
+                password: b.token.clone(),
+            },
+            RegistryKind::Gitlab => GitCredential::Basic {
+                username: "oauth2".into(),
+                password: b.token.clone(),
+            },
+            _ => GitCredential::Bearer(b.token.clone()),
+        }),
         Some(UpstreamAuthConfig::Basic(b)) => Some(GitCredential::Basic {
             username: b.username.clone(),
             password: b.password.clone(),
@@ -248,6 +266,20 @@ mod tests {
         ))
         .unwrap();
         w.registries.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_bearer_goes_as_basic_where_the_forge_git_refuses_it() {
+        let with_token = |kind| {
+            let mut r = reg(kind, None);
+            r.upstream_auth = toml::from_str("type = \"bearer\"\ntoken = \"t\"").ok();
+            assert!(r.upstream_auth.is_some());
+            credential(&r)
+        };
+        let basic = |c: Option<GitCredential>, user: &str| matches!(c, Some(GitCredential::Basic { username, password }) if username == user && password == "t");
+        assert!(basic(with_token("github"), "x-access-token"));
+        assert!(basic(with_token("gitlab"), "oauth2"));
+        assert!(matches!(with_token("forgejo"), Some(GitCredential::Bearer(t)) if t == "t"));
     }
 
     #[test]

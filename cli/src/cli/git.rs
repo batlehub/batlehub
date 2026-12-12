@@ -184,27 +184,33 @@ async fn export(
     }
     let manifest_bytes = manifest.to_signed_bytes()?;
     let signature = signing.sign(&manifest_bytes).to_bytes();
-    let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
-    let mut unreadable: Option<std::io::Error> = None;
-    let written = write_bundle(
-        std::io::BufWriter::new(file),
-        &manifest,
-        &signature,
-        |digest| {
-            let f = blobs.get_mut(digest)?;
-            let mut bytes = Vec::new();
-            match f.rewind().and_then(|()| f.read_to_end(&mut bytes)) {
-                Ok(_) => Some(bytes),
-                Err(e) => {
-                    unreadable.get_or_insert(e);
-                    None
+    let path = out.to_path_buf();
+    let (manifest, written) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let file =
+            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        let mut unreadable: Option<std::io::Error> = None;
+        let written = write_bundle(
+            std::io::BufWriter::new(file),
+            &manifest,
+            &signature,
+            |digest| {
+                let f = blobs.get_mut(digest)?;
+                let mut bytes = Vec::new();
+                match f.rewind().and_then(|()| f.read_to_end(&mut bytes)) {
+                    Ok(_) => Some(bytes),
+                    Err(e) => {
+                        unreadable.get_or_insert(e);
+                        None
+                    }
                 }
-            }
-        },
-    )?;
-    if let Some(e) = unreadable {
-        anyhow::bail!("reading a spooled object back for {}: {e}", out.display());
-    }
+            },
+        )?;
+        if let Some(e) = unreadable {
+            anyhow::bail!("reading a spooled object back for {}: {e}", path.display());
+        }
+        Ok((manifest, written))
+    })
+    .await??;
     let repos: std::collections::BTreeSet<&str> = manifest
         .entries
         .iter()
