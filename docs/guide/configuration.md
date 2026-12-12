@@ -481,6 +481,12 @@ url  = "redis://localhost:6379"
 |---|---|---|---|
 | `type` | string | `"memory"` | `"memory"`, `"postgres"`, or `"redis"` |
 | `url` | string | — | Redis connection URL; required when `type = "redis"`. Format: `redis://[:<password>@]<host>[:<port>][/<db>]` or `rediss://…` for TLS. |
+| `memory_tier_ttl_seconds` | integer | `0` | Seconds a metadata entry read from `postgres` or `redis` is also kept in this process, so a repeat read costs no round trip. `0` turns the tier off; it has no effect with `type = "memory"`. What another replica writes or invalidates is seen up to this long late. Restart-only. |
+| `memory_tier_max_entries` | integer | `10000` | Entries the in-process tier holds at most; the oldest half goes when it is full. |
+
+> **The memory tier trades RAM for latency.** Leave it off where memory costs
+> more than time; a few seconds is enough to absorb the repeated reads of a
+> busy package.
 
 #### Backend comparison
 

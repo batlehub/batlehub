@@ -428,14 +428,10 @@ pub(super) async fn list_packages_impl(
     pool: &PgPool,
     filter: PackageFilter,
 ) -> Result<Vec<PackageSummary>, CoreError> {
-    // `ps` is filtered, ordered, and paginated in the `page` CTE *before* the
-    // LATERAL joins run, so the correlated access_events subqueries only ever
-    // execute against the `limit` rows actually returned — not every row
-    // matching the WHERE clause. Safe because ORDER BY only references `page`
-    // (i.e. `ps`) columns, never the joined access_events aggregates.
+    // `ps` is filtered, ordered, and paginated in the `page` CTE before the
+    // stats join, so the join only reads the `limit` rows returned.
     let visibility = viewer_predicate("$8", "$9", "$10");
     let readable = super::readable_predicate("$11", "ps.registry", "ps.package_name");
-    let count_limit = batlehub_core::entities::ACCESS_COUNT_CAP + 1;
     let sql = format!(
         r#"
         WITH page AS (
@@ -470,42 +466,14 @@ pub(super) async fn list_packages_impl(
             page.block_reason,
             page.blocked_by,
             page.blocked_at,
-            COALESCE(ae_counts.access_count, 0) AS access_count,
-            ae_last.last_accessed,
-            ae_user.last_accessed_by
+            COALESCE(st.access_count, 0) AS access_count,
+            st.last_accessed,
+            st.last_accessed_by
         FROM page
-        -- Counted up to one past the cap (ACCESS_COUNT_CAP), so a row costs at
-        -- most that many index entries however often the version was pulled.
-        LEFT JOIN LATERAL (
-            SELECT COUNT(*) AS access_count FROM (
-                SELECT 1
-                FROM access_events ae
-                WHERE ae.registry       = page.registry
-                  AND ae.package_name   = page.package_name
-                  AND ae.package_version = page.package_version
-                LIMIT {count_limit}
-            ) capped
-        ) ae_counts ON true
-        -- The first entry of idx_access_events_pkg (… created_at DESC).
-        LEFT JOIN LATERAL (
-            SELECT ae.created_at AS last_accessed
-            FROM access_events ae
-            WHERE ae.registry       = page.registry
-              AND ae.package_name   = page.package_name
-              AND ae.package_version = page.package_version
-            ORDER BY ae.created_at DESC
-            LIMIT 1
-        ) ae_last ON true
-        LEFT JOIN LATERAL (
-            SELECT ae2.user_id AS last_accessed_by
-            FROM access_events ae2
-            WHERE ae2.registry       = page.registry
-              AND ae2.package_name   = page.package_name
-              AND ae2.package_version = page.package_version
-              AND ae2.outcome = 'allowed'
-            ORDER BY ae2.created_at DESC
-            LIMIT 1
-        ) ae_user ON true
+        -- Kept as access_events is written (migration 083).
+        LEFT JOIN package_access_stats st
+          ON st.registry = page.registry AND st.package_name = page.package_name
+         AND st.package_version = page.package_version
         ORDER BY page.registry, page.package_name, page.package_version
         "#
     );

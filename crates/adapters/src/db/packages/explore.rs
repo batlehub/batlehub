@@ -338,8 +338,9 @@ fn explore_sql(order: &str, visibility: &str) -> String {
             ) AS newest_yanked
         FROM agg
         LEFT JOIN LATERAL (
-            SELECT COUNT(*)::bigint AS total_downloads, MAX(created_at) AS last_accessed
-            FROM access_events
+            SELECT COALESCE(SUM(access_count), 0)::bigint AS total_downloads,
+                   MAX(last_accessed) AS last_accessed
+            FROM package_access_stats
             WHERE registry = agg.registry AND package_name = agg.package_name
         ) ae ON true
         -- What this instance actually holds. `agg` is built from

@@ -2,6 +2,8 @@ pub mod banner_memory;
 pub use banner_memory::InMemoryBannerStore;
 pub mod in_memory;
 pub use in_memory::InMemoryCacheStore;
+pub mod memory_tier;
+pub use memory_tier::MemoryTierCacheStore;
 
 #[cfg(feature = "db-postgres")]
 pub mod postgres;

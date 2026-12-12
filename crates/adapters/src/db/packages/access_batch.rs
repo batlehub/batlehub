@@ -168,6 +168,9 @@ async fn insert_batch(pool: &PgPool, batch: &[AccessEvent]) -> Result<(), sqlx::
     let mut reason_code = Vec::with_capacity(n);
     let mut status_id = Vec::with_capacity(n);
     let mut creates = Vec::with_capacity(n);
+    // One `package_statuses` row per coordinate, however often the batch
+    // repeats it: a repeat would only probe the conflict index again.
+    let mut seen = std::collections::HashSet::new();
     for e in batch {
         let (o, d) = match &e.result {
             AccessResult::Allowed => ("allowed", None),
@@ -193,16 +196,17 @@ async fn insert_batch(pool: &PgPool, batch: &[AccessEvent]) -> Result<(), sqlx::
         reason_code.push(e.reason_code.clone());
         status_id.push(Uuid::new_v4());
         // Same rule as `record_access_impl`.
+        let qualifies = matches!(e.result, AccessResult::Allowed)
+            && matches!(
+                e.action,
+                AccessAction::Download
+                    | AccessAction::ViewMetadata
+                    | AccessAction::Block
+                    | AccessAction::Unblock
+            );
         creates.push(
-            p.is_some()
-                && matches!(e.result, AccessResult::Allowed)
-                && matches!(
-                    e.action,
-                    AccessAction::Download
-                        | AccessAction::ViewMetadata
-                        | AccessAction::Block
-                        | AccessAction::Unblock
-                ),
+            qualifies
+                && p.is_some_and(|p| seen.insert((&p.registry, &p.name, &p.version, &p.artifact))),
         );
     }
     let query = sqlx::query(

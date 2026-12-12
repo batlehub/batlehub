@@ -258,6 +258,20 @@ pub struct CacheConfig {
     /// Format: `redis://[:<password>@]<host>[:<port>][/<db>]`
     /// or `rediss://...` for TLS.
     pub url: Option<String>,
+    /// Seconds an entry read from a `postgres` or `redis` cache is kept in this
+    /// process and served from memory. `0` (default) turns the tier off. What
+    /// another replica writes or invalidates is seen up to this long late;
+    /// what this one does is seen at once. Restart-only.
+    #[serde(default)]
+    pub memory_tier_ttl_seconds: u64,
+    /// Entries the in-process tier holds at most; the oldest half goes when
+    /// it is full.
+    #[serde(default = "default_memory_tier_max_entries")]
+    pub memory_tier_max_entries: usize,
+}
+
+fn default_memory_tier_max_entries() -> usize {
+    10_000
 }
 
 /// Backend selected by `[cache] type`. An unknown value is a load error, not a
@@ -279,6 +293,8 @@ impl Default for CacheConfig {
         Self {
             cache_type: CacheBackend::Memory,
             url: None,
+            memory_tier_ttl_seconds: 0,
+            memory_tier_max_entries: default_memory_tier_max_entries(),
         }
     }
 }

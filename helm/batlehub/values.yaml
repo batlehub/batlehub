@@ -337,6 +337,8 @@ config:
   # cache:
   #   type: "redis"   # memory | postgres | redis
   #   url: "redis://localhost:6379"
+  #   memory_tier_ttl_seconds: 5      # 0 (default): off; serves hits from this pod's memory
+  #   memory_tier_max_entries: 10000
 
   # ── [limits] ────────────────────────────────────────────────────────────────
   # limits:

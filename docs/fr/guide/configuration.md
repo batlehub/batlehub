@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: 8cb6bc5afe73de17
+sourceHash: da465e7d5c9f1b73
 ---
 
 # Référence de configuration
@@ -545,6 +545,12 @@ url  = "redis://localhost:6379"
 |---|---|---|---|
 | `type` | chaîne | `"memory"` | `"memory"`, `"postgres"` ou `"redis"` |
 | `url` | chaîne | — | URL de connexion Redis ; obligatoire quand `type = "redis"`. Format : `redis://[:<password>@]<host>[:<port>][/<db>]`, ou `rediss://…` pour TLS. |
+| `memory_tier_ttl_seconds` | entier | `0` | Durée en secondes pendant laquelle une entrée lue dans `postgres` ou `redis` est aussi gardée dans le processus : une relecture ne coûte alors aucun aller-retour. `0` désactive ce niveau ; il n'a pas d'effet avec `type = "memory"`. Ce qu'un autre réplica écrit ou invalide est vu jusqu'à cette durée en retard. Lu au démarrage seulement. |
+| `memory_tier_max_entries` | entier | `10000` | Nombre maximal d'entrées gardées en mémoire ; la moitié la plus ancienne part quand il est atteint. |
+
+> **Le niveau mémoire échange de la RAM contre de la latence.** Laissez-le
+> désactivé là où la mémoire coûte plus cher que le temps ; quelques secondes
+> suffisent à absorber les relectures d'un paquet très demandé.
 
 #### Comparaison des backends
 

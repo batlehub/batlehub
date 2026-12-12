@@ -8,6 +8,7 @@ mod actions_oidc;
 mod artifact_meta;
 mod local_registry;
 mod pg_access_count_cap;
+mod pg_access_stats;
 mod pg_advisory;
 mod pg_air_gap;
 mod pg_audit_lifecycle;

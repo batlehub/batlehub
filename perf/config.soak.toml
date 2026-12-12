@@ -46,6 +46,8 @@ path = "./tmp/soak-storage"
 # the shape that ships.
 [cache]
 type = "postgres"
+# The in-process tier, on so the soak watches its memory stay bounded.
+memory_tier_ttl_seconds = 5
 
 # ── Token auth ────────────────────────────────────────────────────────────────
 # The same two tokens as config.perf.toml, because `perf/k6/config.js` defaults

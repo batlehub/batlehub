@@ -328,6 +328,11 @@ pub fn embedded_migrator() -> Migrator {
             "../migrations/081_ref_resolutions_lowercase_repo.sql"
         ),
         mig!(82, "git warm jobs", "../migrations/082_git_warm_jobs.sql"),
+        mig!(
+            83,
+            "package access stats",
+            "../migrations/083_package_access_stats.sql"
+        ),
     ])
 }
 
