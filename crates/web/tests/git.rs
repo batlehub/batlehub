@@ -1,8 +1,3 @@
-//! RFC 0056 §13, Integration: git over smart HTTP against an in-memory
-//! mirror — the route table of §4.2, its order of checks, and the request
-//! bounds of §6.5. The mirror answers a text naming what reached it, so a
-//! test sees which refs the service advertised and whether it fetched.
-
 use crate::common;
 #[allow(unused_imports)]
 use common::*;
@@ -27,8 +22,6 @@ const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ADV: &str = "application/x-git-upload-pack-advertisement";
 
-/// Who may do what: admin everything, the user `releases:read` only (an
-/// authenticated non-reader of source), anonymous nothing.
 fn closed() -> RbacFixture {
     RbacFixture {
         roles: HashMap::from([
@@ -40,7 +33,6 @@ fn closed() -> RbacFixture {
     }
 }
 
-/// Everyone may clone.
 fn open() -> RbacFixture {
     RbacFixture {
         roles: HashMap::from([
@@ -82,8 +74,6 @@ fn snapshot(
     }
 }
 
-/// A forge registry `name` of `kind` with `[git]` on for `repos` (off when
-/// `None`), grants from `perms`, and short waits.
 async fn lab(
     name: &str,
     kind: &str,
@@ -95,7 +85,6 @@ async fn lab(
     build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
 }
 
-/// [`lab`]'s parts, for a test that edits the chain or blocks a version first.
 async fn lab_parts(
     name: &str,
     kind: &str,
@@ -177,8 +166,6 @@ fn header<'a>(resp: &'a actix_web::dev::ServiceResponse, name: &str) -> &'a str 
         .unwrap_or_default()
 }
 
-// ── §4.2's route table ──────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn the_advertisement_is_served_with_git_s_headers() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -216,7 +203,6 @@ async fn a_cold_post_runs_every_step_and_answers_with_a_result() {
     assert!(body.starts_with("upload-pack v2 gen 1\n"), "{body}");
     assert!(body.ends_with("0014command=ls-refs\n0000"), "{body}");
 
-    // A POST is checked like a GET: anonymous is challenged.
     let resp = call_service(
         &app,
         TestRequest::post()
@@ -228,9 +214,6 @@ async fn a_cold_post_runs_every_step_and_answers_with_a_result() {
     assert_eq!(resp.status(), 401);
 }
 
-/// Protocol v0 (§4.2, phase 3): a request without `Git-Protocol: version=2`
-/// — libgit2, so cargo — reaches the mirror as v0, the `GET` and the `POST`
-/// alike, after the same steps as v2.
 #[actix_web::test]
 async fn a_request_without_git_protocol_is_v0_on_both_routes() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -272,7 +255,6 @@ async fn a_request_without_git_protocol_is_v0_on_both_routes() {
         "the round reached the mirror whole: {body}"
     );
 
-    // v0 is checked like v2: anonymous on a closed registry is challenged.
     let resp = call_service(
         &app,
         TestRequest::get()
@@ -284,8 +266,6 @@ async fn a_request_without_git_protocol_is_v0_on_both_routes() {
     assert_eq!(mirror.refresh_calls(), 0);
 }
 
-/// A shallow fetch (`deepen 1`) is not refused at the route: it reaches the
-/// mirror as sent, in both protocol versions.
 #[actix_web::test]
 async fn a_shallow_request_reaches_the_mirror_whole() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -370,13 +350,10 @@ async fn with_git_off_a_git_path_is_no_route_s_404() {
     assert_eq!(mirror.refresh_calls(), 0);
 }
 
-// ── the order of checks ────────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn anonymous_is_challenged_and_a_non_reader_refused_before_the_allowlist() {
     let mirror = Arc::new(InMemoryGitMirror::new());
     let app = gh(&closed(), &mirror).await;
-    // Outside `repos` too: step 2 comes first, so the allowlist is not told.
     for path in ["rbenv/ruby-build", "other/repo"] {
         let resp = call_service(&app, info_refs(path, None).to_request()).await;
         assert_eq!(resp.status(), 401, "{path}");
@@ -425,7 +402,6 @@ async fn outside_repos_is_an_err_and_the_mirror_is_never_fetched() {
     assert_eq!(mirror.refresh_calls(), 0);
 }
 
-/// §14 q16: a namespace grant reaches the repositories under it, and no other.
 #[actix_web::test]
 async fn a_namespace_grant_that_does_not_cover_the_repository_is_refused() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -452,8 +428,6 @@ async fn a_namespace_grant_that_does_not_cover_the_repository_is_refused() {
     assert_eq!(refused.status(), 403);
 }
 
-/// §14 q17: one repository whatever the case of the URL, and the grant is
-/// judged on the lowercased name.
 #[actix_web::test]
 async fn a_mixed_case_path_is_the_lowercased_mirror() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -529,7 +503,6 @@ async fn gitlab_s_dash_path_is_never_read_as_a_repository() {
     .await;
     assert_eq!(resp.status(), 404);
     assert!(text(resp).await.contains("has no route"));
-    // The raw route keeps its path even when it ends in `info/refs`.
     let resp = call_service(
         &app,
         TestRequest::get()
@@ -541,10 +514,6 @@ async fn gitlab_s_dash_path_is_never_read_as_a_repository() {
     assert_eq!(mirror.refresh_calls(), 0);
 }
 
-// ── freshness ──────────────────────────────────────────────────────────────
-
-/// §14 q18: a client that read the advertisement just before a refresh may
-/// still want the tip it saw.
 #[actix_web::test]
 async fn the_previous_generation_s_tips_reach_the_want_check() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -562,8 +531,6 @@ async fn the_previous_generation_s_tips_reach_the_want_check() {
     assert!(body.contains(&format!("previous {A}")), "{body}");
 }
 
-/// §14 q19: a first clone waits on the refresh a bounded time, then tells
-/// the client to retry; the refresh keeps running.
 #[actix_web::test]
 async fn a_waiter_with_no_snapshot_answers_being_fetched_after_its_bound() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -606,8 +573,6 @@ async fn an_unreachable_upstream_with_nothing_held_is_a_fixed_err() {
     );
 }
 
-// ── RegistryInfo (§14 q20) ─────────────────────────────────────────────────
-
 #[actix_web::test]
 async fn registry_info_shows_git_and_only_the_repos_the_caller_reaches() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -615,8 +580,6 @@ async fn registry_info_shows_git_and_only_the_repos_the_caller_reaches() {
     {
         let mut hot = parts.proxy_svc.hot.write().await;
         let mut grants = rbenv_only();
-        // The user reads releases registry-wide (so the registry is listed)
-        // and clones only under `rbenv`.
         grants.registry = Node::new(
             Tier::Registry,
             "registry:gh",
@@ -681,8 +644,6 @@ async fn a_caller_who_clones_nothing_sees_enabled_alone() {
     assert_eq!(gh["git"], serde_json::json!({"enabled": true}));
 }
 
-// ── request bodies (§6.5) ──────────────────────────────────────────────────
-
 const MIB: usize = 1024 * 1024;
 
 fn gzip(data: &[u8], level: u32) -> Vec<u8> {
@@ -691,7 +652,6 @@ fn gzip(data: &[u8], level: u32) -> Vec<u8> {
     gz.finish().unwrap()
 }
 
-/// Bytes gzip cannot shrink.
 fn noise(len: usize) -> Vec<u8> {
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     (0..len)
@@ -721,7 +681,6 @@ async fn bodies_are_bounded_plain_and_gzip_and_deflate_is_refused() {
     assert_eq!(post_status(&app, vec![b'0'; 16 * MIB], None).await, 200);
     assert_eq!(post_status(&app, vec![b'0'; 16 * MIB + 1], None).await, 413);
 
-    // Decompressed: at the 16 MiB bound, and one byte past it.
     assert_eq!(
         post_status(&app, gzip(&vec![b'0'; 16 * MIB], 9), Some("gzip")).await,
         200
@@ -731,7 +690,6 @@ async fn bodies_are_bounded_plain_and_gzip_and_deflate_is_refused() {
         413
     );
 
-    // Compressed: the largest stored gzip within 1 MiB, and one past it.
     let mut n = MIB;
     let at = loop {
         let z = gzip(&noise(n), 0);
@@ -757,14 +715,8 @@ async fn bodies_are_bounded_plain_and_gzip_and_deflate_is_refused() {
     );
 }
 
-// ── phase 4: policy on the advertisement ────────────────────────────────────
-
 const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
-/// `gh` open to everyone, its chain the fixture's block list plus `rules` —
-/// `forge_ref` among them, as `build_policy` gives every forge registry — and
-/// `v1` (at `A`) of `rbenv/ruby-build` blocked by an administrator when
-/// `block_v1`.
 async fn policed(
     mirror: &Arc<InMemoryGitMirror>,
     block_v1: bool,
@@ -826,10 +778,6 @@ fn v0_upload_pack(path: &str, body: String) -> TestRequest {
         .set_payload(body)
 }
 
-/// §4.2, §6.9 case 14: a tag on the admin block list leaves both
-/// advertisements, and a `POST` wanting its SHA reaches the mirror with a ref
-/// view that does not hold it — current generation and previous alike — so
-/// the want check (`git-serve`) answers `ERR not our ref`.
 #[actix_web::test]
 async fn a_blocked_tag_is_neither_advertised_nor_wantable() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -861,10 +809,6 @@ async fn a_blocked_tag_is_neither_advertised_nor_wantable() {
     }
 }
 
-/// §14 q4, phase 6: a commit an RFC 0018 verdict holds, keyed as the tarball
-/// route keys it (the commit, the repository as the client spelled it). Its
-/// tag leaves the v2 (`ls-refs`) and v0 advertisements, a `want` of it is an
-/// `ERR` naming the verdict in both protocols, and the clean tip is served.
 #[actix_web::test]
 async fn a_commit_a_verdict_holds_is_neither_advertised_nor_fetched() {
     use batlehub_core::ports::VerdictRepository;
@@ -933,8 +877,6 @@ async fn a_commit_a_verdict_holds_is_neither_advertised_nor_fetched() {
     assert!(body.starts_with("upload-pack v2 gen 1\n"), "{body}");
 }
 
-/// An age-gated tag (`release_age_gate`, on the tag's date) is absent until
-/// it is old enough, then listed; the branch is never age-gated.
 #[actix_web::test]
 async fn an_age_gated_tag_appears_once_it_is_old_enough() {
     let mirror = Arc::new(InMemoryGitMirror::new());
@@ -958,9 +900,6 @@ async fn an_age_gated_tag_appears_once_it_is_old_enough() {
     assert!(body.contains(&tag), "old enough: {body}");
 }
 
-/// RFC 0019's `tag_moved = "deny"` (the default): a tag the ref table saw at
-/// another commit is withheld from both advertisements, and the move stays
-/// recorded in the table.
 #[actix_web::test]
 async fn a_moved_tag_is_withheld_under_deny_and_recorded() {
     use batlehub_core::ports::{RefResolutionRepository, StoredRefResolution};
@@ -1002,8 +941,6 @@ async fn a_moved_tag_is_withheld_under_deny_and_recorded() {
     assert_eq!((row.sha.as_str(), row.previous.as_deref()), (A, Some(C)));
 }
 
-// ── §14 q19: the admin warm path ────────────────────────────────────────────
-
 fn warm(registry: &str, token: &str, repos: Option<&[&str]>) -> TestRequest {
     let req = TestRequest::post()
         .uri(&format!("/api/v1/admin/registries/{registry}/git/warm"))
@@ -1014,7 +951,6 @@ fn warm(registry: &str, token: &str, repos: Option<&[&str]>) -> TestRequest {
     }
 }
 
-/// Poll the job until it ends.
 async fn finished<S: TestService>(app: &S, id: &str) -> serde_json::Value {
     for _ in 0..100 {
         let v = get_json(app, &format!("/api/v1/admin/registries/gh/git/warm/{id}")).await;
@@ -1055,7 +991,6 @@ async fn the_warm_route_answers_202_runs_the_job_and_skips_the_globs() {
     assert_eq!(done["items"][0]["result"], "updated", "{done}");
     assert_eq!(mirror.refresh_calls(), 1);
 
-    // Within branch_ttl_secs: fresh, not fetched again.
     let resp = call_service(
         &app,
         warm("gh", ADMIN_TOKEN, Some(&["RBenv/Ruby-Build.git"])).to_request(),
@@ -1126,8 +1061,6 @@ async fn a_registry_without_git_has_no_warm_route() {
     assert!(text(resp).await.contains("has no [git] facet"));
 }
 
-// ── §4.4: the console's mirror line and `git.too-large` ─────────────────────
-
 fn status(registry: &str, token: &str) -> TestRequest {
     TestRequest::get()
         .uri(&format!("/api/v1/admin/registries/{registry}/git"))
@@ -1155,14 +1088,12 @@ async fn the_mirror_line_counts_entries_snapshots_and_the_too_large() {
     let mirror = Arc::new(InMemoryGitMirror::new());
     let snap = |path| snapshot(RegistryKind::Github, "gh", path, 1, A);
     mirror.put(with_pack(snap("rbenv/ruby-build"), 1000, 100));
-    // Held, older than the TTL, then refused as too large: served stale.
     let mut old = with_pack(snap("pyenv/pyenv"), 5000, 0);
     old.fetched_at = chrono::Utc::now() - chrono::Duration::days(2);
     mirror.put(old);
     mirror.on_refresh(Err(GitMirrorError::TooLarge));
     let app = gh(&closed(), &mirror).await;
     warmed(&app, "pyenv/pyenv").await;
-    // A glob's repository refused at its first fetch: nothing held.
     warmed(&app, "pyenv/pyenv-virtualenv").await;
 
     let resp = call_service(&app, status("gh", ADMIN_TOKEN).to_request()).await;
@@ -1186,13 +1117,11 @@ async fn the_mirror_line_hides_what_the_caller_cannot_clone() {
     let snap = |path| snapshot(RegistryKind::Github, "gh", path, 1, A);
     mirror.put(with_pack(snap("rbenv/ruby-build"), 10, 0));
     mirror.put(with_pack(snap("pyenv/pyenv"), 20, 0));
-    // A head no `repos` entry lists any more: counted for nobody.
     mirror.put(with_pack(snap("gone/away"), 40, 0));
     let parts = local_registry_app_parts("gh", "github", RegistryMode::Proxy, None);
     {
         let mut hot = parts.proxy_svc.hot.write().await;
         let mut grants = rbenv_only();
-        // Everyone reads the registry's state; only the admin clones outside `rbenv`.
         grants.registry = Node::new(
             Tier::Registry,
             "registry:gh",
@@ -1225,8 +1154,6 @@ async fn the_mirror_line_hides_what_the_caller_cannot_clone() {
     assert_eq!(line(&admin), (2.into(), 2.into(), 30.into()), "{admin}");
 }
 
-/// `[git]` off is the registry's `404`, as on the warm route: the console
-/// draws no line from it.
 #[actix_web::test]
 async fn the_mirror_line_is_404_with_git_off_and_403_without_system_read() {
     let mirror = Arc::new(InMemoryGitMirror::new());

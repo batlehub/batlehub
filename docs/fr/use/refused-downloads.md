@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/refused-downloads.md
-sourceHash: f460eb5eb497d937
+sourceHash: 4920153f59da6437
 ---
 
 # Pourquoi un téléchargement est refusé
@@ -372,10 +372,10 @@ ou refuse. Vérifiez le script, et épinglez-le à un commit.
 #### Par git {#forge-git}
 
 Un clone ou un fetch passant par le miroir git d'un registre (voir
-[Cloner avec git](/use/git#refusals), en anglais) ne porte pas de code de
+[Cloner avec git](/fr/use/git#refusals)) ne porte pas de code de
 raison. Un tag que la politique bloque n'est pas annoncé : git répond
-`Remote branch … not found in upstream origin`, et `batlehub-cli why
-<registre>/<propriétaire>/<dépôt>@<tag>` nomme la règle. Les autres refus
+`Remote branch … not found in upstream origin`, et
+`batlehub-cli why <registre>/<propriétaire>/<dépôt>@<tag>` nomme la règle. Les autres refus
 arrivent sous la forme `fatal: remote error: …` : `repository allowlist: …`
 pour un dépôt absent de `[git] repos`, `… exceeds max_repo_bytes …`,
 `upstream unreachable and no mirror … is held` et `server busy, retry`. cargo

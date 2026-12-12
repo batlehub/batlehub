@@ -3401,11 +3401,6 @@ async fn a_caffeine_registry_publishes_and_serves_with_no_upstream() {
         .is_empty());
 }
 
-/// RFC 0056 §5.5, §13: git mirrors travel in their own version-2 bundle — the
-/// export streamed unsigned by the connected instance, signed as the CLI
-/// signs it, imported through the disconnected instance's mirror and served
-/// from there; and a manifest that declares too low or too high a version for
-/// what it carries is refused whole.
 mod git_mirror {
     use super::*;
     use std::collections::{BTreeMap, HashMap};
@@ -3439,8 +3434,6 @@ mod git_mirror {
         }
     }
 
-    /// A github registry `gh` with `[git]` on for `rbenv/*`, its mirror
-    /// `mirror`, air-gapped when `air_gapped`, trusting `public`.
     async fn lab(
         mirror: Arc<InMemoryGitMirror>,
         air_gapped: bool,
@@ -3485,7 +3478,6 @@ mod git_mirror {
             repo: GitRepo::parse(RegistryKind::Github, "gh", path).unwrap(),
             generation: 41,
             previous: None,
-            // A month old: only the air gap's freeze makes it fresh.
             fetched_at: chrono::Utc::now() - chrono::Duration::days(30),
             head: Some("refs/heads/main".into()),
             refs: vec![GitRef {
@@ -3498,7 +3490,6 @@ mod git_mirror {
         }
     }
 
-    /// The export read back: the manifest (last) and the blobs by digest.
     fn unpack(tar_bytes: &[u8]) -> (BundleManifest, BTreeMap<String, Vec<u8>>, Vec<String>) {
         let mut archive = tar::Archive::new(tar_bytes);
         let mut names = Vec::new();
@@ -3591,7 +3582,6 @@ mod git_mirror {
         assert_eq!(v["rejected"], 0, "{v}");
         assert_eq!(v["imported"], manifest.entries.len(), "{v}");
 
-        // Cloned from the import, with no refresh: the instance is frozen.
         let resp = call_service(
             &disconnected,
             TestRequest::get()
@@ -3616,7 +3606,6 @@ mod git_mirror {
         let (manifest, blobs) = exported(&signing, &public).await;
         let mirror = Arc::new(InMemoryGitMirror::new());
         let disconnected = lab(Arc::clone(&mirror), true, &public).await;
-        // What an instance built before RFC 0056 reads, and one from the future.
         for version in [BUNDLE_VERSION, BUNDLE_VERSION_GIT + 1] {
             let m = BundleManifest {
                 bundle_version: version,

@@ -209,7 +209,7 @@ Côté client, une règle `insteadOf` par entrée, que
 
 Les clés sont dans [Configuration § Miroirs git](/fr/guide/configuration#git-mirrors) ;
 les identifiants, les refus et les limites sont sur
-[Cloner avec git](/use/git) (en anglais).
+[Cloner avec git](/fr/use/git).
 
 ## Authentification
 

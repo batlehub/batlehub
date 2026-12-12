@@ -273,7 +273,7 @@ comportements sont dans la [référence de la CLI](/fr/use/cli#setup-apply).
 
 ## Miroirs git {#git-mirrors}
 
-Un registre de forge avec `[git]` activé (voir [Cloner avec git](/use/git),
+Un registre de forge avec `[git]` activé (voir [Cloner avec git](/fr/use/git),
 en anglais) traverse la coupure dans son propre bundle. Côté connecté,
 remplissez les miroirs, puis exportez-les :
 
