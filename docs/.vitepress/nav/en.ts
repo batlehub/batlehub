@@ -346,6 +346,14 @@ export const sidebar = {
           text: "TD-0007 — The shortcut: ledger, ranked",
           link: "/techdebt/0007-shortcut-ledger",
         },
+        {
+          text: "TD-0008 — Range on every kind",
+          link: "/techdebt/0008-range-on-every-kind",
+        },
+        {
+          text: "TD-0009 — Fill resume after takeover",
+          link: "/techdebt/0009-fill-resume-after-takeover",
+        },
       ],
     },
   ],
@@ -436,6 +444,15 @@ export const sidebar = {
         {
           text: "0057 — Publish audit",
           link: "/rfc/0057-publish-audit-events",
+        },
+      ],
+    },
+    {
+      text: "Ready to build",
+      items: [
+        {
+          text: "0058 — Hugging Face Hub",
+          link: "/rfc/0058-huggingface-hub",
         },
       ],
     },
