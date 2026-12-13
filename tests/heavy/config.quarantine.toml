@@ -400,3 +400,37 @@ command = "${HEAVY_POSTMORTEM}"
 online = true
 timeline = false
 endpoints = { crates = "${HEAVY_PM_CRATES}", github = "http://127.0.0.1:9" }
+
+# ── Step 15 (RFC 0056 phase 6): a clone meets the verdict ────────────────────
+#
+# The repository lives on the suite's TLS forge (git_fixtures.py). The API
+# upstream is a dead port: the tarball of a full SHA is dated by the forge's
+# commit API, so its first contact is the open-ended `TIMESTAMP_MISSING` hold
+# step 15 clones into. `mature_age_secs` serves the 2020-dated tags unscanned
+# until then.
+[[registries]]
+type = "github"
+name = "github-git-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["http://127.0.0.1:9"]
+
+[registries.rbac]
+anonymous = []
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.security]
+mode = "block"
+min_age_secs = 3600
+mature_age_secs = 86400
+scanners = ["osv"]
+required_scanners = ["osv"]
+max_severity = "high"
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/widget"]
+remote = "https://localhost:${HEAVY_GIT_FORGE_PORT}"

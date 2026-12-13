@@ -325,6 +325,38 @@ impl VerdictRepository for PgVerdictRepository {
             .collect())
     }
 
+    async fn get_many_with_findings(
+        &self,
+        coords: &[PackageId],
+    ) -> Result<Vec<Option<Verdict>>, CoreError> {
+        let mut found = self.get_many(coords).await?;
+        let mut by_registry: HashMap<&str, Vec<(String, String)>> = HashMap::new();
+        for v in found.iter().flatten() {
+            by_registry
+                .entry(v.package.registry.as_str())
+                .or_default()
+                .push((v.package.name.clone(), v.package.version.clone()));
+        }
+        let mut findings = HashMap::new();
+        for (registry, mut held) in by_registry {
+            // A coordinate asked twice is joined once, or its findings double.
+            held.sort();
+            held.dedup();
+            for (k, f) in self.findings_for_many(registry, &held).await? {
+                findings.insert((registry.to_owned(), k.0, k.1), f);
+            }
+        }
+        for v in found.iter_mut().flatten() {
+            let key = (
+                v.package.registry.clone(),
+                v.package.name.clone(),
+                v.package.version.clone(),
+            );
+            v.findings = findings.get(&key).cloned().unwrap_or_default();
+        }
+        Ok(found)
+    }
+
     /// Findings are not loaded: the listing filter reads states and clocks.
     async fn list_for_package(
         &self,
@@ -336,6 +368,27 @@ impl VerdictRepository for PgVerdictRepository {
                     available_at, evaluated_at, last_scanned_at, scanners_done
              FROM artifact_verdicts
              WHERE registry = $1 AND package_name = $2",
+        )
+        .bind(registry)
+        .bind(package)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        rows.iter()
+            .map(|r| Self::row_to_verdict(r, Vec::new()))
+            .collect()
+    }
+
+    async fn list_for_package_any_case(
+        &self,
+        registry: &str,
+        package: &str,
+    ) -> Result<Vec<Verdict>, CoreError> {
+        let rows = sqlx::query(
+            "SELECT registry, package_name, version, state, reason_codes, policy_ref,
+                    available_at, evaluated_at, last_scanned_at, scanners_done
+             FROM artifact_verdicts
+             WHERE registry = $1 AND lower(package_name) = lower($2)",
         )
         .bind(registry)
         .bind(package)

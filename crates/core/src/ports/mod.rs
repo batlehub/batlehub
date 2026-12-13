@@ -6,6 +6,7 @@ pub mod banner;
 pub mod cluster;
 pub mod config_change;
 pub mod forge;
+pub mod git_mirror;
 pub mod governance;
 pub mod notification;
 pub mod ops;
@@ -38,6 +39,11 @@ pub use forge::{
     budget_allows, token_fingerprint, AttestationQuery, BudgetRole, ForgeCommit, ForgeRegistry,
     ForgeRepository, ForgeTag, RateLimitBudget, RateLimitObservation, RefResolutionRepository,
     ResolvedTarget, StoredRefResolution,
+};
+pub use git_mirror::{
+    GitAdvertisedRef, GitMirror, GitMirrorError, GitObject, GitObjectStream, GitProtocol,
+    GitRefView, GitRefreshOutcome, GitRefreshPolicy, GitRequest, GitWarmJobs, InProcessGitWarmJobs,
+    GIT_LEASE_PREFIX,
 };
 pub use governance::{
     version_node_key, BetaChannelEntry, BetaChannelPort, GrantRepository, NodeKind, OrgDump,

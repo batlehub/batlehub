@@ -34,8 +34,8 @@ use chrono::{DateTime, Utc};
 use libfuzzer_sys::fuzz_target;
 
 use batlehub_core::services::bundle::{
-    is_sha256_hex, manifest_bytes_of, read_bundle, write_bundle, BundleEntry, BundleManifest,
-    BundleRef, BUNDLE_VERSION,
+    is_sha256_hex, manifest_bytes_of, read_bundle, write_bundle, BundleEntry, BundleEntryKind,
+    BundleManifest, BundleRef, BUNDLE_VERSION_GIT,
 };
 use batlehub_core::services::integrity::sha256_hex;
 
@@ -103,7 +103,7 @@ fuzz_target!(|data: &[u8]| {
     let mut u = arbitrary::Unstructured::new(data);
 
     // 4. Build a manifest the writer will accept, with real blobs.
-    let Ok(bundle_version) = u.int_in_range(0..=BUNDLE_VERSION) else {
+    let Ok(bundle_version) = u.int_in_range(0..=BUNDLE_VERSION_GIT) else {
         return;
     };
     let Ok(bundle_id): arbitrary::Result<String> = u.arbitrary() else {
@@ -138,6 +138,19 @@ fuzz_target!(|data: &[u8]| {
         let Ok(key) = key(&mut u) else { return };
         let Ok(package_name): arbitrary::Result<Option<String>> = u.arbitrary() else {
             return;
+        };
+        // A git-mirror entry (RFC 0056 §5.5), in the shape `validate` asks of
+        // one: version 2, a repository, a key under its registry's prefix.
+        let git = bundle_version >= BUNDLE_VERSION_GIT && u.arbitrary::<bool>().unwrap_or(false);
+        let (kind, key, package_name) = if git {
+            let Ok(repo) = non_empty(&mut u) else { return };
+            (
+                BundleEntryKind::GitMirror,
+                format!("git/{registry}/{key}"),
+                Some(repo),
+            )
+        } else {
+            (BundleEntryKind::Artifact, key, package_name)
         };
         let Ok(version): arbitrary::Result<Option<String>> = u.arbitrary() else {
             return;
@@ -183,6 +196,7 @@ fuzz_target!(|data: &[u8]| {
             _ => None,
         };
         entries.push(BundleEntry {
+            kind,
             registry,
             key,
             digest: digest.clone(),

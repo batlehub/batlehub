@@ -134,18 +134,30 @@ def settle(log, quiet=0.4, cap=5.0):
 # ── The scenarios ────────────────────────────────────────────────────────────
 
 
-def call(base, method, path, token=None, body=None):
+def call(base, method, path, token=None, body=None, headers=None):
     req = urllib.request.Request(base + path, method=method, data=body)
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     if body is not None:
         req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             r.read()
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
+
+
+def pkt(*lines):
+    """A git protocol v2 request: the command, a delimiter, its arguments, a flush."""
+    head, *args = lines
+    enc = lambda l: f"{len(l) + 5:04x}{l}\n"
+    return (enc(head) + "0001" + "".join(enc(a) for a in args) + "0000").encode()
+
+
+GIT_V2 = {"Git-Protocol": "version=2", "Content-Type": "application/x-git-upload-pack-request"}
 
 
 def publish_body(name, version):
@@ -181,7 +193,7 @@ def mint_pat():
 
 
 def scenarios(run):
-    proxy, local, sec = f"npm-proxy-{run}", f"npm-local-{run}", f"npm-sec-{run}"
+    proxy, local, sec, git = f"npm-proxy-{run}", f"npm-local-{run}", f"npm-sec-{run}", f"git-{run}"
     pat = mint_pat()
     counter = iter(range(1, 1000))
 
@@ -219,6 +231,16 @@ def scenarios(run):
         ("api-packages-admin", lambda: ("GET", "/api/v1/packages", ADMIN, None), 200),
         ("api-admin-packages", lambda: ("GET", "/api/v1/admin/packages", ADMIN, None), 200),
         ("api-me", lambda: ("GET", "/api/v1/me", ADMIN, None), 200),
+        # RFC 0056: the first advertisement mirrors the forge's repository
+        # (cold); the tag policy then reads its stores once per request,
+        # whatever the 20 tags.
+        ("git-info-refs", lambda: ("GET", f"/proxy/{git}/acme/widget/info/refs?service=git-upload-pack",
+                                   None, None, {"Git-Protocol": "version=2"}), 200),
+        ("git-ls-refs", lambda: ("POST", f"/proxy/{git}/acme/widget/git-upload-pack", None,
+                                 pkt("command=ls-refs", "peel", "symrefs", "ref-prefix refs/tags/"), GIT_V2), 200),
+        ("git-fetch", lambda: ("POST", f"/proxy/{git}/acme/widget/git-upload-pack", None,
+                               pkt("command=fetch", "ofs-delta", "no-progress",
+                                   f"want {os.environ['DB_CALLS_GIT_HEAD']}", "done"), GIT_V2), 200),
     ]
 
 
@@ -226,8 +248,7 @@ def measure(base, log, factory, expect):
     rows = []
     for _ in range(REPEAT):
         start = settle(log)
-        method, path, token, body = factory()
-        status = call(base, method, path, token, body)
+        status = call(base, *factory())
         end = settle(log)
         with open(log, "rb") as f:
             f.seek(start)

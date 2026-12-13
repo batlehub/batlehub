@@ -126,6 +126,30 @@ proxy's archive route, `assets.links[].url` and `direct_asset_url` at its
 download route, and GitLab's own `_links` block is removed. A client that
 follows the release document therefore stays behind the proxy.
 
+## Git clone {#git}
+
+With `[registries.git]` enabled, the registry also serves `git clone` and
+`git fetch` for the repositories listed in `repos`, from a mirror kept in the
+instance's storage. The git host is derived from `upstream` (`https://gitlab.com/api/v4` →
+`https://gitlab.com`) unless `remote` says otherwise.
+
+```toml
+[registries.git]
+enabled = true
+repos   = ["gitlab-org/gitlab-runner"]
+```
+
+The client side is one `insteadOf` rule per entry, which
+`batlehub-cli setup apply --only git` writes:
+
+```ini
+[url "https://hub.example/proxy/gitlab/gitlab-org/gitlab-runner"]
+	insteadOf = https://gitlab.com/gitlab-org/gitlab-runner
+```
+
+The keys are in [Configuration § Git mirrors](/guide/configuration#git-mirrors);
+credentials, refusals and limits are on [Cloning with git](/use/git).
+
 ## Authentication
 
 Pass a BatleHub token as a Bearer header (`-H "Authorization: Bearer $BATLEHUB_TOKEN"`) when the registry's RBAC requires it. GitLab personal access tokens use the `PRIVATE-TOKEN` header — configure it as a custom upstream auth header on the registry to reach private projects.

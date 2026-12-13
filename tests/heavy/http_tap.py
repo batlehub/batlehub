@@ -76,7 +76,12 @@ def rewrite_rules():
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade"}
 
 # Request headers worth recording: the ones that make an answer conditional.
-ASKED = ("Range", "If-None-Match", "If-Modified-Since")
+# `TAP_LOG_HEADERS` (comma-separated) adds more for one suite: git.sh asks for
+# `User-Agent` and `Git-Protocol`, the only wire evidence of which client and
+# which protocol version spoke. Opt-in, so no other suite's lines change.
+ASKED = ("Range", "If-None-Match", "If-Modified-Since") + tuple(
+    h.strip() for h in os.environ.get("TAP_LOG_HEADERS", "").split(",") if h.strip()
+)
 # Response headers worth recording: the ones that say what kind of answer it is.
 # …plus the two RFC 0019 headers a forge response carries: which kind of ref
 # answered, and which commit. The mise suite asserts on them. And the two

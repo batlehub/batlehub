@@ -236,6 +236,7 @@ export const sidebar = {
         { text: "Publier des paquets", link: "/fr/use/publishing" },
         { text: "Organisations", link: "/fr/use/organisations" },
         { text: "Client en ligne de commande", link: "/fr/use/cli" },
+        { text: "Cloner avec git", link: "/fr/use/git" },
       ],
     },
     {

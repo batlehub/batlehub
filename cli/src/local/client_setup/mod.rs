@@ -31,6 +31,7 @@ use batlehub_core::services::mise_wire::{
     self, is_plain_http_url, select, url_host, Mode, WireRegistry,
 };
 
+pub mod git;
 mod languages;
 mod os_repos;
 mod shell_mise;
@@ -77,10 +78,13 @@ pub enum ClientId {
     Pacman,
     Apk,
     Devfile,
+    /// `~/.gitconfig`'s `insteadOf` rules (RFC 0056 §4.1); also an env
+    /// client, through `setup env --only git`.
+    Git,
 }
 
 impl ClientId {
-    pub const ALL: [ClientId; 26] = [
+    pub const ALL: [ClientId; 27] = [
         ClientId::Cargo,
         ClientId::Npm,
         ClientId::Pnpm,
@@ -107,6 +111,7 @@ impl ClientId {
         ClientId::Pacman,
         ClientId::Apk,
         ClientId::Devfile,
+        ClientId::Git,
     ];
 
     /// The clients configured only through their environment (`env.sh`).
@@ -140,6 +145,7 @@ impl ClientId {
             ClientId::Pacman => "pacman",
             ClientId::Apk => "apk",
             ClientId::Devfile => "devfile",
+            ClientId::Git => "git",
         }
     }
 
@@ -174,6 +180,7 @@ impl ClientId {
             ClientId::Dnf => &["dnf", "yum"],
             ClientId::Pacman => &["pacman"],
             ClientId::Apk => &["apk"],
+            ClientId::Git => &["git"],
             ClientId::Node | ClientId::Sdkman | ClientId::Devfile => &[],
         }
     }
@@ -428,6 +435,8 @@ pub enum TargetId {
     /// helm's `repositories.yaml`: read, never written ([`State::Manual`]).
     Helm,
     Nix,
+    /// `~/.gitconfig` (RFC 0056 §4.1).
+    Gitconfig,
     /// The print arms: no file of the user's, only a snippet
     /// ([`State::Print`]).
     Apt,
@@ -546,6 +555,7 @@ impl TargetId {
                 Shape::Block,
                 Comment::Hash,
             ),
+            TargetId::Gitconfig => (env.home.join(".gitconfig"), Shape::Block, Comment::Hash),
             TargetId::Apt
             | TargetId::Dnf
             | TargetId::Pacman
@@ -589,6 +599,7 @@ impl TargetId {
             TargetId::Ansible => vec![ClientId::Galaxy],
             TargetId::Helm => vec![ClientId::Helm],
             TargetId::Nix => vec![ClientId::Nix],
+            TargetId::Gitconfig => vec![ClientId::Git],
             TargetId::Apt => vec![ClientId::Apt],
             TargetId::Dnf => vec![ClientId::Dnf],
             TargetId::Pacman => vec![ClientId::Pacman],
@@ -1491,7 +1502,7 @@ fn marked_registries(env: &Env) -> BTreeSet<(String, String)> {
     out
 }
 
-const ALL_TARGETS: [TargetId; 19] = [
+const ALL_TARGETS: [TargetId; 20] = [
     TargetId::Cargo,
     TargetId::Npmrc,
     TargetId::Yarnrc,
@@ -1508,6 +1519,7 @@ const ALL_TARGETS: [TargetId; 19] = [
     TargetId::Ansible,
     TargetId::Helm,
     TargetId::Nix,
+    TargetId::Gitconfig,
     TargetId::EnvSh,
     TargetId::Fish,
     TargetId::ShellRc,
@@ -1631,6 +1643,37 @@ fn print_arms(registries: &[RegistryInfo], opts: &Options, env: &Env) -> Vec<Tar
         }
     }
     out
+}
+
+/// `setup env --only git`: the `~/.gitconfig` rules as `GIT_CONFIG_*`
+/// variables, numbered from the `GIT_CONFIG_COUNT` already set, with the
+/// credential as an `extraHeader` when `token` is given (RFC 0056 §4.1). Not
+/// written into `env.sh`: a count added to on every shell start would grow.
+pub fn git_env(
+    registries: &[RegistryInfo],
+    opts: &Options,
+    env: &Env,
+    token: Option<&str>,
+) -> Result<Vec<(String, String)>> {
+    let mut rules = Vec::new();
+    let mut bases = Vec::new();
+    for r in registries
+        .iter()
+        .filter(|r| git::FORGE_TYPES.contains(&r.registry_type.as_str()) && git::clonable(r))
+    {
+        let base = base_url(r, opts)?;
+        rules.extend(git::rules(r, &base)?);
+        bases.push(base);
+    }
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    git::env_vars(
+        &rules,
+        &bases,
+        env.vars.get("GIT_CONFIG_COUNT").map(String::as_str),
+        token,
+    )
 }
 
 /// What `env.sh` resolved, for the fish drop-in and the rc block planned after
@@ -1777,6 +1820,7 @@ fn target_types(id: TargetId, installed: &[ClientId]) -> Vec<&'static str> {
         TargetId::Ansible => vec!["galaxy"],
         TargetId::Helm => vec!["helm"],
         TargetId::Nix => vec!["nix"],
+        TargetId::Gitconfig => git::FORGE_TYPES.to_vec(),
         TargetId::Apt => vec!["deb"],
         TargetId::Dnf => vec!["rpm"],
         TargetId::Pacman => vec!["pacman"],
@@ -2023,11 +2067,21 @@ impl<'a> PlanCtx<'a> {
             // two are not candidates for one place, and none is ambiguous. The
             // same for mise's conda registries, one rule per channel (RFC 0047
             // §6.2).
-            if *ty == "generic" || (*ty == "conda" && id == TargetId::Mise) {
+            // Every forge with git mirrors the caller can clone, too: each
+            // rule names its own repositories (RFC 0056 §4.1).
+            let gitconfig = id == TargetId::Gitconfig;
+            if *ty == "generic" || (*ty == "conda" && id == TargetId::Mise) || gitconfig {
                 let mut all: Vec<&'a RegistryInfo> = self
                     .registries
                     .iter()
-                    .filter(|r| r.registry_type == *ty && is_candidate(r))
+                    .filter(|r| {
+                        r.registry_type == *ty
+                            && if gitconfig {
+                                git::clonable(r)
+                            } else {
+                                is_candidate(r)
+                            }
+                    })
                     .collect();
                 // `--pick generic=b` puts b's rules first: mise stops at the
                 // first match, so b wins every upstream two mirrors share.
@@ -2078,6 +2132,13 @@ impl<'a> PlanCtx<'a> {
             TargetId::EnvSh => self.env_sh_body(chosen, p),
             TargetId::Mise if chosen.is_empty() => Ok(None),
             TargetId::Mise => self.mise_body(chosen, p),
+            TargetId::Gitconfig => {
+                let mut rules = Vec::new();
+                for &(_, r) in chosen {
+                    rules.extend(git::rules(r, &self.base(r)?)?);
+                }
+                Ok(git::gitconfig_body(&rules))
+            }
             _ => {
                 let Some(&(_, r)) = chosen.first() else {
                     return Ok(None);
@@ -2480,6 +2541,7 @@ impl PlanCtx<'_> {
             TargetId::Maven | TargetId::Fish | TargetId::Composer => Ok(cx.whole_file()),
             TargetId::ShellRc
             | TargetId::Helm
+            | TargetId::Gitconfig
             | TargetId::Apt
             | TargetId::Dnf
             | TargetId::Pacman

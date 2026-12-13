@@ -94,11 +94,14 @@ TARGET_DIR="release"; [[ "$PROFILE" == "debug" ]] && TARGET_DIR="debug"
 SERVER_PROC=""
 : > "$ROWS"
 
+# shellcheck source=perf/scripts/git_forge.sh
+source perf/scripts/git_forge.sh
 log() { echo "==> $*"; return $?; }
 cleanup() {
   [[ -n "${SAMPLER_PID:-}" ]] && kill "$SAMPLER_PID" 2>/dev/null
   [[ -n "$SERVER_PROC" ]] && kill "$SERVER_PROC" 2>/dev/null
   pkill -x mock-upstream 2>/dev/null
+  git_forge_stop
   rm -rf "$WORK"
   return 0
 }
@@ -117,6 +120,7 @@ log "Starting the mock upstream on $UPSTREAM_PORT"
 "./perf/mock-upstream/target/$TARGET_DIR/mock-upstream" --port "$UPSTREAM_PORT" \
   --delay-ms 0 --artifact-size-kb 256 --gems 25000 >"$WORK/upstream.log" 2>&1 &
 for _ in $(seq 1 30); do curl -sf -o /dev/null "$SOAK_UPSTREAM_URL/health" && break; sleep 0.5; done
+git_forge_start
 
 export PROXY_CACHE__SERVER__PORT="$PORT"
 export PROXY_CACHE__STORAGE__PATH="$WORK/storage"

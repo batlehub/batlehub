@@ -2,6 +2,7 @@ mod allocator;
 mod builders;
 mod db_metrics;
 mod explain;
+mod git;
 mod grants;
 mod hot_config;
 #[cfg(test)]
@@ -958,6 +959,10 @@ async fn main() -> Result<()> {
     // the next restart — see `SettledTextConfig`.
     let settled_text_config = hot_config::settle_text_config(&repo.pool(), &config.search).await?;
     let text_config_in_force = settled_text_config.in_force().to_owned();
+    // RFC 0056 §6.6: one budget per process, shared by every mirror a reload
+    // rebuilds.
+    let git_stores = git::GitStores::new(&config, storage.clone(), repo.pool());
+    git_stores.spawn_sweep();
     let hot_builder = hot_config::make_hot_builder(
         Arc::clone(&beta_channel_store),
         repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>,
@@ -972,6 +977,7 @@ async fn main() -> Result<()> {
         settled_text_config,
         Arc::clone(&org_store),
         Arc::clone(&org_grants),
+        Some(git_stores.clone()),
     );
     // Startup state comes from the reload builder itself, so the two paths
     // cannot drift: whatever a reload would build is what the process boots on.

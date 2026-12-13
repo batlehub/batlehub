@@ -15,6 +15,7 @@ use crate::collect_routes;
     ),
     tags(
         (name = "proxy/github",   description = "GitHub proxy — releases, assets, tarballs, raw files (also serves Forgejo/Gitea registries, which share this URL scheme)"),
+        (name = "proxy/git",      description = "Git over smart HTTP (RFC 0056) — clones and fetches served from a forge registry's mirrors of the repositories `[registries.git].repos` lists; protocol v2, read-only"),
         (name = "proxy/gitlab",   description = "GitLab proxy — releases, release link assets, and source archives"),
         (name = "proxy/deb",      description = "Debian APT repository — proxy + local hosting (Packages/Release generation, Ed25519 OpenPGP signing)"),
         (name = "proxy/rpm",      description = "RPM/YUM repository — proxy + local hosting (repodata generation, Ed25519 OpenPGP signing)"),

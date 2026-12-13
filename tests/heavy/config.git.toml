@@ -1,0 +1,176 @@
+# Server configuration for the heavy git suite (tests/heavy/git.sh, RFC 0056
+# §6.9). See tests/heavy/config.npm.toml for the env-var conventions;
+# `${HEAVY_RUN}` keeps each run's registries out of the last one's. The ports
+# and the CA path are exported by the script before the server reads this.
+
+[server]
+host = "127.0.0.1"
+port = 8220
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 8
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+# Case 8's reader: git sends it as the password of HTTP Basic, from a
+# credential helper, after the instance's 401.
+[[auth.tokens]]
+value = "heavy-git-reader"
+role = "user"
+user_id = "git-reader"
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-git-storage"
+
+# ── github.com, anonymous-readable: cases 1–7, 9, 10, 12–14 ────────────────
+# Anonymous upstream on purpose: git smart HTTP is not the REST API, and its
+# anonymous allowance is not the 60 an hour. The mirror's egress goes through
+# the suite's CONNECT tap, which is the upstream transcript every "nothing went
+# to github.com" claim reads. A long branch TTL, so the whole run costs one
+# fetch per repository.
+[[registries]]
+type = "github"
+name = "github-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.refs]
+branch_ttl_secs = 3600
+
+[registries.proxy]
+url = "http://127.0.0.1:${HEAVY_GIT_EGRESS_PORT}"
+
+[registries.git]
+enabled = true
+# cfg-if: case 9's cargo dependency; ruby-build and pyenv: case 13's builds.
+repos = [
+  "asdf-vm/asdf-nodejs",
+  "BurntSushi/toml",
+  "rust-lang/cfg-if",
+  "rbenv/ruby-build",
+  "pyenv/pyenv",
+]
+
+# ── The suite's own forge, behind a credential: case 8 ──────────────────────
+[[registries]]
+type = "github"
+name = "private-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = []
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+# acme/crate: case 18's cargo dependency, cloned with the token `setup env`
+# prints.
+repos = ["acme/widget", "acme/crate"]
+remote = "https://localhost:${HEAVY_GIT_FORGE_PORT}"
+
+# ── A forge that redirects, with a credential that must not follow: case 15 ─
+[[registries]]
+type = "github"
+name = "moved-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.upstream_auth]
+type = "bearer"
+token = "heavy-forge-fixture-credential"
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/moved"]
+remote = "https://localhost:${HEAVY_GIT_FORGE_PORT}"
+
+# ── Inflation bombs on the suite's forge: case 16 ───────────────────────────
+[[registries]]
+type = "github"
+name = "bombs-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/big-blob", "acme/comb"]
+remote = "https://localhost:${HEAVY_GIT_FORGE_PORT}"
+
+# ── A forge that goes away after a first clone: case 11 ─────────────────────
+# A ten-second branch TTL, the floor, so the clone after the forge is gone has to refresh;
+# the first registry serves the stale mirror, the second refuses it.
+[[registries]]
+type = "github"
+name = "stale-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.refs]
+branch_ttl_secs = 10
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/widget"]
+remote = "https://localhost:${HEAVY_GIT_FORGE_PORT}"
+
+[[registries]]
+type = "github"
+name = "nostale-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.refs]
+branch_ttl_secs = 10
+
+[registries.cache]
+serve_stale = false
+
+[registries.tls]
+ca_cert_path = "${HEAVY_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/widget"]
+remote = "https://localhost:${HEAVY_GIT_FORGE_PORT}"

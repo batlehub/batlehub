@@ -539,6 +539,10 @@ pub struct RegistryConfig {
     /// beside the release listing.
     #[serde(default)]
     pub api_reads: Option<super::forge::ApiReadsConfig>,
+    /// `[registries.git]` — clones served from mirrored repositories (RFC
+    /// 0056 §4.1). Forge kinds only; absent is off.
+    #[serde(default)]
+    pub git: Option<super::forge::GitConfig>,
     /// Optional configuration for the console's discovery read — whether this
     /// instance may ask upstream about a package it holds nothing of.
     ///

@@ -6,6 +6,7 @@ members = [
     "crates/adapters",
     "crates/web",
     "crates/examples",
+    "crates/git-serve",
     "server",
     "cli",
 ]

@@ -6076,3 +6076,272 @@ fn caffeine_without_security_warns_that_nothing_is_held() {
     let secured = format!("{local}\n        [registries.security]\n        mode = \"block\"");
     assert!(caffeine_warning_codes(&secured, "").is_empty());
 }
+
+// ── RFC 0056 §4.3: [registries.git] ──────────────────────────────────────────
+
+fn git_registry(kind: &str, git: &str, extra: &str) -> AppConfig {
+    parse_config(&format!(
+        r#"
+        [[registries]]
+        type = "{kind}"
+        name = "gh"
+        {extra}
+
+        [registries.git]
+        {git}
+        "#
+    ))
+}
+
+fn git_error(cfg: &AppConfig) -> String {
+    cfg.validate().expect_err("should be refused").to_string()
+}
+
+#[test]
+fn git_defaults_and_a_minimal_enabled_block() {
+    let cfg = git_registry(
+        "github",
+        "enabled = true\nrepos = [\"rbenv/ruby-build\"]",
+        "",
+    );
+    cfg.validate().expect("a minimal git block is valid");
+    let git = cfg.registries[0].git.as_ref().unwrap();
+    assert_eq!(git.refs, ["refs/heads/*", "refs/tags/*"]);
+    assert_eq!(git.max_repo_bytes, 120 * 1024 * 1024);
+    assert_eq!(git.removed_grace_days, 30);
+    assert_eq!(git.remote, None);
+    assert_eq!(cfg.server.git.memory_budget_bytes, 256 * 1024 * 1024);
+}
+
+#[test]
+fn git_off_on_a_registry_without_the_block() {
+    let cfg = parse_config("[[registries]]\ntype = \"github\"\nname = \"gh\"\n");
+    cfg.validate().unwrap();
+    assert!(cfg.registries[0].git.is_none());
+}
+
+#[test]
+fn git_on_a_non_forge_kind_is_refused() {
+    let cfg = parse_config(
+        r#"
+        [[registries]]
+        type = "npm"
+        name = "npm"
+        [registries.git]
+        "#,
+    );
+    assert!(git_error(&cfg).contains("git-forge"));
+}
+
+#[test]
+fn git_enabled_with_no_repos_is_refused_disabled_is_not() {
+    assert!(git_error(&git_registry("github", "enabled = true", "")).contains("empty git.repos"));
+    git_registry("github", "enabled = false", "")
+        .validate()
+        .unwrap();
+}
+
+#[test]
+fn git_repo_entries_are_validated_per_kind() {
+    for bad in [
+        "rbenv",
+        "a/b/c",
+        "a/..",
+        "a/.",
+        "a/-",
+        "a\\\\b/c",
+        "a/b c",
+        "a/b\\u0000",
+    ] {
+        let cfg = git_registry(
+            "github",
+            &format!("enabled = true\nrepos = [\"{bad}\"]"),
+            "",
+        );
+        assert!(
+            git_error(&cfg).contains("git.repos"),
+            "{bad} should be refused"
+        );
+    }
+    git_registry(
+        "github",
+        "enabled = true\nrepos = [\"asdf-vm/*\", \"*/*\"]",
+        "",
+    )
+    .validate()
+    .unwrap();
+    // GitLab group paths nest, up to twenty segments.
+    git_registry("gitlab", "enabled = true\nrepos = [\"group/sub/repo\"]", "")
+        .validate()
+        .unwrap();
+    let deep = vec!["a"; 21].join("/");
+    assert!(git_error(&git_registry(
+        "gitlab",
+        &format!("enabled = true\nrepos = [\"{deep}\"]"),
+        ""
+    ))
+    .contains("git.repos"));
+    assert!(git_error(&git_registry(
+        "gitlab",
+        "enabled = true\nrepos = [\"group/-/repo\"]",
+        ""
+    ))
+    .contains("git.repos"));
+}
+
+#[test]
+fn git_refs_outside_heads_and_tags_are_refused() {
+    for bad in [
+        "refs/pull/*",
+        "refs/*",
+        "HEAD",
+        "refs/heads/",
+        "refs/tags/a b",
+        "refs/heads/*/*",
+    ] {
+        let cfg = git_registry(
+            "github",
+            &format!("enabled = true\nrepos = [\"a/b\"]\nrefs = [\"{bad}\"]"),
+            "",
+        );
+        assert!(
+            git_error(&cfg).contains("git.refs"),
+            "{bad} should be refused"
+        );
+    }
+    git_registry(
+        "github",
+        "enabled = true\nrepos = [\"a/b\"]\nrefs = [\"refs/tags/v*\", \"refs/heads/main\"]",
+        "",
+    )
+    .validate()
+    .unwrap();
+}
+
+#[test]
+fn git_remote_must_be_https() {
+    for bad in [
+        "http://github.com",
+        "ssh://git@github.com",
+        "github.com",
+        "https://",
+    ] {
+        let cfg = git_registry(
+            "github",
+            &format!("enabled = true\nrepos = [\"a/b\"]\nremote = \"{bad}\""),
+            "",
+        );
+        assert!(
+            git_error(&cfg).contains("git.remote"),
+            "{bad} should be refused"
+        );
+    }
+    git_registry(
+        "github",
+        "enabled = true\nrepos = [\"a/b\"]\nremote = \"https://github.example\"",
+        "",
+    )
+    .validate()
+    .unwrap();
+}
+
+#[test]
+fn git_max_repo_bytes_must_fit_the_budget_twice() {
+    assert!(git_error(&git_registry("github", "max_repo_bytes = 0", "")).contains("max_repo_bytes"));
+    // 2 × 120 MiB + 16 MiB = 256 MiB: the defaults meet exactly.
+    let mib = 1024 * 1024;
+    git_registry("github", &format!("max_repo_bytes = {}", 120 * mib), "")
+        .validate()
+        .unwrap();
+    let over = git_registry("github", &format!("max_repo_bytes = {}", 120 * mib + 1), "");
+    assert!(git_error(&over).contains("memory_budget_bytes"));
+    let raised = parse_config(&format!(
+        r#"
+        [server.git]
+        memory_budget_bytes = {}
+        [[registries]]
+        type = "github"
+        name = "gh"
+        [registries.git]
+        max_repo_bytes = {}
+        "#,
+        1024 * mib,
+        500 * mib
+    ));
+    raised.validate().unwrap();
+    // An overflow is refused, not wrapped.
+    assert!(git_error(&git_registry(
+        "github",
+        &format!("max_repo_bytes = {}", i64::MAX),
+        ""
+    ))
+    .contains("memory_budget_bytes"));
+}
+
+#[test]
+fn git_unknown_keys_are_refused() {
+    let raw = r#"
+        [database]
+        type = "postgresql"
+        url = "postgresql://localhost/test"
+        [storage]
+        type = "filesystem"
+        path = "/tmp/x"
+        [[registries]]
+        type = "github"
+        name = "gh"
+        [registries.git]
+        max_repo_byte = 1
+    "#;
+    assert!(toml::from_str::<AppConfig>(raw).is_err());
+}
+
+/// §14 q26 lifted by phase 4: the advertisement filters refs by the rule
+/// chain, so `[git]` beside every gate is valid.
+#[test]
+fn git_enabled_beside_a_gate_is_accepted() {
+    let on = "enabled = true\nrepos = [\"a/b\"]";
+    for extra in [
+        "[[registries.rules]]\nkind = \"release_age_gate\"\nmin_age_secs = 3600\ndeny_missing_timestamp = false",
+        "[[registries.rules]]\nkind = \"version_gate\"\nblock = [\"v1.0.0\"]",
+        "[registries.refs]\nmutable_refs = \"deny\"",
+    ] {
+        git_registry("github", on, extra)
+            .validate()
+            .unwrap_or_else(|e| panic!("{extra}: {e}"));
+    }
+    // The defaults of [refs], tag_moved = "deny" included.
+    git_registry("github", on, "").validate().unwrap();
+}
+
+#[test]
+fn git_warnings_any_repository_no_stale_and_glob_exposure() {
+    let quiet = git_registry("github", "enabled = true\nrepos = [\"a/b\"]", "");
+    let codes = warning_codes(&quiet);
+    assert!(!codes.iter().any(|c| c.starts_with("git.")), "{codes:?}");
+
+    let loud = git_registry(
+        "github",
+        "enabled = true\nrepos = [\"*/*\"]",
+        r#"
+        [registries.cache]
+        serve_stale = false
+        [registries.rbac]
+        anonymous = ["releases:read", "source:read"]
+        [registries.upstream_auth]
+        type = "bearer"
+        token = "ghp_x"
+        "#,
+    );
+    let codes = warning_codes(&loud);
+    for code in [
+        warnings::GIT_ANY_REPOSITORY,
+        warnings::GIT_NO_STALE,
+        warnings::GIT_GLOB_PRIVATE_EXPOSURE,
+    ] {
+        assert!(
+            codes.contains(&code.to_owned()),
+            "{code} missing: {codes:?}"
+        );
+    }
+}

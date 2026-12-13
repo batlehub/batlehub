@@ -152,6 +152,27 @@ pub trait PolicyRepository: Send + Sync {
         version: Option<&str>,
     ) -> Result<Vec<StoredPolicy>, CoreError>;
 
+    /// [`Self::policy_for`] of every one of `versions` of one package, keyed
+    /// by version, each deepest-last; a version with no row is absent. What a
+    /// git advertisement reads its tags' exemptions from (RFC 0056 §4.2). The
+    /// default asks one version at a time; the Postgres store answers in one
+    /// statement.
+    async fn policy_for_versions(
+        &self,
+        registry: &str,
+        package: &str,
+        versions: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<StoredPolicy>>, CoreError> {
+        let mut out = std::collections::HashMap::new();
+        for v in versions {
+            let rows = self.policy_for(registry, package, Some(v)).await?;
+            if !rows.is_empty() {
+                out.insert(v.clone(), rows);
+            }
+        }
+        Ok(out)
+    }
+
     /// Write one node's policy, replacing whatever was on it.
     ///
     /// Wholesale for the node, which is not the same as wholesale composition:

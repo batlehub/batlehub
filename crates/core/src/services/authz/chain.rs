@@ -1131,10 +1131,14 @@ pub async fn exempt_gates_in(
     let Some(repo) = repo else {
         return Vec::new();
     };
-    let Ok(stored) = repo
-        .policy_for(&id.registry, &id.name, Some(&id.version))
-        .await
-    else {
+    let read = match crate::rules::batch::of(id) {
+        Some(batch) => batch.policy(repo.as_ref(), id).await,
+        None => {
+            repo.policy_for(&id.registry, &id.name, Some(&id.version))
+                .await
+        }
+    };
+    let Ok(stored) = read else {
         // A storage error must not silence a gate — the fail-closed direction
         // here is to keep every gate running, which is what an empty list does.
         return Vec::new();

@@ -346,6 +346,18 @@ You fetched a script as a raw file from a forge. Running a script straight from
 a forge is how many supply-chain attacks start, so the registry warns or
 refuses. Check the script, and pin it to a commit.
 
+#### Over git {#forge-git}
+
+A clone or fetch through a registry's git mirror (see
+[Cloning with git](/use/git#refusals)) carries no reason code. A tag the
+policy blocks is not advertised, so git says
+`Remote branch … not found in upstream origin`, and
+`batlehub-cli why <registry>/<owner>/<repo>@<tag>` names the rule. The other refusals come as
+`fatal: remote error: …`: `repository allowlist: …` for a repository not in
+`[git] repos`, `… exceeds max_repo_bytes …`, `upstream unreachable and no
+mirror … is held` and `server busy, retry`. cargo prints each of them as a
+*spurious network error* and retries three times first.
+
 ---
 
 ### A code this server does not know {#unknown-code}

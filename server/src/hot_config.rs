@@ -1178,7 +1178,15 @@ pub(super) fn make_hot_builder(
     text_config: SettledTextConfig,
     org_store: Arc<dyn batlehub_core::ports::OrganisationPort>,
     org_grants: Arc<batlehub_core::services::org_grants::OrgGrants>,
+    // RFC 0056: `None` only where nothing serves git (unit tests); a
+    // `[git] enabled` registry is then refused rather than served unmirrored.
+    git: Option<crate::git::GitStores>,
 ) -> batlehub_web::services::HotConfigBuilder {
+    let git_refreshes = Arc::new(batlehub_core::services::git::GitRefreshes::default());
+    let git_warm_jobs: Arc<dyn batlehub_core::ports::GitWarmJobs> = match &git {
+        Some(git) => git.warm_jobs(),
+        None => Arc::new(batlehub_core::ports::InProcessGitWarmJobs::default()),
+    };
     Arc::new(move |cfg: &AppConfig| {
         // Before anything is built: a reload carrying a text search
         // configuration this server does not have is refused here, on the same
@@ -1202,6 +1210,21 @@ pub(super) fn make_hot_builder(
         // reloads, so a reload can never overwrite a newer membership.
         built.hot.org_store = Some(Arc::clone(&org_store));
         built.hot.org_grants = Arc::clone(&org_grants);
+        built.hot.git = match &git {
+            Some(git) => git.build(cfg)?,
+            None if cfg
+                .registries
+                .iter()
+                .any(|r| r.git.as_ref().is_some_and(|g| g.enabled)) =>
+            {
+                anyhow::bail!(
+                    "[registries.git] needs the git mirror stores, which this build has not wired"
+                )
+            }
+            None => HashMap::new(),
+        };
+        built.hot.git_refreshes = Arc::clone(&git_refreshes);
+        built.hot.git_warm_jobs = Arc::clone(&git_warm_jobs);
         Ok(built)
     })
 }
@@ -1855,6 +1878,7 @@ scanners = ["osv"]
             settled("english", &["english"]),
             batlehub_adapters::in_memory::InMemoryOrganisationStore::new(),
             batlehub_core::services::org_grants::OrgGrants::new(),
+            None,
         );
         let build = |toml: &str| {
             let cfg =
@@ -1937,6 +1961,7 @@ path = "./tmp"
             settled("english", &["english"]),
             batlehub_adapters::in_memory::InMemoryOrganisationStore::new(),
             batlehub_core::services::org_grants::OrgGrants::new(),
+            None,
         );
         let reloaded = builder(&batlehub_config::load_from_str(base).unwrap()).unwrap();
         assert_eq!(

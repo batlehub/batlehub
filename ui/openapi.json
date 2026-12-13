@@ -3685,6 +3685,203 @@
         ]
       }
     },
+    "/api/v1/admin/registries/{registry}/git": {
+      "get": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "A registry's git mirrors in one line, and the repositories refused as too\nlarge at their last refresh (RFC 0056 §4.4): the console's registry view.\nCounts only the entries and repositories the caller may clone.",
+        "operationId": "get_git_status",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "A forge registry with `[git] enabled`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mirror line and the `git.too-large` warnings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitMirrorStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`system:read` required"
+          },
+          "404": {
+            "description": "No such registry, or `[git]` off"
+          },
+          "503": {
+            "description": "The head rows could not be read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/registries/{registry}/git/export": {
+      "get": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "Stream a registry's git mirrors for the air gap: an unsigned version-2\nbundle, the manifest last, which `batlehub-cli git export --sign-key` signs.",
+        "operationId": "export_git_mirrors",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "A forge registry with `[git] enabled`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A tar: `blobs/{sha256}` per pack, index and snapshot, then `manifest.json`",
+            "content": {
+              "application/x-tar": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`system:write` required"
+          },
+          "404": {
+            "description": "No such registry, or `[git]` off"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/registries/{registry}/git/warm": {
+      "post": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "Start filling a registry's git mirrors ahead of time.",
+        "operationId": "start_git_warm",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "A forge registry with `[git] enabled`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitWarmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The job, running in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitWarmJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A repository not listed in `[registries.git].repos`, or not a repository path"
+          },
+          "403": {
+            "description": "`system:write` required"
+          },
+          "404": {
+            "description": "No such registry, or `[git]` off"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/registries/{registry}/git/warm/{job}": {
+      "get": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "A warm job's progress.",
+        "operationId": "get_git_warm",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "description": "The id `POST …/git/warm` answered",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job; `finished_at` is set once every repository is done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitWarmJob"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`system:read` required"
+          },
+          "404": {
+            "description": "No such job for this registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/registries/{registry}/grants": {
       "get": {
         "tags": [
@@ -24968,6 +25165,184 @@
         ]
       }
     },
+    "/proxy/{registry}/{repo}/git-receive-pack": {
+      "post": {
+        "tags": [
+          "proxy/git"
+        ],
+        "summary": "Push: refused, this is a read-only mirror.",
+        "operationId": "git_receive_pack",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name (a forge with `[git] enabled`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "Repository path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "403": {
+            "description": "Always: `pushing is not served by this instance (read-only mirror)`, as `text/plain` so git prints it"
+          },
+          "404": {
+            "description": "Unknown registry or `[git]` off"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/{repo}/git-upload-pack": {
+      "post": {
+        "tags": [
+          "proxy/git"
+        ],
+        "summary": "`ls-refs` or `fetch` (v2).",
+        "operationId": "git_upload_pack",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name (a forge with `[git] enabled`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`owner/repo` (GitLab: `group[/subgroup…]/repo`), `.git` optional",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "pkt-lines; `Content-Encoding: gzip` accepted",
+          "content": {
+            "application/x-git-upload-pack-request": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtocolDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The command's answer (a pack for `fetch`), or a protocol `ERR`",
+            "content": {
+              "application/x-git-upload-pack-result": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Anonymous on a registry that is not anonymous-readable; `WWW-Authenticate: Basic`"
+          },
+          "403": {
+            "description": "No `source:read` on the repository"
+          },
+          "404": {
+            "description": "Unknown registry, `[git]` off, or not a repository path"
+          },
+          "413": {
+            "description": "Body over 16 MiB, or a gzip body over 1 MiB"
+          },
+          "415": {
+            "description": "A `Content-Encoding` other than gzip"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/{repo}/info/refs": {
+      "get": {
+        "tags": [
+          "proxy/git"
+        ],
+        "summary": "The ref advertisement.",
+        "operationId": "git_info_refs",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name (a forge with `[git] enabled`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`owner/repo` (GitLab: `group[/subgroup…]/repo`), `.git` optional",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "service",
+            "in": "query",
+            "description": "`git-upload-pack`; `git-receive-pack` is refused",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "v2 capabilities, or a protocol `ERR`",
+            "content": {
+              "application/x-git-upload-pack-advertisement": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Anonymous on a registry that is not anonymous-readable; `WWW-Authenticate: Basic`"
+          },
+          "403": {
+            "description": "No `source:read` on the repository, or `git-receive-pack`"
+          },
+          "404": {
+            "description": "Unknown registry, `[git]` off, or not a repository path"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/{scope}/{package}/-/{file}": {
       "get": {
         "tags": [
@@ -29738,6 +30113,169 @@
         ],
         "description": "Everything the instance holds about a data subject (Art. 15)."
       },
+      "GitMirrorStatus": {
+        "type": "object",
+        "description": "A registry's git mirrors as the console's registry view shows them (RFC\n0056 §4.4): only the entries and repositories the caller may clone.",
+        "required": [
+          "registry",
+          "entries",
+          "mirrored",
+          "bytes",
+          "too_large"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their snapshots' pack and index bytes.",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `[git] repos` entries the caller may clone.",
+            "minimum": 0
+          },
+          "mirrored": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The repositories with a snapshot held.",
+            "minimum": 0
+          },
+          "refreshed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The newest of their fetches; absent while nothing is held."
+          },
+          "registry": {
+            "type": "string"
+          },
+          "too_large": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitTooLarge"
+            },
+            "description": "The repositories refused as too large at their last refresh."
+          }
+        }
+      },
+      "GitTooLarge": {
+        "type": "object",
+        "description": "A repository whose last refresh was refused as too large.",
+        "required": [
+          "repo"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "served_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The snapshot it is served from, stale; absent when none is held and a\nclone answers `ERR … exceeds max_repo_bytes`."
+          }
+        }
+      },
+      "GitWarmItem": {
+        "type": "object",
+        "description": "One repository of a warm job.",
+        "required": [
+          "repo",
+          "result"
+        ],
+        "properties": {
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The mirror's pack bytes once warmed.",
+            "minimum": 0
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A fixed text: why it failed or was skipped."
+          },
+          "repo": {
+            "type": "string",
+            "description": "The repository, or the glob entry skipped."
+          },
+          "result": {
+            "$ref": "#/components/schemas/GitWarmResult"
+          }
+        }
+      },
+      "GitWarmJob": {
+        "type": "object",
+        "description": "A warm job: the mirrors of one registry filled ahead of time, one\nrepository at a time, in the background (RFC 0056 §6.5, §14 q19).",
+        "required": [
+          "id",
+          "registry",
+          "created_at",
+          "items"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "`None` while the job runs."
+          },
+          "id": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitWarmItem"
+            }
+          },
+          "registry": {
+            "type": "string"
+          }
+        }
+      },
+      "GitWarmRequest": {
+        "type": "object",
+        "description": "What to warm.",
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repositories to warm, each listed in `[registries.git].repos`. Empty or\nabsent: every entry that names no glob; the globs are reported skipped."
+          }
+        }
+      },
+      "GitWarmResult": {
+        "type": "string",
+        "description": "How one repository of a warm job ended (RFC 0056 §14 q19).",
+        "enum": [
+          "pending",
+          "updated",
+          "fresh",
+          "failed",
+          "too_large",
+          "skipped"
+        ]
+      },
       "GlobalBanner": {
         "type": "object",
         "description": "A global administrator broadcast message shown to all website visitors.",
@@ -32911,6 +33449,32 @@
           }
         }
       },
+      "RegistryGitInfo": {
+        "type": "object",
+        "description": "`RegistryInfo.git`.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The forge's git host (`https://github.com`), the URL each client\n`insteadOf` rule rewrites to the instance; omitted with `repos`."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `[git] repos` entries the caller may clone: a namespace grant on\n`rbenv` sees the `rbenv/…` entries only, and a caller who reaches none\nsees `enabled` alone."
+          }
+        }
+      },
       "RegistryHealthDto": {
         "type": "object",
         "required": [
@@ -33039,6 +33603,17 @@
           "attestations": {
             "type": "boolean",
             "description": "Whether this registry serves GitHub's attestation lookups to the\ncredential-less client mise is on that call (RFC 0052 §4.4): a\n`github` registry with `[registries.upstream_auth]` that grants\nanonymous `releases:read`. `batlehub-cli setup apply` writes the mise\nrule for it only when this is `true`."
+          },
+          "git": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RegistryGitInfo",
+                "description": "The registry's `[registries.git]` facet (RFC 0056 §14 q20), omitted\nwhen it is off: what the Setup Guide prints one `insteadOf` per entry\nfrom."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "installable": {
             "type": "boolean",
@@ -36256,6 +36831,10 @@
     {
       "name": "proxy/github",
       "description": "GitHub proxy — releases, assets, tarballs, raw files (also serves Forgejo/Gitea registries, which share this URL scheme)"
+    },
+    {
+      "name": "proxy/git",
+      "description": "Git over smart HTTP (RFC 0056) — clones and fetches served from a forge registry's mirrors of the repositories `[registries.git].repos` lists; protocol v2, read-only"
     },
     {
       "name": "proxy/gitlab",

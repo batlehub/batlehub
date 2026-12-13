@@ -40,7 +40,12 @@ impl Rule for BlockListRule {
     /// this trade-off only for self-hosted deployments where uptime matters
     /// more than hard blocks.
     async fn evaluate(&self, ctx: &RuleContext<'_>) -> RuleDecision {
-        match self.repo.covering_block(&ctx.package.id).await {
+        let id = &ctx.package.id;
+        let block = match super::batch::of(id) {
+            Some(batch) => batch.covering_block(self.repo.as_ref(), id).await,
+            None => self.repo.covering_block(id).await,
+        };
+        match block {
             Ok(Some(reason)) => RuleDecision::Deny { reason },
             Ok(None) => RuleDecision::Allow,
             Err(e) => {
@@ -269,5 +274,37 @@ mod tests {
             matches!(decision, crate::rules::RuleDecision::Allow),
             "DB error must fail open"
         );
+    }
+
+    #[tokio::test]
+    async fn a_batch_gives_each_version_its_own_verdict() {
+        let rule = BlockListRule::new(MemRepo::blocked("security vulnerability"));
+        let identity = Identity::anonymous();
+        let versions = vec!["1.0.0".to_owned(), "2.0.0".to_owned()];
+        let (blocked, free) = crate::rules::batch::batched("npm", "evil", versions, async {
+            let one = meta(PackageId::new("npm", "evil", "1.0.0"));
+            let two = meta(PackageId::new("npm", "evil", "2.0.0"));
+            (
+                rule.evaluate(&make_ctx(&one, &identity)).await,
+                rule.evaluate(&make_ctx(&two, &identity)).await,
+            )
+        })
+        .await;
+        assert!(
+            matches!(&blocked, crate::rules::RuleDecision::Deny { reason } if reason == "security vulnerability")
+        );
+        assert!(matches!(free, crate::rules::RuleDecision::Allow));
+    }
+
+    #[tokio::test]
+    async fn a_batch_that_cannot_be_read_fails_open() {
+        let rule = BlockListRule::new(Arc::new(AlwaysErrorRepo));
+        let identity = Identity::anonymous();
+        let m = meta(PackageId::new("npm", "pkg", "1.0.0"));
+        let decision = crate::rules::batch::batched("npm", "pkg", vec!["1.0.0".into()], async {
+            rule.evaluate(&make_ctx(&m, &identity)).await
+        })
+        .await;
+        assert!(matches!(decision, crate::rules::RuleDecision::Allow));
     }
 }

@@ -373,6 +373,20 @@
     "CacheConfig": {
       "description": "Selects the metadata cache backend.\n\nIn TOML:\n```toml\n[cache]\ntype = \"postgres\"   # \"memory\" (default) | \"postgres\" | \"redis\"\n\n# Required when type = \"redis\":\nurl = \"redis://localhost:6379\"\n```",
       "properties": {
+        "memory_tier_max_entries": {
+          "default": 10000,
+          "description": "Entries the in-process tier holds at most; the oldest half goes when\nit is full.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_tier_ttl_seconds": {
+          "default": 0,
+          "description": "Seconds an entry read from a `postgres` or `redis` cache is kept in this\nprocess and served from memory. `0` (default) turns the tier off. What\nanother replica writes or invalidates is seen up to this long late;\nwhat this one does is seen at once. Restart-only.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "type": {
           "$ref": "#/$defs/CacheBackend",
           "default": "memory",
@@ -816,6 +830,68 @@
           "type": "string"
         }
       ]
+    },
+    "GitConfig": {
+      "additionalProperties": false,
+      "description": "`[registries.git]` — clones served from mirrored forge repositories (RFC\n0056). **Off unless written**: absent, or `enabled = false`, every git path\nanswers the registry's `404` and nothing is fetched.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "max_repo_bytes": {
+          "default": 125829120,
+          "description": "The cap on one repository's packs, in bytes. Default 120 MiB; `2 ×\nmax_repo_bytes + 16 MiB` must fit `[server.git] memory_budget_bytes`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refs": {
+          "default": [
+            "refs/heads/*",
+            "refs/tags/*"
+          ],
+          "description": "The ref namespaces mirrored and advertised; only patterns under\n`refs/heads/` and `refs/tags/`. Default both, whole.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "remote": {
+          "description": "The git host, `https://` only (the mirror fetch carries the forge\ntoken). Absent: derived from the registry's `upstream`.",
+          "type": "string"
+        },
+        "removed_grace_days": {
+          "default": 30,
+          "description": "How long a repository dropped from `repos` keeps its mirror before the\ngit sweep deletes it (RFC 0056 §14 q12). Default 30.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repos": {
+          "default": [],
+          "description": "Repository globs: `owner/repo` on GitHub and Forgejo,\n`group[/subgroup…]/repo` on GitLab, each segment a literal or `*`.\n**Empty is an error when enabled, not \"any\"**: every entry is a mirror\nin storage and a fetch upstream. `\"*/*\"` is accepted and warned.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "GitServerConfig": {
+      "additionalProperties": false,
+      "description": "`[server.git]` — process-wide git serving settings (RFC 0056 §6.6).\nRestart-only: the budget is built once and shared.",
+      "properties": {
+        "memory_budget_bytes": {
+          "default": 268435456,
+          "description": "Bytes of packs held in memory at once by every git path together.\nDefault 256 MiB, inside the chart's default 512Mi (§14 q9, q22).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "GrantsShadowConfig": {
       "additionalProperties": false,
@@ -1935,6 +2011,10 @@
           "default": false,
           "description": "When `true` the registry acts as a pure firewall: rules are evaluated but\nartifacts are never cached. Requests that pass rules are streamed directly\nfrom upstream with nothing written to storage.",
           "type": "boolean"
+        },
+        "git": {
+          "$ref": "#/$defs/GitConfig",
+          "description": "`[registries.git]` — clones served from mirrored repositories (RFC\n0056 §4.1). Forge kinds only; absent is off."
         },
         "grants": {
           "additionalProperties": {
@@ -3094,6 +3174,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "git": {
+          "$ref": "#/$defs/GitServerConfig",
+          "default": {
+            "memory_budget_bytes": 268435456
+          },
+          "description": "`[server.git]` — the process-wide git byte budget (RFC 0056 §6.6)."
         },
         "host": {
           "default": "0.0.0.0",

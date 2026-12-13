@@ -182,6 +182,8 @@ SERVER_PID=""
 SERVER_PROC=""
 UPSTREAM_PID=""
 SAMPLER_PID=""
+# shellcheck source=perf/scripts/git_forge.sh
+source perf/scripts/git_forge.sh
 
 log() { printf '\n==> %s\n' "$*"; }
 # Whole seconds, from `date +%s`. **Not `date +%s%3N`**: the millisecond width
@@ -204,6 +206,7 @@ cleanup() {
   [[ -n "$SERVER_PROC" ]] && kill -TERM "$SERVER_PROC" 2>/dev/null || true
   [[ -n "$SERVER_PID" ]] && kill -TERM -- "-$SERVER_PID" 2>/dev/null || true
   [[ -n "$UPSTREAM_PID" ]] && kill "$UPSTREAM_PID" 2>/dev/null || true
+  git_forge_stop
   sleep 1
   [[ -n "$SERVER_PROC" ]] && kill -KILL "$SERVER_PROC" 2>/dev/null || true
   [[ -n "$SERVER_PID" ]] && kill -KILL -- "-$SERVER_PID" 2>/dev/null || true
@@ -277,6 +280,8 @@ for _ in $(seq 1 30); do
 done
 curl -sf -o /dev/null "$SOAK_UPSTREAM_URL/health" \
   || { cat "$UPSTREAM_LOG" >&2; echo "ERROR: the mock upstream never came up" >&2; exit 1; }
+log "Starting the git forge (perf/scripts/git_forge.sh)"
+git_forge_start
 
 # ── The server ────────────────────────────────────────────────────────────────
 STORAGE="$WORK/storage"
@@ -333,6 +338,11 @@ grep -q batlehub_db_pool_size <<<"$(curl -sf "$BASE/metrics")" \
 #
 # It seeds at the same time: one read of each document the mix will ask for, so
 # the warm-up measures steady behaviour rather than first-touch.
+# A real client first: the arms below check a status and a pack's signature,
+# git checks the pack.
+log "Pre-flight: git clone of every soak repository through the instance"
+git_forge_clone "$BASE/proxy/perf-git" "perf-admin-token"
+
 log "Pre-flight: every arm of the mix, once"
 if ! BATLEHUB_URL="$BASE" k6 run --quiet perf/k6/scenarios/11_soak_arms.js \
        >"$WORK/arms.log" 2>&1; then

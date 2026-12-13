@@ -248,6 +248,7 @@ async fn run(cli: Cli, format: Format) -> Result<()> {
         Command::Upstream { cmd } => cli::journeys::run_upstream(cmd, &client).await?,
         Command::Authz { cmd } => authz::run(cmd, &client, json).await?,
         Command::Mise { cmd } => mise::run(cmd, &client, json).await?,
+        Command::Git { cmd } => cli::git::run(cmd, &client, json).await?,
         Command::Proxy { cmd } => proxy::run(cmd).await?,
         Command::Vsx { cmd } => vsx::run(cmd, cli.token.as_deref()).await?,
         Command::Caffeine { cmd } => cli::caffeine::run(cmd, &client, json).await?,

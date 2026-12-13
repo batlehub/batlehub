@@ -3,7 +3,7 @@ name: Test
 # client integrations: the marketplaces (headless VS Code + IntelliJ installing
 # an extension that exists only on this instance), Bundler, and one job per
 # remaining ecosystem in the `heavy-client` matrix (npm, pypi, openvsx, conda,
-# nuget, composer, terraform, nvm, sdkman, mise, cargo, rustup, go, maven,
+# nuget, composer, terraform, nvm, sdkman, mise, cargo, rustup, go, git, maven,
 # pathproxy, quarantine, upstream_audit), each driving that ecosystem's real client
 # against a real server. Each job produces an LCOV file; the final job merges them and
 # publishes a coverage table in the run summary.
@@ -948,6 +948,15 @@ jobs:
           # minimal toolchains (~120 MB each) from static.rust-lang.org.
           - suite: rustup
           - suite: go
+          # git: RFC 0056 phase 2. git is on the runner image, mise (case 10's
+          # gix client) is installed below; the upstream is github.com's git
+          # smart HTTP, anonymous — not the REST API, so not its 60 an hour —
+          # plus a TLS forge the suite serves itself for the bombs, the
+          # redirect and the credential.
+          - suite: git
+          # airgap_git: `airgap.sh git` (RFC 0056 §6.9), two instances and the
+          # suite's own TLS forge; git and openssl are on the runner image.
+          - suite: airgap_git
           - suite: maven
           # A real Dependency-Track 4.14 (the release jar, pinned by checksum)
           # with its egress closed by a dead HTTP proxy: OSV, NVD, EPSS and
@@ -1089,7 +1098,7 @@ jobs:
           sudo unzip -o -q /tmp/terraform.zip -d /usr/local/bin
           terraform version
       - name: Install mise
-        if: matrix.suite == 'mise' || matrix.suite == 'airgap' || matrix.suite == 'client_setup'
+        if: matrix.suite == 'mise' || matrix.suite == 'airgap' || matrix.suite == 'client_setup' || matrix.suite == 'git'
         run: |
           # From the release archive rather than the `curl | sh` installer:
           # one URL, one version, and nothing else enters the runner.
@@ -1444,6 +1453,9 @@ jobs:
           - kind: mise-versions
           # RFC 0045 §6.P case 5: the wire adds no access.
           - kind: mise-auto-wire
+          # RFC 0056: git clone through a forge's [git] facet, the credential
+          # from a store helper after the 401 (git is on the runner image).
+          - kind: git
     services:
       postgres:
         image: postgres:17-alpine
@@ -1615,6 +1627,9 @@ jobs:
           # client's suite is `caffeine.sh`, run by hand until caffeine
           # releases a version with the hub (RFC 0055 §18.6).
           - phase: caffeine
+          # RFC 0056: a git clone (git CLI, v2) and a cargo build of a `git =`
+          # dependency (libgit2, v0) through a github registry's [git] facet.
+          - phase: git
     services:
       postgres:
         image: postgres:17-alpine

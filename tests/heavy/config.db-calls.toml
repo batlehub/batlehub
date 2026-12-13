@@ -84,3 +84,23 @@ required_scanners = ["osv"]
 [scanners.osv]
 type = "osv"
 api_url = "http://127.0.0.1:${DB_CALLS_MOCK_PORT}/osv"
+
+# RFC 0056: a git mirror of the suite's own forge (db_calls.sh builds it, 20
+# tags), so the advertisement's tag policy is measured per request.
+[[registries]]
+type = "github"
+name = "git-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[registries.tls]
+ca_cert_path = "${DB_CALLS_GIT_CA}"
+
+[registries.git]
+enabled = true
+repos = ["acme/widget"]
+remote = "https://localhost:${DB_CALLS_GIT_PORT}"

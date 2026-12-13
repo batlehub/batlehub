@@ -438,7 +438,15 @@ impl VerdictService {
             return Err(e);
         }
         let key = coordinate_key(&package.id);
-        let stored = self.verdicts.get(&key).await?;
+        // A batch is read once, before any write: only an evaluate-only
+        // judgement, which writes nothing, may take its row from it.
+        let batch = crate::services::pulls::pullability::evaluate_only()
+            .then(|| crate::rules::batch::of(&key))
+            .flatten();
+        let stored = match batch {
+            Some(batch) => batch.verdict(self.verdicts.as_ref(), &key).await?,
+            None => self.verdicts.get(&key).await?,
+        };
         let (scanner_findings, done, last_scanned) = match &stored {
             Some(v) => (
                 v.findings.clone(),

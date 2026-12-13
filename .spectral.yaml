@@ -57,6 +57,12 @@ rules:
 # Percent-encode `{`/`}` in a `files` pointer (%7B/%7D): written literally, the
 # override silently matches nothing.
 overrides:
+  # RFC 0056 §4.2: the instance is a read-only git mirror, so a push is always
+  # refused (403) and the route has no success response to declare.
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1%7Brepo%7D~1git-receive-pack'
+    rules:
+      operation-success-response: off
   # The real route is `{filename:.+\.(?:tar\.bz2|conda)}`, which keeps it off
   # npm's `/{package}/{version}`. An OpenAPI path template cannot carry that
   # regex, so the two look equivalent here only.

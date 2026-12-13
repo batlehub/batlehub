@@ -192,6 +192,30 @@ With `mise`, that is the second rule of the pair:
 
 `batlehub-cli registry suggest --mise` writes both — see [mise](/use/mise).
 
+## Git clone {#git}
+
+With `[registries.git]` enabled, the registry also serves `git clone` and
+`git fetch` for the repositories listed in `repos`, from a mirror kept in the
+instance's storage. The git host is derived from `upstream` (`https://codeberg.org/api/v1` →
+`https://codeberg.org`) unless `remote` says otherwise.
+
+```toml
+[registries.git]
+enabled = true
+repos   = ["forgejo/forgejo"]
+```
+
+The client side is one `insteadOf` rule per entry, which
+`batlehub-cli setup apply --only git` writes:
+
+```ini
+[url "https://hub.example/proxy/forgejo/forgejo/forgejo"]
+	insteadOf = https://codeberg.org/forgejo/forgejo
+```
+
+The keys are in [Configuration § Git mirrors](/guide/configuration#git-mirrors);
+credentials, refusals and limits are on [Cloning with git](/use/git).
+
 ## Authentication
 
 Pass a BatleHub token as a Bearer header (`-H "Authorization: Bearer $BATLEHUB_TOKEN"`) when the registry's RBAC requires it. For **private instances**, configure a bearer token as the registry's upstream auth in the server config.

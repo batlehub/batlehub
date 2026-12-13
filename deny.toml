@@ -171,6 +171,15 @@ skip = [
     # …and pprof's `nix ^0.26` beside zip 9's `nix ^0.31`, which zip only
     # takes on macOS and the BSDs (the CLI's macOS artefact).
     { name = "nix", version = "0.26" },
+
+    # RFC 0056's gitoxide crates (gix-pack 0.78, gix-hashtable 0.19) are on
+    # parking_lot 0.13; crossterm 0.29.0 (the CLI's TUI) and futures-intrusive
+    # 0.5.0 (sqlx-core), both at their latest release, still hold 0.12 and its
+    # lock_api / parking_lot_core / redox_syscall lines.
+    { name = "parking_lot", version = "0.12" },
+    { name = "parking_lot_core", version = "0.9" },
+    { name = "lock_api", version = "0.4" },
+    { name = "redox_syscall", version = "0.5" },
 ]
 # Wildcards left as "allow": the workspace crates depend on each other via
 # versionless `{ path = … }`, which cargo-deny counts as wildcards for public

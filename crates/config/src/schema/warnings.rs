@@ -453,6 +453,13 @@ pub const AIR_GAP_LISTING_NOT_SYNTHESISED: &str = "air-gap.listing-not-synthesis
 
 pub const FORGE_ANONYMOUS_UPSTREAM: &str = "forge.anonymous-upstream";
 
+/// RFC 0056 §4.3: `[git] repos` holds `"*/*"`.
+pub const GIT_ANY_REPOSITORY: &str = "git.any-repository";
+/// RFC 0056 §4.3: `[git] enabled` with `[cache] serve_stale = false`.
+pub const GIT_NO_STALE: &str = "git.no-stale";
+/// RFC 0056 §14 q24: a glob, an upstream credential and anonymous reads.
+pub const GIT_GLOB_PRIVATE_EXPOSURE: &str = "git.glob-private-exposure";
+
 /// A forge registry serves no raw content while the setup snippet it hands
 /// out rewrites the forge's raw host at it (RFC 0019 §4.1, phase 3).
 pub const FORGE_RAW_DISABLED_BUT_LINKED: &str = "forge.raw-disabled-but-linked";
@@ -589,6 +596,9 @@ pub const ALL: &[&str] = &[
     AIR_GAP_LISTING_NOT_SYNTHESISED,
     FORGE_ANONYMOUS_UPSTREAM,
     FORGE_RAW_DISABLED_BUT_LINKED,
+    GIT_ANY_REPOSITORY,
+    GIT_NO_STALE,
+    GIT_GLOB_PRIVATE_EXPOSURE,
     SECURITY_UNPROTECTED,
     FLAG_SOURCE_CAN_HARD_BLOCK,
     SECURITY_ENRICHMENT_REQUIRED,

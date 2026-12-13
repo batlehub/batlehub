@@ -440,3 +440,40 @@ async fn exemptions_in_registry_reads_the_flag_in_settings() {
         assert_eq!(found, vec![version_node_key("minimist", "1.0.0")], "{name}");
     }
 }
+
+/// RFC 0056 §4.2: a git advertisement reads its tags' exemptions in one go;
+/// each version gets what `policy_for` would give it, in the same order.
+#[tokio::test]
+async fn policy_for_versions_answers_as_policy_for_per_version() {
+    let reg = "policy-test-versions";
+    for (name, store) in stores(reg).await {
+        let mut pkg = StoredPolicy::new(reg, NodeKind::Package, "o/r");
+        pkg.visibility = Some(Visibility::Internal);
+        store.put_policy(pkg).await.expect(name);
+        let mut ver = StoredPolicy::new(reg, NodeKind::Version, version_node_key("o/r", "v1"));
+        ver.visibility = Some(Visibility::Public);
+        store.put_policy(ver).await.expect(name);
+        // A neighbour whose key starts with ours is not ours.
+        let mut other = StoredPolicy::new(reg, NodeKind::Package, "o/r-extras");
+        other.visibility = Some(Visibility::Public);
+        store.put_policy(other).await.expect(name);
+
+        let versions = ["v1".to_owned(), "v2".to_owned()];
+        let many = store
+            .policy_for_versions(reg, "o/r", &versions)
+            .await
+            .expect(name);
+        for v in &versions {
+            let one = store.policy_for(reg, "o/r", Some(v)).await.expect(name);
+            assert_eq!(many.get(v).cloned().unwrap_or_default(), one, "{name} {v}");
+        }
+        assert_eq!(many["v1"].len(), 2, "{name}: both tiers, deepest last");
+        assert_eq!(many["v1"][1].node_kind, NodeKind::Version, "{name}");
+        assert_eq!(many["v2"].len(), 1, "{name}: the package tier alone");
+        assert!(store
+            .policy_for_versions(reg, "", &versions)
+            .await
+            .expect(name)
+            .is_empty());
+    }
+}

@@ -92,6 +92,12 @@ impl BatleHubClient {
     /// followed only to `https` on the same host and port: one hop to plain HTTP (an
     /// ingress building `http://` Location headers) would hand the list to
     /// anyone on the path, whatever scheme the user typed.
+    /// The same client, sending `token`.
+    pub fn with_token(mut self, token: Option<&str>) -> Self {
+        self.token = token.map(str::to_string);
+        self
+    }
+
     pub fn for_trusted_document(base_url: &str) -> Result<Self> {
         let base = reqwest::Url::parse(base_url)?;
         let host = base.host_str().map(str::to_owned);
@@ -430,6 +436,18 @@ impl BatleHubClient {
         let req = self.request(Method::PUT, path).multipart(form);
         let resp = self.send(req).await?;
         expect_no_content(resp).await
+    }
+
+    /// GET `path` into an unlinked temp file, with its length and hex
+    /// SHA-256: a body too large to hold in memory (a git export).
+    pub async fn spool(&self, path: &str) -> Result<(std::fs::File, u64, String)> {
+        let resp = self.send(self.request(Method::GET, path)).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(crate::exit::ApiError::from_body(status.as_u16(), &body).into());
+        }
+        spool_hashed(resp).await
     }
 
     pub async fn post_multipart_void(

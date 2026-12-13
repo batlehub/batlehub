@@ -22,6 +22,10 @@ pub mod auth;
 #[cfg(any(feature = "storage-fs", feature = "storage-s3"))]
 pub mod storage;
 
+/// RFC 0056: git mirrors — storage layout, snapshots and the Postgres head.
+#[cfg(any(feature = "storage-fs", feature = "storage-s3"))]
+pub mod git;
+
 pub mod registry;
 
 /// Debian APT / RPM / Arch pacman repository hosting: package parsing, index

@@ -64,6 +64,13 @@ value = "authz-denied-token"
 role = "user"
 user_id = "authz-denied"
 
+# `live:git` only (RFC 0056 §14 q16): a reader through one namespace grant on
+# the git registry, and nothing else.
+[[auth.tokens]]
+value = "authz-git-ns-token"
+role = "user"
+user_id = "authz-git-ns"
+
 [storage]
 type = "filesystem"
 path = "./tmp/heavy-authz-live-storage"
@@ -293,3 +300,34 @@ admin = ["*"]
 
 [registries.grants]
 "user:authz-reader" = ["releases:read", "releases:list", "source:read"]
+
+# ── git over smart HTTP: the forge's [git] facet (RFC 0056 §6.9) ────────────
+#
+# Not a kind: a facet of the github kind, with its own target because its
+# client is git and its credential path is git's — nothing on the first request,
+# then a credential helper's `Basic` after the instance's 401 challenge. The
+# namespace grant is §14 q16's: repositories are judged per repository, so it
+# reaches `asdf-vm/*` and not `rbenv/ruby-build`, which is in `repos` so that
+# its refusal is the grant's and not the allowlist's.
+[[registries]]
+type = "github"
+name = "live-git-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"user:authz-reader" = ["releases:read", "releases:list", "source:read"]
+
+[[registries.namespaces]]
+match = "asdf-vm"
+
+[registries.namespaces.grants]
+"user:authz-git-ns" = ["releases:read", "releases:list", "source:read"]
+
+[registries.git]
+enabled = true
+repos = ["asdf-vm/asdf-nodejs", "rbenv/ruby-build"]

@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod block_list;
 pub mod cve_gate;
 pub mod deny_latest;

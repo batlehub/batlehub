@@ -192,3 +192,141 @@ pub fn valid_repo_glob(pattern: &str) -> bool {
     };
     seg_ok(owner) && seg_ok(repo) && !pattern.contains("..")
 }
+
+// ── `[registries.git]` (RFC 0056 §4.1) ────────────────────────────────────────
+
+const MIB: u64 = 1024 * 1024;
+
+/// What one resolving object costs the byte budget beside a repository's packs
+/// (the per-object inflation cap, RFC 0056 §14 q10, q21).
+pub const GIT_RESOLVING_OBJECT_BYTES: u64 = 16 * MIB;
+
+/// `[registries.git]` — clones served from mirrored forge repositories (RFC
+/// 0056). **Off unless written**: absent, or `enabled = false`, every git path
+/// answers the registry's `404` and nothing is fetched.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Repository globs: `owner/repo` on GitHub and Forgejo,
+    /// `group[/subgroup…]/repo` on GitLab, each segment a literal or `*`.
+    /// **Empty is an error when enabled, not "any"**: every entry is a mirror
+    /// in storage and a fetch upstream. `"*/*"` is accepted and warned.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// The ref namespaces mirrored and advertised; only patterns under
+    /// `refs/heads/` and `refs/tags/`. Default both, whole.
+    #[serde(default = "default_git_refs")]
+    pub refs: Vec<String>,
+    /// The cap on one repository's packs, in bytes. Default 120 MiB; `2 ×
+    /// max_repo_bytes + 16 MiB` must fit `[server.git] memory_budget_bytes`.
+    #[serde(default = "default_max_repo_bytes")]
+    pub max_repo_bytes: u64,
+    /// The git host, `https://` only (the mirror fetch carries the forge
+    /// token). Absent: derived from the registry's `upstream`.
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// How long a repository dropped from `repos` keeps its mirror before the
+    /// git sweep deletes it (RFC 0056 §14 q12). Default 30.
+    #[serde(default = "default_removed_grace_days")]
+    pub removed_grace_days: u32,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            repos: Vec::new(),
+            refs: default_git_refs(),
+            max_repo_bytes: default_max_repo_bytes(),
+            remote: None,
+            removed_grace_days: default_removed_grace_days(),
+        }
+    }
+}
+
+fn default_git_refs() -> Vec<String> {
+    vec!["refs/heads/*".to_owned(), "refs/tags/*".to_owned()]
+}
+
+fn default_max_repo_bytes() -> u64 {
+    120 * MIB
+}
+
+fn default_removed_grace_days() -> u32 {
+    30
+}
+
+/// `[server.git]` — process-wide git serving settings (RFC 0056 §6.6).
+/// Restart-only: the budget is built once and shared.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitServerConfig {
+    /// Bytes of packs held in memory at once by every git path together.
+    /// Default 256 MiB, inside the chart's default 512Mi (§14 q9, q22).
+    #[serde(default = "default_memory_budget_bytes")]
+    pub memory_budget_bytes: u64,
+}
+
+impl Default for GitServerConfig {
+    fn default() -> Self {
+        Self {
+            memory_budget_bytes: default_memory_budget_bytes(),
+        }
+    }
+}
+
+fn default_memory_budget_bytes() -> u64 {
+    256 * MIB
+}
+
+impl GitConfig {
+    /// Whether `max_repo_bytes` can ever be consolidated inside `budget`:
+    /// twice the repository plus one resolving object (§14 q9).
+    pub fn fits_budget(&self, budget: u64) -> bool {
+        self.max_repo_bytes
+            .checked_mul(2)
+            .and_then(|b| b.checked_add(GIT_RESOLVING_OBJECT_BYTES))
+            .is_some_and(|need| need <= budget)
+    }
+}
+
+/// A `[git] repos` entry (RFC 0056 §4.3, §7.3): two segments, or 2 to 20 when
+/// `nested` (GitLab groups); each `*` or `[A-Za-z0-9._-]+`, never `.`, `..`
+/// or `-` (so GitLab's `/-/` routes are never a repository path).
+pub fn valid_git_repo_glob(pattern: &str, nested: bool) -> bool {
+    let segments: Vec<&str> = pattern.split('/').collect();
+    let count_ok = if nested {
+        (2..=20).contains(&segments.len())
+    } else {
+        segments.len() == 2
+    };
+    count_ok
+        && segments.iter().all(|s| {
+            *s == "*"
+                || (!s.is_empty()
+                    && !matches!(*s, "." | ".." | "-")
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        })
+}
+
+/// A `[git] refs` pattern: under `refs/heads/` or `refs/tags/`, at most one
+/// `*`, and nothing git refuses in a ref name.
+pub fn valid_git_ref_pattern(pattern: &str) -> bool {
+    let Some(rest) = pattern
+        .strip_prefix("refs/heads/")
+        .or_else(|| pattern.strip_prefix("refs/tags/"))
+    else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.matches('*').count() <= 1
+        && !rest.contains("..")
+        && !rest.contains("//")
+        && !rest.ends_with('/')
+        && !rest
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '[' | '\\'))
+}

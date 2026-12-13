@@ -163,7 +163,7 @@ async fn run_import(args: ImportArgs, client: &BatleHubClient, json: bool) -> Re
 ///
 /// A file rather than a flag, because a key on a command line is a key in
 /// the shell history and in every process listing on the machine.
-fn read_signing_key(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey> {
+pub(crate) fn read_signing_key(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("reading the signing key from {}", path.display()))?;
     let bytes =
@@ -265,6 +265,7 @@ async fn export_one(
         }
     };
     let bundle_entry = BundleEntry {
+        kind: Default::default(),
         registry: registry.name.clone(),
         key: stored_key,
         size: fetched.size,
@@ -360,6 +361,7 @@ async fn export_mise_registries(
         let key = key.strip_prefix("artifact:").unwrap_or(key).to_owned();
         out.push((
             batlehub_core::services::bundle::BundleEntry {
+                kind: Default::default(),
                 registry: r.name,
                 key,
                 digest: fetched.sha256,

@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::entities::ForgeRefsPolicy;
+use crate::entities::{ForgeCoordinate, ForgeKind, ForgeRefsPolicy};
 use crate::ports::ArtifactCacheMeta;
 use crate::rules::{Rule, RuleContext, RuleDecision};
 use crate::services::forge::forge_refs::{ref_findings, RefFinding};
@@ -79,6 +79,11 @@ impl ForgeRefRule {
     /// bare hex as the streaming store writes it.
     pub(crate) async fn cached_digest(&self, ctx: &RuleContext<'_>) -> Option<String> {
         let meta = self.artifact_meta.as_ref()?;
+        // Only an asset's finding reads it: a tag or a branch costs no lookup.
+        let coord = ForgeCoordinate::from_package_id(&ctx.package.id)?;
+        if !matches!(coord.kind, ForgeKind::Asset { .. }) {
+            return None;
+        }
         let key = format!("artifact:{}", ctx.package.id.cache_key());
         match meta.get_artifact_checksum(&key).await {
             Ok(d) => d,

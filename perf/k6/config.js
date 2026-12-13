@@ -48,6 +48,7 @@ export const OPENVSX_REGISTRY = "perf-openvsx";
 export const GITHUB_REGISTRY = "perf-github";
 export const FORGEJO_REGISTRY = "perf-forgejo";
 export const GITLAB_REGISTRY = "perf-gitlab";
+export const GIT_REGISTRY = "perf-git";
 export const VSCODE_REGISTRY = "perf-vscode";
 export const JBMARKET_REGISTRY = "perf-jbmarket";
 

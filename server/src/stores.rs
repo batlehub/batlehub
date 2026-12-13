@@ -290,7 +290,23 @@ pub(super) async fn create_cache_store(
             Arc::new(InMemoryCacheStore::new())
         }
     };
-    Ok(store)
+    let tier = config.cache.memory_tier_ttl_seconds;
+    // An in-memory cache already answers from memory.
+    if tier == 0 || config.cache.cache_type == CacheBackend::Memory {
+        return Ok(store);
+    }
+    tracing::info!(
+        ttl_seconds = tier,
+        max_entries = config.cache.memory_tier_max_entries,
+        "metadata cache: in-process memory tier"
+    );
+    Ok(Arc::new(
+        batlehub_adapters::cache::MemoryTierCacheStore::new(
+            store,
+            std::time::Duration::from_secs(tier),
+            config.cache.memory_tier_max_entries.max(1),
+        ),
+    ))
 }
 
 pub(super) async fn create_rate_limit_store(

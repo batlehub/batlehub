@@ -60,6 +60,22 @@ impl VerdictRepository for InMemoryVerdictRepository {
             .cloned()
             .collect())
     }
+    async fn list_for_package_any_case(
+        &self,
+        registry: &str,
+        package: &str,
+    ) -> Result<Vec<Verdict>, CoreError> {
+        Ok(self
+            .rows
+            .read()
+            .await
+            .values()
+            .filter(|v| {
+                v.package.registry == registry && v.package.name.eq_ignore_ascii_case(package)
+            })
+            .cloned()
+            .collect())
+    }
     async fn list_due_for_rescan(
         &self,
         registry: &str,

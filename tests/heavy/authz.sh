@@ -69,7 +69,8 @@
 #   live:<kind> the same pull boundary for a kind with **no local mode**, which
 #               therefore needs a real upstream for its positive arm: goproxy,
 #               nodedist, godist, mise-java, sdkman, github, forgejo, gitlab,
-#               generic, deb, rpm, pacman, rustup. The one family here that reaches the internet;
+#               generic, deb, rpm, pacman, rustup — and git, the forges' git
+#               facet (RFC 0056), a target and not a kind. The one family here that reaches the internet;
 #               CI runs it nightly rather than per-PR
 #
 # One target per invocation, like every other heavy suite: each starts its own
@@ -3491,7 +3492,7 @@ some other reason, which is exactly what the warmed repository exists to prevent
 # project's setup snippets said they were before the phases were written.
 
 AUTHZ_LIVE_KINDS=(goproxy nodedist godist mise-java sdkman github forgejo gitlab generic deb rpm pacman rustup
-                  mise-versions mise-auto-wire)
+                  mise-versions mise-auto-wire git)
 
 LIVE_GO="live-go-$HEAVY_RUN"
 LIVE_NODEDIST="live-nodedist-$HEAVY_RUN"
@@ -3510,6 +3511,7 @@ LIVE_RPM="live-rpm-$HEAVY_RUN"
 LIVE_PACMAN="live-pacman-$HEAVY_RUN"
 LIVE_RUSTUP="live-rustup-$HEAVY_RUN"
 LIVE_MV="live-mise-versions-$HEAVY_RUN"
+LIVE_GIT="live-git-$HEAVY_RUN"
 
 # Pins, one per client the live targets resolve for themselves.
 LIVE_GO_MODULE="${HEAVY_AUTHZ_GO_MODULE:-rsc.io/quote}"
@@ -3537,6 +3539,10 @@ LIVE_GITLAB_VERSION="${HEAVY_AUTHZ_GITLAB_VERSION:-1.117.0}"
 LIVE_PACMAN_IMAGE="${HEAVY_AUTHZ_PACMAN_IMAGE:-ghcr.io/archlinux/archlinux:base}"
 LIVE_PACMAN_PACKAGE="${HEAVY_AUTHZ_PACMAN_PACKAGE:-jq}"
 LIVE_RUSTUP_TOOLCHAIN="${HEAVY_AUTHZ_RUSTUP_TOOLCHAIN:-stable}"
+# A small repository, cloned whole; `live:git`'s namespace arm is refused the
+# other one in `repos` before anything is fetched.
+LIVE_GIT_REPO="${HEAVY_AUTHZ_GIT_REPO:-asdf-vm/asdf-nodejs}"
+LIVE_GIT_OTHER="rbenv/ruby-build"
 
 # authz_live_cred <login> <token> — the `login:token@` a URL carries.
 #
@@ -4079,6 +4085,64 @@ live_run_rustup() {
   return $?
 }
 
+# ── git — a credential helper, after the 401 challenge ──────────────────────
+#
+# git sends nothing on its first request and asks its credential helper only
+# after a `401` with `WWW-Authenticate: Basic`, so a denial is only evidence
+# if the *retried* request carried the credential and was the one refused:
+# `phase_live` asserts that on the transcript, or an anonymous refusal would
+# read as the denied identity's. The `store` helper holds the token as the
+# password; the login is ignored by the server. No askpass from the IDE, no
+# prompt, no user configuration (signing, helpers): git as a CI job runs it.
+live_run_git() {  # <suffix> <login> <token> [repo]
+  local suffix="$1" login="$2" token="$3" repo="${4:-$LIVE_GIT_REPO}"
+  local root="$HEAVY_WORK/live-git-$suffix"
+  rm -rf "$root"
+  mkdir -p "$root/home"
+  printf '[credential "%s"]\n\thelper = store --file=%s\n' "$HEAVY_TAP_BASE" "$root/credentials" \
+    > "$root/gitconfig"
+  printf 'http://%s@127.0.0.1:%s\n' "$(authz_live_cred "$login" "$token")" "$HEAVY_TAP_PORT" \
+    > "$root/credentials"
+  chmod 600 "$root/credentials"
+  env -u GIT_ASKPASS -u SSH_ASKPASS -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE \
+    HOME="$root/home" GIT_CONFIG_GLOBAL="$root/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    git clone -q "$HEAVY_TAP_BASE/proxy/$LIVE_GIT/$repo" "$root/clone" || return $?
+  git -C "$root/clone" rev-parse --verify -q HEAD
+  return $?
+}
+
+# live_git_wire <mark> <repo> <status> — git's info/refs on the transcript after
+# <mark>: anonymous first and challenged, then retried with `Basic` and
+# answered <status>.
+live_git_wire() {
+  local mark="$1" repo="$2" status="$3"
+  local route="GET /proxy/$LIVE_GIT/$repo/info/refs[?]service=git-upload-pack"
+  heavy_wire_re_after "$mark" "$route -> 401" "git: the first request of $mark was not challenged"
+  heavy_wire_re_after "$mark" "$route -> $status .*Authorization: Basic" \
+    "git: no request of $mark carried the helper's credential and was answered $status — \
+an anonymous refusal is not the denied identity's"
+  return 0
+}
+
+# live_git_namespace — §14 q16: a namespace grant on `asdf-vm` clones
+# asdf-vm/*, and is refused rbenv/ruby-build after authenticating.
+live_git_namespace() {
+  local rc=0
+  heavy_mark live-git-ns-allow
+  live_run_git ns-allow authz-git-ns authz-git-ns-token >"$HEAVY_WORK/live-git-ns-allow.log" 2>&1 \
+    || { cat "$HEAVY_WORK/live-git-ns-allow.log" >&2; heavy_fail "git: the namespace reader could not clone $LIVE_GIT_REPO"; }
+  live_git_wire live-git-ns-allow "$LIVE_GIT_REPO" 200
+  heavy_mark live-git-ns-deny
+  live_run_git ns-deny authz-git-ns authz-git-ns-token "$LIVE_GIT_OTHER" \
+    >"$HEAVY_WORK/live-git-ns-deny.log" 2>&1 || rc=$?
+  (( rc != 0 )) || heavy_fail "git: a namespace grant on asdf-vm cloned $LIVE_GIT_OTHER"
+  heavy_client_must_say "$HEAVY_WORK/live-git-ns-deny.log" "403" "git: the namespace reader was not refused with a 403"
+  live_git_wire live-git-ns-deny "$LIVE_GIT_OTHER" 403
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 2))
+  heavy_log "LIVE-GIT-NAMESPACE-OK"
+  return 0
+}
+
 phase_live() {
   local kind="$1"
   case "$kind" in
@@ -4132,6 +4196,14 @@ phase_live() {
       heavy_runner_for mise "$AUTHZ_MISE"
       authz_live_pair mise-auto-wire "mise install github:… through one auto-wire rule, credential in ~/.netrc" \
         live_run_mise_auto_wire ;;
+    git)
+      heavy_need git "git"
+      authz_live_pair git "git clone, credential from a store helper after the 401" live_run_git
+      live_git_wire live-git-deny "$LIVE_GIT_REPO" 403
+      live_git_wire live-git-allow "$LIVE_GIT_REPO" 200
+      heavy_wire_re_after live-git-allow "POST /proxy/$LIVE_GIT/$LIVE_GIT_REPO/git-upload-pack -> 200" \
+        "git: the reader's clone sent no upload-pack POST"
+      live_git_namespace ;;
     rustup)
       heavy_need rustup "the Rust toolchain installer"
       authz_live_pair rustup "rustup toolchain install, credential in RUSTUP_DIST_SERVER" \

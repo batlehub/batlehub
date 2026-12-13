@@ -63,9 +63,12 @@ need python3 "python3"
 WORK="$(mktemp -d)"
 SERVER_PID=""
 UPSTREAM_PID=""
+# shellcheck source=perf/scripts/git_forge.sh
+source perf/scripts/git_forge.sh
 cleanup() {
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
   [[ -n "$UPSTREAM_PID" ]] && kill "$UPSTREAM_PID" 2>/dev/null || true
+  git_forge_stop
   return 0
 }
 trap cleanup EXIT
@@ -98,6 +101,7 @@ UPSTREAM_PID=$!
 for _ in $(seq 1 30); do curl -sf -o /dev/null "$SOAK_UPSTREAM_URL/health" && break; sleep 0.5; done
 curl -sf -o /dev/null "$SOAK_UPSTREAM_URL/health" \
   || { cat "$WORK/upstream.log" >&2; echo "ERROR: the mock upstream never came up" >&2; exit 1; }
+git_forge_start
 
 mkdir -p "$WORK/storage"
 export PROXY_CACHE__SERVER__PORT="$PORT" PROXY_CACHE__STORAGE__PATH="$WORK/storage"

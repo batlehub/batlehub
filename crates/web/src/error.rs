@@ -133,6 +133,14 @@ impl AppError {
         Self::with_status(StatusCode::SERVICE_UNAVAILABLE, msg)
     }
 
+    pub fn payload_too_large(msg: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::PAYLOAD_TOO_LARGE, msg)
+    }
+
+    pub fn unsupported_media_type(msg: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::UNSUPPORTED_MEDIA_TYPE, msg)
+    }
+
     pub fn bad_gateway(msg: impl Into<String>) -> Self {
         Self::with_status(StatusCode::BAD_GATEWAY, msg)
     }

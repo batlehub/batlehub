@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/gitlab.md
-sourceHash: 7498753b133dd6a8
+sourceHash: 8235d629a3cdd50b
 ---
 
 # GitLab
@@ -147,6 +147,31 @@ famille que le registre n'a pas demandée répond `404`, et `contents` comme
 la route d'archive de ce proxy, `assets.links[].url` et `direct_asset_url` vers
 sa route de téléchargement, et le bloc `_links` propre à GitLab est retiré. Un
 client qui suit le document de release reste donc derrière le proxy.
+
+## Clone git {#git}
+
+Avec `[registries.git]` activé, le registre sert aussi `git clone` et
+`git fetch` pour les dépôts listés dans `repos`, depuis un miroir conservé
+dans le stockage de l'instance. L'hôte git est déduit de `upstream`
+(`https://gitlab.com/api/v4` → `https://gitlab.com`), sauf si `remote` en décide autrement.
+
+```toml
+[registries.git]
+enabled = true
+repos   = ["gitlab-org/gitlab-runner"]
+```
+
+Côté client, une règle `insteadOf` par entrée, que
+`batlehub-cli setup apply --only git` écrit :
+
+```ini
+[url "https://hub.example/proxy/gitlab/gitlab-org/gitlab-runner"]
+	insteadOf = https://gitlab.com/gitlab-org/gitlab-runner
+```
+
+Les clés sont dans [Configuration § Miroirs git](/fr/guide/configuration#git-mirrors) ;
+les identifiants, les refus et les limites sont sur
+[Cloner avec git](/fr/use/git).
 
 ## Authentification
 

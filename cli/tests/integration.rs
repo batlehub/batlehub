@@ -6895,3 +6895,73 @@ fn namespace_commands_print_a_deprecation_line() {
         "{err}"
     );
 }
+
+// ── setup, the git client (RFC 0056 §4.1, §4.4) ──────────────────────────────
+
+/// A stand-in listing one `github` registry with `[git]` enabled.
+fn git_registries() -> mockito::ServerGuard {
+    let mut s = mockito::Server::new();
+    s.mock("GET", "/api/v1/registries")
+        .with_body(
+            serde_json::json!([{
+                "name": "github", "type": "github", "mode": "proxy", "installable": true,
+                "git": {"enabled": true, "repos": ["rbenv/ruby-build", "asdf-vm/*"],
+                        "remote": "https://github.com"}
+            }])
+            .to_string(),
+        )
+        .create();
+    s
+}
+
+#[test]
+fn setup_apply_only_git_writes_then_removes_the_gitconfig_rules() {
+    let s = git_registries();
+    let m = Machine::new(&["git"]);
+    std::fs::write(m.path(".gitconfig"), "[user]\n\tname = me\n").unwrap();
+    let (code, stdout, stderr) = m.setup(&s.url(), &["apply", "--only", "git", "--yes"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let cfg = m.read(".gitconfig").unwrap();
+    let base = format!("{}/proxy/github", s.url());
+    for want in [
+        format!("[url \"{base}/rbenv/ruby-build\"]\n\tinsteadOf = https://github.com/rbenv/ruby-build"),
+        "[url \"https://github.com/rbenv/ruby-build\"]\n\tpushInsteadOf = https://github.com/rbenv/ruby-build".to_owned(),
+        format!("[url \"{base}/asdf-vm/\"]\n\tinsteadOf = https://github.com/asdf-vm/"),
+    ] {
+        assert!(cfg.contains(&want), "missing {want:?} in {cfg}");
+    }
+    assert!(cfg.starts_with("[user]\n\tname = me\n"), "{cfg}");
+
+    let (code, stdout, _) = m.setup(&s.url(), &["status", "--only", "git"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("up-to-date"), "{stdout}");
+
+    let (code, stdout, stderr) = m.setup(&s.url(), &["remove", "--only", "git", "--yes"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert_eq!(
+        m.read(".gitconfig").as_deref(),
+        Some("[user]\n\tname = me\n")
+    );
+}
+
+#[test]
+fn setup_env_only_git_numbers_after_the_count_already_set() {
+    let s = git_registries();
+    let m = Machine::new(&["git"]);
+    let (code, stdout, stderr) = m.setup_with(
+        &s.url(),
+        &[("GIT_CONFIG_COUNT", "2"), ("BATLEHUB_TOKEN", "tok")],
+        &["env", "--only", "git"],
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let base = format!("{}/proxy/github", s.url());
+    for want in [
+        format!("export GIT_CONFIG_KEY_2='url.{base}/rbenv/ruby-build.insteadOf'"),
+        "export GIT_CONFIG_VALUE_2='https://github.com/rbenv/ruby-build'".to_owned(),
+        format!("export GIT_CONFIG_KEY_6='http.{base}/.extraHeader'"),
+        "export GIT_CONFIG_VALUE_6='Authorization: Bearer tok'".to_owned(),
+        "export GIT_CONFIG_COUNT='7'".to_owned(),
+    ] {
+        assert!(stdout.contains(&want), "missing {want:?} in {stdout}");
+    }
+}

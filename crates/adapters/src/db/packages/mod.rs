@@ -450,6 +450,10 @@ impl PackageRepository for PgPackageRepository {
             .await
     }
 
+    async fn covering_blocks(&self, pkgs: &[PackageId]) -> Result<Vec<Option<String>>, CoreError> {
+        crud::covering_blocks_impl(&self.pool, pkgs).await
+    }
+
     async fn prefetch_covering_blocks(&self, pkgs: &[PackageId]) {
         crud::prefetch_covering_blocks(&self.pool, &self.read_caches, pkgs).await
     }
