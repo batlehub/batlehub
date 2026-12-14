@@ -84,7 +84,7 @@ pub async fn explore_forge_refs(
                         .parse::<batlehub_core::entities::RegistryKind>()
                         .ok()
                 })
-                .is_some_and(|k| k.is_forge()),
+                .is_some_and(|k| k.speaks_refs()),
             hot.ref_resolutions.clone(),
         )
     };

@@ -1040,6 +1040,9 @@ pub fn stores_files_under_version(kind: RegistryKind) -> bool {
         // (`artifact_storage_key`), nothing under it (RFC 0055 §4.3).
         | RegistryKind::Caffeine
         // No local mode, nothing stored (RFC 0043).
-        | RegistryKind::MiseVersions => false,
+        | RegistryKind::MiseVersions
+        // Hosted files are content-addressed, shared across commits, never under
+        // a version key (RFC 0058 §6.6); its names nest (`datasets/org/repo`).
+        | RegistryKind::Huggingface => false,
     }
 }

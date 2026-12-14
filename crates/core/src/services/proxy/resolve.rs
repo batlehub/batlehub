@@ -278,6 +278,12 @@ impl ProxyService {
         let Some(found) = crate::entities::MetadataReadme::from_extra(&metadata.extra) else {
             return;
         };
+        if self
+            .hf_withholds_readme(registry_name, &metadata.id.name, &metadata.extra)
+            .await
+        {
+            return;
+        }
         // A registry with no entry is one a test built by hand, not one with the
         // feature off: the builder writes an entry for every configured
         // registry and the default is enabled.
@@ -395,17 +401,21 @@ impl ProxyService {
         metadata: &crate::entities::PackageMetadata,
         registry_type: &str,
     ) {
-        let (sbom_cfg, readme_cfg) = {
+        let (sbom_cfg, readme_cfg, cap) = {
             let hot = self.hot.read().await;
             (
                 hot.sbom.get(registry_name).cloned(),
                 hot.readme.get(registry_name).cloned(),
+                hot.scan_max_bytes,
             )
         };
+        // RFC 0058 §5.3 L7: a model's weights hold no dependency to list.
         let sbom_job = self
             .sbom
             .as_ref()
-            .zip(sbom_cfg.filter(|c| c.enabled))
+            .zip(sbom_cfg.filter(|c| {
+                c.enabled && registry_type != crate::entities::RegistryKind::Huggingface.as_str()
+            }))
             .map(|(svc, cfg)| (Arc::clone(svc), cfg));
         // Absent config means enabled — the opposite of SBOM — so a registry
         // with no entry still captures, and `from_archive` is what decides
@@ -456,10 +466,12 @@ impl ProxyService {
         let key_clone = artifact_key.to_owned();
         let registry_type = registry_type.to_owned();
         let extractor = self.sbom.as_ref().and_then(|s| s.extractor.clone());
+        let registry = registry_name.to_owned();
         tokio::spawn(async move {
             // Pull the just-stored bytes back from storage. One read, one
             // decompression, however many consumers.
-            let Some(data) = read_cached_artifact(&storage, &key_clone).await else {
+            let Some(data) = read_cached_artifact(&storage, &key_clone, cap, &registry).await
+            else {
                 return;
             };
 
@@ -490,10 +502,24 @@ impl ProxyService {
 /// [`ProxyService::maybe_introspect_artifact`] so the spawned task reads as the
 /// three steps it is — read, README, SBOM — rather than a match nested inside a
 /// match inside an async block.
-async fn read_cached_artifact(
+///
+/// Bounded (RFC 0058 §5.3 L7): one read at a time per process, and at most
+/// `cap` bytes, stored size known or not; above it nothing is extracted and
+/// `introspection.skipped-too-large` is logged and counted.
+pub(super) async fn read_cached_artifact(
     storage: &Arc<dyn crate::ports::StorageBackend>,
     key: &str,
+    cap: u64,
+    registry: &str,
 ) -> Option<bytes::Bytes> {
+    use futures::StreamExt;
+    static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _turn = ONE_AT_A_TIME.acquire().await.ok()?;
+    let skipped = |size: &dyn std::fmt::Display| {
+        metrics::counter!("batlehub_introspection_skipped_total", "registry" => registry.to_owned())
+            .increment(1);
+        tracing::info!(key = %key, size = %size, cap, code = "introspection.skipped-too-large", "introspection: artifact above [worker] scan_max_bytes; no SBOM or README extracted");
+    };
     let artifact = match storage.retrieve(key).await {
         Ok(Some(artifact)) => artifact,
         Ok(None) => {
@@ -505,13 +531,26 @@ async fn read_cached_artifact(
             return None;
         }
     };
-    match crate::ports::collect_byte_stream(artifact.stream).await {
-        Ok(bytes) => Some(bytes),
-        Err(e) => {
-            tracing::warn!(key = %key, error = %e, "introspection: failed to read cached artifact (non-fatal)");
-            None
+    if let Some(size) = artifact.meta.size.filter(|s| *s > cap) {
+        skipped(&size);
+        return None;
+    }
+    let mut stream = artifact.stream;
+    let mut buf = bytes::BytesMut::new();
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(chunk) if buf.len() as u64 + chunk.len() as u64 > cap => {
+                skipped(&format!("> {cap}"));
+                return None;
+            }
+            Ok(chunk) => buf.extend_from_slice(&chunk),
+            Err(e) => {
+                tracing::warn!(key = %key, error = %e, "introspection: failed to read cached artifact (non-fatal)");
+                return None;
+            }
         }
     }
+    Some(buf.freeze())
 }
 
 /// What [`capture_readme_from_archive`] needs, as one argument.

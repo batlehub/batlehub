@@ -1456,6 +1456,9 @@ jobs:
           # RFC 0056: git clone through a forge's [git] facet, the credential
           # from a store helper after the 401 (git is on the runner image).
           - kind: git
+          # RFC 0058: `hf download` with the instance's token in HF_TOKEN,
+          # huggingface_hub pinned into a virtualenv by the uv step below.
+          - kind: huggingface
     services:
       postgres:
         image: postgres:17-alpine
@@ -1470,6 +1473,7 @@ jobs:
       # A pg_* suite fails rather than skipping green without a database.
       BATLEHUB_REQUIRE_DB: "1"
       MISE_VERSION: "2026.11.3"
+      UV_VERSION: "0.9.7"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -1484,6 +1488,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - name: Install uv
+        if: matrix.kind == 'huggingface'
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/uv.tar.gz \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf /tmp/uv.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
+          uv --version
 
       # mise is the client for all three forge kinds — one binary, three
       # backends — and it is the client whose `netrc` setting the phases rely on.
@@ -1630,6 +1642,10 @@ jobs:
           # RFC 0056: a git clone (git CLI, v2) and a cargo build of a `git =`
           # dependency (libgit2, v0) through a github registry's [git] facet.
           - phase: git
+          # RFC 0058 phase 1: `hf` and `huggingface_hub` (with `hf_xet`) against
+          # huggingface.co, pinned into a run-local virtualenv by the uv step
+          # below before egress is denied, as `ansible` is.
+          - phase: huggingface
     services:
       postgres:
         image: postgres:17-alpine
@@ -1713,7 +1729,7 @@ jobs:
       # the runner's system Python is untouched because the phase builds its
       # own virtualenv.
       - name: Install uv
-        if: matrix.phase == 'ansible'
+        if: matrix.phase == 'ansible' || matrix.phase == 'huggingface'
         run: |
           curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/uv.tar.gz \
             "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"

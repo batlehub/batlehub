@@ -1251,7 +1251,8 @@
       "system": "Systèmes",
       "ide": "Éditeurs",
       "infra": "Infrastructure",
-      "forges": "Forges"
+      "forges": "Forges",
+      "ai": "Modèles d’IA"
     },
     "hideToken": "Masquer le jeton",
     "manualTitle": "À la main, outil par outil",

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use actix_web::{
+    body::{BoxBody, MessageBody},
     dev::{forward_ready, Service, ServiceRequest, ServiceResponse, Transform},
     http::{
         header::{self, HeaderValue},
@@ -211,9 +212,10 @@ impl RejectionThrottle {
 impl<S, B> Transform<S, ServiceRequest> for AuthMiddlewareFactory
 where
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = Error> + 'static,
-    B: 'static,
+    B: MessageBody + 'static,
 {
-    type Response = ServiceResponse<B>;
+    // Boxed: the `hf_` refusal answers before the inner service runs.
+    type Response = ServiceResponse<BoxBody>;
     type Error = Error;
     type InitError = ();
     type Transform = AuthMiddleware<S>;
@@ -237,9 +239,9 @@ pub struct AuthMiddleware<S> {
 impl<S, B> Service<ServiceRequest> for AuthMiddleware<S>
 where
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = Error> + 'static,
-    B: 'static,
+    B: MessageBody + 'static,
 {
-    type Response = ServiceResponse<B>;
+    type Response = ServiceResponse<BoxBody>;
     type Error = Error;
     type Future = LocalBoxFuture<'static, Result<Self::Response, Self::Error>>;
 
@@ -278,6 +280,25 @@ where
                         tracing::warn!(provider = provider.name(), error = %e, "auth provider error");
                     }
                 }
+            }
+
+            // RFC 0058 §4.2: `huggingface_hub` sends whatever Hub token it
+            // holds to any `HF_ENDPOINT`. Told so, and outside the IP ban
+            // (no `CredentialRejected` mark, no audit row), so a fleet behind
+            // one address is not banned for its configuration. Only on a
+            // huggingface registry, and only when no provider took the token:
+            // a static token that happens to start `hf_` still works.
+            if !accepted && hf_token_on_hf_registry(&req, &raw) {
+                const HF_TOKEN: &str = "this is a Hugging Face token; use this instance's \
+                                        (`batlehub-cli auth token`)";
+                let mut response =
+                    actix_web::ResponseError::error_response(&AppError::unauthorized(HF_TOKEN));
+                // `huggingface_hub` prints `X-Error-Message` when it is there.
+                response.headers_mut().insert(
+                    header::HeaderName::from_static("x-error-message"),
+                    HeaderValue::from_static(HF_TOKEN),
+                );
+                return Ok(req.into_response(response));
             }
 
             // The request goes on as anonymous either way — the refusal the
@@ -320,9 +341,28 @@ where
                     .extensions_mut()
                     .insert(CredentialRejected);
             }
-            Ok(res)
+            Ok(res.map_into_boxed_body())
         })
     }
+}
+
+/// A `Bearer hf_…` on a request for a `huggingface` registry.
+fn hf_token_on_hf_registry(
+    req: &ServiceRequest,
+    raw: &batlehub_core::ports::RawAuthRequest,
+) -> bool {
+    let bearer = raw
+        .headers
+        .get("authorization")
+        .and_then(|v| v.trim().strip_prefix("Bearer "))
+        .is_some_and(|t| t.trim_start().starts_with("hf_"));
+    bearer
+        && req
+            .app_data::<actix_web::web::Data<crate::RegistryMap>>()
+            .and_then(|map| {
+                super::extract_registry_from_path(req.path()).and_then(|r| map.type_of(r))
+            })
+            == Some(batlehub_core::entities::RegistryKind::Huggingface)
 }
 
 /// Marks a response to a request whose credential no provider accepted. The
@@ -642,6 +682,58 @@ mod tests {
         };
         assert_eq!(count_for("203.0.113.9"), Some(Some(5)));
         assert_eq!(count_for("198.51.100.7"), Some(None));
+    }
+
+    /// RFC 0058 §4.2: an `hf_` bearer on a huggingface registry is told what
+    /// it is, `401`, and the response is not marked for the IP ban; on any
+    /// other kind, or when a provider took it, nothing changes.
+    #[actix_web::test]
+    async fn a_hub_token_on_a_hub_registry_is_refused_outside_the_ban() {
+        use batlehub_core::entities::RegistryKind;
+        let map = crate::RegistryMap::from(std::collections::HashMap::from([
+            ("hf".to_owned(), RegistryKind::Huggingface),
+            ("npm".to_owned(), RegistryKind::Npm),
+        ]));
+        let cases: [(Arc<dyn AuthProvider>, &str, StatusCode, bool); 3] = [
+            (
+                Arc::new(NeverAuth),
+                "/proxy/hf/api/whoami-v2",
+                StatusCode::UNAUTHORIZED,
+                false,
+            ),
+            (Arc::new(NeverAuth), "/proxy/npm/x", StatusCode::OK, true),
+            (
+                Arc::new(AlwaysAuth("bob".into())),
+                "/proxy/hf/x",
+                StatusCode::OK,
+                false,
+            ),
+        ];
+        for (provider, uri, status, marked) in cases {
+            let app = test::init_service(
+                App::new()
+                    .app_data(web::Data::new(map.clone()))
+                    .wrap(AuthMiddlewareFactory::new(vec![provider]))
+                    .default_service(web::to(who_am_i)),
+            )
+            .await;
+            let req = TestRequest::get()
+                .uri(uri)
+                .insert_header(("Authorization", "Bearer hf_abcdef"))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), status, "{uri}");
+            let got = resp
+                .response()
+                .extensions()
+                .get::<CredentialRejected>()
+                .is_some();
+            assert_eq!(got, marked, "{uri}");
+            if status == StatusCode::UNAUTHORIZED {
+                let msg = resp.headers().get("x-error-message").unwrap();
+                assert!(msg.to_str().unwrap().contains("Hugging Face token"));
+            }
+        }
     }
 
     /// Only a presented *and* refused credential marks the response: an

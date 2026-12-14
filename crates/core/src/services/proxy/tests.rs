@@ -2843,6 +2843,68 @@ mod readme_capture {
         assert_eq!(*reads.lock().unwrap(), 1);
     }
 
+    /// A Hub repository `private = "deny"` refuses: its model card is neither
+    /// fetched nor recorded on the resolve that the refusal follows
+    /// (RFC 0058 §5.5).
+    #[tokio::test]
+    async fn a_refused_private_repository_keeps_its_readme_unread() {
+        struct PrivateRepo(Arc<Mutex<usize>>);
+        #[async_trait]
+        impl RegistryClient for PrivateRepo {
+            fn registry_type(&self) -> &str {
+                "huggingface"
+            }
+            async fn resolve_metadata(
+                &self,
+                pkg: &PackageId,
+            ) -> Result<PackageMetadata, CoreError> {
+                let found = MetadataReadme::linked(
+                    "https://upstream.invalid/README.md",
+                    ReadmeFormat::Markdown,
+                );
+                Ok(PackageMetadata::minimal(
+                    pkg.clone(),
+                    serde_json::json!({ "readme": found, "private": true, "gated": false }),
+                ))
+            }
+            async fn fetch_linked_readme(
+                &self,
+                _url: &str,
+                _max_bytes: usize,
+            ) -> Result<Option<String>, CoreError> {
+                *self.0.lock().unwrap() += 1;
+                Ok(Some("# secret".to_owned()))
+            }
+            async fn fetch_artifact(&self, _pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+                Err(CoreError::NotSupported("no bytes".to_owned()))
+            }
+        }
+        let reads = Arc::new(Mutex::new(0));
+        let repo = Arc::new(RecordingRepo::default());
+        let svc = proxy_with_readme(
+            Arc::new(PrivateRepo(Arc::clone(&reads))),
+            Arc::clone(&repo),
+            None,
+        );
+        svc.hot.write().await.huggingface.insert(
+            "r1".to_owned(),
+            crate::entities::HuggingfacePolicy {
+                repo_types: vec![crate::entities::HuggingfaceRepoType::Model],
+                gated: crate::entities::HuggingfaceAccess::Deny,
+                private: crate::entities::HuggingfaceAccess::Deny,
+                pickle: crate::entities::FormatAction::Deny,
+                remote_code: crate::entities::FormatAction::Deny,
+                xet_above_bytes: crate::entities::HuggingfacePolicy::HTTP_CEILING_BYTES,
+                path_allow: vec![],
+            },
+        );
+
+        svc.resolve_metadata_for(&req("r1")).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(repo.rows.lock().unwrap().is_empty());
+        assert_eq!(*reads.lock().unwrap(), 0);
+    }
+
     /// A registry with the feature turned off stores nothing and, for a linked
     /// README, makes no outbound request at all.
     #[tokio::test]
@@ -4590,4 +4652,269 @@ async fn concurrent_metadata_misses_resolve_upstream_once() {
     let results = futures::future::join_all((0..10).map(|_| svc.handle(req("npm")))).await;
     assert!(results.iter().all(Result::is_ok));
     assert_eq!(client.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// ── RFC 0058 §5.3 L5 / L7: the memory controls ─────────────────────────────
+
+/// `inner` under another kind's name: the budget is drawn by kind.
+struct AsKind(&'static str, Arc<dyn RegistryClient>);
+
+#[async_trait]
+impl RegistryClient for AsKind {
+    fn registry_type(&self) -> &str {
+        self.0
+    }
+    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+        self.1.resolve_metadata(pkg).await
+    }
+    async fn fetch_artifact(&self, pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        self.1.fetch_artifact(pkg).await
+    }
+}
+
+/// A proxy for `kind` whose fills draw from a budget of `permits`.
+fn budgeted(
+    kind: &'static str,
+    client: Arc<dyn RegistryClient>,
+    permits: u32,
+) -> (
+    ProxyService,
+    Arc<crate::services::transfer_budget::TransferBudget>,
+) {
+    let budget = crate::services::transfer_budget::TransferBudget::new(permits);
+    let mut svc = proxy(
+        "reg",
+        Arc::new(AsKind(kind, client)),
+        SpyRepo::new(),
+        vec![],
+    );
+    svc.fills = Arc::new(super::FillCoordinator::default().with_budget(Arc::clone(&budget)));
+    (svc, budget)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_huggingface_fill_waits_for_a_permit_and_is_refused_after_5_s() {
+    use crate::services::transfer_budget::TransferClass;
+    let (client, _tx) = GatedRegistry::new(None);
+    let (svc, budget) = budgeted("huggingface", client.clone(), 1);
+    let _other = budget
+        .acquire(TransferClass::Download, "someone else")
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let refused = svc.handle(req("reg")).await;
+    assert!(
+        matches!(refused, Err(CoreError::TransferBusy(_))),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    assert_eq!(client.fetches(), 0, "refused before the upstream was asked");
+    // Its own kind, so a reader of a lease row never takes it for a failure.
+    let busy = crate::ports::FillError::from(&CoreError::TransferBusy("x".into()));
+    assert!(matches!(busy.to_core(), CoreError::TransferBusy(_)));
+}
+
+#[tokio::test]
+async fn a_joiner_takes_no_permit_and_the_fill_returns_its_own() {
+    let (client, tx) = GatedRegistry::new(None);
+    let (svc, budget) = budgeted("huggingface", client.clone(), 4);
+    let (a, b) = (svc.clone(), svc.clone());
+    let first = tokio::spawn(async move { read_all(stream_of(a.handle(req("reg")).await?)).await });
+    tx.send(Ok(Bytes::from_static(b"one-"))).unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(budget.held(), 1, "the fill holds one permit");
+    // Same identity, whose quarter of 4 is 1: a joiner that took one would
+    // wait and be refused.
+    let second =
+        tokio::spawn(async move { read_all(stream_of(b.handle(req("reg")).await?)).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(budget.held(), 1, "the joiner took none");
+    tx.send(Ok(Bytes::from_static(b"two"))).unwrap();
+    drop(tx);
+    assert_eq!(first.await.unwrap().unwrap(), b"one-two");
+    assert_eq!(second.await.unwrap().unwrap(), b"one-two");
+    assert_eq!(client.fetches(), 1);
+    assert_eq!(budget.held(), 0, "returned once the fill sealed");
+}
+
+#[tokio::test]
+async fn an_npm_fill_takes_no_permit() {
+    use crate::services::transfer_budget::TransferClass;
+    let (svc, budget) = budgeted("npm", Arc::new(FixedRegistry), 1);
+    let _all = budget
+        .acquire(TransferClass::Download, "someone else")
+        .await
+        .unwrap();
+    let body = read_all(stream_of(svc.handle(req("reg")).await.unwrap()))
+        .await
+        .unwrap();
+    assert!(!body.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_trickling_upstream_is_cut_at_120_s_and_returns_its_permit() {
+    let (client, tx) = GatedRegistry::new(None);
+    let (svc, budget) = budgeted("huggingface", client, 4);
+    let reading =
+        tokio::spawn(async move { read_all(stream_of(svc.handle(req("reg")).await?)).await });
+    tx.send(Ok(Bytes::from_static(b"a trickle"))).unwrap();
+    let start = tokio::time::Instant::now();
+    let read = reading.await.unwrap();
+    assert!(read.is_err(), "the cut fill is no complete body");
+    assert!(start.elapsed() >= Duration::from_secs(120));
+    assert!(start.elapsed() < Duration::from_secs(121));
+    assert_eq!(budget.held(), 0);
+    drop(tx);
+}
+
+/// A body of `chunk`-sized pieces, `total` bytes long or endless, that
+/// fails the test when it is read past `fail_past`, and declares
+/// `declared` bytes through its size hint.
+struct Counting {
+    chunk: Bytes,
+    total: Option<u64>,
+    fail_past: u64,
+    declared: Option<usize>,
+    pulled: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl futures::Stream for Counting {
+    type Item = Result<Bytes, CoreError>;
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::sync::atomic::Ordering;
+        let pulled = self.pulled.load(Ordering::SeqCst);
+        if self.total.is_some_and(|t| pulled >= t) {
+            return std::task::Poll::Ready(None);
+        }
+        let now = pulled + self.chunk.len() as u64;
+        assert!(now <= self.fail_past, "read {now} bytes, past the cap");
+        self.pulled.store(now, Ordering::SeqCst);
+        std::task::Poll::Ready(Some(Ok(self.chunk.clone())))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.declared.unwrap_or(0), self.declared)
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
+fn counting(
+    total: Option<u64>,
+    fail_past: u64,
+    declared: Option<usize>,
+) -> (Counting, Arc<std::sync::atomic::AtomicU64>) {
+    let pulled = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let body = Counting {
+        chunk: Bytes::from(vec![0u8; MIB as usize]),
+        total,
+        fail_past,
+        declared,
+        pulled: Arc::clone(&pulled),
+    };
+    (body, pulled)
+}
+
+/// An endless `no-store` body.
+struct EndlessNoStore(Mutex<Option<Counting>>);
+
+#[async_trait]
+impl RegistryClient for EndlessNoStore {
+    fn registry_type(&self) -> &str {
+        "test"
+    }
+    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+        FixedRegistry.resolve_metadata(pkg).await
+    }
+    async fn fetch_artifact(&self, _: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        let body = self.0.lock().unwrap().take().unwrap();
+        Ok(FetchedArtifact {
+            stream: Box::pin(body),
+            cache_control: Some("no-store".to_owned()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_no_store_body_is_cut_at_the_buffer_cap_declared_size_or_not() {
+    for declared in [None, Some(1024)] {
+        let cap = 4 * MIB;
+        // One chunk past the cap is what it takes to know it is past it.
+        let (body, pulled) = counting(None, cap + MIB, declared);
+        let svc = proxy(
+            "npm",
+            Arc::new(EndlessNoStore(Mutex::new(Some(body)))),
+            SpyRepo::new(),
+            vec![],
+        );
+        svc.hot.write().await.no_store_buffer_bytes = cap;
+        let refused = svc.handle(req("npm")).await.err();
+        assert!(
+            matches!(&refused, Some(CoreError::Registry(m)) if m.contains("no_store_buffer_bytes")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            pulled.load(std::sync::atomic::Ordering::SeqCst),
+            cap + MIB,
+            "declared {declared:?}"
+        );
+    }
+}
+
+/// One stored artifact, its body [`Counting`], its size as recorded.
+struct OneStored(Mutex<Option<Counting>>, Option<u64>);
+
+#[async_trait]
+impl StorageBackend for OneStored {
+    async fn store(&self, _: &str, _: Bytes, _: StorageMeta) -> Result<(), CoreError> {
+        Ok(())
+    }
+    async fn retrieve(&self, _: &str) -> Result<Option<StoredArtifact>, CoreError> {
+        Ok(self.0.lock().unwrap().take().map(|body| StoredArtifact {
+            stream: Box::pin(body),
+            meta: StorageMeta {
+                size: self.1,
+                ..StorageMeta::default()
+            },
+        }))
+    }
+    async fn exists(&self, _: &str) -> Result<bool, CoreError> {
+        Ok(true)
+    }
+    async fn delete(&self, _: &str) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+    async fn delete_by_prefix(&self, _: &str) -> Result<usize, CoreError> {
+        Ok(0)
+    }
+    async fn stat_by_prefix(&self, _: &str) -> Result<(u64, u64), CoreError> {
+        Ok((0, 0))
+    }
+    async fn list_keys(&self, _: &str) -> Result<Vec<String>, CoreError> {
+        Ok(vec![])
+    }
+}
+
+#[tokio::test]
+async fn introspection_reads_at_most_the_scan_cap_stored_size_or_not() {
+    let read = |body: Counting, size: Option<u64>, cap: u64| async move {
+        let storage: Arc<dyn StorageBackend> = Arc::new(OneStored(Mutex::new(Some(body)), size));
+        super::resolve::read_cached_artifact(&storage, "artifact:k", cap, "reg").await
+    };
+    let cap = 4 * MIB;
+    // A recorded size above the cap: not a byte read.
+    let (body, pulled) = counting(Some(100 * MIB), 0, None);
+    assert!(read(body, Some(100 * MIB), cap).await.is_none());
+    assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // No recorded size: stops one chunk past the cap.
+    let (body, pulled) = counting(None, cap + MIB, None);
+    assert!(read(body, None, cap).await.is_none());
+    assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), cap + MIB);
+    // Under the cap: read whole.
+    let (body, _) = counting(Some(2 * MIB), 2 * MIB, None);
+    let data = read(body, None, cap).await.unwrap();
+    assert_eq!(data.len() as u64, 2 * MIB);
 }

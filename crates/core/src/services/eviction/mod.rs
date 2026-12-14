@@ -85,6 +85,9 @@ pub struct EvictionService {
     /// existing construction site and test passes — means no hold, so the
     /// suite's behaviour is unchanged by construction rather than by review.
     upstream_status: Option<Arc<dyn crate::ports::UpstreamStatusPort>>,
+    /// A `huggingface` registry's tree index (RFC 0058 §5.2, §14 q57): the
+    /// rows of a commit unread for `idle_days` go with the idle pass.
+    hf_tree_index: Option<Arc<crate::services::protocols::huggingface::tree_index::TreeIndex>>,
 }
 
 impl EvictionService {
@@ -100,7 +103,17 @@ impl EvictionService {
             coherence_pending: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             packages: None,
             upstream_status: None,
+            hf_tree_index: None,
         }
+    }
+
+    /// Wire a `huggingface` registry's tree index into the idle pass.
+    pub fn with_huggingface_tree_index(
+        mut self,
+        index: Arc<crate::services::protocols::huggingface::tree_index::TreeIndex>,
+    ) -> Self {
+        self.hf_tree_index = Some(index);
+        self
     }
 
     /// Wire the eviction hold: a `disappeared` artifact is skipped by the
@@ -340,6 +353,20 @@ impl EvictionService {
         }
         if count > 0 {
             tracing::info!(count, registry = %self.config.registry, dry_run = report.dry_run, "eviction(idle): evicted artifacts");
+        }
+        if let (Some(index), false) = (&self.hf_tree_index, report.dry_run) {
+            // Rows are recomputed from upstream on the next read, so a failure
+            // here costs disk, not the run.
+            let days = u32::try_from(days).unwrap_or(u32::MAX);
+            match index.evict_idle(&self.config.registry, days).await {
+                Ok(0) => {}
+                Ok(commits) => {
+                    tracing::info!(commits, registry = %self.config.registry, "eviction(idle): forgot idle huggingface tree-index commits")
+                }
+                Err(e) => {
+                    tracing::warn!(registry = %self.config.registry, error = %e, "eviction(idle): huggingface tree index not evicted")
+                }
+            }
         }
         Ok(count)
     }

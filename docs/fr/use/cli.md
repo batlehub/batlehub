@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: ea1b36bc60631a22
+sourceHash: cedd604ad9e5e720
 ---
 
 # batlehub-cli
@@ -254,6 +254,7 @@ en anglais : ce sont celles que la CLI imprime.
 | helm | print — `helm repo add`: helm rewrites its own repository file | yes — chart `.tgz` | yes — by coordinate, checksum verified | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint | yes — `Chart.lock` |
 | mise-versions | yes — mise | n.a. — a version list, mirrored | n.a. — this kind lists versions; the bytes come from the backend's own registry | yes — `package versions`, `package readme` | n.a. — a version list: nothing published here to yank | n.a. — `mise.lock` names assets, never this listing |
 | caffeine | n.a. — caffeine reads `packs.hub` and `CAFFEINE_HUB_TOKEN`; no file for the CLI to write | yes — `caffeine import` from a forge registry; a `.tar.zst` is `caffeine pack publish`'s | n.a. — a caffeine registry is local only: there is no upstream to fetch a version from | yes — `package versions`, `package readme` | yes — the generic lifecycle endpoint; `package yank --reason` | n.a. — caffeine's lock is caffeine's to read; `check` does not yet |
+| huggingface | n.a. — `huggingface_hub` reads `HF_ENDPOINT` from the environment; no file for the CLI to write | n.a. — a commit is pushed by `hf upload` | n.a. — a commit is a tree of files, each addressed by its own path, so "fetch this version" has no single meaning | n.a. — a repository is read through `hf download` for now | n.a. — a commit is immutable; refs move through `hf` | n.a. — `huggingface_hub` keeps no lockfile |
 <!-- cli-matrix:end -->
 
 ---

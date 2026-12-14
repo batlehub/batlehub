@@ -80,6 +80,9 @@ toml.workspace = true
 # parses: the read path indexes the manifest by section and never builds a
 # value tree from it (RFC 0024 §6.2).
 toml.workspace = true
+# Paused time, so the transfer budget's 5 s wait and 120 s cut are tested
+# without waiting them out. A feature of a dependency already in the tree.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

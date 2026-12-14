@@ -52,6 +52,7 @@ pub mod conda_stream;
 pub mod forge;
 pub mod galaxy;
 pub mod goproxy;
+pub mod huggingface;
 pub mod maven;
 pub mod mise_versions;
 pub mod nodedist;
@@ -83,6 +84,10 @@ pub struct ListingContext<'a> {
     /// This registry's public proxy base URL, for rewriting download URLs back
     /// at this proxy.
     pub public_base: &'a str,
+    /// huggingface only: the registry's policy, whose path filter removes
+    /// refused files from a commit's listings (RFC 0058 §5.5). `None` for
+    /// every other kind.
+    pub huggingface: Option<&'a crate::entities::HuggingfacePolicy>,
 }
 
 /// The blocked versions of one package, pre-normalised for comparison.
@@ -352,7 +357,9 @@ pub fn dispatch(
     // to document size rather than to the number of blocks, and a deployment
     // with no blocks at all — the overwhelmingly common case — should not pay
     // for a walk of every `repodata.json` it proxies.
-    if blocked.is_empty() {
+    // A huggingface document is filtered by path and stripped of `xetHash`
+    // whether or not anything is blocked (RFC 0058 §5.5).
+    if blocked.is_empty() && ctx.huggingface.is_none() {
         return Vec::new();
     }
     let removed = strip(ctx, doc, blocked).unwrap_or_default();
@@ -644,6 +651,11 @@ fn strip(
         RegistryKind::Rustup => Some(strip_rustup(ctx, doc, blocked)),
 
         RegistryKind::Galaxy => Some(strip_galaxy(ctx, doc, blocked)),
+
+        // The unit is a path inside a commit, not a version (RFC 0058 §5.5).
+        RegistryKind::Huggingface => Some(with_json(doc, |json| {
+            huggingface::strip(ctx.document, ctx.huggingface, json, blocked)
+        })),
 
         // `data/<tool>.toml`. The age gate reaches this arm as extra entries in
         // `blocked` — `ProxyService::version_document` adds the too-young
@@ -1240,6 +1252,7 @@ mod tests {
             document: DocumentKind::SIMPLE_JSON,
             package: "requests",
             public_base: "http://proxy.example",
+            huggingface: None,
         };
         let mut doc = VersionDocument::text(
             "text/html; charset=utf-8",
@@ -1270,6 +1283,7 @@ mod tests {
             document: DocumentKind::Versions,
             package: "lodash",
             public_base: "https://h/proxy/r1",
+            huggingface: None,
         }
     }
 
@@ -1335,6 +1349,7 @@ mod tests {
                 document: DocumentKind::Versions,
                 package: "p",
                 public_base: "https://h/proxy/r1",
+                huggingface: None,
             };
             let reachable = strip(&ctx, &mut doc, &blocked).is_some();
 
@@ -1412,6 +1427,7 @@ mod tests {
                 document,
                 package: "p",
                 public_base: "https://h/proxy/r1",
+                huggingface: None,
             };
 
             assert!(
@@ -1447,6 +1463,10 @@ mod tests {
             DocumentKind::VERSION_DETAIL,
             DocumentKind::ROLE_VERSIONS,
             DocumentKind::ROLE,
+            DocumentKind::HF_REVISION,
+            DocumentKind::HF_TREE,
+            DocumentKind::HF_PATHS_INFO,
+            DocumentKind::HF_REFS,
         ];
         KNOWN.iter().find(|k| k.as_str() == name).copied()
     }

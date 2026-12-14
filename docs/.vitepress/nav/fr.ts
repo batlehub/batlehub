@@ -159,6 +159,10 @@ export const sidebar = {
       text: "Packs de pipelines",
       items: [{ text: "Packs caffeine", link: "/fr/registries/caffeine" }],
     },
+    {
+      text: "Modèles d'IA",
+      items: [{ text: "Hugging Face Hub", link: "/fr/registries/huggingface" }],
+    },
   ],
 
   // J'exploite ce serveur.

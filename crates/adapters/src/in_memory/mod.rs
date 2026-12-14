@@ -39,6 +39,9 @@ pub use auth::user_tokens::NullUserTokenRepository;
 pub use cluster::InMemoryClusterState;
 pub use forge::{InMemoryRateLimitBudget, InMemoryRefResolutionRepository};
 pub use git_mirror::InMemoryGitMirror;
+// Defined in core beside its port, as `InMemoryFillLeases` is: the walker's
+// own tests there need it.
+pub use batlehub_core::ports::InMemoryHuggingfaceRepoStore;
 pub use governance::beta_channel::InMemoryBetaChannelStore;
 pub use governance::grants::InMemoryGrantRepository;
 pub use governance::organisation::InMemoryOrganisationStore;

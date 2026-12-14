@@ -365,6 +365,18 @@ impl ScannerConfig {
         }
     }
 
+    /// Whether the scanner reads the artifact's bytes (its adapter's
+    /// `needs_artifact`), and so buffers up to `[worker] scan_max_bytes`.
+    pub fn reads_bytes(&self) -> bool {
+        matches!(
+            self,
+            Self::Trivy { .. }
+                | Self::Postmortem { .. }
+                | Self::Guarddog { .. }
+                | Self::Yara { .. }
+        )
+    }
+
     /// An enrichment scanner never creates findings on its own, so it is
     /// never a sensible member of `required_scanners` (RFC 0018 §6.3).
     pub fn is_enrichment(&self) -> bool {
@@ -411,6 +423,13 @@ pub struct WorkerConfig {
     pub max_attempts: u32,
     #[serde(default)]
     pub sandbox: SandboxConfig,
+    /// The most bytes a byte-reading scanner, and the post-fill SBOM and
+    /// README introspection, read of one artifact; a larger one is skipped
+    /// (`skipped: too large`), decided from its stored size before any
+    /// stream is opened. Absent: `[limits] max_artifact_size_bytes`, else
+    /// 500 MiB (RFC 0058 §14 q44, q54).
+    #[serde(default)]
+    pub scan_max_bytes: Option<u64>,
 }
 
 impl Default for WorkerConfig {
@@ -421,6 +440,7 @@ impl Default for WorkerConfig {
             job_timeout_secs: default_job_timeout(),
             max_attempts: default_max_attempts(),
             sandbox: SandboxConfig::default(),
+            scan_max_bytes: None,
         }
     }
 }

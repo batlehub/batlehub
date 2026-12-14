@@ -544,6 +544,32 @@ mod bundle {
         build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
     }
 
+    /// RFC 0058 §6.7, §14 q9: a `huggingface` registry is not carried by a
+    /// bundle yet, and an entry naming one is refused **by name** — not
+    /// written as bytes the disconnected side would hold and never serve.
+    #[actix_web::test]
+    async fn a_huggingface_registry_is_refused_by_name_in_a_bundle() {
+        let (signing, public) = key();
+        let app = signed_lab_of(&public, "huggingface").await;
+        let bytes = b"{\"model_type\":\"bert\"}".to_vec();
+        let mut hf = entry(
+            &format!("{REG}/acme/tiny/0123456789abcdef0123456789abcdef01234567/config.json"),
+            &bytes,
+        );
+        hf.package_name = Some("acme/tiny".into());
+        hf.version = Some("0123456789abcdef0123456789abcdef01234567".into());
+        let resp = post(&app, build(&signing, vec![hf], vec![bytes])).await;
+        assert_eq!(resp.status(), 200);
+        let v: serde_json::Value = actix_web::test::read_body_json(resp).await;
+        assert_eq!(v["imported"], 0, "{v}");
+        assert_eq!(v["rejected"], 1, "{v}");
+        let why = v["rejections"][0].as_str().unwrap_or_default();
+        assert!(
+            why.contains(&format!("registry '{REG}' is a huggingface registry")),
+            "{why}"
+        );
+    }
+
     /// RFC 0008-bis §13.7: a provider crosses the gap as three artifacts —
     /// the archive, its checksum list and the list's signature — plus the
     /// facts the export read off the connected side's download document.

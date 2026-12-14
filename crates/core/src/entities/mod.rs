@@ -81,7 +81,8 @@ pub use permission::{
     Action, ActionParseError, WildcardScope, LEGACY_WILDCARD_EXPANSION,
 };
 pub use policy::{
-    GateExemption, Immutable, PolicyNode, PolicyPath, PolicySources, QuotaRules,
+    FormatAction, GateExemption, HfPathVerdict, HuggingfaceAccess, HuggingfacePolicy,
+    HuggingfaceRepoType, Immutable, PolicyNode, PolicyPath, PolicySources, QuotaRules,
     RegistryPolicyTiers, ResolvedPolicy, RuleOverride, VersioningRules, EXEMPTIBLE_GATES,
 };
 pub use readme::{

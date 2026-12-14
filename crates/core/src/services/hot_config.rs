@@ -416,6 +416,16 @@ pub struct HotConfig {
     /// (RFC 0055 §4.1). Only registries where both lists name something;
     /// absent means import is off and the route answers `404`.
     pub caffeine_imports: HashMap<String, crate::services::caffeine::CaffeineImportConfig>,
+    /// huggingface only: each registry's resolved `[registries.huggingface]`
+    /// (RFC 0058 §6.1), read per request so a reload takes effect on the next
+    /// one — `deny_components`' rule. Every `huggingface` registry has an
+    /// entry, defaults resolved; no other kind has one.
+    pub huggingface: HashMap<String, crate::entities::HuggingfacePolicy>,
+    /// huggingface only: the proxied tree index's walker (RFC 0058 §5.2).
+    /// One per process, built before the first `HotConfig` and carried
+    /// across reloads, as the stores beside it are; the default is an
+    /// in-memory index of its own, for fixtures.
+    pub huggingface_tree_index: Arc<crate::services::protocols::huggingface::tree_index::TreeIndex>,
     /// Per-namespace rule chains, for the namespaces that override a gate
     /// (RFC 0015 §4.1).
     ///
@@ -682,6 +692,15 @@ pub struct HotConfig {
     pub max_artifact_size_bytes: Option<u64>,
     /// RFC 0048 §15 Q11 — per-registry overrides of `max_artifact_size_bytes`.
     pub registry_artifact_limits: HashMap<String, u64>,
+    /// The registries whose storage routes to S3, where a fill above
+    /// [`S3_PART_CEILING_BYTES`] cannot be assembled (RFC 0058 §4.3).
+    pub s3_registries: std::collections::HashSet<String>,
+    /// `[limits] no_store_buffer_bytes`: the most a `no-store` body is
+    /// buffered before it is refused (RFC 0058 §5.3 L7).
+    pub no_store_buffer_bytes: u64,
+    /// `[worker] scan_max_bytes`, effective: the most the post-fill
+    /// introspection reads back (RFC 0058 §5.3 L7).
+    pub scan_max_bytes: u64,
     /// RFC 0048 §15 Q12 — per `generic` registry, the paths revalidated
     /// upstream on every read (`*` kept inside a segment).
     pub generic_revalidate: HashMap<String, Arc<Vec<glob::Pattern>>>,
@@ -714,6 +733,17 @@ pub const DEFAULT_VERSIONS_PER_PAGE: u64 = 100;
 /// catalog has always drawn.
 pub const DEFAULT_PACKAGES_PER_PAGE: u64 = 20;
 
+/// `[limits] no_store_buffer_bytes` when absent (RFC 0058 §14 q54).
+pub const DEFAULT_NO_STORE_BUFFER_BYTES: u64 = 32 * 1024 * 1024;
+
+/// `[limits] max_artifact_size_bytes` when absent, and so the default of
+/// `[worker] scan_max_bytes`.
+pub const DEFAULT_ARTIFACT_LIMIT_BYTES: u64 = 500 * 1024 * 1024;
+
+/// The largest object S3 can assemble from 8 MiB fill segments: 10 000
+/// parts (RFC 0058 §4.3).
+pub const S3_PART_CEILING_BYTES: u64 = crate::ports::FILL_SEGMENT_BYTES as u64 * 10_000;
+
 impl Default for HotConfig {
     /// All maps empty, no size limit. Useful as a base for `..Default::default()`
     /// when only `registries`/`policies` (and occasionally one or two other fields)
@@ -730,6 +760,13 @@ impl Default for HotConfig {
             nix_staging: HashMap::new(),
             caffeine_policy: HashMap::new(),
             caffeine_imports: HashMap::new(),
+            huggingface: HashMap::new(),
+            huggingface_tree_index: Arc::new(
+                crate::services::protocols::huggingface::tree_index::TreeIndex::new(
+                    Arc::new(crate::ports::InMemoryHuggingfaceRepoStore::default()),
+                    "local",
+                ),
+            ),
             namespace_policies: HashMap::new(),
             grants: HashMap::new(),
             instance: None,
@@ -783,6 +820,9 @@ impl Default for HotConfig {
             signed_url: None,
             max_artifact_size_bytes: None,
             registry_artifact_limits: HashMap::new(),
+            s3_registries: Default::default(),
+            no_store_buffer_bytes: DEFAULT_NO_STORE_BUFFER_BYTES,
+            scan_max_bytes: DEFAULT_ARTIFACT_LIMIT_BYTES,
             generic_revalidate: HashMap::new(),
             versions_per_page: DEFAULT_VERSIONS_PER_PAGE,
             packages_per_page: DEFAULT_PACKAGES_PER_PAGE,

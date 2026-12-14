@@ -3492,7 +3492,7 @@ some other reason, which is exactly what the warmed repository exists to prevent
 # project's setup snippets said they were before the phases were written.
 
 AUTHZ_LIVE_KINDS=(goproxy nodedist godist mise-java sdkman github forgejo gitlab generic deb rpm pacman rustup
-                  mise-versions mise-auto-wire git)
+                  mise-versions mise-auto-wire git huggingface)
 
 LIVE_GO="live-go-$HEAVY_RUN"
 LIVE_NODEDIST="live-nodedist-$HEAVY_RUN"
@@ -3512,6 +3512,7 @@ LIVE_PACMAN="live-pacman-$HEAVY_RUN"
 LIVE_RUSTUP="live-rustup-$HEAVY_RUN"
 LIVE_MV="live-mise-versions-$HEAVY_RUN"
 LIVE_GIT="live-git-$HEAVY_RUN"
+LIVE_HF="live-hf-$HEAVY_RUN"
 
 # Pins, one per client the live targets resolve for themselves.
 LIVE_GO_MODULE="${HEAVY_AUTHZ_GO_MODULE:-rsc.io/quote}"
@@ -3543,6 +3544,8 @@ LIVE_RUSTUP_TOOLCHAIN="${HEAVY_AUTHZ_RUSTUP_TOOLCHAIN:-stable}"
 # other one in `repos` before anything is fetched.
 LIVE_GIT_REPO="${HEAVY_AUTHZ_GIT_REPO:-asdf-vm/asdf-nodejs}"
 LIVE_GIT_OTHER="rbenv/ruby-build"
+LIVE_HF_HUB="${HEAVY_AUTHZ_HF_HUB:-2.7.0}"
+LIVE_HF_REPO="${HEAVY_AUTHZ_HF_REPO:-hf-internal-testing/tiny-random-bert}"
 
 # authz_live_cred <login> <token> — the `login:token@` a URL carries.
 #
@@ -4085,6 +4088,30 @@ live_run_rustup() {
   return $?
 }
 
+# ── huggingface — the instance's token in HF_TOKEN ──────────────────────────
+#
+# `huggingface_hub` sends `HF_TOKEN` as `Bearer` to whatever `HF_ENDPOINT`
+# names, which is the shape no normalisation is needed for. The token is this
+# instance's, not an `hf_…` one: a Hub token is refused with an instruction
+# before any provider reads it (RFC 0058 §4.2), and the closed-world phase's
+# case 30 is where that is asserted.
+live_hf_venv() {
+  local venv="$HEAVY_WORK/live-hf-venv"
+  [[ -x "$venv/bin/hf" ]] && return 0
+  uv venv --quiet "$venv" && uv pip install --quiet --python "$venv/bin/python" "huggingface_hub==$LIVE_HF_HUB"
+  return $?
+}
+live_run_huggingface() {
+  local suffix="$1" login="$2" token="$3"
+  local home="$HEAVY_WORK/live-hf-$suffix"
+  rm -rf "$home"
+  mkdir -p "$home"
+  HF_ENDPOINT="$HEAVY_TAP_BASE/proxy/$LIVE_HF" HF_TOKEN="$token" HF_HOME="$home" \
+  HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DOWNLOAD_TIMEOUT=60 \
+    "$HEAVY_WORK/live-hf-venv/bin/hf" download "$LIVE_HF_REPO" config.json
+  return $?
+}
+
 # ── git — a credential helper, after the 401 challenge ──────────────────────
 #
 # git sends nothing on its first request and asks its credential helper only
@@ -4204,6 +4231,13 @@ phase_live() {
       heavy_wire_re_after live-git-allow "POST /proxy/$LIVE_GIT/$LIVE_GIT_REPO/git-upload-pack -> 200" \
         "git: the reader's clone sent no upload-pack POST"
       live_git_namespace ;;
+    huggingface)
+      heavy_need uv "uv (https://docs.astral.sh/uv/)"
+      live_hf_venv >"$HEAVY_WORK/live-hf-venv.log" 2>&1 \
+        || { cat "$HEAVY_WORK/live-hf-venv.log" >&2; heavy_fail "huggingface: installing huggingface_hub==$LIVE_HF_HUB failed"; }
+      authz_live_pair huggingface "hf download, the instance's token in HF_TOKEN" live_run_huggingface
+      heavy_wire_re_after live-huggingface-allow "GET /proxy/$LIVE_HF/$LIVE_HF_REPO/resolve/[^ ]+/config[.]json -> 200" \
+        "huggingface: the reader's download was not served by this instance" ;;
     rustup)
       heavy_need rustup "the Rust toolchain installer"
       authz_live_pair rustup "rustup toolchain install, credential in RUSTUP_DIST_SERVER" \

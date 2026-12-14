@@ -333,6 +333,11 @@ pub fn embedded_migrator() -> Migrator {
             "package access stats",
             "../migrations/083_package_access_stats.sql"
         ),
+        mig!(
+            84,
+            "huggingface tree index",
+            "../migrations/084_huggingface_tree_index.sql"
+        ),
     ])
 }
 

@@ -41,6 +41,26 @@ pub(super) fn cache_is_shared(config: &AppConfig) -> bool {
     !matches!(config.cache.cache_type, CacheBackend::Memory)
 }
 
+/// The huggingface tree index (RFC 0058 §5.2): rows in Postgres every
+/// replica reads when `[cache]` is shared, else the process's own map, the
+/// fill lease's rule.
+pub(super) fn huggingface_tree_index(
+    config: &AppConfig,
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
+    replica: String,
+) -> Arc<batlehub_core::services::protocols::huggingface::tree_index::TreeIndex> {
+    let store: Arc<dyn batlehub_core::ports::HuggingfaceRepoStore> = if cache_is_shared(config) {
+        Arc::new(batlehub_adapters::db::PgHuggingfaceRepoStore::new(
+            repo.pool(),
+        ))
+    } else {
+        Arc::new(batlehub_core::ports::InMemoryHuggingfaceRepoStore::default())
+    };
+    Arc::new(
+        batlehub_core::services::protocols::huggingface::tree_index::TreeIndex::new(store, replica),
+    )
+}
+
 /// The lease of a cold fill (RFC 0048-bis §6.5): a Postgres row every replica
 /// sees when `[cache]` is shared, else the process's own map — a `memory`
 /// cache means one replica, and adds no statement to a cold miss.
@@ -587,6 +607,8 @@ pub(super) async fn build_stores(
         artifact_meta: Some(
             Arc::clone(&artifact_meta) as Arc<dyn batlehub_core::ports::ArtifactCacheMeta>
         ),
+        // Set by `main`, which knows the replica's name.
+        huggingface_tree_index: None,
     };
     // RFC 0018 §6.3 — verdicts, the leased scan queue and worker heartbeats,
     // all in PostgreSQL: the one store every deployment has, and the only

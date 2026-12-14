@@ -646,9 +646,161 @@ impl RegistryPolicyTiers {
     }
 }
 
+/// What a `huggingface` registry does with a gated or a private repository
+/// (RFC 0058 §4.1). `deny` is the default: neither is served unless the
+/// operator says the token's access may be redistributed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum HuggingfaceAccess {
+    #[default]
+    Deny,
+    Allow,
+}
+
+/// What a `huggingface` registry does with a file format that can run code:
+/// pickle weights or a repository's `.py` (RFC 0058 §4.2 *Format actions*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum FormatAction {
+    /// Absent from every listing and refused on `resolve`.
+    Deny,
+    /// Served with a warning on the verdict and in `X-HF-Warning`.
+    Warn,
+    /// Served, nothing said.
+    Ignore,
+}
+
+impl FormatAction {
+    /// The action when the config names none: `deny` on a registry with
+    /// `[registries.security]`, `warn` elsewhere — opting into a quarantine is
+    /// opting into "nothing unscanned that runs is served" (RFC 0058 §4.2).
+    pub fn resolve(configured: Option<Self>, quarantined: bool) -> Self {
+        configured.unwrap_or(if quarantined { Self::Deny } else { Self::Warn })
+    }
+}
+
+/// The Hub repository types a `huggingface` registry serves. Spaces are a
+/// non-goal (RFC 0058 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum HuggingfaceRepoType {
+    Model,
+    Dataset,
+}
+
+/// A `huggingface` registry's `[registries.huggingface]`, resolved: every
+/// absent value replaced by its default, so a reader never decides one
+/// (RFC 0058 §6.1). Carried on `HotConfig`, read per request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HuggingfacePolicy {
+    pub repo_types: Vec<HuggingfaceRepoType>,
+    pub gated: HuggingfaceAccess,
+    pub private: HuggingfaceAccess,
+    pub pickle: FormatAction,
+    pub remote_code: FormatAction,
+    /// Files larger than this are served over Xet (RFC 0058 §5.4.2).
+    pub xet_above_bytes: u64,
+    /// The registry's `path_allow`, compiled: empty admits every path.
+    pub path_allow: Vec<glob::Pattern>,
+}
+
+/// What a `huggingface` registry's policy says about one file path of a
+/// commit (RFC 0058 §4.2 *Format actions*, §5.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HfPathVerdict {
+    /// Served; each `(code, message)` is a warning the answer carries.
+    Serve(Vec<(&'static str, String)>),
+    /// Absent from every listing and refused on `resolve`, with the reason.
+    Refuse(String),
+}
+
+impl HuggingfacePolicy {
+    /// The largest file `huggingface_hub` takes over plain HTTP, and the
+    /// default and ceiling of `xet_above_bytes` (RFC 0058 §4.3).
+    pub const HTTP_CEILING_BYTES: u64 = 50_000_000_000;
+    /// The Hub's own per-file limit: no file is larger (RFC 0058 §4.3).
+    pub const HUB_FILE_LIMIT_BYTES: u64 = 500_000_000_000;
+    /// The extensions `pickle` governs; `.bin` is matched by extension alone
+    /// (RFC 0058 §14 q5).
+    pub const PICKLE_EXTENSIONS: &'static [&'static str] =
+        &["bin", "pt", "pth", "pkl", "pickle", "ckpt", "joblib"];
+    pub const PICKLE_WEIGHTS: &'static str = "PICKLE_WEIGHTS";
+    pub const REMOTE_CODE: &'static str = "REMOTE_CODE";
+
+    /// `path_allow`, then `pickle`, then `remote_code`. `path_allow` keeps `*`
+    /// inside one segment, as on `generic` (RFC 0047 §15 Q7): an allowlist
+    /// written as `*.json` must not admit `sub/dir/x.json` by accident.
+    pub fn judge_path(&self, path: &str) -> HfPathVerdict {
+        let opts = glob::MatchOptions {
+            require_literal_separator: true,
+            ..glob::MatchOptions::new()
+        };
+        if !self.path_allow.is_empty()
+            && !self.path_allow.iter().any(|p| p.matches_with(path, opts))
+        {
+            return HfPathVerdict::Refuse(format!("'{path}' is not in this registry's path_allow"));
+        }
+        let ext = path
+            .rsplit('/')
+            .next()
+            .and_then(|file| file.rsplit_once('.'))
+            .map(|(_, ext)| ext.to_ascii_lowercase());
+        let (action, code, what) = match ext.as_deref() {
+            Some(e) if Self::PICKLE_EXTENSIONS.contains(&e) => (
+                self.pickle,
+                Self::PICKLE_WEIGHTS,
+                "may hold pickle weights, which run code when loaded",
+            ),
+            Some("py") => (
+                self.remote_code,
+                Self::REMOTE_CODE,
+                "is Python the model may run with trust_remote_code",
+            ),
+            _ => return HfPathVerdict::Serve(Vec::new()),
+        };
+        let message = format!("{code}: '{path}' {what}");
+        match action {
+            FormatAction::Deny => HfPathVerdict::Refuse(format!(
+                "{message}; this registry refuses it (prefer .safetensors)"
+            )),
+            FormatAction::Warn => HfPathVerdict::Serve(vec![(code, message)]),
+            FormatAction::Ignore => HfPathVerdict::Serve(Vec::new()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hub_path_is_judged_by_path_allow_then_its_format() {
+        let policy = HuggingfacePolicy {
+            repo_types: vec![HuggingfaceRepoType::Model],
+            gated: HuggingfaceAccess::Deny,
+            private: HuggingfaceAccess::Deny,
+            pickle: FormatAction::Deny,
+            remote_code: FormatAction::Warn,
+            xet_above_bytes: HuggingfacePolicy::HTTP_CEILING_BYTES,
+            path_allow: vec![
+                glob::Pattern::new("*.bin").unwrap(),
+                glob::Pattern::new("*.py").unwrap(),
+            ],
+        };
+        // `*` stops at `/`: a nested file is not admitted by a root glob.
+        assert!(
+            matches!(policy.judge_path("sub/x.py"), HfPathVerdict::Refuse(r) if r.contains("path_allow"))
+        );
+        assert!(
+            matches!(policy.judge_path("x.bin"), HfPathVerdict::Refuse(r) if r.contains("safetensors"))
+        );
+        assert!(
+            matches!(&policy.judge_path("x.py"), HfPathVerdict::Serve(w) if w.len() == 1 && w[0].0 == "REMOTE_CODE")
+        );
+    }
 
     fn versioning(semver: bool, monotonic: bool, immutable: Immutable) -> VersioningRules {
         VersioningRules {

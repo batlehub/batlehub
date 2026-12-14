@@ -683,7 +683,7 @@ pub async fn proxy_stream(
 
 /// RFC 0019 §4.2 *Response headers*: which kind of ref was asked for and which
 /// commit answered. Spelled like the existing `X-BatleHub-Cache`.
-fn forge_ref_headers(
+pub(crate) fn forge_ref_headers(
     builder: &mut actix_web::HttpResponseBuilder,
     resolved: &batlehub_core::entities::ResolvedRef,
 ) {

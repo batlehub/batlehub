@@ -151,6 +151,10 @@ export const sidebar = {
       text: "Pipeline packs",
       items: [{ text: "Caffeine packs", link: "/registries/caffeine" }],
     },
+    {
+      text: "AI models",
+      items: [{ text: "Hugging Face Hub", link: "/registries/huggingface" }],
+    },
   ],
   // I am installing it, by one method. The hub page that chooses between them
   // stays in `/guide/` — listing it here too would file one page under two

@@ -5,6 +5,7 @@ pub mod devfile;
 pub mod galaxy;
 pub mod godist;
 pub mod helm;
+pub mod huggingface;
 pub mod mise_java;
 pub mod mise_versions;
 pub mod nix;

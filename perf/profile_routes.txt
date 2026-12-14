@@ -213,6 +213,14 @@ GET /proxy/{registry}/api/-/public-key/{key_id}	skip: no arm yet
 POST /proxy/{registry}/api/-/publish	skip: no arm yet
 GET /proxy/{registry}/api/-/query	skip: no arm yet
 GET /proxy/{registry}/api/-/search	skip: no arm yet
+GET /proxy/{registry}/api/whoami-v2	skip: echoes the caller's identity; no arm yet
+GET /proxy/{registry}/api/{rt}/{repo}	profiled
+POST /proxy/{registry}/api/{rt}/{repo}/paths-info/{rev}	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/refs	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/revision/{rev}	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/tree/{rev}	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}	skip: the soak mock's repositories have no directory to page
+GET /proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}	skip: a 404 for every caller until RFC 0058 phase 7 serves Xet
 GET /proxy/{registry}/api/packages/{path}	skip: no arm yet
 DELETE /proxy/{registry}/api/packages/{vendor}/{package}/versions/{version}	skip: no arm yet
 GET /proxy/{registry}/api/plugins/{id}	profiled
@@ -458,5 +466,6 @@ GET /proxy/{registry}/{project}/-/releases	profiled
 GET /proxy/{registry}/{project}/-/releases/{tag}	skip: no arm yet
 GET /proxy/{registry}/{project}/-/releases/{tag}/downloads/{name}	profiled
 GET /proxy/{registry}/{repo}/info/refs	profiled
+GET /proxy/{registry}/{repo}/resolve/{rev}/{path}	profiled
 POST /proxy/{registry}/{repo}/git-upload-pack	profiled
 POST /proxy/{registry}/{repo}/git-receive-pack	skip: no arm yet

@@ -814,3 +814,70 @@ admin = ["*"]
 [registries.git]
 enabled = true
 repos = ["rust-lang/cfg-if"]
+
+# ── RFC 0058 phase 1: Hugging Face Hub, the `huggingface` phase ──────────────
+#
+# Three registries on huggingface.co, anonymous upstream (the phase reads only
+# public repositories, and a gated one's `revision` answers without a token):
+# `hf` at the kind's defaults (gated and private refused, `main` warned) with
+# pickle refused, `hf-allow` whose allowlist leaves `openai-community`
+# out (case 4), and `hf-oc` whose allowlist names only `openai-community/*`,
+# which the legacy `gpt2` canonicalises into (case 9). 1 GB per file: case 5's
+# `model.safetensors` is 548 MB.
+[[registries]]
+type = "huggingface"
+name = "hf-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.cache]
+max_size_bytes = 10000000000
+
+# No `[registries.security]` here, so `pickle` would default to `warn`; case 5
+# is the refusal.
+[registries.huggingface]
+pickle = "deny"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries]]
+type = "huggingface"
+name = "hf-allow-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.cache]
+max_size_bytes = 10000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries.rules]]
+kind = "package_allowlist"
+packages = ["hf-internal-testing/*"]
+
+[[registries]]
+type = "huggingface"
+name = "hf-oc-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.cache]
+max_size_bytes = 10000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries.rules]]
+kind = "package_allowlist"
+packages = ["openai-community/*"]

@@ -57,6 +57,7 @@ export const REGISTRY_GROUPS = [
   "ide",
   "infra",
   "forges",
+  "ai",
 ] as const;
 export type RegistryGroup = (typeof REGISTRY_GROUPS)[number];
 
@@ -3032,6 +3033,79 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
           `<code>services.gradle.org</code>, …). Run <code>batlehub-cli registry suggest</code> ` +
           `in a project with an <code>.sdkmanrc</code> to generate this block with its ` +
           `pinned versions under <code>warm_packages</code>.`,
+      },
+    ],
+  },
+  // ── Hugging Face Hub (proxy-only in phase 1, RFC 0058) ─────────────────────
+  {
+    id: "huggingface",
+    group: "ai",
+    label: "Hugging Face Hub",
+    fileHint: "HF_ENDPOINT",
+    description:
+      `Models from <code>huggingface.co</code> for <code>hf</code>, <code>huggingface_hub</code> ` +
+      `and <code>transformers</code>, through one variable: <code>HF_ENDPOINT</code>. A repository ` +
+      `is a package and a commit is a version; a branch is resolved to its commit and warned ` +
+      `(<code>MUTABLE_REF</code>). Gated and private repositories are refused by default, and ` +
+      `pickle weights are refused or warned per the registry's <code>[registries.huggingface]</code>.`,
+    snippets: [
+      {
+        key: "huggingface-env",
+        label: "Client setup",
+        lang: "bash",
+        template: (ctx) =>
+          [
+            `export HF_ENDPOINT="${ctx.registryUrl}"`,
+            `export HF_TOKEN="$(batlehub-cli auth token)"   # this instance's, never an hf_ token`,
+            `# A first download is fetched upstream while the client waits for it.`,
+            `export HF_HUB_DOWNLOAD_TIMEOUT=60`,
+            ``,
+            `hf download Qwen/Qwen3-8B --revision <commit>   # pin what you ship`,
+          ].join("\n"),
+        note:
+          `Files above 50 GB come through <code>hf_xet</code>, which is installed by default; with ` +
+          `<code>HF_HUB_DISABLE_XET=1</code> the client refuses them. A Hugging Face token ` +
+          `(<code>hf_…</code>) is refused here with a 401: use this instance's.`,
+      },
+      {
+        key: "huggingface-python",
+        label: "Python (transformers)",
+        lang: "python",
+        template: (ctx) =>
+          [
+            `import os`,
+            `# Before the first huggingface_hub import: it reads the endpoint once, at import.`,
+            `os.environ["HF_ENDPOINT"] = "${ctx.registryUrl}"`,
+            `os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"`,
+            ``,
+            `from transformers import AutoModel`,
+            ``,
+            `model = AutoModel.from_pretrained("Qwen/Qwen3-8B", revision="<commit>")`,
+          ].join("\n"),
+        note: `<code>HF_TOKEN</code> is read from the environment, as in the shell tab.`,
+      },
+      {
+        key: "huggingface-config",
+        label: "Server config",
+        lang: "toml",
+        template: (ctx) =>
+          [
+            `[[registries]]`,
+            `name = "${ctx.registryName}"`,
+            `type = "huggingface"`,
+            `mode = "proxy"                         # upstream defaults to https://huggingface.co`,
+            `max_artifact_size_bytes = 50000000000  # one file; the Hub's largest`,
+            ``,
+            `[registries.cache]`,
+            `max_size_bytes = 2000000000000`,
+            ``,
+            `[registries.huggingface]`,
+            `gated = "deny"                         # the default; "allow" serves gated repositories`,
+            `pickle = "deny"                        # .bin, .pt, .ckpt…; prefer .safetensors`,
+          ].join("\n"),
+        note:
+          `Run <code>batlehub-cli registry suggest</code> in a project that depends on ` +
+          `<code>transformers</code> or <code>huggingface_hub</code> to generate this block.`,
       },
     ],
   },

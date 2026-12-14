@@ -1,5 +1,7 @@
 mod cache;
 mod discovery;
+mod huggingface;
+pub use huggingface::{HfCommit, HfWarning};
 mod fill;
 pub use fill::{sweep_fills, FillCoordinator, FILL_SWEEP_LEADER_KEY};
 mod attestations;

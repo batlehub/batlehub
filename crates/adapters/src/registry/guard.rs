@@ -21,7 +21,8 @@ use batlehub_core::{
     error::CoreError,
     ports::{
         DocumentEncoding, DocumentKind, DocumentProbe, FetchedArtifact, ForgeRegistry,
-        ForgeReleaseSource, RegistryClient, StreamedDocument, UpstreamPackage, VersionDocument,
+        ForgeReleaseSource, HuggingfaceUpstream, RegistryClient, StreamedDocument, UpstreamPackage,
+        VersionDocument,
     },
     services::reject_url_delimiters,
 };
@@ -125,6 +126,11 @@ impl RegistryClient for CoordinateGuard {
     fn forge(&self) -> Option<&dyn ForgeRegistry> {
         // Branch names may hold `#`; the forge clients encode every segment.
         self.inner.forge()
+    }
+
+    fn huggingface(&self) -> Option<&dyn HuggingfaceUpstream> {
+        // The huggingface client encodes every segment, as the forges do.
+        self.inner.huggingface()
     }
 
     async fn fetch_version_document_stream(

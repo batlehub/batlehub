@@ -1,0 +1,825 @@
+//! RFC 0058 phase 1: a `huggingface` registry read as `HF_ENDPOINT`.
+//!
+//! The upstream is a mockito Hub; the grants are written by hand so a grant
+//! on a *namespace* can be told from one on the registry:
+//! - `user` (`USER_TOKEN`) lists and reads every repository, and publishes to
+//!   `acme` (what `whoami-v2` reports);
+//! - anyone lists and reads under `gpt2`, a legacy one-segment name — which
+//!   must not admit `openai-community/gpt2`, the name the Hub redirects it to.
+
+use crate::common;
+#[allow(unused_imports)]
+use common::*;
+
+use std::sync::Arc;
+
+use actix_web::test::{call_service, read_body, TestRequest};
+use batlehub_adapters::registry::huggingface::HuggingfaceRegistryClient;
+use batlehub_adapters::registry::UpstreamHttpOptions;
+use batlehub_config::schema::RegistryMode;
+use batlehub_core::entities::{
+    Action, FormatAction, GrantMap, HuggingfaceAccess, HuggingfacePolicy, HuggingfaceRepoType,
+    Node, RegistryGrants, RegistryKind, Role, SubjectMatcher, Tier,
+};
+use batlehub_core::ports::RegistryClient;
+use mockito::{Matcher, Server, ServerGuard};
+
+const REG: &str = "hf";
+const REPO: &str = "openai-community/gpt2";
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const PR_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
+const BODY: &[u8] = b"weights";
+const BODY_SHA256: &str = "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c";
+const BODY_GIT: &str = "3ab313fff6f41bb35969cd359e9ddfb8033b3ac2";
+
+fn policy() -> HuggingfacePolicy {
+    HuggingfacePolicy {
+        repo_types: vec![HuggingfaceRepoType::Model],
+        gated: HuggingfaceAccess::Deny,
+        private: HuggingfaceAccess::Deny,
+        pickle: FormatAction::Deny,
+        remote_code: FormatAction::Deny,
+        xet_above_bytes: HuggingfacePolicy::HTTP_CEILING_BYTES,
+        path_allow: vec![],
+    }
+}
+
+fn grants() -> RegistryGrants {
+    let read = [Action::ReleasesList, Action::ReleasesRead];
+    let registry = GrantMap::new()
+        .grant(SubjectMatcher::Role(Role::User), read)
+        .grant(
+            SubjectMatcher::Role(Role::Admin),
+            Action::ALL.iter().copied(),
+        );
+    RegistryGrants {
+        kind: RegistryKind::Huggingface,
+        registry: Node::new(Tier::Registry, REG, Some(registry)),
+        namespaces: vec![
+            (
+                "gpt2".to_owned(),
+                Node::new(
+                    Tier::Namespace,
+                    "gpt2",
+                    Some(GrantMap::new().grant(SubjectMatcher::Anyone, read)),
+                ),
+            ),
+            (
+                "acme".to_owned(),
+                Node::new(
+                    Tier::Namespace,
+                    "acme",
+                    Some(
+                        GrantMap::new()
+                            .grant(SubjectMatcher::Role(Role::User), [Action::ReleasesPublish]),
+                    ),
+                ),
+            ),
+        ],
+    }
+}
+
+/// One file of the commit, as `tree` and `paths-info` spell it.
+fn entry(path: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "file", "oid": BODY_GIT, "size": BODY.len(), "path": path,
+        "lfs": {"oid": BODY_SHA256, "size": BODY.len(), "pointerSize": 134},
+        "xetHash": "deadbeef",
+    })
+}
+
+const FILES: [&str; 4] = [
+    "model.safetensors",
+    "pytorch_model.bin",
+    "modeling_gpt2.py",
+    "README.md",
+];
+
+/// A Hub that knows `id` at [`SHA`], with `gated`/`private` as given.
+async fn hub_repo(server: &mut ServerGuard, id: &str, gated: serde_json::Value, private: bool) {
+    let esc = regex_escape(id);
+    let siblings: Vec<_> = FILES
+        .iter()
+        .map(|f| serde_json::json!({"rfilename": f}))
+        .collect();
+    server
+        .mock(
+            "GET",
+            Matcher::Regex(format!("^/api/models/{esc}/revision/")),
+        )
+        .with_header("content-type", "application/json")
+        .with_body(
+            serde_json::json!({
+                "id": id, "sha": SHA, "lastModified": "2024-01-01T00:00:00.000Z",
+                "gated": gated, "private": private, "siblings": siblings,
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+    server
+        .mock("GET", Matcher::Regex(format!("^/api/models/{esc}/refs")))
+        .with_body(
+            serde_json::json!({
+                "branches": [{"name": "main", "ref": "refs/heads/main", "targetCommit": SHA}],
+                "tags": [], "converts": [],
+                "pullRequests": [{"name": "refs/pr/1", "ref": "refs/pr/1", "targetCommit": PR_SHA}],
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+    let all: Vec<_> = FILES.iter().map(|f| entry(f)).collect();
+    let page = serde_json::Value::Array(all);
+    let link = format!(
+        "<{}/api/models/{id}/tree/{SHA}?cursor=Q1VSU09S&limit=2>; rel=\"next\"",
+        server.url()
+    );
+    server
+        .mock("GET", Matcher::Regex(format!("^/api/models/{esc}/tree/")))
+        .with_header("link", &link)
+        .with_body(page.to_string())
+        .create_async()
+        .await;
+    server
+        .mock(
+            "POST",
+            Matcher::Regex(format!("^/api/models/{esc}/paths-info/")),
+        )
+        .with_body(page.to_string())
+        .create_async()
+        .await;
+    server
+        .mock("GET", Matcher::Regex(format!("^/{esc}/resolve/{SHA}/")))
+        .with_body(BODY)
+        .create_async()
+        .await;
+}
+
+fn regex_escape(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            let esc = matches!(
+                c,
+                '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' | '\\'
+            );
+            esc.then_some('\\').into_iter().chain([c])
+        })
+        .collect()
+}
+
+async fn app_with(server: &Server, policy: HuggingfacePolicy) -> impl TestService {
+    app_with_parts(server, policy, |_| {}).await
+}
+
+async fn app_with_parts(
+    server: &Server,
+    policy: HuggingfacePolicy,
+    tweak: impl FnOnce(&mut batlehub_core::services::ProxyService),
+) -> impl TestService {
+    let mut parts = local_registry_app_parts(REG, "huggingface", RegistryMode::Proxy, None);
+    let client =
+        HuggingfaceRegistryClient::new(server.url(), &UpstreamHttpOptions::default()).unwrap();
+    {
+        let mut hot = parts.proxy_svc.hot.write().await;
+        hot.registries
+            .insert(REG.to_owned(), Arc::new(client) as Arc<dyn RegistryClient>);
+        hot.huggingface.insert(REG.to_owned(), policy);
+        hot.grants.insert(REG.to_owned(), Arc::new(grants()));
+    }
+    tweak(Arc::get_mut(&mut parts.proxy_svc).expect("the only handle"));
+    build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
+}
+
+async fn app(server: &Server) -> impl TestService {
+    app_with(server, policy()).await
+}
+
+async fn hub() -> ServerGuard {
+    let mut server = Server::new_async().await;
+    hub_repo(&mut server, REPO, serde_json::Value::Bool(false), false).await;
+    server
+}
+
+fn get(uri: &str, token: Option<&str>) -> actix_http::Request {
+    with_token(TestRequest::get().uri(uri), token).to_request()
+}
+
+fn with_token(req: TestRequest, token: Option<&str>) -> TestRequest {
+    match token {
+        Some(t) => req.insert_header(("Authorization", bearer(t))),
+        None => req,
+    }
+}
+
+async fn json_of(resp: actix_web::dev::ServiceResponse) -> serde_json::Value {
+    serde_json::from_slice(&read_body(resp).await).unwrap()
+}
+
+fn header<'a>(resp: &'a actix_web::dev::ServiceResponse, name: &str) -> Option<&'a str> {
+    resp.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+fn api(tail: &str) -> String {
+    format!("/proxy/{REG}/api/models/{REPO}{tail}")
+}
+
+fn resolve(rev: &str, path: &str) -> String {
+    format!("/proxy/{REG}/{REPO}/resolve/{rev}/{path}")
+}
+
+/// Every read route answers the granted user, and refuses the anonymous
+/// caller the registry grants nothing.
+#[actix_web::test]
+async fn every_read_route_needs_a_grant() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let uris = [
+        api(""),
+        api("/revision/main"),
+        api(&format!("/tree/{SHA}")),
+        api(&format!("/tree/{SHA}/sub")),
+        api("/refs"),
+        resolve(SHA, "model.safetensors"),
+    ];
+    for uri in &uris {
+        let resp = call_service(&app, get(uri, Some(USER_TOKEN))).await;
+        assert_eq!(resp.status().as_u16(), 200, "{uri}");
+        let resp = call_service(&app, get(uri, None)).await;
+        assert!(
+            matches!(resp.status().as_u16(), 401 | 403),
+            "{uri}: {}",
+            resp.status()
+        );
+    }
+    let post = |token| {
+        with_token(
+            TestRequest::post()
+                .uri(&api(&format!("/paths-info/{SHA}")))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload("paths=model.safetensors&expand=true"),
+            token,
+        )
+        .to_request()
+    };
+    assert_eq!(
+        call_service(&app, post(Some(USER_TOKEN))).await.status(),
+        200
+    );
+    let anon = call_service(&app, post(None)).await.status().as_u16();
+    assert!(matches!(anon, 401 | 403), "{anon}");
+    let head = with_token(
+        TestRequest::default()
+            .method(actix_web::http::Method::HEAD)
+            .uri(&resolve(SHA, "model.safetensors")),
+        None,
+    )
+    .to_request();
+    let anon = call_service(&app, head).await.status().as_u16();
+    assert!(matches!(anon, 401 | 403), "{anon}");
+}
+
+#[actix_web::test]
+async fn head_answers_the_file_headers_from_the_tree_index() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let req = with_token(
+        TestRequest::default()
+            .method(actix_web::http::Method::HEAD)
+            .uri(&resolve(SHA, "model.safetensors")),
+        Some(USER_TOKEN),
+    )
+    .to_request();
+    let resp = call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let etag = format!("\"{BODY_SHA256}\"");
+    assert_eq!(header(&resp, "x-repo-commit"), Some(SHA));
+    assert_eq!(header(&resp, "x-linked-etag"), Some(etag.as_str()));
+    assert_eq!(header(&resp, "etag"), Some(etag.as_str()));
+    assert_eq!(header(&resp, "x-linked-size"), Some("7"));
+    assert_eq!(header(&resp, "x-batlehub-ref-kind"), Some("commit"));
+    assert_eq!(header(&resp, "x-batlehub-resolved-commit"), Some(SHA));
+    assert_eq!(header(&resp, "x-batlehub-ref-requested"), Some(SHA));
+    assert!(resp.headers().get("location").is_none());
+    assert!(resp.headers().get("x-xet-hash").is_none());
+    assert!(resp.headers().get("x-hf-warning").is_none());
+    assert!(read_body(resp).await.is_empty());
+}
+
+#[actix_web::test]
+async fn get_streams_the_file_with_the_same_headers() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let resp = call_service(
+        &app,
+        get(&resolve(SHA, "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "x-repo-commit"), Some(SHA));
+    assert_eq!(header(&resp, "x-linked-size"), Some("7"));
+    assert!(resp.headers().get("location").is_none());
+    assert_eq!(read_body(resp).await.as_ref(), BODY);
+}
+
+/// A branch is followed with `MUTABLE_REF` in `X-HF-Warning`, the commit pinned.
+#[actix_web::test]
+async fn a_branch_resolves_to_its_commit_with_a_warning() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let req = with_token(
+        TestRequest::default()
+            .method(actix_web::http::Method::HEAD)
+            .uri(&resolve("main", "model.safetensors")),
+        Some(USER_TOKEN),
+    )
+    .to_request();
+    let resp = call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "x-repo-commit"), Some(SHA));
+    assert_eq!(header(&resp, "x-batlehub-ref-kind"), Some("branch"));
+    let warning = header(&resp, "x-hf-warning").unwrap_or_default();
+    assert!(warning.starts_with("MUTABLE_REF; "), "{warning}");
+}
+
+/// `refs%2Fpr%2F1` is decoded once, to `refs/pr/1`, and resolved as that ref.
+#[actix_web::test]
+async fn an_encoded_revision_is_decoded_once() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let resp = call_service(&app, get(&api("/revision/refs%2Fpr%2F1"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "x-batlehub-ref-requested"), Some("refs/pr/1"));
+    assert_eq!(header(&resp, "x-batlehub-resolved-commit"), Some(PR_SHA));
+    // Decoded twice it would be `refs%2Fpr%2F1` → `refs/pr/1` → asked as-is;
+    // decoded once from `%252F` it is the literal `refs%2Fpr%2F1`, no ref.
+    let resp = call_service(
+        &app,
+        get(&api("/revision/refs%252Fpr%252F1"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_ne!(resp.status().as_u16(), 200);
+}
+
+#[actix_web::test]
+async fn traversal_is_refused_with_400() {
+    let server = hub().await;
+    let app = app(&server).await;
+    for uri in [
+        resolve(SHA, "..%2F..%2Fetc%2Fpasswd"),
+        resolve("..%2F..", "model.safetensors"),
+        api(&format!("/tree/{SHA}/..%2F..")),
+        format!("/proxy/{REG}/api/models/..%2Fx/refs"),
+    ] {
+        let status = call_service(&app, get(&uri, Some(USER_TOKEN)))
+            .await
+            .status();
+        assert_eq!(status.as_u16(), 400, "{uri}");
+    }
+}
+
+/// The grant is checked on the canonical name: anonymous holds `gpt2`, and
+/// `gpt2` is `openai-community/gpt2` upstream.
+#[actix_web::test]
+async fn a_grant_on_the_legacy_name_does_not_admit_the_canonical_one() {
+    let mut server = hub().await;
+    hub_repo(
+        &mut server,
+        "gpt2/tiny",
+        serde_json::Value::Bool(false),
+        false,
+    )
+    .await;
+    server
+        .mock("GET", "/api/models/gpt2")
+        .with_status(307)
+        .with_header("location", "/api/models/openai-community/gpt2")
+        .create_async()
+        .await;
+    server
+        .mock("GET", "/api/models/openai-community/gpt2")
+        .with_body("{}")
+        .create_async()
+        .await;
+    let app = app(&server).await;
+    let status = call_service(
+        &app,
+        get(&format!("/proxy/{REG}/api/models/gpt2/refs"), None),
+    )
+    .await
+    .status()
+    .as_u16();
+    assert!(matches!(status, 401 | 403), "{status}");
+    // The positive control: the namespace grant does admit its own repository.
+    let status = call_service(
+        &app,
+        get(&format!("/proxy/{REG}/api/models/gpt2/tiny/refs"), None),
+    )
+    .await
+    .status();
+    assert_eq!(status.as_u16(), 200);
+}
+
+#[actix_web::test]
+async fn gated_and_private_repositories_are_refused() {
+    for (gated, private) in [
+        (serde_json::json!("auto"), false),
+        (serde_json::Value::Bool(false), true),
+    ] {
+        let mut server = Server::new_async().await;
+        hub_repo(&mut server, REPO, gated, private).await;
+        let app = app(&server).await;
+        // Every document of the repository, not only its files (refs too).
+        let uris = [
+            api(""),
+            api("/revision/main"),
+            api(&format!("/tree/{SHA}")),
+            api(&format!("/tree/{SHA}/sub")),
+            api("/refs"),
+            resolve(SHA, "model.safetensors"),
+        ];
+        let paths_info = || {
+            with_token(
+                TestRequest::post()
+                    .uri(&api(&format!("/paths-info/{SHA}")))
+                    .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                    .set_payload("paths=model.safetensors"),
+                Some(USER_TOKEN),
+            )
+            .to_request()
+        };
+        let resp = call_service(&app, paths_info()).await;
+        assert_eq!(resp.status().as_u16(), 403, "paths-info");
+        for uri in uris {
+            let resp = call_service(&app, get(&uri, Some(USER_TOKEN))).await;
+            assert_eq!(resp.status().as_u16(), 403, "{uri}");
+            let message = header(&resp, "x-error-message").unwrap_or_default();
+            assert!(
+                message.contains("gated") || message.contains("private"),
+                "{message}"
+            );
+            assert!(resp.headers().get("x-error-code").is_none());
+        }
+        // Allowed by the policy, served.
+        let mut open = policy();
+        open.gated = HuggingfaceAccess::Allow;
+        open.private = HuggingfaceAccess::Allow;
+        let app = app_with(&server, open).await;
+        for uri in [api("/revision/main"), api("/refs")] {
+            let status = call_service(&app, get(&uri, Some(USER_TOKEN)))
+                .await
+                .status();
+            assert_eq!(status.as_u16(), 200, "{uri}");
+        }
+    }
+}
+
+/// Denied formats are absent from every listing and refused on resolve;
+/// warned ones are served with `X-HF-Warning`; `xetHash` is never sent.
+#[actix_web::test]
+async fn pickle_and_remote_code_deny_and_warn() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let doc =
+        json_of(call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await).await;
+    let names: Vec<&str> = doc["siblings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["rfilename"].as_str())
+        .collect();
+    assert_eq!(names, ["model.safetensors", "README.md"]);
+    let tree =
+        json_of(call_service(&app, get(&api(&format!("/tree/{SHA}")), Some(USER_TOKEN))).await)
+            .await;
+    let paths: Vec<&str> = tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["path"].as_str())
+        .collect();
+    assert_eq!(paths, ["model.safetensors", "README.md"]);
+    assert!(tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e.get("xetHash").is_none()));
+    for file in ["pytorch_model.bin", "modeling_gpt2.py"] {
+        let resp = call_service(&app, get(&resolve(SHA, file), Some(USER_TOKEN))).await;
+        assert_eq!(resp.status().as_u16(), 403, "{file}");
+        assert!(header(&resp, "x-error-message").is_some());
+        assert!(resp.headers().get("x-error-code").is_none());
+    }
+
+    let mut warn = policy();
+    warn.pickle = FormatAction::Warn;
+    warn.remote_code = FormatAction::Warn;
+    let app = app_with(&server, warn).await;
+    for (file, code) in [
+        ("pytorch_model.bin", "PICKLE_WEIGHTS; "),
+        ("modeling_gpt2.py", "REMOTE_CODE; "),
+    ] {
+        let req = with_token(
+            TestRequest::default()
+                .method(actix_web::http::Method::HEAD)
+                .uri(&resolve(SHA, file)),
+            Some(USER_TOKEN),
+        )
+        .to_request();
+        let resp = call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200, "{file}");
+        let warning = header(&resp, "x-hf-warning").unwrap_or_default();
+        assert!(warning.starts_with(code), "{warning}");
+    }
+}
+
+#[actix_web::test]
+async fn path_allow_admits_only_its_globs() {
+    let server = hub().await;
+    let mut narrow = policy();
+    narrow.path_allow = vec![glob::Pattern::new("*.safetensors").unwrap()];
+    let app = app_with(&server, narrow).await;
+    let ok = call_service(
+        &app,
+        get(&resolve(SHA, "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(ok.status().as_u16(), 200);
+    let resp = call_service(&app, get(&resolve(SHA, "README.md"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(header(&resp, "x-error-message")
+        .unwrap_or_default()
+        .contains("path_allow"));
+    let tree =
+        json_of(call_service(&app, get(&api(&format!("/tree/{SHA}")), Some(USER_TOKEN))).await)
+            .await;
+    assert_eq!(tree.as_array().unwrap().len(), 1);
+}
+
+/// The next page is this instance's, at the commit, with upstream's cursor.
+#[actix_web::test]
+async fn the_tree_link_is_rewritten_here() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let resp = call_service(&app, get(&api("/tree/main?limit=2"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let link = header(&resp, "link").unwrap_or_default().to_owned();
+    assert!(!link.contains(&server.url()), "{link}");
+    assert!(
+        link.contains(&format!(
+            "/proxy/{REG}/api/models/{REPO}/tree/{SHA}?limit=2&cursor=Q1VSU09S>"
+        )),
+        "{link}"
+    );
+    assert!(link.ends_with("; rel=\"next\""), "{link}");
+    let resp = call_service(
+        &app,
+        get(
+            &api(&format!("/tree/main?cursor={}", "a".repeat(1025))),
+            Some(USER_TOKEN),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 400);
+}
+
+#[actix_web::test]
+async fn paths_info_is_bounded() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let body = vec!["paths=a"; 1001].join("&");
+    let req = TestRequest::post()
+        .uri(&api(&format!("/paths-info/{SHA}")))
+        .insert_header(("Authorization", bearer(USER_TOKEN)))
+        .insert_header(("content-type", "application/x-www-form-urlencoded"))
+        .set_payload(body)
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status().as_u16(), 400);
+}
+
+/// A blocked commit's ref is absent from `refs`.
+#[actix_web::test]
+async fn refs_drop_blocked_commits() {
+    let server = hub().await;
+    let app = app(&server).await;
+    block_version(&app, REG, REPO, PR_SHA).await;
+    let doc = json_of(call_service(&app, get(&api("/refs"), Some(USER_TOKEN))).await).await;
+    assert_eq!(doc["pullRequests"], serde_json::json!([]));
+    assert_eq!(doc["branches"][0]["targetCommit"], SHA);
+}
+
+#[actix_web::test]
+async fn whoami_lists_the_publishable_namespaces() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let resp = call_service(
+        &app,
+        get(&format!("/proxy/{REG}/api/whoami-v2"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let doc = json_of(resp).await;
+    assert_eq!(doc["name"], "user-1");
+    assert_eq!(
+        doc["orgs"],
+        serde_json::json!([{"type": "org", "name": "acme"}])
+    );
+    let resp = call_service(&app, get(&format!("/proxy/{REG}/api/whoami-v2"), None)).await;
+    assert_eq!(resp.status().as_u16(), 401);
+}
+
+/// Every other `/api/…`, `xet-read-token`, and the write routes (not
+/// registered in phase 1, so `404` rather than `405`: no route of this kind
+/// answers `POST /api/repos/create`).
+#[actix_web::test]
+async fn unknown_api_paths_and_writes_are_404() {
+    let server = hub().await;
+    let app = app(&server).await;
+    for uri in [
+        format!("/proxy/{REG}/api/models"),
+        format!("/proxy/{REG}/api/spaces/a/b"),
+        api(&format!("/xet-read-token/{SHA}")),
+    ] {
+        let status = call_service(&app, get(&uri, Some(USER_TOKEN)))
+            .await
+            .status();
+        assert_eq!(status.as_u16(), 404, "{uri}");
+    }
+    let req = TestRequest::post()
+        .uri(&format!("/proxy/{REG}/api/repos/create"))
+        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+        .set_json(serde_json::json!({"name": "x", "type": "model"}))
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status().as_u16(), 404);
+}
+
+#[actix_web::test]
+async fn a_hub_token_is_refused_with_the_instruction() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let req = TestRequest::get()
+        .uri(&api("/refs"))
+        .insert_header(("Authorization", "Bearer hf_0123456789"))
+        .to_request();
+    let resp = call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 401);
+    assert!(header(&resp, "x-error-message")
+        .unwrap_or_default()
+        .contains("batlehub-cli auth token"));
+}
+
+/// A full transfer budget refuses the fill after its wait: `429`, `Retry-After`.
+#[actix_web::test]
+async fn a_full_budget_is_429_with_retry_after() {
+    use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass};
+    let server = hub().await;
+    let budget = TransferBudget::new(1);
+    let _held = budget
+        .acquire(TransferClass::Download, "someone else")
+        .await
+        .unwrap();
+    let fills =
+        batlehub_core::services::proxy::FillCoordinator::default().with_budget(Arc::clone(&budget));
+    let app = app_with_parts(&server, policy(), |svc| svc.fills = Arc::new(fills)).await;
+    let resp = call_service(
+        &app,
+        get(&resolve(SHA, "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 429);
+    assert!(resp.headers().get("retry-after").is_some());
+}
+
+/// A byte scanner that counts its scans: what a `yara` or `guarddog` is to
+/// the worker.
+#[derive(Default)]
+struct ByteScanner(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl batlehub_core::ports::ArtifactScanner for ByteScanner {
+    fn name(&self) -> &str {
+        "bytes"
+    }
+    fn supports(&self, _: RegistryKind) -> bool {
+        true
+    }
+    fn needs_artifact(&self) -> bool {
+        true
+    }
+    async fn scan(
+        &self,
+        _: &batlehub_core::ports::ScanInput,
+    ) -> Result<Vec<batlehub_core::entities::Finding>, batlehub_core::ports::ScannerError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(vec![])
+    }
+}
+
+/// RFC 0058 §6.5, §14 q6: under `[registries.security]` a commit is held at
+/// first sight and the worker judges it without sending any file to a byte
+/// scanner, so a fail-closed `scanner_error` does not hold it for good; the
+/// weights are judged by `pickle` and `remote_code` on the request path.
+#[actix_web::test]
+async fn a_security_registry_holds_a_commit_until_scanned_and_sends_no_weights() {
+    use batlehub_adapters::in_memory::{
+        InMemoryScanQueue, InMemoryVerdictRepository, InMemoryWorkerRegistry,
+    };
+    use batlehub_core::entities::{ScannerErrorMode, SecurityPolicy, VerdictState};
+    use batlehub_core::ports::{ArtifactScanner, ScanQueue, VerdictRepository};
+    use batlehub_core::rules::VerdictGateRule;
+    use batlehub_core::services::{RegistryPolicy, ScanWorker, VerdictService, WorkerConfig};
+    use std::time::Duration;
+
+    let server = hub().await;
+    let queue = InMemoryScanQueue::new();
+    let verdicts = InMemoryVerdictRepository::new();
+    let service = Arc::new(VerdictService::new(
+        Arc::clone(&verdicts) as Arc<dyn VerdictRepository>,
+        Arc::clone(&queue) as Arc<dyn ScanQueue>,
+    ));
+    let mut sec = SecurityPolicy::defaults_for(REG);
+    sec.scanners = vec!["bytes".to_owned()];
+    sec.required_scanners = vec!["bytes".to_owned()];
+    sec.scanner_error = ScannerErrorMode::Quarantine;
+    sec.min_age = Duration::ZERO;
+    // Never mature: the first sight is a hold, not a scan behind a serve.
+    sec.mature_age = Duration::from_secs(100 * 365 * 86_400);
+    let scanner = Arc::new(ByteScanner::default());
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let set = Arc::clone(&slot);
+    let app = app_with_parts(&server, policy(), move |svc| {
+        *set.lock().unwrap() = Some(svc.hot.clone());
+    })
+    .await;
+    let hot_lock = slot.lock().unwrap().take().unwrap();
+    {
+        let mut hot = hot_lock.write().await;
+        hot.policies.insert(
+            REG.to_owned(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: Some(Duration::from_secs(300)),
+                firewall_only: false,
+                serve_stale_metadata: false,
+                artifact_ttl: None,
+                rules: vec![Box::new(VerdictGateRule::new(
+                    Arc::clone(&service),
+                    sec.clone(),
+                    None,
+                ))],
+            }),
+        );
+        hot.security.insert(REG.to_owned(), sec);
+        hot.verdicts = Some(Arc::clone(&verdicts) as Arc<dyn VerdictRepository>);
+        hot.scan_queue = Some(Arc::clone(&queue) as Arc<dyn ScanQueue>);
+    }
+    let worker = ScanWorker {
+        config: WorkerConfig {
+            worker_id: "test-worker".into(),
+            max_concurrent: 1,
+            registries: vec![],
+            job_timeout: Duration::from_secs(5),
+            max_attempts: 2,
+            idle_poll: Duration::from_millis(10),
+        },
+        queue: Arc::clone(&queue) as Arc<dyn ScanQueue>,
+        verdicts: service,
+        workers: Some(InMemoryWorkerRegistry::new()),
+        sboms: None,
+        hot: hot_lock.clone(),
+        scanners: std::collections::HashMap::from([(
+            "bytes".to_owned(),
+            Arc::clone(&scanner) as Arc<dyn ArtifactScanner>,
+        )]),
+        enrichers: Default::default(),
+        storage: None,
+        scan_max_bytes: 64 * 1024 * 1024,
+        notifier: None,
+        events: None,
+        status_writes: Default::default(),
+    };
+
+    let file = resolve(SHA, "model.safetensors");
+    let resp = call_service(&app, get(&file, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 403);
+    let message = header(&resp, "x-error-message")
+        .unwrap_or_default()
+        .to_owned();
+    assert!(message.contains("SCAN_PENDING"), "{message}");
+
+    let report = worker.run_once().await.unwrap();
+    assert_eq!((report.leased, report.completed), (1, 1));
+    let resp = call_service(&app, get(&file, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(read_body(resp).await.as_ref(), BODY);
+    assert_eq!(
+        scanner.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no file was sent to a byte scanner"
+    );
+    let stored = verdicts
+        .get(&batlehub_core::entities::PackageId::new(REG, REPO, SHA))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, VerdictState::Allowed);
+}

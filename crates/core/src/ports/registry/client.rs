@@ -221,6 +221,14 @@ impl DocumentKind {
     /// RubyGems' compact index `/info/{gem}` — one gem's versions and
     /// dependencies, as plain text.
     pub const COMPACT_INFO: Self = Self::Secondary("compact-info");
+    /// The Hugging Face Hub's documents of one commit (RFC 0058 §4.4): the
+    /// `revision` (its `siblings`), a `tree` page and a `paths-info` answer,
+    /// whose refused paths the listing filter removes, and `refs`, whose
+    /// blocked commits it removes.
+    pub const HF_REVISION: Self = Self::Secondary("hf-revision");
+    pub const HF_TREE: Self = Self::Secondary("hf-tree");
+    pub const HF_PATHS_INFO: Self = Self::Secondary("hf-paths-info");
+    pub const HF_REFS: Self = Self::Secondary("hf-refs");
     /// conda's `channeldata.json` — the cross-platform channel summary
     /// `conda search` reads, as against the per-subdir `repodata.json`.
     pub const CHANNELDATA: Self = Self::Secondary("channeldata");
@@ -632,6 +640,13 @@ pub trait RegistryClient: Send + Sync {
     /// resolve a ref to a commit before it fetches, without the proxy knowing
     /// which forge it is talking to.
     fn forge(&self) -> Option<&dyn super::super::forge::ForgeRegistry> {
+        None
+    }
+
+    /// The Hugging Face Hub's documents, when this client is the
+    /// `huggingface` kind's (RFC 0058 §5.1): `None` for every other kind, the
+    /// arrangement [`Self::forge`] uses.
+    fn huggingface(&self) -> Option<&dyn super::super::huggingface::HuggingfaceUpstream> {
         None
     }
 

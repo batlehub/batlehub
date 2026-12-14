@@ -45,6 +45,7 @@ use crate::ports::{
     heartbeat_every, ByteStream, FillError, FillId, FillLeases, InMemoryFillLeases, LeaseState,
     Phase, StorageBackend, StoreOutcome, Taken, FILL_SEGMENT_BYTES,
 };
+use crate::services::transfer_budget::{permits_for, TransferBudget, TransferPermit};
 
 /// A lease call that takes longer is treated as the lease store being down
 /// (R10): the fill goes on rather than waiting out a pool's acquire timeout.
@@ -84,6 +85,9 @@ pub struct FillCoordinator {
     leases: Arc<dyn FillLeases>,
     /// This replica's name in a lease, for logs only.
     holder: String,
+    /// The process's transfer budget (RFC 0058 §5.3 L5), which the fills of
+    /// the kinds that take permits draw from.
+    budget: Arc<TransferBudget>,
 }
 
 impl Default for FillCoordinator {
@@ -108,7 +112,28 @@ impl FillCoordinator {
             inflight: Mutex::default(),
             leases,
             holder,
+            budget: TransferBudget::new(permits_for(None, None)),
         }
+    }
+
+    /// The same coordinator drawing from `budget`, the one the process built.
+    #[must_use]
+    pub fn with_budget(mut self, budget: Arc<TransferBudget>) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    pub(super) fn budget(&self) -> &Arc<TransferBudget> {
+        &self.budget
+    }
+
+    /// Whether a fill for `key` runs in this process: a request that would
+    /// join it takes no permit.
+    pub(super) fn is_running(&self, key: &str) -> bool {
+        self.inflight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(key)
     }
 
     pub(super) fn join_or_start(
@@ -149,6 +174,7 @@ impl FillCoordinator {
             lost: Arc::new(AtomicBool::new(false)),
             beat: None,
             ended: false,
+            permit: None,
         }))
     }
 
@@ -262,6 +288,9 @@ pub(super) struct FillWriter {
     /// The heartbeat task, stopped when the fill ends.
     beat: Option<tokio::task::AbortHandle>,
     ended: bool,
+    /// The transfer-budget permit this fill's open segment holds, returned
+    /// after the last `put_segment` or, as a field, on every other way out.
+    permit: Option<TransferPermit>,
 }
 
 /// Extend `fill`'s lease every [`heartbeat_every`] until aborted, whatever
@@ -307,6 +336,16 @@ impl FillWriter {
         Arc::clone(&self.fill)
     }
 
+    /// Hold `permit` until the last segment is put.
+    pub(super) fn hold(&mut self, permit: Option<TransferPermit>) {
+        self.permit = permit;
+    }
+
+    /// Whether this fill holds a transfer-budget permit.
+    pub(super) fn holds_permit(&self) -> bool {
+        self.permit.is_some()
+    }
+
     /// The staging key the segments are written under.
     pub(super) fn staged(&self) -> &str {
         &self.staged
@@ -346,7 +385,10 @@ impl FillWriter {
                 // request's storage miss and its lease left the artifact.
                 if leases.shared() && !refresh {
                     match self.fill.storage.exists(&key).await {
-                        Ok(true) => return Start::Cached,
+                        Ok(true) => {
+                            self.permit = None;
+                            return Start::Cached;
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             tracing::warn!(%key, error = %e, "storage check under the fill lease failed; filling")
@@ -355,7 +397,11 @@ impl FillWriter {
                 }
                 fill
             }
-            Ok(Taken::Running(state)) => return Start::Follow(state),
+            Ok(Taken::Running(state)) => {
+                // Another replica won the lease: this one holds no bytes.
+                self.permit = None;
+                return Start::Follow(state);
+            }
             Err(e) => {
                 metrics::counter!("batlehub_proxy_fill_lease_errors_total").increment(1);
                 tracing::warn!(%key, error = %e, "fill lease unavailable; filling without it");
@@ -475,6 +521,8 @@ impl FillWriter {
     /// readable. Returns the segment count and what was written.
     pub(super) async fn seal(&mut self) -> Result<(u32, StoreOutcome), CoreError> {
         let count = self.put_open().await? + 1;
+        // The last segment is in storage; promotion holds no memory.
+        self.permit = None;
         let total = self.size;
         self.lease_call(LeaseCall::Finish(Phase::Verified { total }))
             .await?;
@@ -927,6 +975,49 @@ mod tests {
         let mem = Arc::new(Mem::default());
         let storage: Arc<dyn StorageBackend> = mem.clone();
         (Arc::new(FillCoordinator::default()), mem, storage)
+    }
+
+    /// RFC 0058 §5.3 L5: the permit is a field of the writer, so a fill
+    /// task that panics returns it; one that completes returns it at `seal`.
+    #[tokio::test]
+    async fn a_fill_returns_its_permit_when_it_panics_and_after_its_last_segment() {
+        use crate::services::transfer_budget::TransferClass;
+        let budget = TransferBudget::new(4);
+        let mem = Arc::new(Mem::default());
+        let storage: Arc<dyn StorageBackend> = mem.clone();
+        let coordinator = Arc::new(FillCoordinator::default().with_budget(Arc::clone(&budget)));
+        let mut writer = started(&coordinator, &storage).await;
+        writer.hold(Some(
+            coordinator
+                .budget()
+                .acquire(TransferClass::Download, "a")
+                .await
+                .unwrap(),
+        ));
+        assert_eq!(budget.held(), 1);
+        let task = tokio::spawn(async move {
+            let _writer = writer;
+            panic!("the fill panicked");
+        });
+        assert!(task.await.is_err());
+        assert_eq!(budget.held(), 0, "the panicking fill returned its permit");
+
+        let mut writer = started(&coordinator, &storage).await;
+        writer.hold(Some(
+            coordinator
+                .budget()
+                .acquire(TransferClass::Download, "a")
+                .await
+                .unwrap(),
+        ));
+        writer.push(Bytes::from_static(b"body")).await.unwrap();
+        writer.seal().await.unwrap();
+        assert_eq!(
+            budget.held(),
+            0,
+            "returned after the last segment, before promotion"
+        );
+        writer.finish(Phase::Done).await;
     }
 
     async fn started(

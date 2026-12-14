@@ -35,6 +35,8 @@ futures.workspace = true
 ipnet.workspace = true
 tokio.workspace = true
 toml.workspace = true
+# `paths-info` form bodies and the `tree` page link (RFC 0058 §6.4).
+url.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 sha1.workspace = true
@@ -74,6 +76,8 @@ tar.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 mockito.workspace = true
+# Test-only: a `huggingface` policy's `path_allow` globs (RFC 0058).
+glob.workspace = true
 # Test-only: encode the raw-Snappy attestation bundle GitHub serves (RFC 0052).
 snap = "1.1"
 

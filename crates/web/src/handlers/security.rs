@@ -103,7 +103,13 @@ pub fn native_body(kind: RegistryKind, message: &str) -> (&'static str, String) 
     const JSON: &str = "application/json";
     const TEXT: &str = "text/plain; charset=utf-8";
     match kind {
-        RegistryKind::Npm | RegistryKind::Openvsx | RegistryKind::VscodeMarketplace => {
+        // `huggingface_hub` reads `error` from a JSON body into its
+        // `HfHubHTTPError` (RFC 0058 §4.2); the `X-Error-Message` header rides
+        // with the route.
+        RegistryKind::Npm
+        | RegistryKind::Openvsx
+        | RegistryKind::VscodeMarketplace
+        | RegistryKind::Huggingface => {
             (JSON, serde_json::json!({ "error": message }).to_string())
         }
         RegistryKind::Cargo => (

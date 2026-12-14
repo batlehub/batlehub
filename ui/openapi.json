@@ -12277,6 +12277,46 @@
         }
       }
     },
+    "/proxy/{registry}/api/whoami-v2": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "The caller's identity on this instance, as `hf auth whoami` reads it.",
+        "operationId": "hf_whoami",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller, and the namespaces it may publish to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfWhoami"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No instance token"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/api/{namespace}": {
       "get": {
         "tags": [
@@ -12526,6 +12566,576 @@
           },
           "404": {
             "description": "No such file"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A repository's `revision` document at `main` (the Hub's `model_info`\nwithout a revision).",
+        "operationId": "hf_info",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's document at `main`, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/paths-info/{rev}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "The entries of some paths of a commit (a form body, `paths` repeated).",
+        "operationId": "hf_paths_info",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`paths=…` repeated, at most 1 000; `expand`",
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The Hub's entries, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpstreamDocument"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 1 000 paths, or traversal in one"
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "413": {
+            "description": "Body above 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/refs": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A repository's branches, tags and pull requests, blocked commits removed.",
+        "operationId": "hf_refs",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's refs, blocked commits removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `releases:list` grant, or a gated or private repository the registry refuses"
+          },
+          "404": {
+            "description": "No such repository"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/revision/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A repository's `revision` document at a branch, tag or commit.",
+        "operationId": "hf_revision",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's document, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository or revision"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/tree/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One page of a commit's tree at its root.",
+        "operationId": "hf_tree",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recursive",
+            "in": "query",
+            "description": "Every level",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "description": "Last commit and security status",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The next page, from `Link`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's page, refused files removed; `Link: rel=\"next\"` points here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpstreamDocument"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository or revision"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One page of a directory of a commit's tree.",
+        "operationId": "hf_tree_path",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "A directory of the commit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recursive",
+            "in": "query",
+            "description": "Every level",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "description": "Last commit and security status",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The next page, from `Link`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's page, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpstreamDocument"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Traversal in the path"
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository, revision or directory"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A Xet read token. No file of this phase is served over Xet: validation\ncaps a file at `xet_above_bytes`, and every `xetHash` is stripped, so a\nclient asks for none; one that does is told there is nothing (§15).",
+        "operationId": "hf_xet_read_token",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "No file of this registry is served over Xet"
           }
         },
         "security": [
@@ -25343,6 +25953,82 @@
         ]
       }
     },
+    "/proxy/{registry}/{repo}/resolve/{rev}/{path}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A file of a commit: `HEAD` answers its headers from the tree index, no\nbody; `GET` streams it through the cache.",
+        "operationId": "hf_resolve",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`, or `datasets/org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "The file's path in the commit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, with `X-Repo-Commit`, `X-Linked-Etag`, `X-Linked-Size`",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Traversal in the revision or the path"
+          },
+          "403": {
+            "description": "Refused: grant, policy, format or ref rule (`X-Error-Message`)"
+          },
+          "404": {
+            "description": "No such repository, revision or file (upstream's `X-Error-Code`)"
+          },
+          "429": {
+            "description": "The transfer budget is full; `Retry-After`"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/{scope}/{package}/-/{file}": {
       "get": {
         "tags": [
@@ -30424,6 +31110,49 @@
         "properties": {
           "saved": {
             "type": "boolean"
+          }
+        }
+      },
+      "HfWhoami": {
+        "type": "object",
+        "description": "The `whoami-v2` answer: the caller's instance identity in the Hub's shape.",
+        "required": [
+          "type",
+          "name",
+          "fullname",
+          "orgs"
+        ],
+        "properties": {
+          "fullname": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "orgs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HfWhoamiOrg"
+            },
+            "description": "The namespaces where the caller holds `releases:publish` (§14 q41)."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "HfWhoamiOrg": {
+        "type": "object",
+        "required": [
+          "type",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
           }
         }
       },
@@ -36927,6 +37656,10 @@
     {
       "name": "proxy/caffeine",
       "description": "Caffeine pack registries (RFC 0055) — local only: a pack's versions and latest, each version's metadata (sha256, size, requires, yank reason, quarantine, provenance), the .tar.zst archive, and publish with server-side pack validation"
+    },
+    {
+      "name": "proxy/huggingface",
+      "description": "Hugging Face Hub (RFC 0058) — this instance as `HF_ENDPOINT`: the repository documents filtered by the registry's policy, files resolved at a commit through the cache, `whoami-v2`"
     },
     {
       "name": "proxy/helm",

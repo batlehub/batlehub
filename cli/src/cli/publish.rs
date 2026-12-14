@@ -275,7 +275,8 @@ pub async fn run(
         | RegistryKind::Sdkman
         | RegistryKind::Rustup
         | RegistryKind::MiseVersions
-        | RegistryKind::Caffeine => {
+        | RegistryKind::Caffeine
+        | RegistryKind::Huggingface => {
             // Answered by `refusal` and the devfile branch above.
             return Err(usage(format!("nothing to publish to a {kind} registry")));
         }

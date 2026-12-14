@@ -293,7 +293,8 @@
               "max_extracted_mb": 512,
               "memory_limit_mb": 2048,
               "runtime": "bwrap"
-            }
+            },
+            "scan_max_bytes": null
           },
           "description": "`[worker]` — how the scan worker role is tuned (RFC 0018 §4.1)."
         }
@@ -953,6 +954,26 @@
       },
       "type": "object"
     },
+    "FormatAction": {
+      "description": "What a `huggingface` registry does with a file format that can run code:\npickle weights or a repository's `.py` (RFC 0058 §4.2 *Format actions*).",
+      "oneOf": [
+        {
+          "const": "deny",
+          "description": "Absent from every listing and refused on `resolve`.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Served with a warning on the verdict and in `X-HF-Warning`.",
+          "type": "string"
+        },
+        {
+          "const": "ignore",
+          "description": "Served, nothing said.",
+          "type": "string"
+        }
+      ]
+    },
     "GalaxyRoleMode": {
       "description": "How much of Ansible Galaxy's v1 role surface a `galaxy` registry serves\n(RFC 0031 §4.4).\n\nAn enum rather than a string, so a misspelling is a config error at load\nrather than a silent fall back to a default the operator did not choose.\n\nIt lives in `core` rather than in `config` because it is read on **every**\nrole request off `HotConfig`, the way `deny_components` is: baked into the\nregistry client instead, a reload would not take effect until the cached\nupstream document expired.",
       "oneOf": [
@@ -1084,6 +1105,64 @@
         }
       },
       "type": "object"
+    },
+    "HuggingfaceAccess": {
+      "description": "What a `huggingface` registry does with a gated or a private repository\n(RFC 0058 §4.1). `deny` is the default: neither is served unless the\noperator says the token's access may be redistributed.",
+      "enum": [
+        "deny",
+        "allow"
+      ],
+      "type": "string"
+    },
+    "HuggingfaceConfig": {
+      "additionalProperties": false,
+      "description": "`[registries.huggingface]` (RFC 0058 §4.1).",
+      "properties": {
+        "gated": {
+          "$ref": "#/$defs/HuggingfaceAccess",
+          "default": "deny",
+          "description": "`deny` (default) or `allow`: serve repositories the Hub reports gated."
+        },
+        "pickle": {
+          "$ref": "#/$defs/FormatAction",
+          "description": "`deny`, `warn` or `ignore` for pickle weights (`.bin`, `.pt`, `.pth`,\n`.pkl`, `.pickle`, `.ckpt`, `.joblib`). Absent: `deny` with\n`[registries.security]`, `warn` without."
+        },
+        "private": {
+          "$ref": "#/$defs/HuggingfaceAccess",
+          "default": "deny",
+          "description": "`deny` (default) or `allow`: serve private repositories the upstream\ntoken can read, to every read grant on the registry."
+        },
+        "remote_code": {
+          "$ref": "#/$defs/FormatAction",
+          "description": "The same vocabulary and default, for a repository's `.py` files."
+        },
+        "repo_types": {
+          "default": [
+            "model"
+          ],
+          "description": "The repository types served: `model`, `dataset`. Default `[\"model\"]`.",
+          "items": {
+            "$ref": "#/$defs/HuggingfaceRepoType"
+          },
+          "type": "array"
+        },
+        "xet_above_bytes": {
+          "default": 50000000000,
+          "description": "Files larger than this are served over Xet. At most, and by default,\n50 000 000 000: the client refuses a larger file over HTTP.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "HuggingfaceRepoType": {
+      "description": "The Hub repository types a `huggingface` registry serves. Spaces are a\nnon-goal (RFC 0058 §3).",
+      "enum": [
+        "model",
+        "dataset"
+      ],
+      "type": "string"
     },
     "HybridMerge": {
       "description": "How a `hybrid` helm registry composes a chart it hosts with the upstream\nchart of the same name. Read off `HotConfig` for `OciEntries`' reason.",
@@ -1333,10 +1412,17 @@
       "type": "object"
     },
     "LimitsConfig": {
-      "description": "Upload size limits.\n\n```toml\n[limits]\nmax_artifact_size_bytes = 524288000  # 500 MiB\nversions_per_page       = 100        # rows in one package-detail answer\npackages_per_page       = 20         # rows in one catalog answer\n```",
+      "description": "Upload size limits.\n\n```toml\n[limits]\nmax_artifact_size_bytes = 524288000  # 500 MiB\nversions_per_page       = 100        # rows in one package-detail answer\npackages_per_page       = 20         # rows in one catalog answer\nno_store_buffer_bytes   = 33554432   # 32 MiB, the largest `no-store` body served\n```",
       "properties": {
         "max_artifact_size_bytes": {
           "description": "Maximum artifact size for proxy downloads and local publishes.\nDefaults to 500 MiB when absent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "no_store_buffer_bytes": {
+          "default": 33554432,
+          "description": "The most bytes of a `Cache-Control: no-store` artifact read into\nmemory to be verified and served; a larger one answers `502`. Counted\non the bytes read, whatever the upstream declared (RFC 0058 §5.3 L7).\nDefault 32 MiB.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -2180,6 +2266,10 @@
           },
           "type": "array"
         },
+        "huggingface": {
+          "$ref": "#/$defs/HuggingfaceConfig",
+          "description": "`[registries.huggingface]` — what a huggingface registry serves of the\nHub (RFC 0058 §4.1). Absent: models only, gated and private refused,\n`pickle`/`remote_code` per `[registries.security]`. Refused on any\nother kind."
+        },
         "hybrid_merge": {
           "$ref": "#/$defs/HybridMerge",
           "description": "helm only, `hybrid` only: how a chart published here composes with the\nupstream chart of the same name.\n\n- `chart` (the behaviour when absent) — the local chart takes the whole\n  name; upstream's entries for it are dropped and its archives never\n  fetched, so a public chart cannot outrank an internal one.\n- `version` — upstream's versions are listed under the local ones, local\n  winning per version: a mirror extended with a few patched releases.\n\nLeaving it unset on a hybrid helm registry is warned at every reload,\nbecause the two answers suit different estates and the admin is the one\nwho knows which this is. Rejected on any other type or mode."
@@ -2506,6 +2596,11 @@
         {
           "const": "caffeine",
           "description": "Caffeine's pipeline packs, hosted here and nowhere upstream: one\n`{name}-{version}.tar.zst` per semver version, published or imported\nfrom a declared forge registry. Local mode only — there is no public\nhub to mirror (RFC 0055).",
+          "type": "string"
+        },
+        {
+          "const": "huggingface",
+          "description": "The Hugging Face Hub (`huggingface.co`): a model or dataset repository\nis the package (`org/repo`, `datasets/org/repo`), a commit the version\nand a file path in it the artifact. Refs resolve to commits as on a\nforge (RFC 0058).",
           "type": "string"
         }
       ]
@@ -3328,6 +3423,12 @@
           "default": "0.0.0.0",
           "type": "string"
         },
+        "memory_limit_bytes": {
+          "description": "The memory this process may use, in bytes, overriding the cgroup's\n`memory.max` read at startup; for a process with no cgroup limit. The\ntransfer budget and the `security.scan-buffer` warning are sized from\nit (RFC 0058 §4.1). Restart-only.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "port": {
           "default": 8080,
           "format": "uint16",
@@ -3992,6 +4093,12 @@
             "memory_limit_mb": 2048,
             "runtime": "bwrap"
           }
+        },
+        "scan_max_bytes": {
+          "description": "The most bytes a byte-reading scanner, and the post-fill SBOM and\nREADME introspection, read of one artifact; a larger one is skipped\n(`skipped: too large`), decided from its stored size before any\nstream is opened. Absent: `[limits] max_artifact_size_bytes`, else\n500 MiB (RFC 0058 §14 q44, q54).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"

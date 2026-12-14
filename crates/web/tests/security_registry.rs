@@ -369,7 +369,7 @@ async fn lab_keyed(
             Arc::clone(&mlab) as Arc<dyn batlehub_core::ports::FindingEnricher>,
         )]),
         storage: Some(Arc::clone(&parts.proxy_svc.storage)),
-        max_artifact_bytes: 64 * 1024 * 1024,
+        scan_max_bytes: 64 * 1024 * 1024,
         notifier: Some(Arc::clone(&sink) as Arc<dyn NotificationSink>),
         events: Some(Arc::clone(&parts.proxy_svc.repo) as Arc<dyn PackageRepository>),
         status_writes: Default::default(),
@@ -2438,4 +2438,179 @@ async fn queueing_scans_on_a_registry_without_the_section_does_nothing() {
     let (code, body) = queue_scans(&app, Some(USER_TOKEN), items).await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(outcomes(&body), ["not_gated"]);
+}
+
+// ── RFC 0058 §14 q44, q55: `[worker] scan_max_bytes` ─────────────────────────
+
+/// A storage that records a size for every key and fails the test if a
+/// stream is ever opened.
+struct SizedOnly(u64);
+
+#[async_trait]
+impl batlehub_core::ports::StorageBackend for SizedOnly {
+    async fn store(
+        &self,
+        _: &str,
+        _: bytes::Bytes,
+        _: batlehub_core::ports::StorageMeta,
+    ) -> Result<(), batlehub_core::error::CoreError> {
+        Ok(())
+    }
+    async fn retrieve(
+        &self,
+        key: &str,
+    ) -> Result<Option<batlehub_core::ports::StoredArtifact>, batlehub_core::error::CoreError> {
+        panic!("a stream was opened for {key}, above the scan cap");
+    }
+    async fn size(&self, _: &str) -> Result<Option<u64>, batlehub_core::error::CoreError> {
+        Ok(Some(self.0))
+    }
+    async fn exists(&self, _: &str) -> Result<bool, batlehub_core::error::CoreError> {
+        Ok(true)
+    }
+    async fn delete(&self, _: &str) -> Result<bool, batlehub_core::error::CoreError> {
+        Ok(false)
+    }
+    async fn delete_by_prefix(&self, _: &str) -> Result<usize, batlehub_core::error::CoreError> {
+        Ok(0)
+    }
+    async fn stat_by_prefix(&self, _: &str) -> Result<(u64, u64), batlehub_core::error::CoreError> {
+        Ok((0, 0))
+    }
+    async fn list_keys(&self, _: &str) -> Result<Vec<String>, batlehub_core::error::CoreError> {
+        Ok(vec![])
+    }
+}
+
+/// Counts the upstream fetches of the client it wraps.
+struct CountingFetches(Arc<dyn RegistryClient>, Arc<AtomicUsize>);
+
+#[async_trait]
+impl RegistryClient for CountingFetches {
+    fn registry_type(&self) -> &str {
+        self.0.registry_type()
+    }
+    async fn resolve_metadata(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<PackageMetadata, batlehub_core::error::CoreError> {
+        self.0.resolve_metadata(pkg).await
+    }
+    async fn fetch_artifact(
+        &self,
+        pkg: &PackageId,
+    ) -> Result<FetchedArtifact, batlehub_core::error::CoreError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.fetch_artifact(pkg).await
+    }
+}
+
+/// A worker over the lab's stores whose storage records every file as
+/// 1 GiB, with a 1 MiB scan cap; and the upstream fetch counter.
+async fn too_large_worker(lab: &Lab) -> (ScanWorker, Arc<AtomicUsize>) {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    {
+        let mut hot = lab.hot.write().await;
+        let inner = Arc::clone(&hot.registries[REG]);
+        hot.registries.insert(
+            REG.to_owned(),
+            Arc::new(CountingFetches(inner, Arc::clone(&fetches))),
+        );
+    }
+    let queue = Arc::clone(&lab.queue) as Arc<dyn ScanQueue>;
+    let worker = ScanWorker {
+        config: WorkerConfig {
+            worker_id: "too-large".into(),
+            max_concurrent: 1,
+            registries: vec![],
+            job_timeout: Duration::from_secs(5),
+            max_attempts: 2,
+            idle_poll: Duration::from_millis(10),
+        },
+        queue: Arc::clone(&queue),
+        verdicts: Arc::new(VerdictService::new(
+            Arc::clone(&lab.verdicts) as Arc<dyn VerdictRepository>,
+            queue,
+        )),
+        workers: None,
+        sboms: None,
+        hot: lab.hot.clone(),
+        scanners: lab.worker.scanners.clone(),
+        enrichers: HashMap::new(),
+        storage: Some(Arc::new(SizedOnly(1 << 30))),
+        scan_max_bytes: 1 << 20,
+        notifier: None,
+        events: None,
+        status_writes: Default::default(),
+    };
+    (worker, fetches)
+}
+
+#[actix_web::test]
+async fn a_file_above_scan_max_bytes_is_skipped_unopened_and_held_fail_closed() {
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    status(&app, &tarball("1.1.0")).await;
+    let (worker, fetches) = too_large_worker(&lab).await;
+
+    worker.run_once().await.unwrap();
+
+    assert_eq!(fetches.load(Ordering::SeqCst), 0, "no upstream fetch");
+    assert_eq!(
+        lab.osv.scans.load(Ordering::SeqCst),
+        0,
+        "the byte scanner never ran"
+    );
+    let stored = lab
+        .verdicts
+        .get(&PackageId::new(REG, "pkg", "1.1.0"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        stored
+            .findings
+            .iter()
+            .any(|f| f.summary.starts_with("skipped: too large")),
+        "{:?}",
+        stored.findings
+    );
+    // `scanner_error = quarantine` (the default): held.
+    assert_eq!(stored.state, VerdictState::Quarantined);
+    let (code, body) = status(&app, &tarball("1.1.0")).await;
+    assert_eq!(code, 403, "{body}");
+}
+
+#[actix_web::test]
+async fn a_file_above_scan_max_bytes_is_served_fail_open() {
+    let (app, lab) = lab(SecurityMode::Block, old()).await;
+    // What a reload to `scanner_error = "ignore"` does: the worker's profile
+    // and the gate that re-judges the stored row both change.
+    {
+        let mut hot = lab.hot.write().await;
+        let mut sec = hot.security[REG].clone();
+        sec.scanner_error = batlehub_core::entities::ScannerErrorMode::Ignore;
+        let service = Arc::new(VerdictService::new(
+            Arc::clone(&lab.verdicts) as Arc<dyn VerdictRepository>,
+            Arc::clone(&lab.queue) as Arc<dyn ScanQueue>,
+        ));
+        hot.policies.insert(
+            REG.to_owned(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: Some(Duration::from_secs(300)),
+                firewall_only: false,
+                serve_stale_metadata: false,
+                artifact_ttl: None,
+                rules: vec![Box::new(VerdictGateRule::new(service, sec.clone(), None))],
+            }),
+        );
+        hot.security.insert(REG.to_owned(), sec);
+    }
+    status(&app, &tarball("1.1.0")).await;
+    let (worker, fetches) = too_large_worker(&lab).await;
+
+    worker.run_once().await.unwrap();
+
+    assert_eq!(fetches.load(Ordering::SeqCst), 0);
+    let (code, body) = status(&app, &tarball("1.1.0")).await;
+    assert_eq!(code, 200, "{body}");
 }

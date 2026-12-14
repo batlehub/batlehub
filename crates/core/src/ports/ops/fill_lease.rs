@@ -82,6 +82,8 @@ enum FillErrorKind {
     TooLarge,
     Integrity,
     Denied,
+    /// The transfer budget refused the fill a permit (RFC 0058 §5.3 L5).
+    Busy,
     Other,
 }
 
@@ -92,6 +94,7 @@ impl From<&CoreError> for FillError {
             CoreError::PayloadTooLarge(_) => FillErrorKind::TooLarge,
             CoreError::IntegrityFailure(_) => FillErrorKind::Integrity,
             CoreError::AccessDenied(_) => FillErrorKind::Denied,
+            CoreError::TransferBusy(_) => FillErrorKind::Busy,
             _ => FillErrorKind::Other,
         };
         let message = match e {
@@ -100,6 +103,7 @@ impl From<&CoreError> for FillError {
             | CoreError::NotFoundWithheld(m)
             | CoreError::PayloadTooLarge(m)
             | CoreError::IntegrityFailure(m)
+            | CoreError::TransferBusy(m)
             | CoreError::Registry(m) => m.clone(),
             other => other.to_string(),
         };
@@ -140,6 +144,7 @@ impl FillError {
             FillErrorKind::TooLarge => CoreError::PayloadTooLarge(m),
             FillErrorKind::Integrity => CoreError::IntegrityFailure(m),
             FillErrorKind::Denied => CoreError::access_denied(m),
+            FillErrorKind::Busy => CoreError::TransferBusy(m),
             FillErrorKind::Other => CoreError::Registry(m),
         }
     }

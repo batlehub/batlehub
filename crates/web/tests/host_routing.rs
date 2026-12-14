@@ -92,7 +92,7 @@ async fn make_host_routed_app(
 ) -> impl actix_web::dev::Service<
     actix_http::Request,
     Response = actix_web::dev::ServiceResponse<
-        actix_web::body::EitherBody<actix_web::body::EitherBody<actix_web::body::BoxBody>>,
+        actix_web::body::EitherBody<actix_web::body::BoxBody>,
     >,
     Error = actix_web::Error,
 > {
@@ -582,9 +582,7 @@ async fn the_rate_limiter_keys_host_routed_requests_on_the_registry() {
 
 /// Read a JSON body, or panic with the status when the request failed.
 async fn json_ok(
-    resp: actix_web::dev::ServiceResponse<
-        actix_web::body::EitherBody<actix_web::body::EitherBody<actix_web::body::BoxBody>>,
-    >,
+    resp: actix_web::dev::ServiceResponse<actix_web::body::EitherBody<actix_web::body::BoxBody>>,
 ) -> serde_json::Value {
     assert!(
         resp.status().is_success(),

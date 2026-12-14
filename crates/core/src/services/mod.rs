@@ -41,6 +41,7 @@ pub mod signature;
 pub mod signed_url;
 pub mod stats_rollup;
 pub mod svg;
+pub mod transfer_budget;
 pub mod upgrade_counts;
 pub mod upstream_audit;
 pub mod upstream_detail;
@@ -84,7 +85,7 @@ pub use local_registry::{
     SIGNATURE_SUFFIX, VERSION_SIBLING_SUFFIXES,
 };
 pub use metrics::ProxyMetrics;
-pub use proxy::{ProxyRequest, ProxyResponse, ProxyService, StreamedIndex};
+pub use proxy::{HfCommit, HfWarning, ProxyRequest, ProxyResponse, ProxyService, StreamedIndex};
 pub use pulls::pullers::{pullers_for, refused_for, Puller};
 pub use pulls::{pulls_for, Pull};
 pub use quota::{

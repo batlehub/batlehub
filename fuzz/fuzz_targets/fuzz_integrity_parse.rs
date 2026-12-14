@@ -10,7 +10,7 @@ use batlehub_core::services::integrity::{
 
 fn digest_len(algo: ChecksumAlgo) -> usize {
     match algo {
-        ChecksumAlgo::Sha1 => 20,
+        ChecksumAlgo::Sha1 | ChecksumAlgo::GitSha1 => 20,
         ChecksumAlgo::Sha256 => 32,
         ChecksumAlgo::Sha512 => 64,
     }
@@ -86,7 +86,9 @@ fuzz_target!(|data: &[u8]| {
     // Chunk size 0 means one chunk; anything else splits the body so the
     // hasher sees the same bytes across an arbitrary number of updates.
     let size = usize::from(chunk).max(1);
-    let stream = |body: &[u8]| match StreamingVerifier::new(&expected) {
+    // `with_len`: a `gitsha1-` digest starts with the length, which `verify`
+    // reads off the buffer and a stream has to be told.
+    let stream = |body: &[u8]| match StreamingVerifier::with_len(&expected, body.len() as u64) {
         None => IntegrityOutcome::Unparseable,
         Some(mut v) => {
             for piece in body.chunks(size) {

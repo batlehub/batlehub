@@ -378,6 +378,11 @@ impl UpstreamRequest {
         self.map(|rb| rb.json(json))
     }
 
+    /// A form body, buffered like [`Self::json`].
+    pub fn form<T: serde::Serialize + ?Sized>(self, form: &T) -> Self {
+        self.map(|rb| rb.form(form))
+    }
+
     /// Sends the request; a cross-origin `3xx` the credentialed client handed
     /// back is followed once with the credential-free client, which then
     /// follows any further hop under [`guarded_redirect_policy`].

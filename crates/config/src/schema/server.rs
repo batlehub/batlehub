@@ -70,6 +70,12 @@ pub struct ServerConfig {
     /// `[server.git]` — the process-wide git byte budget (RFC 0056 §6.6).
     #[serde(default)]
     pub git: super::forge::GitServerConfig,
+    /// The memory this process may use, in bytes, overriding the cgroup's
+    /// `memory.max` read at startup; for a process with no cgroup limit. The
+    /// transfer budget and the `security.scan-buffer` warning are sized from
+    /// it (RFC 0058 §4.1). Restart-only.
+    #[serde(default)]
+    pub memory_limit_bytes: Option<u64>,
 }
 
 fn default_shutdown_timeout_secs() -> u64 {

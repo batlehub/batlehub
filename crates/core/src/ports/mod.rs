@@ -8,6 +8,7 @@ pub mod config_change;
 pub mod forge;
 pub mod git_mirror;
 pub mod governance;
+pub mod huggingface;
 pub mod notification;
 pub mod ops;
 pub mod pack_archiver;
@@ -49,6 +50,11 @@ pub use governance::{
     version_node_key, BetaChannelEntry, BetaChannelPort, GrantRepository, NodeKind, OrgDump,
     OrganisationPort, OwnerEntry, OwnershipPort, PolicyRepository, SigningKeyPort, StoredGrant,
     StoredPolicy, TeamNamespacePort, UserBlock, UserBlockRepository,
+};
+pub use huggingface::{
+    HfError, HfRef, HfRefs, HfRevision, HfTreeEntry, HfTreePage, HfTreeQuery, HfTreeWalk,
+    HfUpstreamRefusal, HubOf, HuggingfaceRepoStore, HuggingfaceUpstream,
+    InMemoryHuggingfaceRepoStore,
 };
 pub use notification::{NotificationPort, NotificationSink};
 pub use ops::{

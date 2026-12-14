@@ -380,6 +380,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
                 .route(web::get().to(handlers::proxy::forge_api::attestations_unavailable)),
         )
     });
+    kind_scope(cfg, &[K::Huggingface], &[huggingface_routes]);
     kind_scope(cfg, &[K::Devfile], &[devfile_routes]);
     kind_scope(cfg, &[K::Helm], &[helm_routes]);
     kind_scope(cfg, &[K::Caffeine], &[caffeine_routes]);
@@ -664,6 +665,21 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     // Inbound webhooks (public-facing — no admin auth required)
     cfg.service(receive_inbound_webhook);
 
+    fn huggingface_routes(cfg: &mut UtoipaServiceConfig) {
+        // RFC 0058 §4.4, read side. Every `/api/…` route before `resolve`,
+        // and the repository's info (`api/{rt}/{repo}`) last among them: a
+        // legacy one-segment name makes `gpt2/refs` look like `org/name`.
+        use handlers::proxy::huggingface::read as hf;
+        cfg.service(hf::hf_whoami); // GET  …/api/whoami-v2
+        cfg.service(hf::hf_revision); // GET  …/api/{rt}/{repo}/revision/{rev}
+        cfg.service(hf::hf_tree_path); // GET  …/api/{rt}/{repo}/tree/{rev}/{path}
+        cfg.service(hf::hf_tree); // GET  …/api/{rt}/{repo}/tree/{rev}
+        cfg.service(hf::hf_paths_info); // POST …/api/{rt}/{repo}/paths-info/{rev}
+        cfg.service(hf::hf_refs); // GET  …/api/{rt}/{repo}/refs
+        cfg.service(hf::hf_xet_read_token); // GET  …/api/{rt}/{repo}/xet-read-token/{rev} (404)
+        cfg.service(hf::hf_info); // GET  …/api/{rt}/{repo}
+        cfg.service(hf::hf_resolve); // GET|HEAD …/{prefix}{repo}/resolve/{rev}/{path}
+    }
     fn devfile_routes(cfg: &mut UtoipaServiceConfig) {
         // Devfile registries (RFC 0035). Each route also carries the `is_devfile`
         // guard. The starter-project routes precede the

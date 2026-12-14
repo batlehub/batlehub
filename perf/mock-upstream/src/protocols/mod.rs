@@ -23,6 +23,7 @@ mod galaxy;
 mod godist;
 mod goproxy;
 mod helm;
+mod huggingface;
 mod marketplaces;
 mod maven;
 mod mise_java;
@@ -50,6 +51,7 @@ pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
     galaxy::configure(cfg);
     goproxy::configure(cfg);
     helm::configure(cfg);
+    huggingface::configure(cfg);
     marketplaces::configure(cfg);
     maven::configure(cfg);
     mise_versions::configure(cfg);

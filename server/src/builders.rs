@@ -209,6 +209,7 @@ pub(super) fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec
         RegistryKind::Rubygems => resolve_urls(&reg.upstreams, "https://rubygems.org"),
         RegistryKind::Composer => resolve_urls(&reg.upstreams, "https://repo.packagist.org"),
         RegistryKind::Pypi => resolve_urls(&reg.upstreams, "https://pypi.org"),
+        RegistryKind::Huggingface => resolve_urls(&reg.upstreams, "https://huggingface.co"),
         // A conda registry serves one channel (`{upstream}/{subdir}/…`); the bare
         // host is no channel and answers 404 for every subdir.
         RegistryKind::Conda => {
@@ -414,6 +415,9 @@ fn make_one(
         RegistryKind::Helm => Arc::new(batlehub_adapters::registry::HelmRegistryClient::new(
             url, opts,
         )?),
+        RegistryKind::Huggingface => Arc::new(
+            batlehub_adapters::registry::HuggingfaceRegistryClient::new(url, opts)?,
+        ),
         // No upstream client: a caffeine registry is local only (RFC 0055
         // §6.5). The kind still needs a client for `registry_type`, so it gets
         // one that refuses every call that would dial out.
@@ -1012,7 +1016,7 @@ fn build_policy_with_rules(
     // two ref kinds. With `[security]` its findings ride the request's
     // verdict; without one, `deny` is a plain `403` and `warn` is the ref
     // headers alone (§6.1's honest degradation).
-    if registry_kind.is_some_and(|k| k.is_forge()) {
+    if registry_kind.is_some_and(|k| k.speaks_refs()) {
         push_forge_rules(&mut rules, reg, &stores, quarantined);
     }
     for rule_cfg in rule_configs {

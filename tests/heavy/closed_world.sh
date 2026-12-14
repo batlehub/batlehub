@@ -80,7 +80,7 @@ heavy_need python3 "python3 (the wire tap)"
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
         mise-versions godist mise-java mise-core mise-http mise-backends mise-bootstrap nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
-        dnf pacman ansible devfile allowlist caffeine git)
+        dnf pacman ansible devfile allowlist caffeine git huggingface)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -113,6 +113,9 @@ PHP_VERSION="${HEAVY_CW_PHP:-8.3.28}"
 COMPOSER_VERSION="${HEAVY_CW_COMPOSER:-2.10.2}"
 MICROMAMBA_VERSION="${HEAVY_CW_MICROMAMBA:-2.9.0}"
 ANSIBLE_CORE_VERSION="${HEAVY_CW_ANSIBLE:-2.19.3}"
+# RFC 0058 §6.8: the Hub client and the Xet client it installs by default.
+HF_HUB_VERSION="${HEAVY_CW_HF_HUB:-2.7.0}"
+HF_XET_VERSION="${HEAVY_CW_HF_XET:-1.8.2}"
 
 # The second half's pins. A *tool* installer is pinned twice over — the client
 # and the thing it installs — because both are versions this suite asserts
@@ -239,6 +242,9 @@ DEVFILE_REG="devfile-$HEAVY_RUN"
 MV_REG="mise-versions-$HEAVY_RUN"
 MV_GATED_REG="mise-versions-gated-$HEAVY_RUN"
 GIT_REG="git-$HEAVY_RUN"
+HF_REG="hf-$HEAVY_RUN"
+HF_ALLOW_REG="hf-allow-$HEAVY_RUN"
+HF_OC_REG="hf-oc-$HEAVY_RUN"
 # The repository the `git` phase clones and builds against: small, no
 # dependencies of its own, and a macro whose expansion is the program.
 GIT_REPO="${HEAVY_CW_GIT_REPO:-rust-lang/cfg-if}"
@@ -4224,6 +4230,189 @@ RUST
   grep -qF "git+https://github.com/$GIT_REPO#$head" "$root/app/Cargo.lock" \
     || { cat "$root/app/Cargo.lock" >&2; heavy_fail "git: Cargo.lock does not pin the commit the instance advertised ($head)"; }
   heavy_log "CLOSED-WORLD-GIT-OK ($GIT_REPO at $head, cloned by git and built by cargo)"
+}
+
+# ── §27. Hugging Face Hub (RFC 0058 phase 1) ─────────────────────────────────
+#
+# `hf` and `huggingface_hub` with `hf_xet` installed, pointed at the instance
+# through `HF_ENDPOINT`, against the real huggingface.co: the phase-1 cases of
+# RFC 0058 §6.8 (1–6, 9, 30, 31). The client never reaches the Hub, its CDN or
+# the Xet CAS — the closed world sees to that — so a download that succeeds is
+# one the instance answered whole, with every `xetHash` stripped (no
+# `xet-read-token` request ever reaches it). What happens between the instance
+# and the Hub is not on this tap; where a case says "no upstream request", the
+# instance's own upstream histogram is what is compared.
+#
+# No "and it ran" banner: a model is weights, not a program. What is asserted
+# instead is what a pull owes — every LFS blob in the client's cache hashes to
+# the name the tree gave it, and the snapshot is pinned to the commit the
+# instance resolved.
+
+# hf_upstream_calls <registry> — every upstream call the instance has timed
+# for <registry> (documents and files), from its own histogram.
+hf_upstream_calls() {
+  curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$1\"" \
+    '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) { n += $NF } END { print n + 0 }'
+}
+
+# hf_cache_hits <registry> — `batlehub_artifact_cache_hits_total` for it.
+hf_cache_hits() {
+  curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$1\"" \
+    '/^batlehub_artifact_cache_hits_total/ && index($0, r) { n += $NF } END { print n + 0 }'
+}
+
+phase_huggingface() {
+  heavy_need uv "uv (https://docs.astral.sh/uv/)"
+  local dir="$HEAVY_WORK/hf" venv="$HEAVY_WORK/hf-venv" out
+  local repo="hf-internal-testing/tiny-random-bert"
+  out="$(cw_out huggingface)"
+  mkdir -p "$dir"
+
+  # Built *before* the world closes, as `ansible`'s is: the client's own wheels
+  # come from PyPI, which is not what this phase proves.
+  uv venv --quiet "$venv" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "huggingface: creating the virtualenv failed"; }
+  uv pip install --quiet --python "$venv/bin/python" \
+    "huggingface_hub==$HF_HUB_VERSION" "hf_xet==$HF_XET_VERSION" >>"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "huggingface: installing huggingface_hub==$HF_HUB_VERSION and hf_xet==$HF_XET_VERSION failed"; }
+  "$venv/bin/python" -c 'import hf_xet' >>"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "huggingface: hf_xet is not importable — case 1 would not prove the Xet hints are stripped"; }
+
+  # hf_env <registry> <home> — the client's environment: the instance as
+  # HF_ENDPOINT, a cache of its own, no token unless the step adds one, and
+  # the 60 s read timeout the Setup Guide recommends (§14 q58).
+  hf_env() {
+    printf '%s\n' "HF_ENDPOINT=$HEAVY_TAP_BASE/proxy/$1" "HF_HOME=$dir/$2" \
+      "HF_HUB_CACHE=$dir/$2/hub" "XDG_CACHE_HOME=$dir/$2/xdg" \
+      "HF_HUB_DISABLE_IMPLICIT_TOKEN=1" "HF_HUB_DISABLE_TELEMETRY=1" \
+      "HF_HUB_DOWNLOAD_TIMEOUT=60" "HF_HUB_ETAG_TIMEOUT=60"
+  }
+  hf_run() {  # <registry> <home> <argv…> → the client's exit code; output to $out
+    local reg="$1" home="$2"
+    shift 2
+    local envs
+    mapfile -t envs < <(hf_env "$reg" "$home")
+    cw_step "$out" "$dir" env -u HF_TOKEN "${DENY[@]}" "${envs[@]}" "$@"
+  }
+  hf_refused() {  # <why> <fixed text> — the client's output names the refusal
+    grep -qF -- "$2" "$out" || { tail -n 40 "$out" >&2; heavy_fail "huggingface: $1 (no \"$2\" in the client's output)"; }
+  }
+
+  # Case 1: a whole repository with hf_xet installed, from the instance only.
+  heavy_mark huggingface
+  heavy_log "case 1: hf download $repo, hf_xet installed, egress denied"
+  hf_run "$HF_REG" c1 "$venv/bin/hf" download "$repo" \
+    || { cat "$out" >&2; heavy_fail "huggingface: hf download failed inside the closed world"; }
+  heavy_wire_re_after huggingface "GET /proxy/$HF_REG/api/models/$repo/revision/main -> 200" \
+    "huggingface: the repository's revision document did not come from this instance"
+  heavy_wire_re_after huggingface "GET /proxy/$HF_REG/$repo/resolve/[0-9a-f]{40}/config[.]json -> 200" \
+    "huggingface: config.json was not served by this instance at a commit"
+  [[ "$(heavy_wire_count_after huggingface "xet-read-token")" == 0 ]] \
+    || heavy_fail "huggingface: the client asked for a Xet read token — an xetHash reached it"
+  local blob bad=0 blobs=0
+  for blob in "$dir"/c1/hub/models--hf-internal-testing--tiny-random-bert/blobs/*; do
+    [[ "$(basename "$blob")" =~ ^[0-9a-f]{64}$ ]] || continue
+    blobs=$((blobs + 1))
+    [[ "$(sha256sum "$blob" | cut -d' ' -f1)" == "$(basename "$blob")" ]] || { echo "bad: $blob" >&2; bad=1; }
+  done
+  [[ "$blobs" -gt 0 && "$bad" == 0 ]] \
+    || heavy_fail "huggingface: $blobs LFS blob(s) in the client's cache, and not every one hashes to its lfs.oid"
+
+  # Case 2: a branch, pinned to the commit the instance resolved.
+  heavy_mark huggingface-ref
+  heavy_log "case 2 and 31: --revision main resolves to a commit, MUTABLE_REF warned"
+  hf_run "$HF_REG" c2 "$venv/bin/hf" download "$repo" config.json --revision main \
+    || { cat "$out" >&2; heavy_fail "huggingface: hf download --revision main failed"; }
+  local sha pinned headers
+  sha="$(curl -fsS "$HEAVY_BASE/proxy/$HF_REG/api/models/$repo/revision/main" \
+    | "$venv/bin/python" -c 'import json,sys; print(json.load(sys.stdin)["sha"])')"
+  pinned="$(cat "$dir/c2/hub/models--hf-internal-testing--tiny-random-bert/refs/main")"
+  [[ "$pinned" == "$sha" ]] \
+    || heavy_fail "huggingface: the client's refs/main is '$pinned', the instance's revision/main is '$sha'"
+  headers="$(curl -fsS -o /dev/null -D - "$HEAVY_BASE/proxy/$HF_REG/$repo/resolve/main/config.json")"
+  grep -qi "^x-repo-commit: $sha" <<<"$headers" \
+    || { echo "$headers" >&2; heavy_fail "huggingface: X-Repo-Commit is not the resolved commit"; }
+  grep -qi '^x-batlehub-ref-kind: branch' <<<"$headers" \
+    || { echo "$headers" >&2; heavy_fail "huggingface: X-BatleHub-Ref-Kind does not say branch"; }
+  # Case 31: `huggingface_hub` logs `X-HF-Warning` once per topic.
+  hf_refused "the MUTABLE_REF warning did not reach the client from X-HF-Warning" "MUTABLE_REF"
+
+  # Case 3: a second client, empty cache, served from storage.
+  local calls hits files
+  calls="$(hf_upstream_calls "$HF_REG")" hits="$(hf_cache_hits "$HF_REG")"
+  files="$(find "$dir/c1/hub/models--hf-internal-testing--tiny-random-bert/snapshots" -type f -o -type l | wc -l)"
+  heavy_log "case 3: the same download from an empty cache, $files file(s) from storage"
+  hf_run "$HF_REG" c3 "$venv/bin/hf" download "$repo" \
+    || { cat "$out" >&2; heavy_fail "huggingface: the second hf download failed"; }
+  [[ "$(( $(hf_cache_hits "$HF_REG") - hits ))" -ge "$files" ]] \
+    || heavy_fail "huggingface: the second download did not hit the cache once per file ($files)"
+  local fetched
+  fetched="$(curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$HF_REG\"" \
+    '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) && index($0, "operation=\"fetch_artifact\"") { n += $NF } END { print n + 0 }')"
+  heavy_log "upstream calls before/after case 3: $calls / $(hf_upstream_calls "$HF_REG") (fetch_artifact total $fetched)"
+
+  # Case 4: a name outside the allowlist, refused before any upstream call.
+  heavy_log "case 4: openai-community/gpt2 outside package_allowlist"
+  calls="$(hf_upstream_calls "$HF_ALLOW_REG")"
+  hf_run "$HF_ALLOW_REG" c4 "$venv/bin/python" -c \
+    'from huggingface_hub import hf_hub_download; hf_hub_download("openai-community/gpt2", "config.json")' \
+    && heavy_fail "huggingface: a repository outside the allowlist was downloaded"
+  hf_refused "the allowlist refusal was not the client's error" "403 Forbidden"
+  hf_refused "the allowlist refusal did not name the allowlist" "allowlist"
+  [[ "$(hf_upstream_calls "$HF_ALLOW_REG")" == "$calls" ]] \
+    || heavy_fail "huggingface: a refused name still cost an upstream request"
+
+  # Case 9: the legacy name is canonicalised before the allowlist reads it.
+  heavy_log "case 9: gpt2 admitted by an allowlist naming only openai-community/*"
+  hf_run "$HF_OC_REG" c9 "$venv/bin/python" -c \
+    'from huggingface_hub import hf_hub_download; print(hf_hub_download("gpt2", "config.json"))' \
+    || { cat "$out" >&2; heavy_fail "huggingface: gpt2 was refused by an allowlist naming openai-community/*"; }
+
+  # Case 5: pickle = "deny" — the pickle file is not listed and not served.
+  # `allow_patterns` keeps the pull to the files the case is about: gpt2's
+  # repository also holds TF, Flax, Rust and ONNX weights the case is not.
+  heavy_log "case 5: pickle = \"deny\", snapshot_download(openai-community/gpt2)"
+  hf_run "$HF_REG" c5 "$venv/bin/python" -c '
+from huggingface_hub import snapshot_download
+import os, sys
+path = snapshot_download("openai-community/gpt2", allow_patterns=["*.json", "*.bin", "*.safetensors"])
+names = set(os.listdir(path))
+print("snapshot:", sorted(names))
+sys.exit(0 if "model.safetensors" in names and "pytorch_model.bin" not in names else 3)
+' || { cat "$out" >&2; heavy_fail "huggingface: the snapshot lacks model.safetensors or holds pytorch_model.bin"; }
+  # The snapshot above fetched what it was allowed to; the two refusals
+  # below must not fetch anything more.
+  fetched="$(curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$HF_REG\"" \
+    '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) && index($0, "operation=\"fetch_artifact\"") { n += $NF } END { print n + 0 }')"
+  hf_run "$HF_REG" c5 "$venv/bin/python" -c \
+    'from huggingface_hub import hf_hub_download; hf_hub_download("openai-community/gpt2", "pytorch_model.bin")' \
+    && heavy_fail "huggingface: pytorch_model.bin was served under pickle = \"deny\""
+  hf_refused "the pickle refusal did not say why" "PICKLE_WEIGHTS"
+
+  # Case 6: a gated repository, refused by this instance before any resolve.
+  heavy_log "case 6: gated = \"deny\", a gated repository's config.json"
+  hf_run "$HF_REG" c6 "$venv/bin/python" -c \
+    'from huggingface_hub import hf_hub_download; hf_hub_download("meta-llama/Llama-3.2-1B", "config.json")' \
+    && heavy_fail "huggingface: a gated repository was served under gated = \"deny\""
+  hf_refused "the gated refusal was not this instance's" "gated"
+  [[ "$(curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$HF_REG\"" \
+      '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) && index($0, "operation=\"fetch_artifact\"") { n += $NF } END { print n + 0 }')" \
+      == "$fetched" ]] \
+    || heavy_fail "huggingface: a refused pickle or gated file still cost an upstream file fetch"
+
+  # Case 30: a Hugging Face token is told it is the wrong token, outside the
+  # IP ban — the next anonymous read from this address still answers.
+  heavy_log "case 30: HF_TOKEN=hf_… refused with the instruction"
+  hf_run "$HF_REG" c30 env HF_HUB_DISABLE_IMPLICIT_TOKEN=0 HF_TOKEN="hf_$(printf 'a%.0s' $(seq 1 34))" "$venv/bin/hf" download "$repo" config.json \
+    && heavy_fail "huggingface: a Hugging Face token was accepted"
+  hf_refused "the hf_ token refusal did not carry the instruction" "batlehub-cli auth token"
+  for _ in 1 2 3 4 5 6; do
+    hf_run "$HF_REG" c30 env HF_HUB_DISABLE_IMPLICIT_TOKEN=0 HF_TOKEN="hf_$(printf 'b%.0s' $(seq 1 34))" "$venv/bin/hf" download "$repo" config.json || true
+  done
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' "$HEAVY_BASE/proxy/$HF_REG/api/models/$repo/revision/main")" == 200 ]] \
+    || heavy_fail "huggingface: repeated hf_ tokens got this address banned"
+
+  heavy_log "CLOSED-WORLD-HUGGINGFACE-OK ($repo at $sha, through this instance only)"
 }
 
 for phase in "${WANTED[@]}"; do

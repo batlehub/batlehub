@@ -380,6 +380,24 @@ anonymous = []
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
 
+# A Hugging Face Hub registry (RFC 0058): the revision, tree, paths-info and
+# refs documents filtered on every read, a small file in git and an LFS file
+# reached through a `302`, as `huggingface_hub` asks for them. The upstream is
+# the mock's root: a huggingface upstream is the Hub's root, never a path.
+[[registries]]
+type = "huggingface"
+name = "perf-hf"
+upstreams = ["${SOAK_UPSTREAM_URL}"]
+max_artifact_size_bytes = 104857600
+
+[registries.cache]
+max_size_bytes = 1073741824
+
+[registries.rbac]
+anonymous = []
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
 [[registries]]
 type = "rustup"
 name = "perf-rustup"

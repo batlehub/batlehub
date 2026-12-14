@@ -79,6 +79,11 @@ pub mod caffeine;
 #[cfg(feature = "registry-caffeine")]
 pub use caffeine::CaffeinePackArchiver;
 
+#[cfg(feature = "registry-huggingface")]
+pub mod huggingface;
+#[cfg(feature = "registry-huggingface")]
+pub use huggingface::HuggingfaceRegistryClient;
+
 #[cfg(feature = "registry-galaxy")]
 pub mod galaxy;
 #[cfg(feature = "registry-galaxy")]

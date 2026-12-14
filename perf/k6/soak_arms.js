@@ -53,6 +53,7 @@ import {
   FORGEJO_REGISTRY,
   GALAXY_REGISTRY,
   HELM_REGISTRY,
+  HUGGINGFACE_REGISTRY,
   GEMS_REGISTRY,
   GENERIC_REGISTRY,
   GITHUB_REGISTRY,
@@ -771,6 +772,99 @@ export const ARMS = [
     doc: "a chart archive, resolved through the upstream index",
     request: (n) => ({
       url: p(`/proxy/${HELM_REGISTRY}/helm/charts/chart${n % 8}-1.${Math.floor(n / 8)}.0.tgz`),
+    }),
+  },
+
+  // ── Hugging Face Hub (RFC 0058) ───────────────────────────────────────────
+  // What `hf download` asks, in its order: the revision, the tree, a cold
+  // `HEAD` (answered from the tree index, else `paths-info`), the file. The
+  // mock's four repositories of one commit each (`protocols/huggingface.rs`);
+  // `main` is a branch, so every answer also carries `MUTABLE_REF`. Phase 1's
+  // minimal arm: the ranged and Xet arms come with RFC 0058 phases 3 and 7.
+  {
+    op: "hf_revision",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "the revision document at a branch: ref resolved, siblings filtered, xetHash stripped",
+    request: (n) => ({
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/revision/main`),
+    }),
+  },
+  {
+    op: "hf_info",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "model_info without a revision: the revision document at main",
+    request: (n) => ({ url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}`) }),
+  },
+  {
+    op: "hf_tree",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "one tree page, filtered, relayed",
+    request: (n) => ({
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/tree/main?recursive=true`),
+    }),
+  },
+  {
+    op: "hf_paths_info",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "paths-info, a read over POST",
+    request: (n) => ({
+      method: "POST",
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/paths-info/main`),
+      body: "paths=config.json&expand=true",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    }),
+  },
+  {
+    op: "hf_refs",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "the refs document, blocked commits removed",
+    request: (n) => ({ url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/refs`) }),
+  },
+  {
+    op: "hf_head",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    space: 4,
+    doc: "HEAD of a file: the commit's headers from the tree index, no body",
+    request: (n) => ({
+      method: "HEAD",
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/model${n % 4}/resolve/main/config.json`),
+    }),
+  },
+  {
+    op: "hf_file",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    space: 8,
+    doc: "a file through the fill: config.json in git, model.safetensors over LFS's 302",
+    request: (n) => ({
+      url: p(
+        `/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/model${n % 4}/resolve/main/${n % 8 < 4 ? "config.json" : "model.safetensors"}`,
+      ),
     }),
   },
 

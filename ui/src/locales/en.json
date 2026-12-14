@@ -1251,7 +1251,8 @@
       "system": "Systems",
       "ide": "Editors",
       "infra": "Infrastructure",
-      "forges": "Forges"
+      "forges": "Forges",
+      "ai": "AI models"
     },
     "hideToken": "Hide token",
     "manualTitle": "By hand, one tool at a time",

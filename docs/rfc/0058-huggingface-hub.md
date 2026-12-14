@@ -1004,7 +1004,8 @@ this kind does: other kinds' fills are unchanged (§14 q47, q53).
   exists, at most 40 % of the limit, in 8 MiB permits. Under 4 permits a
   `huggingface` registry is a validation error naming the minimum (§4.3);
   the chart's `resources` note names 1Gi for this kind, about 50 permits
-  without git and 18 with its default 256 MiB budget (§14 q51).
+  with or without git's default 256 MiB budget, because at 1Gi the 40 %
+  cap binds first (§14 q51).
 - **Who takes one.** A fill takes its permit once, before its first byte,
   and returns it after its last `put_segment`, not after promotion (an S3
   `UploadPartCopy` holds no memory); a Xet range being staged, and an upload
@@ -2522,7 +2523,110 @@ protects, never later (the format and visibility defaults and the memory control
 first read, the query-string tokens and the dedup rule with the write side, the
 Xet policy check with the Xet routes).
 
-## 16. References and sources
+## 16. Implementation notes
+
+Where the build differs from the text above, phase by phase. Sections 4–15
+are left as accepted; these notes win where they disagree.
+
+| Phase | State |
+| --- | --- |
+| 1 | Built 2026-12-14; closed-world `huggingface` and `authz.sh live:huggingface` green against `huggingface.co` |
+| 2–7 | Not started |
+
+### 16.1 Phase 1: the kind, the read side, the memory controls
+
+**What a real client found.** The first run of the closed-world phase
+against `huggingface.co` failed case 6: a gated repository read without a
+token answers `GET /api/models/{repo}/refs` with `401 GatedRepo`, but
+`/revision/{rev}` with `200` (probed 2026-12-14, `meta-llama/Llama-3.2-1B`).
+The ref resolution used `refs` alone, so the instance answered `502` before
+the `gated` policy was ever read. The client now falls back to `revision`
+on a `GatedRepo` refusal of `refs`, and reads the ref as a branch (the
+mutable, warned reading, since `revision` does not say tag or branch); a
+mockito test pins it. `huggingface_hub` 2.7.0 also calls
+`GET /api/agent-harnesses` on startup; it answers `404` like every unknown
+`/api/` route, and the client carries on.
+
+**Where the build differs.**
+
+- **Fetching a file** is one `GET` on `resolve`, the `307` and the CDN `302`
+  followed by `UpstreamClient` (the CDN hop through the public-only resolver,
+  without the credential), not a `HEAD` then a `GET`: the size and the etag
+  the `HEAD` would give come from `resolve_metadata`.
+- **Ref resolution** reads `refs?include_prs=1` once and classifies tag, then
+  branch, then `refs/pr/N` (§4.2); the commit's date is the `revision`
+  document's `lastModified`. In the proxy funnel the forge ref resolution
+  steps aside for this kind: the handler pins the commit and streams by SHA.
+- **`Hasher::with_len`** is `StreamingVerifier::with_len` in
+  `services/integrity.rs` (there is no `Hasher`); `StreamingVerifier::new`
+  returns `None` for a `gitsha1-` token, which every caller already treats as
+  an unparseable checksum.
+- **`fetchable_by_version()`** is `None` (no `FetchSupport` variant has a path
+  as its sub-coordinate) and **`upstream_detail()`** is `ListVersions`, because
+  `every_kind_that_answers_for_unheld_versions_can_be_asked_upstream` refuses
+  `MetadataLinked` beside `None`; the client's `list_versions` names the
+  refs' commits.
+- **The listing-synthesis arms** are in `render`, `render_registry`,
+  `render_release` and `render_artifact_document`; CLAUDE.md's
+  `render_listing` does not exist.
+- **More than one upstream** is refused at validation on this kind:
+  `FanoutRegistryClient` forwards neither `forge()` nor `huggingface()`, so a
+  fan-out would resolve no ref.
+- **Validation and the memory limit.** `crates/config` cannot read the
+  cgroup, so the server records the limit it read in a set-once value before
+  loading the configuration; `validate()` and `warnings()` read it, so start,
+  reload, the warnings endpoint and `explain-config` agree. A process that
+  never read it (the CLI) skips the checks that need it, except the
+  "under 4 permits" error when `[server] memory_limit_bytes` is set.
+- **The S3 part ceiling** is enforced when the body crosses it, not before the
+  first byte: `FetchedArtifact` carries no size. On an S3-routed registry the
+  limit is capped at 83 886 080 000 bytes and the message names S3's ceiling.
+  Local uploads are not checked yet (phase 5 owes it for this kind).
+- **`skipped: too large`** counts the scanner as done, then follows the
+  registry's `scanner_error` mode; without it a fail-open registry held the
+  file as pending forever. A file neither cached nor sized is still cut while
+  buffering, at `scan_max_bytes`.
+- **`[registries.security]` on this kind**: byte scanners do not count for a
+  `huggingface` commit (before, YARA answered "unsupported" and the default
+  quarantine held every commit forever) and OSV skips the kind. **Not built:**
+  scanning each `.py` file on its own, which needs a path in the verdict and
+  scan-job keys (a migration).
+- **Format and ref warnings** (`PICKLE_WEIGHTS`, `REMOTE_CODE`, `MUTABLE_REF`)
+  travel in `X-HF-Warning` only, not on the verdict: no reason code exists for
+  the first two, a `HEAD` and a document answer sit outside the verdict path,
+  and a `GET` streams at the commit, with no ref facts left to judge. Owed.
+- **The `hf_` refusal** applies only when no provider accepted the token and
+  the path's registry is typed `huggingface`; it writes no audit row and sets
+  no ban mark.
+- **Write routes** on a `proxy` registry answer `404` (not registered) until
+  phase 5 registers them and `405` takes over. `xet-read-token` answers `404`
+  under the phase-1 cap.
+- **`path_allow`**: `*` does not cross `/` (RFC 0047).
+- **`whoami-v2`**: `orgs` is read from namespace grants only.
+- **Shortcuts left in code** (`shortcut:` comments): `siblings` is always read
+  from upstream, even once the tree index is complete; the model card is read
+  from the Hub's origin only, so a card stored in LFS reads as absent.
+- **Tree-index eviction** runs from `EvictionService::run_idle`: there is no
+  periodic eviction loop, only the admin endpoint and the opt-in coherence
+  sweep.
+- **The tree index** is migration `084_huggingface_tree_index.sql`
+  (`hf_tree_entries`, `hf_tree_commits`); the port `HuggingfaceRepoStore`
+  holds only its methods so far, and the in-memory store lives in core beside
+  its port. Every write is fenced on a live lease; a refused commit keeps a
+  `refused` marker so it is not walked again.
+- **`authz_matrix`** carries the routes as `NoRow`/`NoPackage` with reasons:
+  its fixture runs in local mode, which this kind has from phase 5. Real rows
+  are owed then.
+- **Permits at 1Gi.** The formula gives about 51 permits with or without
+  git's default 256 MiB budget, because the 40 % cap binds first (§5.3 L5
+  corrected).
+
+**Not built in phase 1, owed:** the `server` test that two actix workers
+share one budget (`run_actix_server` needs every server dependency, Postgres
+included); the `security.scan-buffer` warning reads the role from the file,
+not a `--roles` flag.
+
+## 17. References and sources
 
 - Issue #489, *Support Hugging Face Hub as a proxied/cached registry*,
   opened by Sn0wAlice.

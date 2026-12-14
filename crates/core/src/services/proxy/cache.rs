@@ -9,12 +9,13 @@ use std::time::Instant;
 use bytes::Bytes;
 use futures::{stream, StreamExt};
 
-use crate::entities::{AccessEvent, PackageMetadata};
+use crate::entities::{AccessEvent, PackageMetadata, RegistryKind};
 use crate::error::CoreError;
 use crate::ports::{ArtifactMetaRecord, ByteStream, Phase, RegistryClient};
 use crate::services::cache_control::parse_cache_control;
-use crate::services::hot_config::IntegrityPolicy;
+use crate::services::hot_config::{IntegrityPolicy, S3_PART_CEILING_BYTES};
 use crate::services::integrity::{IntegrityOutcome, StreamingVerifier};
+use crate::services::transfer_budget::{TransferClass, PERMIT_BYTES, SLOW_PEER};
 
 use super::handle::REVERIFY_BUFFER_LIMIT;
 use super::{fill, ProxyRequest, ProxyResponse, ProxyService, RequestTiming};
@@ -53,6 +54,16 @@ async fn peek_for_script(
         Some(Err(e)) => Err(e),
         None => Ok(Box::pin(futures::stream::empty())),
     }
+}
+
+/// Who a transfer-budget permit is counted against: the user, else the
+/// address, so one anonymous client cannot take more than its share either.
+fn budget_identity(req: &ProxyRequest) -> String {
+    req.identity
+        .user_id
+        .clone()
+        .or_else(|| req.ip_address.clone())
+        .unwrap_or_else(|| "anonymous".to_owned())
 }
 
 fn artifact_key_for(req: &ProxyRequest) -> String {
@@ -310,15 +321,32 @@ impl ProxyService {
         // store-then-serve: streaming never hands out bytes it would hold.
         let hold = self.hot.read().await.security.contains_key(registry_name);
 
+        // RFC 0058 §5.3 L5: a huggingface fill holds a transfer-budget permit
+        // from before its first byte. A request that would join a running
+        // fill takes none; one that waited and then joined drops its own.
+        let permit = match client.registry_type() == RegistryKind::Huggingface.as_str()
+            && !self.fills.is_running(&artifact_key)
+        {
+            true => Some(
+                self.fills
+                    .budget()
+                    .acquire(TransferClass::Download, &budget_identity(&req))
+                    .await?,
+            ),
+            false => None,
+        };
+
         // ── Join the running fill, or start it detached (RFC 0048 §15 Q9) ─────
         let mut no_store_stream = None;
         let (fill, started) = match self.fills.join_or_start(&artifact_key, &self.storage) {
             fill::Joined::Joined(fill) => {
+                drop(permit);
                 tracing::debug!(key = %artifact_key, "joining the running cold fill");
                 metrics::counter!("batlehub_proxy_fill_joined_total", "registry" => timing.registry_label.clone(), "scope" => "local").increment(1);
                 (fill, false)
             }
             fill::Joined::Started(mut writer) => {
+                writer.hold(permit);
                 let fill = writer.fill();
                 let (hand_over, handed) = tokio::sync::oneshot::channel();
                 no_store_stream = Some(handed);
@@ -511,8 +539,32 @@ impl ProxyService {
         let outcome_slot: Arc<Mutex<Option<IntegrityOutcome>>> = Arc::new(Mutex::new(None));
         let mut instrumented =
             instrument_upstream(upstream.stream, limit, verifier, Arc::clone(&outcome_slot));
-        while let Some(chunk) = instrumented.next().await {
-            writer.push(chunk?).await?;
+        // RFC 0058 §5.3 L5: a permit-holding fill whose upstream has not sent
+        // 8 MiB within 120 s is cut, so a trickling peer cannot pin a permit.
+        let slow_cut = writer.holds_permit();
+        let mut deadline = tokio::time::Instant::now() + SLOW_PEER;
+        let mut since_deadline = 0u64;
+        loop {
+            let next = match slow_cut {
+                false => instrumented.next().await,
+                true => tokio::time::timeout_at(deadline, instrumented.next())
+                    .await
+                    .map_err(|_| {
+                        tracing::warn!(key = %artifact_key, "slow upstream: fill cut, permit returned");
+                        CoreError::Registry(format!(
+                            "upstream sent less than {PERMIT_BYTES} bytes in {} s; the fill was cut",
+                            SLOW_PEER.as_secs()
+                        ))
+                    })?,
+            };
+            let Some(chunk) = next else { break };
+            let chunk = chunk?;
+            since_deadline += chunk.len() as u64;
+            if since_deadline >= PERMIT_BYTES {
+                since_deadline %= PERMIT_BYTES;
+                deadline = tokio::time::Instant::now() + SLOW_PEER;
+            }
+            writer.push(chunk).await?;
         }
         drop(instrumented);
 
@@ -711,6 +763,7 @@ impl ProxyService {
         let registry_name = req.package_id.registry.as_str();
         // Pure function of `req`; see `fetch_and_cache`'s matching comment.
         let artifact_key = artifact_key_for(&req);
+        let cap = self.hot.read().await.no_store_buffer_bytes;
         let _buffer = NO_STORE_BUFFERS
             .acquire()
             .await
@@ -718,9 +771,20 @@ impl ProxyService {
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
-            if buf.len() as u64 + chunk.len() as u64 > limit {
+            let read = buf.len() as u64 + chunk.len() as u64;
+            if read > limit {
                 return Err(CoreError::PayloadTooLarge(format!(
                     "artifact exceeds the {limit} byte limit"
+                )));
+            }
+            // RFC 0058 §5.3 L7: counted on the bytes read, whatever the
+            // upstream declared, so no body is held whole past the cap.
+            if read > cap {
+                metrics::counter!("batlehub_no_store_refusals_total", "registry" => timing.registry_label.clone()).increment(1);
+                return Err(CoreError::Registry(format!(
+                    "upstream answered 'Cache-Control: no-store' for a body larger than \
+                     [limits] no_store_buffer_bytes = {cap}: such a body is buffered whole to \
+                     be verified, so it is refused"
                 )));
             }
             buf.extend_from_slice(&chunk);
@@ -908,8 +972,12 @@ fn instrument_upstream(
                 st.seen += chunk.len() as u64;
                 if st.seen > st.limit {
                     st.done = true;
+                    let ceiling = match st.limit == S3_PART_CEILING_BYTES {
+                        true => " (S3's ceiling: 10 000 parts of 8 MiB)",
+                        false => "",
+                    };
                     let err = CoreError::PayloadTooLarge(format!(
-                        "artifact exceeds the {} byte limit",
+                        "artifact exceeds the {} byte limit{ceiling}",
                         st.limit
                     ));
                     return Some((Err(err), st));

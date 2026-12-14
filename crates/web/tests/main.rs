@@ -49,6 +49,7 @@ mod godist;
 mod grants_editor;
 mod grants_shadow;
 mod host_routing;
+mod huggingface;
 mod ip_blocks;
 mod listing_audit;
 mod local_apk_registry;

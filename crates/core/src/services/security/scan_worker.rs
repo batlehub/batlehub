@@ -59,6 +59,9 @@ impl Default for WorkerConfig {
     }
 }
 
+/// Why a file was not scanned: above `scan_max_bytes`.
+struct TooLarge(String);
+
 pub struct ScanWorker {
     pub config: WorkerConfig,
     pub queue: Arc<dyn ScanQueue>,
@@ -78,9 +81,10 @@ pub struct ScanWorker {
     /// upstream through the registry's client and *not* cached — the proxy
     /// path owns that, with its integrity checks.
     pub storage: Option<Arc<dyn crate::ports::StorageBackend>>,
-    /// The most bytes the worker will hold for one scan; the proxy's
-    /// `max_artifact_size_bytes`, or 500 MiB.
-    pub max_artifact_bytes: u64,
+    /// `[worker] scan_max_bytes`: the most bytes the worker holds for one
+    /// scan. A stored file above it is skipped before any stream is opened
+    /// (RFC 0058 §14 q44).
+    pub scan_max_bytes: u64,
     /// Where a flip is reported (RFC 0018 decision 23) and a lifted hold
     /// announced. `None` records the transition and tells nobody.
     pub notifier: Option<Arc<dyn NotificationSink>>,
@@ -383,18 +387,27 @@ impl ScanWorker {
         // here: left out of `done`, it held every version SCAN_PENDING for
         // good (an undated one never matures). It counts as answered, with no
         // findings; server startup warns about such a profile.
+        //
+        // A `huggingface` job is a commit, a tree of files, and no byte is
+        // sent to a scanner for it: weights are judged on the request path by
+        // `pickle` and `remote_code` (RFC 0058 §6.5, §14 q6). A byte scanner
+        // there would answer SCANNER_UNSUPPORTED, which a fail-closed
+        // `scanner_error` holds for good, so it counts as not covering.
+        let covers = |s: &Arc<dyn ArtifactScanner>| {
+            s.supports(kind) && !(kind == RegistryKind::Huggingface && s.needs_artifact())
+        };
         let uncovered: Vec<String> = scanners
             .iter()
-            .filter(|s| !s.supports(kind))
+            .filter(|s| !covers(s))
             .map(|s| s.name().to_owned())
             .filter(|n| policy.required_scanners.contains(n))
             .collect();
         let mut applicable: Vec<Arc<dyn ArtifactScanner>> =
-            scanners.into_iter().filter(|s| s.supports(kind)).collect();
+            scanners.into_iter().filter(|s| covers(s)).collect();
         // Advisory databases first: a transient error from one stops the job
         // before anything else has run for nothing (RFC 0041 decision 44).
         applicable.sort_by_key(|s| !s.is_advisory_db());
-        let input = self.scan_input(job, kind, &package, &applicable).await;
+        let (input, too_large) = self.scan_input(job, kind, &package, &applicable).await;
         let artifact_unavailable = input.artifact.is_none();
 
         let mut findings: Vec<Finding> = Vec::new();
@@ -405,7 +418,7 @@ impl ScanWorker {
                     job,
                     &scanner,
                     &input,
-                    artifact_unavailable,
+                    (artifact_unavailable, too_large.as_deref()),
                     &mut findings,
                     &mut done,
                 )
@@ -506,29 +519,32 @@ impl ScanWorker {
         kind: RegistryKind,
         package: &PackageMetadata,
         applicable: &[Arc<dyn ArtifactScanner>],
-    ) -> crate::ports::ScanInput {
+    ) -> (crate::ports::ScanInput, Option<String>) {
+        let mut too_large = None;
         let artifact = match applicable.iter().any(|s| s.needs_artifact()) {
             false => None,
-            true => self
-                .artifact_bytes(&job.package, kind)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(package = %job.package, error = %e, "security worker: could not fetch the artifact for scanning");
+            true => match self.artifact_bytes(&job.package, kind).await {
+                Ok(bytes) => bytes,
+                Err(TooLarge(why)) => {
+                    tracing::info!(package = %job.package, %why, "security worker: skipped: too large");
+                    too_large = Some(why);
                     None
-                }),
+                }
+            },
         };
         let listing = match applicable.iter().any(|s| s.needs_listing()) {
             false => None,
             true => self.listing_document(&job.package).await,
         };
-        crate::ports::ScanInput {
+        let input = crate::ports::ScanInput {
             package: package.clone(),
             kind,
             purl: coordinate_purl(kind, &job.package.name, &job.package.version),
             artifact,
             sbom: self.stored_sbom(job).await,
             listing,
-        }
+        };
+        (input, too_large)
     }
 
     /// RFC 0050 §6.1: record a scanner's outcome on `scanner_status` — only
@@ -604,10 +620,26 @@ impl ScanWorker {
         job: &ScanJob,
         scanner: &Arc<dyn ArtifactScanner>,
         input: &crate::ports::ScanInput,
-        artifact_unavailable: bool,
+        (artifact_unavailable, too_large): (bool, Option<&str>),
         findings: &mut Vec<Finding>,
         done: &mut Vec<String>,
     ) -> Option<Option<Duration>> {
+        // Above `scan_max_bytes`: a scanner error, so the registry's
+        // `scanner_error` mode decides — fail-closed holds, fail-open serves
+        // (RFC 0058 §14 q55).
+        if let Some(why) = too_large.filter(|_| scanner.needs_artifact()) {
+            findings.push(Finding::new(
+                scanner.name(),
+                FindingKind::ScannerError,
+                ReasonCode::ScannerError,
+                Severity::High,
+                format!("skipped: too large ({why})"),
+            ));
+            // Answered: a retry would find the same size, so the verdict is
+            // the mode's, not an open-ended pending hold.
+            done.push(scanner.name().to_owned());
+            return None;
+        }
         // A scanner that reads bytes it could not be given did not run:
         // `SCANNER_UNSUPPORTED` names the reason without pretending the scan
         // happened (RFC 0018 §11 q1).
@@ -886,10 +918,31 @@ impl ScanWorker {
     /// when it is there, else from upstream. `None` for a kind that names a
     /// set of files (PyPI, Maven, conda, Terraform), which the archive
     /// scanners answer `SCANNER_UNSUPPORTED` for.
+    ///
+    /// `Err` only for a file above `scan_max_bytes`: decided from the stored
+    /// size before any stream is opened when the size is recorded, else by
+    /// the bytes read. Any other failure is `Ok(None)`, logged.
     async fn artifact_bytes(
         &self,
         package: &crate::entities::PackageId,
         kind: RegistryKind,
+    ) -> Result<Option<bytes::Bytes>, TooLarge> {
+        let limit = self.scan_max_bytes;
+        match self.read_artifact(package, kind, limit).await {
+            Ok(bytes) => Ok(bytes),
+            Err(CoreError::PayloadTooLarge(why)) => Err(TooLarge(why)),
+            Err(e) => {
+                tracing::warn!(package = %package, error = %e, "security worker: could not fetch the artifact for scanning");
+                Ok(None)
+            }
+        }
+    }
+
+    async fn read_artifact(
+        &self,
+        package: &crate::entities::PackageId,
+        kind: RegistryKind,
+        limit: u64,
     ) -> Result<Option<bytes::Bytes>, CoreError> {
         use futures::StreamExt;
         let coordinate = kind.fetch_coordinate(&package.registry, &package.name, &package.version);
@@ -908,13 +961,19 @@ impl ScanWorker {
         let mut stream = None;
         if let Some(storage) = &self.storage {
             for key in &keys {
+                // The size first: a file above the cap opens no stream and
+                // costs no upstream fetch.
+                if let Some(size) = storage.size(key).await?.filter(|s| *s > limit) {
+                    return Err(CoreError::PayloadTooLarge(format!(
+                        "{size} bytes, above [worker] scan_max_bytes = {limit}"
+                    )));
+                }
                 if let Some(stored) = storage.retrieve(key).await? {
                     stream = Some(stored.stream);
                     break;
                 }
             }
         }
-        let limit = self.max_artifact_bytes;
         let mut stream = match stream {
             Some(stream) => stream,
             None => {
@@ -936,7 +995,7 @@ impl ScanWorker {
             let chunk = chunk?;
             if buf.len() as u64 + chunk.len() as u64 > limit {
                 return Err(CoreError::PayloadTooLarge(format!(
-                    "artifact exceeds the {limit}-byte scan limit"
+                    "more than [worker] scan_max_bytes = {limit} bytes"
                 )));
             }
             buf.extend_from_slice(&chunk);

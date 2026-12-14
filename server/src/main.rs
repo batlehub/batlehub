@@ -5,6 +5,7 @@ mod explain;
 mod git;
 mod grants;
 mod hot_config;
+mod memory_limit;
 #[cfg(test)]
 mod name_injection_probe;
 #[cfg(feature = "profiling")]
@@ -436,11 +437,7 @@ fn start_scan_worker(p: &StartWorkerParams<'_>) -> Result<()> {
         scanners,
         enrichers,
         storage: Some(Arc::clone(p.storage)),
-        max_artifact_bytes: p
-            .config
-            .limits
-            .max_artifact_size_bytes
-            .unwrap_or(500 * 1024 * 1024),
+        scan_max_bytes: p.config.effective_scan_max_bytes(),
         // RFC 0018 phase 4: the flip alert and the release announcement
         // go through the same channels a publish does, with the pullers
         // read from the same access log the audit page reads.
@@ -788,6 +785,21 @@ async fn start_background_tasks(p: BackgroundTasks<'_>) -> Result<BackgroundHand
     })
 }
 
+/// The process's transfer budget, sized from the memory limit; the limit is
+/// also the `batlehub_memory_limit_bytes` gauge (RFC 0058 §10.1).
+fn transfer_budget(
+    config: &batlehub_config::schema::AppConfig,
+    cgroup_limit: Option<u64>,
+) -> Arc<batlehub_core::services::transfer_budget::TransferBudget> {
+    let limit = config.memory_limit(cgroup_limit);
+    if let Some(limit) = limit {
+        metrics::gauge!("batlehub_memory_limit_bytes").set(limit as f64);
+    }
+    let permits = config.transfer_permits(cgroup_limit);
+    tracing::info!(memory_limit = ?limit, permits, "transfer budget");
+    batlehub_core::services::transfer_budget::TransferBudget::new(permits)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -798,6 +810,10 @@ async fn main() -> Result<()> {
 
     let config_paths = config_paths(&cli);
     let replica = replica_name();
+    // Before the load: validation sizes the transfer budget from it.
+    let cgroup_limit =
+        memory_limit::read_cgroup_limit(std::path::Path::new(memory_limit::CGROUP_MEMORY_MAX));
+    batlehub_config::schema::set_detected_memory_limit(cgroup_limit);
     // `startup_layers` is the text `restart_required` is diffed against (RFC
     // 0037 §6.5), from the same single read the config was built from.
     let (mut config, startup_layers) = batlehub_config::load_layered_text(&config_paths)
@@ -911,12 +927,19 @@ async fn main() -> Result<()> {
         org_grants,
         policy_repo,
         sbom_repo,
-        forge_stores,
+        mut forge_stores,
         advisory_repo,
         air_gap_stores,
         import_history,
         security_stores,
     } = stores::build_stores(&config, &repo).await?;
+    // RFC 0058 §5.2: one tree-index walker per process, outside the actix
+    // factory, its rows shared by every replica when `[cache]` is.
+    forge_stores.huggingface_tree_index = Some(stores::huggingface_tree_index(
+        &config,
+        &repo,
+        replica.clone(),
+    ));
     let rate_limit_configs: HashMap<_, _> = config
         .registries
         .iter()
@@ -1070,11 +1093,12 @@ async fn main() -> Result<()> {
         metrics: Arc::clone(&proxy_metrics),
         sbom: Some(Arc::clone(&sbom_svc)),
         readme: Some(Arc::clone(&readme_svc)),
-        // Outside the actix factory: one coordinator per process, not per worker.
-        fills: Arc::new(batlehub_core::services::proxy::FillCoordinator::new(
-            fill_leases,
-            replica.clone(),
-        )),
+        // Outside the actix factory: one coordinator per process, not per
+        // worker, and so one transfer budget (RFC 0058 §5.3 L5).
+        fills: Arc::new(
+            batlehub_core::services::proxy::FillCoordinator::new(fill_leases, replica.clone())
+                .with_budget(transfer_budget(&config, cgroup_limit)),
+        ),
         discovery: Default::default(),
         explore_cache: Some(Arc::clone(&admin_svc.explore_cache)),
     });
@@ -1132,6 +1156,7 @@ async fn main() -> Result<()> {
             .upstream_status
             .clone()
             .filter(|_| config.upstream_audit.retain_disappeared),
+        forge_stores.huggingface_tree_index.clone(),
     );
     let access_config = new_access_lock(init_access);
     // Prose search, shared between the app and the reload path so an operator

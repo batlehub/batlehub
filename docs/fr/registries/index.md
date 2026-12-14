@@ -1,7 +1,7 @@
 ---
 sourcePath: registries/index.md
 reference: true
-sourceHash: f51eec3975802729
+sourceHash: 02ff4f1030865b52
 ---
 
 # Registres
@@ -115,6 +115,12 @@ cache — l'identité que le miroir générique ne sait pas donner aux mêmes oc
 | Registre | `type` | Ce qu'il sert | Modes | Publication | Amont par défaut |
 |----------|--------|------------------|-------|:-----------:|------------------|
 | [Packs caffeine](./caffeine) | `caffeine` | Le hub de packs de caffeine : les métadonnées de chaque version, la recherche, les archives `.tar.zst` et une politique git pour les clients ; chaque publication validée côté serveur | local | oui | aucun — les packs sont publiés ici |
+
+### Modèles d'IA <Badge type="tip" text="RFC 0058" />
+
+| Registre | `type` | Ce qu'il mandate | Modes | Publication | Amont par défaut |
+|----------|--------|-----------------|-------|:-------:|------------------|
+| [Hugging Face Hub](./huggingface) | `huggingface` | Les dépôts de modèles pour `hf`, `huggingface_hub` et `transformers` : les documents `revision` et `tree` (filtrés), chaque fichier à un commit ; une branche est résolue et signalée, les dépôts à accès restreint ou privés et les fichiers pickle refusés par défaut | proxy seul | non | `huggingface.co` |
 
 ## Matrice des fonctionnalités
 
@@ -279,6 +285,7 @@ bouton désactivé — voir
 | helm | a file inside the artifact | yes | versions only | yes |
 | mise-versions | a version list carries no prose about a tool, and the tool's own documents are served by the registry that serves its bytes | — | versions only | no |
 | caffeine | a file inside the artifact | yes | neither | no |
+| huggingface | a URL in the metadata, read separately | yes | versions + README | no |
 <!-- END readme-coverage -->
 
 La table ci-dessus est générée depuis le code Rust et reste en anglais : ses
