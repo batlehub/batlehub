@@ -1145,6 +1145,7 @@ async fn main() -> Result<()> {
         repo.pool(),
         warm_coordinator,
         Arc::clone(&proxy_metrics),
+        &proxy_svc,
     );
     let release_imports = setup::build_release_import_map(&config, &warming_clients, &local_svc);
     let eviction_map = setup::build_eviction_map(

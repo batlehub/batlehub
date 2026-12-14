@@ -29,6 +29,9 @@ pub struct HfCommit {
     /// The canonical name: `org/name`, or `datasets/org/name`.
     pub name: String,
     pub resolved: ResolvedRef,
+    /// The Hub could not be asked; `resolved` is the last resolution on
+    /// record (`X-BatleHub-Ref-Stale`, RFC 0058 §4.2).
+    pub stale: bool,
     pub policy: HuggingfacePolicy,
     /// The ref's warnings (`MUTABLE_REF`).
     pub warnings: Vec<HfWarning>,
@@ -75,7 +78,33 @@ fn visibility(
     Ok(())
 }
 
+/// The path policy on one file: `path_allow`, `pickle`, `remote_code`.
+fn judge_path(commit: &HfCommit, path: &str) -> Result<Vec<HfWarning>, CoreError> {
+    match commit.policy.judge_path(path) {
+        HfPathVerdict::Refuse(reason) => Err(CoreError::access_denied(reason)),
+        HfPathVerdict::Serve(w) => Ok(w
+            .into_iter()
+            .map(|(code, message)| (code.to_owned(), message))
+            .collect()),
+    }
+}
+
 impl ProxyService {
+    /// The size limit on a file known from the tree before any byte: refused
+    /// here rather than after the fill streamed it up to the limit (RFC 0058
+    /// phase 3).
+    async fn within_limit(&self, commit: &HfCommit, entry: &HfTreeEntry) -> Result<(), CoreError> {
+        let registry = &commit.registry;
+        let limit = super::handle::artifact_limit(&*self.hot.read().await, registry);
+        if entry.size > limit {
+            return Err(CoreError::access_denied(format!(
+                "{} of {} is {} bytes, above the {limit}-byte limit of registry '{registry}'",
+                entry.path, commit.name, entry.size
+            )));
+        }
+        Ok(())
+    }
+
     async fn hf_client(
         &self,
         registry: &str,
@@ -184,11 +213,15 @@ impl ProxyService {
         // Before the ref is asked about: `resolve_ref` is an upstream call.
         self.hf_authorize(&registry, &name, &req.identity, req.action)
             .await?;
-        let (store, refs_policy) = {
+        let (store, refs_policy, serve_stale) = {
             let hot = self.hot.read().await;
             let mut p = hot.forge_refs.get(&registry).copied().unwrap_or_default();
             p.frozen = hot.air_gap.enabled;
-            (hot.ref_resolutions.clone(), p)
+            let serve_stale = hot
+                .policies
+                .get(&registry)
+                .is_some_and(|p| p.serve_stale_metadata);
+            (hot.ref_resolutions.clone(), p, serve_stale)
         };
         // A ref blocked by its name (`v1.0`, `main`) is refused before it is
         // resolved; a blocked commit is the rule chain's, below.
@@ -205,15 +238,22 @@ impl ProxyService {
         let forge = client.forge().ok_or_else(|| {
             CoreError::NotSupported("this registry's client resolves no ref".to_owned())
         })?;
-        let resolved = crate::services::forge::forge_refs::resolve_ref(
+        let (resolved, stale) = crate::services::forge::forge_refs::resolve_ref_or_stale(
             &registry,
             forge,
             store.as_ref(),
             refs_policy,
             &name,
-            &req.package_id.version,
+            rev,
+            serve_stale,
         )
-        .await?;
+        .await
+        .map_err(|e| match e {
+            CoreError::Registry(e) if serve_stale => CoreError::Registry(format!(
+                "upstream unreachable and nothing cached for {name} at {rev}: {e}"
+            )),
+            e => e,
+        })?;
 
         let mut at_commit = req.clone();
         at_commit.package_id = PackageId::new(&registry, &name, &resolved.sha);
@@ -234,6 +274,7 @@ impl ProxyService {
             registry,
             name,
             resolved,
+            stale,
             policy,
             warnings,
             client,
@@ -251,13 +292,7 @@ impl ProxyService {
         path: &str,
         identity: &Identity,
     ) -> Result<(HfTreeEntry, Vec<HfWarning>), HfError> {
-        let warnings = match commit.policy.judge_path(path) {
-            HfPathVerdict::Refuse(reason) => return Err(CoreError::access_denied(reason).into()),
-            HfPathVerdict::Serve(w) => w
-                .into_iter()
-                .map(|(code, message)| (code.to_owned(), message))
-                .collect(),
-        };
+        let warnings = judge_path(commit, path)?;
         let index = self.hot.read().await.huggingface_tree_index.clone();
         let hub = HubOf(Arc::clone(&commit.client));
         let (registry, name, sha) = (&commit.registry, &commit.name, commit.commit());
@@ -267,18 +302,8 @@ impl ProxyService {
             index.spawn_walk(Arc::new(hub), registry, name, sha, who);
         }
         match found {
-            // Known from the tree before any byte: refused here rather than
-            // after the fill streamed it up to the limit (RFC 0058 phase 3).
             TreeLookup::Entry(entry) => {
-                let limit = super::handle::artifact_limit(&*self.hot.read().await, registry);
-                if entry.size > limit {
-                    return Err(CoreError::access_denied(format!(
-                        "{path} of {name} is {} bytes, above the {limit}-byte limit of \
-                         registry '{registry}'",
-                        entry.size
-                    ))
-                    .into());
-                }
+                self.within_limit(commit, &entry).await?;
                 Ok((entry, warnings))
             }
             TreeLookup::Missing => Err(HfError::Upstream(HfUpstreamRefusal {
@@ -291,6 +316,192 @@ impl ProxyService {
                 crate::services::protocols::huggingface::tree_index::MAX_ENTRIES
             ))
             .into()),
+        }
+    }
+
+    /// Warm `spec` (`repo[@rev]`, `@main` when bare; `datasets/org/name` for
+    /// a dataset): every file of the commit a client could read, each driven
+    /// through [`Self::handle`] and drained, so it is stored by the fill under
+    /// the key, lease and `blob/<sha256>` link a client read uses (RFC 0058
+    /// §4.1, §14 q49). Run as [`Identity::system`]: warming is the operator's
+    /// act, and the grants still apply to it.
+    pub async fn hf_warm(
+        &self,
+        registry: &str,
+        spec: &str,
+        concurrency: usize,
+    ) -> crate::services::WarmingReport {
+        use futures::StreamExt;
+        let (asked, rev) = spec.split_once('@').unwrap_or((spec, "main"));
+        let failed = |e: &dyn std::fmt::Display| {
+            tracing::warn!(registry, repo = asked, rev, error = %e, "warming: huggingface repository failed");
+            crate::services::WarmingReport::failed(asked, Some(rev.to_owned()), e)
+        };
+        let commit = match self.hf_warm_commit(registry, asked, rev).await {
+            Ok(c) => c,
+            Err(e) => return failed(&e),
+        };
+        let entries = match self.hf_warm_tree(&commit).await {
+            Ok(e) => e,
+            Err(e) => return failed(&e),
+        };
+        if commit.policy.path_allow.is_empty() {
+            let bytes: u64 = entries.iter().map(|e| e.size).sum();
+            tracing::warn!(
+                registry, repo = %commit.name, commit = commit.commit(), files = entries.len(), bytes,
+                code = "huggingface.unbounded-warm",
+                "warming: no path_allow on this registry, so every file of the commit is warmed"
+            );
+        }
+        futures::stream::iter(entries)
+            .map(|entry| self.hf_warm_file(&commit, entry))
+            .buffer_unordered(concurrency.max(1))
+            .fold(
+                crate::services::WarmingReport::default(),
+                |mut total, r| async move {
+                    total += r;
+                    total
+                },
+            )
+            .await
+    }
+
+    /// The commit a warm entry names, admitted as a client's read would be.
+    async fn hf_warm_commit(
+        &self,
+        registry: &str,
+        asked: &str,
+        rev: &str,
+    ) -> Result<HfCommit, HfError> {
+        let kind = match asked.starts_with("datasets/") {
+            true => crate::entities::HuggingfaceRepoType::Dataset,
+            false => crate::entities::HuggingfaceRepoType::Model,
+        };
+        let (_, policy) = self.hf_client(registry).await?;
+        if !policy.repo_types.contains(&kind) {
+            return Err(CoreError::InvalidInput(format!(
+                "registry '{registry}' does not serve this repository type (repo_types)"
+            ))
+            .into());
+        }
+        crate::services::validate_path_safe("revision", rev)?;
+        crate::services::reject_url_delimiters("huggingface", "", rev, None)?;
+        let system = Identity::system();
+        let name = self
+            .hf_admit(registry, asked, &system, Action::ReleasesRead)
+            .await?;
+        let req = ProxyRequest {
+            package_id: PackageId::new(registry, name, rev),
+            identity: system,
+            action: Action::ReleasesRead,
+            ip_address: None,
+            user_agent: None,
+        };
+        Ok(self.hf_commit(&req).await?)
+    }
+
+    /// Every file of `commit`, from the Hub's recursive `tree`, capped as the
+    /// tree index is.
+    async fn hf_warm_tree(&self, commit: &HfCommit) -> Result<Vec<HfTreeEntry>, HfError> {
+        // shortcut: holds the whole listing (up to MAX_ENTRIES rows) in memory and
+        // bypasses the tree index; walk the index instead if large datasets are warmed.
+        let max = crate::services::protocols::huggingface::tree_index::MAX_ENTRIES;
+        let mut entries = Vec::new();
+        let mut cursor = None;
+        loop {
+            let query = crate::ports::HfTreeQuery {
+                recursive: true,
+                cursor,
+                ..Default::default()
+            };
+            let page = commit
+                .hub()?
+                .tree_page(&commit.name, commit.commit(), &query)
+                .await?;
+            entries.extend(page.entries);
+            if entries.len() as u64 > max {
+                return Err(CoreError::access_denied(format!(
+                    "{} at {} has more than {max} files, more than this instance indexes",
+                    commit.name,
+                    commit.commit()
+                ))
+                .into());
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return Ok(entries),
+            }
+        }
+    }
+
+    /// One file: refused by the policy or the limit, or already held, is
+    /// `skipped`; otherwise read through [`Self::handle`] to the last byte.
+    async fn hf_warm_file(
+        &self,
+        commit: &HfCommit,
+        entry: HfTreeEntry,
+    ) -> crate::services::WarmingReport {
+        use futures::StreamExt;
+        let skipped = |reason: &dyn std::fmt::Display| {
+            tracing::info!(
+                registry = %commit.registry, repo = %commit.name, path = %entry.path,
+                reason = %reason, "warming: huggingface file skipped"
+            );
+            crate::services::WarmingReport {
+                skipped: 1,
+                ..Default::default()
+            }
+        };
+        let failed = |e: &dyn std::fmt::Display| {
+            tracing::warn!(
+                registry = %commit.registry, repo = %commit.name, path = %entry.path,
+                error = %e, "warming: huggingface file failed"
+            );
+            crate::services::WarmingReport::failed(
+                format!("{}/{}", commit.name, entry.path),
+                Some(commit.commit().to_owned()),
+                e,
+            )
+        };
+        if let Err(e) = judge_path(commit, &entry.path) {
+            return skipped(&e);
+        }
+        if let Err(e) = self.within_limit(commit, &entry).await {
+            return skipped(&e);
+        }
+        let pkg = PackageId::new(&commit.registry, &commit.name, commit.commit())
+            .with_artifact(&entry.path);
+        match self.storage.exists(&super::proxy_artifact_key(&pkg)).await {
+            Ok(true) => return skipped(&"already in cache"),
+            Ok(false) => {}
+            Err(e) => return failed(&e),
+        }
+        let req = ProxyRequest {
+            package_id: pkg,
+            identity: Identity::system(),
+            action: Action::ReleasesRead,
+            ip_address: None,
+            user_agent: None,
+        };
+        let mut stream = match self
+            .handle(req)
+            .await
+            .map(super::ProxyResponse::into_stream)
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err((reason, _))) => return skipped(&reason),
+            Err(CoreError::AccessDenied(d)) => return skipped(&&*d),
+            Err(e) => return failed(&e),
+        };
+        // Draining is what lets the fill finish and store the file.
+        while let Some(chunk) = stream.next().await {
+            if let Err(e) = chunk {
+                return failed(&e);
+            }
+        }
+        crate::services::WarmingReport {
+            warmed: 1,
+            ..Default::default()
         }
     }
 

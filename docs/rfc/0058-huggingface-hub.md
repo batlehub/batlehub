@@ -2533,7 +2533,8 @@ are left as accepted; these notes win where they disagree.
 | 1 | Built 2026-12-14; closed-world `huggingface` and `authz.sh live:huggingface` green against `huggingface.co` |
 | 2 | Built 2026-12-14; heavy case 7 in the closed-world `huggingface` phase |
 | 3 | Built 2026-12-14; `tests/heavy/huggingface.sh` cases 11–13 green at 1 GiB against the mock Hub |
-| 4–7 | Not started |
+| 4 | Built 2026-12-14; closed-world `huggingface` green against `huggingface.co` with cases 8 and 10 added |
+| 5–7 | Not started |
 
 ### 16.1 Phase 1: the kind, the read side, the memory controls
 
@@ -2704,6 +2705,53 @@ limit of registry '<reg>'*, and nothing is fetched.
   ranges, open ranges in the last MiB); an arm's own check now fails the load
   (`checks{declared:yes}` above 98 %), not only the pre-flight.
 - **Shortcuts left in code**: a ranged cache hit opens the stored file twice.
+
+### 16.4 Phase 4: datasets, stale branches, warming, the Explorer
+
+**What a real client found.** Case 8 passed on its first run, and showed
+what "only `resolve` survives" costs a real loader. With the registry's
+upstream cut, `transformers` 5.27.1 asks for three API documents that are
+not cached: the repository's info (`api/models/{repo}`), the chat-template
+listing (`tree/main/additional_chat_templates`) and the recursive `tree` of
+`main`. Each answered `502`; `huggingface_hub` sent each of the two `tree` reads
+six times, and `transformers` then carried on without them. Every file
+came from `resolve`, `config.json` at `main` with `X-BatleHub-Ref-Stale:
+true` and the rest at the commit it named. The load succeeds because this
+loader tolerates those failures, not because the instance serves them; a
+client that needs a listing fails while the Hub is down.
+
+**Where the build differs.**
+
+- **Heavy cases 8 and 10** are in the closed-world `huggingface` phase, not
+  in `tests/heavy/huggingface.sh`. Case 8 loads with `AutoConfig` and
+  `AutoTokenizer`, not `AutoModel`: they read the same documents and files
+  without a CPU torch install. The egress is cut by a config reload pointing
+  one registry's `upstreams` at a closed port, proven by that registry's info
+  document answering `502` before the second load, with `branch_ttl_secs =
+  10` so the ref is past its TTL. Case 10's refusal is on that same registry
+  (default `repo_types`, no allowlist to refuse first) and is a `404` naming
+  `repo_types`, not a `403`.
+- **Stale.** The fallback is `huggingface`'s only
+  (`forge_refs::resolve_ref_or_stale`); the RFC 0019 forges are unchanged. It
+  triggers only on `CoreError::Registry` (transport, `5xx`, `429`) and needs
+  `[registries.cache] serve_stale`. A Hub `401`/`403` now maps to
+  `AccessDenied` (it was `Registry`), so a refusal is never served stale. The
+  API documents are not cached, so with the Hub fully down they answer `502`
+  and only `resolve` survives. A ref never resolved answers `502` with
+  *upstream unreachable and nothing cached for <repo> at <rev>: <the
+  upstream error>*.
+- **Warming** runs as `Identity::system()`, so the grants apply to it. The
+  `WarmCoordinator` per-repository claim is not used: the fill's lease
+  deduplicates. A skipped file's reason is logged only, not reported. Warming
+  lists the commit's tree from the Hub and does not feed the tree index
+  (`shortcut:` in `hf_warm_tree`: the whole listing is held in memory). A
+  failed file is reported as `repo/path` at the commit.
+- **Explorer.** `gated` is per commit (per row), not a package-level fact.
+  The "(N GB shared)" figure is not built, and the warned marker on a branch
+  is not shown. A file of unknown size counts `0`. The licence and the gated
+  flag vanish once the commit's metadata leaves the cache. The detail view
+  used to draw one row per file for a multi-file kind (Maven too); rows are
+  now merged per version, counts summed and a block kept.
 
 ## 17. References and sources
 

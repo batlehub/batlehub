@@ -104,6 +104,11 @@ impl From<HfError> for CoreError {
         match e {
             HfError::Core(e) => e,
             HfError::Upstream(r) if r.is_not_found() => CoreError::NotFound(r.describe()),
+            // A refusal, never an outage: as `Registry` it would be served
+            // stale at the ref's last commit (RFC 0058 §4.2).
+            HfError::Upstream(r) if matches!(r.status, 401 | 403) => {
+                CoreError::access_denied(r.describe())
+            }
             HfError::Upstream(r) => CoreError::Registry(r.describe()),
         }
     }
@@ -608,7 +613,12 @@ mod tests {
             CoreError::NotFound(_)
         ));
         assert!(matches!(r(401, None), CoreError::NotFound(_)));
-        assert!(matches!(r(401, Some("GatedRepo")), CoreError::Registry(_)));
+        // A refusal is never an outage, which `serve_stale` would mask.
+        assert!(matches!(
+            r(401, Some("GatedRepo")),
+            CoreError::AccessDenied(_)
+        ));
+        assert!(matches!(r(403, None), CoreError::AccessDenied(_)));
         assert!(matches!(r(500, None), CoreError::Registry(_)));
     }
 

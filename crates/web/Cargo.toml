@@ -80,6 +80,8 @@ mockito.workspace = true
 glob.workspace = true
 # Test-only: encode the raw-Snappy attestation bundle GitHub serves (RFC 0052).
 snap = "1.1"
+# Test-only: capture the `huggingface.unbounded-warm` log line (RFC 0058).
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

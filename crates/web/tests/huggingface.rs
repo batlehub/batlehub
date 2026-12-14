@@ -178,7 +178,14 @@ async fn app_with_parts(
     policy: HuggingfacePolicy,
     tweak: impl FnOnce(&mut batlehub_core::services::ProxyService),
 ) -> impl TestService {
-    let mut parts = local_registry_app_parts(REG, "huggingface", RegistryMode::Proxy, None);
+    let mut parts = hub_parts(server, policy).await;
+    tweak(Arc::get_mut(&mut parts.proxy_svc).expect("the only handle"));
+    build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
+}
+
+/// The app's parts with [`REG`] pointed at `server`.
+async fn hub_parts(server: &Server, policy: HuggingfacePolicy) -> LocalRegistryAppParts {
+    let parts = local_registry_app_parts(REG, "huggingface", RegistryMode::Proxy, None);
     let client =
         HuggingfaceRegistryClient::new(server.url(), REG, &UpstreamHttpOptions::default()).unwrap();
     {
@@ -188,8 +195,7 @@ async fn app_with_parts(
         hot.huggingface.insert(REG.to_owned(), policy);
         hot.grants.insert(REG.to_owned(), Arc::new(grants()));
     }
-    tweak(Arc::get_mut(&mut parts.proxy_svc).expect("the only handle"));
-    build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
+    parts
 }
 
 async fn app(server: &Server) -> impl TestService {
@@ -1027,4 +1033,331 @@ async fn a_cold_file_answers_a_range_from_its_fill() {
         assert_eq!(resp.status().as_u16(), 206, "{range}");
         assert_eq!(read_body(resp).await.as_ref(), body, "{range}");
     }
+}
+
+/// RFC 0058 §4.2 *When the Hub is down*: a branch resolved once is served
+/// at that commit, warned and flagged stale; a ref never resolved is `502`.
+#[actix_web::test]
+async fn a_branch_is_served_stale_while_the_hub_is_down() {
+    use batlehub_core::entities::ForgeRefsPolicy;
+    use batlehub_core::services::hot_config::RegistryPolicy;
+    use std::time::Duration;
+
+    let mut server = hub().await;
+    let app = app_with_parts(&server, policy(), |svc| {
+        let mut hot = svc.hot.try_write().expect("not yet shared");
+        hot.ref_resolutions =
+            Some(batlehub_adapters::in_memory::InMemoryRefResolutionRepository::new());
+        // Every lookup re-asks the Hub, and the metadata is expired at once.
+        hot.forge_refs.insert(
+            REG.to_owned(),
+            ForgeRefsPolicy {
+                branch_ttl: Duration::ZERO,
+                ..ForgeRefsPolicy::default()
+            },
+        );
+        hot.policies.insert(
+            REG.to_owned(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: Some(Duration::ZERO),
+                firewall_only: false,
+                serve_stale_metadata: true,
+                artifact_ttl: None,
+                rules: vec![],
+            }),
+        );
+    })
+    .await;
+    let uri = resolve("main", "model.safetensors");
+    let head = |uri: &str| {
+        with_token(
+            TestRequest::default()
+                .method(actix_web::http::Method::HEAD)
+                .uri(uri),
+            Some(USER_TOKEN),
+        )
+        .to_request()
+    };
+    assert_eq!(call_service(&app, head(&uri)).await.status().as_u16(), 200);
+    let resp = call_service(&app, get(&uri, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(resp.headers().get("x-batlehub-ref-stale").is_none());
+    assert_eq!(read_body(resp).await.as_ref(), BODY);
+
+    // The Hub goes down: mockito answers `501` to every unmatched request.
+    server.reset();
+    for req in [head(&uri), get(&uri, Some(USER_TOKEN))] {
+        let resp = call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(header(&resp, "x-repo-commit"), Some(SHA));
+        assert_eq!(header(&resp, "x-batlehub-ref-stale"), Some("true"));
+        let warning = header(&resp, "x-hf-warning").unwrap_or_default();
+        assert!(warning.starts_with("MUTABLE_REF; "), "{warning}");
+        let body = read_body(resp).await;
+        assert!(body.is_empty() || body.as_ref() == BODY);
+    }
+    // An API document is read live from the Hub, so it carries the header
+    // when only `refs` is down; with the whole Hub down it is a `502`.
+    let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 502);
+    server
+        .mock("GET", Matcher::Regex("/revision/".into()))
+        .with_body(serde_json::json!({"id": REPO, "sha": SHA, "siblings": []}).to_string())
+        .create_async()
+        .await;
+    let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "x-batlehub-resolved-commit"), Some(SHA));
+    assert_eq!(header(&resp, "x-batlehub-ref-stale"), Some("true"));
+
+    let resp = call_service(
+        &app,
+        get(
+            &resolve("never-seen", "model.safetensors"),
+            Some(USER_TOKEN),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 502);
+    let message = header(&resp, "x-error-message").unwrap_or_default();
+    assert!(
+        message.starts_with(&format!(
+            "upstream unreachable and nothing cached for {REPO} at never-seen"
+        )),
+        "{message}"
+    );
+
+    // The Hub answers again, and refuses: a refusal is never served stale.
+    server
+        .mock("GET", Matcher::Regex("/refs".into()))
+        .with_status(403)
+        .create_async()
+        .await;
+    let resp = call_service(&app, get(&uri, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(resp.headers().get("x-batlehub-ref-stale").is_none());
+    let message = header(&resp, "x-error-message").unwrap_or_default();
+    assert!(message.contains("the Hub answered 403"), "{message}");
+}
+
+// ── Warming (RFC 0058 §4.1, §14 q49) ─────────────────────────────────────────
+
+/// The files of the warmed commit: what the default [`policy`] serves, and
+/// what it refuses (`pickle`, `remote_code`).
+const WARM_SERVED: [&str; 3] = ["model.safetensors", "config.json", "README.md"];
+const WARM_REFUSED: [&str; 2] = ["pytorch_model.bin", "modeling_gpt2.py"];
+
+fn warm_body(path: &str) -> String {
+    // Distinct bodies: one shared SHA-256 would let the held-content link
+    // serve the second file without asking the Hub.
+    format!("the bytes of {path}")
+}
+
+/// A Hub that knows [`REPO`] at [`SHA`] with one unpaginated tree, and one
+/// `resolve` mock per file, each expecting the hits `fetches` gives it.
+async fn warm_hub(fetches: impl Fn(&str) -> usize) -> (ServerGuard, Vec<mockito::Mock>) {
+    use sha2::Digest;
+    let mut server = Server::new_async().await;
+    let esc = regex_escape(REPO);
+    let files: Vec<&str> = WARM_SERVED.iter().chain(&WARM_REFUSED).copied().collect();
+    let entries: Vec<_> = files
+        .iter()
+        .map(|f| {
+            let body = warm_body(f);
+            serde_json::json!({
+                "type": "file", "oid": BODY_GIT, "size": body.len(), "path": f,
+                "lfs": {"oid": hex::encode(sha2::Sha256::digest(&body)), "size": body.len(), "pointerSize": 134},
+            })
+        })
+        .collect();
+    let page = serde_json::Value::Array(entries).to_string();
+    server
+        .mock(
+            "GET",
+            Matcher::Regex(format!("^/api/models/{esc}/revision/")),
+        )
+        .with_body(
+            serde_json::json!({
+                "id": REPO, "sha": SHA, "lastModified": "2024-01-01T00:00:00.000Z",
+                "gated": false, "private": false, "siblings": [],
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+    server
+        .mock("GET", Matcher::Regex(format!("^/api/models/{esc}/refs")))
+        .with_body(
+            serde_json::json!({
+                "branches": [{"name": "main", "ref": "refs/heads/main", "targetCommit": SHA}],
+                "tags": [], "converts": [], "pullRequests": [],
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+    server
+        .mock("GET", Matcher::Regex(format!("^/api/models/{esc}/tree/")))
+        .with_body(&page)
+        .create_async()
+        .await;
+    server
+        .mock(
+            "POST",
+            Matcher::Regex(format!("^/api/models/{esc}/paths-info/")),
+        )
+        .with_body(&page)
+        .create_async()
+        .await;
+    let mut resolves = Vec::new();
+    for f in files {
+        resolves.push(
+            server
+                .mock("GET", format!("/{REPO}/resolve/{SHA}/{f}").as_str())
+                .with_body(warm_body(f))
+                .expect(fetches(f))
+                .create_async()
+                .await,
+        );
+    }
+    (server, resolves)
+}
+
+async fn warm_app(
+    server: &Server,
+    policy: HuggingfacePolicy,
+) -> (impl TestService, Arc<batlehub_core::services::ProxyService>) {
+    let parts = hub_parts(server, policy).await;
+    let proxy = Arc::clone(&parts.proxy_svc);
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    (app, proxy)
+}
+
+/// A bare `repo` warms `@main`: every served file is fetched once, through
+/// the fill, under the key a client's read then answers from without asking
+/// the Hub; the refused files are never fetched; a second warm skips all.
+#[actix_web::test]
+async fn warming_fills_every_served_file_once_and_a_read_hits_the_cache() {
+    let (server, resolves) = warm_hub(|f| usize::from(WARM_SERVED.contains(&f))).await;
+    let (app, proxy) = warm_app(&server, policy()).await;
+
+    let report = proxy.hf_warm(REG, REPO, 2).await;
+    assert_eq!(
+        (report.warmed, report.skipped, report.errors),
+        (3, 2, 0),
+        "{:?}",
+        report.failures
+    );
+
+    let again = proxy.hf_warm(REG, &format!("{REPO}@main"), 2).await;
+    assert_eq!((again.warmed, again.skipped, again.errors), (0, 5, 0));
+
+    for f in WARM_SERVED {
+        let resp = call_service(&app, get(&resolve("main", f), Some(USER_TOKEN))).await;
+        assert_eq!(resp.status().as_u16(), 200, "{f}");
+        assert_eq!(read_body(resp).await.as_ref(), warm_body(f).as_bytes());
+    }
+    for m in resolves {
+        m.assert_async().await;
+    }
+}
+
+/// `path_allow` bounds a warm as it bounds a read.
+#[actix_web::test]
+async fn warming_fetches_nothing_outside_path_allow() {
+    let allowed = ["model.safetensors", "README.md"];
+    let (server, resolves) = warm_hub(|f| usize::from(allowed.contains(&f))).await;
+    let mut p = policy();
+    p.path_allow = vec![
+        glob::Pattern::new("*.safetensors").unwrap(),
+        glob::Pattern::new("*.md").unwrap(),
+    ];
+    let (_app, proxy) = warm_app(&server, p).await;
+
+    let report = proxy.hf_warm(REG, &format!("{REPO}@{SHA}"), 4).await;
+    assert_eq!((report.warmed, report.skipped, report.errors), (2, 3, 0));
+    for m in resolves {
+        m.assert_async().await;
+    }
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// With no `path_allow`, the warm logs the commit's total size at `WARN`
+/// (`huggingface.unbounded-warm`); with one, it does not.
+#[actix_web::test]
+async fn an_unbounded_warm_logs_the_total_size() {
+    let total: usize = WARM_SERVED
+        .iter()
+        .chain(&WARM_REFUSED)
+        .map(|f| warm_body(f).len())
+        .sum();
+    for (path_allow, logged) in [(vec![], true), (vec!["*.md"], false)] {
+        let (server, _resolves) = warm_hub(|_| 0).await;
+        let mut p = policy();
+        p.path_allow = path_allow
+            .into_iter()
+            .map(|g| glob::Pattern::new(g).unwrap())
+            .collect();
+        let (_app, proxy) = warm_app(&server, p).await;
+        let buf = LogBuf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        proxy.hf_warm(REG, REPO, 1).await;
+        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            log.contains("huggingface.unbounded-warm") && log.contains(&format!("bytes={total}")),
+            logged,
+            "{log}"
+        );
+    }
+}
+
+/// RFC 0058 §4.5: the Explorer lists a repository as one row per commit.
+#[actix_web::test]
+async fn the_explorer_lists_a_commit_with_its_licence_gate_and_cached_size() {
+    let server = hub().await;
+    let app = app_with_parts(&server, policy(), |svc| {
+        svc.artifact_meta = batlehub_adapters::in_memory::InMemoryArtifactMetaRepository::arc();
+    })
+    .await;
+    for file in ["model.safetensors", "README.md"] {
+        let resp = call_service(&app, get(&resolve(SHA, file), Some(USER_TOKEN))).await;
+        assert_eq!(resp.status().as_u16(), 200, "{file}");
+        let _ = read_body(resp).await;
+    }
+    let uri = format!(
+        "/api/v1/explore/packages/{REG}/{}",
+        REPO.replace('/', "%2F")
+    );
+    let resp = call_service(&app, get(&uri, Some(ADMIN_TOKEN))).await;
+    let status = resp.status().as_u16();
+    let body = json_of(resp).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["versions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "one row per commit, not per file: {body}");
+    let row = &rows[0];
+    assert_eq!(row["version"], SHA);
+    assert_eq!(row["download_count"], 2);
+    assert_eq!(row["license"], "other", "the model card's: {row}");
+    assert_eq!(row["hub"]["gated"], false, "{row}");
+    assert_eq!(row["hub"]["cached_files"], 2, "{row}");
+    assert_eq!(row["hub"]["cached_bytes"], 2 * BODY.len(), "{row}");
+    assert_eq!(body["selected"]["hub"], row["hub"]);
 }

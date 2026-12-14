@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
-import type { ExploreVersionDto, FirewallDto, UpstreamReadDto } from "@/client/types.gen";
+import type {
+  ExploreVersionDto,
+  FirewallDto,
+  ForgeRefDto,
+  HubCommitDto,
+  UpstreamReadDto,
+} from "@/client/types.gen";
 import { isUpstreamOnly, rowState, STATE_LABEL_KEYS } from "@/composables/usePackageVersions";
-import { formatCount, formatDay } from "@/lib/format";
+import { formatBytes, formatCount, formatDay } from "@/lib/format";
 import UpstreamNotice from "@/components/package/UpstreamNotice.vue";
 import { Badge } from "@/components/ui/badge";
 import { Resolution } from "@/components/ui/resolution";
@@ -39,6 +45,8 @@ const props = defineProps<{
   versionPage: number;
   versionTotalPages: number;
   refShas: Record<string, string>;
+  /** RFC 0058 §4.5: on the Hub, the refs that resolved to each commit. */
+  commitRefs?: Record<string, ForgeRefDto[]>;
   /** RFC 0044: the detail's scan-status batch failed. */
   scanUnavailable?: boolean;
 }>();
@@ -62,6 +70,19 @@ function versionLink(version: string) {
 
 /** git's own abbreviation. */
 const shortSha = (version: string) => props.refShas[version]?.slice(0, 7) ?? null;
+
+/** A ref and its kind in words, never by the badge colour alone. */
+function refLabel(r: ForgeRefDto): string {
+  if (r.ref_kind === "branch") return t("packageDetailPage.refBranch", { ref: r.git_ref });
+  if (r.ref_kind === "tag") return t("packageDetailPage.refTag", { ref: r.git_ref });
+  return r.git_ref;
+}
+
+function gatedLabel(hub: HubCommitDto): string {
+  if (hub.gated === true) return t("packageDetailPage.hubGated");
+  if (hub.gated === false) return t("packageDetailPage.hubNotGated");
+  return t("packageDetailPage.hubGatedUnknown");
+}
 </script>
 
 <template>
@@ -256,8 +277,19 @@ const shortSha = (version: string) => props.refShas[version]?.slice(0, 7) ?? nul
                 class="inline-block py-1 [overflow-wrap:anywhere] hover:underline underline-offset-[3px]"
                 :class="selectedVersion === ver.version ? 'text-primary' : ''"
               >
-                {{ ver.version }}
+                <!-- On the Hub the version is a commit: its short SHA, the
+                     full one in the title. -->
+                <span v-if="ver.hub" :title="ver.version" data-testid="commit-sha">{{
+                  ver.version.slice(0, 7)
+                }}</span>
+                <template v-else>{{ ver.version }}</template>
               </RouterLink>
+              <span
+                v-if="ver.hub && commitRefs?.[ver.version]?.length"
+                class="ml-2 text-xs text-muted-foreground"
+                data-testid="commit-refs"
+                >{{ commitRefs[ver.version].map(refLabel).join(", ") }}</span
+              >
               <!-- RFC 0019 §6.5: the commit this ref resolved to. -->
               <span
                 v-if="shortSha(ver.version)"
@@ -288,6 +320,16 @@ const shortSha = (version: string) => props.refShas[version]?.slice(0, 7) ?? nul
                    licence" (RFC 0004-bis §13.1). -->
               <p class="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {{ ver.license ?? t("packageDetailPage.licenseUnknown") }}
+                <template v-if="ver.hub"> · {{ gatedLabel(ver.hub) }}</template>
+              </p>
+              <p v-if="ver.hub" class="text-xs text-muted-foreground" data-testid="hub-cached">
+                {{
+                  t(
+                    "packageDetailPage.hubCached",
+                    { count: ver.hub.cached_files, size: formatBytes(ver.hub.cached_bytes) },
+                    ver.hub.cached_files,
+                  )
+                }}
               </p>
             </TableCell>
             <TableCell class="pl-0 pr-3 py-3 align-baseline">

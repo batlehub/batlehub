@@ -271,6 +271,12 @@ fn commit_headers(
     for (k, v) in b.finish().headers() {
         headers.insert(k.clone(), v.clone());
     }
+    if commit.stale {
+        headers.insert(
+            HeaderName::from_static("x-batlehub-ref-stale"),
+            HeaderValue::from_static("true"),
+        );
+    }
     for (code, message) in commit.warnings.iter().chain(extra) {
         headers.append(
             HeaderName::from_static("x-hf-warning"),

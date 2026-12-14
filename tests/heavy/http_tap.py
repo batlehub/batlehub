@@ -93,6 +93,8 @@ ANSWERED = (
     "ETag",
     "Repr-Digest",
     "X-BatleHub-Ref-Kind",
+    # RFC 0058 §4.2: a ref served at its last commit while the Hub is down.
+    "X-BatleHub-Ref-Stale",
     "X-BatleHub-Resolved-Commit",
     "X-BatleHub-Verdict",
     "X-BatleHub-Reason",

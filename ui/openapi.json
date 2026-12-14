@@ -29620,6 +29620,17 @@
           "firewall": {
             "$ref": "#/components/schemas/FirewallDto"
           },
+          "hub": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HubCommitDto",
+                "description": "What a `huggingface` registry holds of this commit (RFC 0058 §4.5).\nAbsent on every other kind and on an upstream-only row."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_prerelease": {
             "type": "boolean"
           },
@@ -31230,6 +31241,35 @@
             "format": "int64",
             "description": "Quarantined only for `MIN_AGE_NOT_MET` or `SCAN_PENDING`.",
             "minimum": 0
+          }
+        }
+      },
+      "HubCommitDto": {
+        "type": "object",
+        "description": "A Hugging Face commit's Explorer columns (RFC 0058 §4.5).",
+        "required": [
+          "cached_files",
+          "cached_bytes"
+        ],
+        "properties": {
+          "cached_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their total size in bytes, files of unknown size counted as zero.",
+            "minimum": 0
+          },
+          "cached_files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Files of this commit held here.",
+            "minimum": 0
+          },
+          "gated": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The repository was gated on the Hub when this commit was read; null\nwhen its metadata is no longer in the cache."
           }
         }
       },

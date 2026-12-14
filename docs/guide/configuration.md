@@ -1502,6 +1502,22 @@ export RUSTUP_DIST_SERVER=https://batlehub.example.com/proxy/rust-dist/generic
 
 **Artifact size:** mirrored archives are often large, so set `max_artifact_size_bytes` on the registry that mirrors toolchains or IDE-sized downloads, rather than raising `limits.max_artifact_size_bytes` (default 500 MiB) for every registry. A cold download is streamed to the client while it is cached, so its size no longer races the client's read timeout ([Caching](/guide/caching#cold-fill)).
 
+**`huggingface`** — proxies models and datasets from the Hugging Face Hub for `hf`, `huggingface_hub` and `transformers` (RFC 0058), proxy mode only. `max_artifact_size_bytes` is **mandatory** on this type: the 500 MiB default refuses the weights of almost every model. `[registries.huggingface]` decides what is served of the Hub; its keys (`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`) are described on the [Hugging Face Hub](/registries/huggingface#server-config) page.
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "hf"
+mode = "proxy"                         # upstream defaults to https://huggingface.co
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+repo_types = ["model", "dataset"]      # default ["model"]
+pickle = "deny"
+```
+
+`[registries.refs]` applies to it as to a forge, and `warm_packages` takes `repo@rev` entries (a bare name is `@main`, a dataset is `datasets/org/name`).
+
 ---
 
 **`[registries.cache]` fields:**
@@ -1587,7 +1603,7 @@ BatleHub stores physical artifact bytes at a content-addressed key (`blob/{sha25
 | `admin` | string[] | `[]` | Permissions granted to admins (inherits user and anonymous perms) |
 | `groups` | map | `{}` | Dynamic group permissions (see [Section 4](#_4-permissions-reference)) |
 
-**`[registries.refs]` — Git-forge ref resolution (`github`, `gitlab`, `forgejo` only; RFC 0019):**
+**`[registries.refs]` — Git ref resolution (`github`, `gitlab`, `forgejo`, `huggingface` only; RFC 0019):**
 
 | Field | Type | Default | Notes |
 |---|---|---|---|

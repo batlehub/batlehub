@@ -101,4 +101,8 @@ pub struct WarmingService {
     /// platform (`sdkman`, `nodedist` — RFC 0010 §6.9). Empty means the
     /// platform this server runs on; ignored by every other kind.
     pub platforms: Vec<String>,
+    /// The proxy a `huggingface` registry warms through: its files are
+    /// filled by `ProxyService::hf_warm`, not stored here (RFC 0058 §14 q49).
+    /// `None` refuses a `huggingface` warm; every other kind ignores it.
+    pub proxy: Option<Arc<crate::services::ProxyService>>,
 }

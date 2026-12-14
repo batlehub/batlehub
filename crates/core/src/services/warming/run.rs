@@ -210,6 +210,19 @@ impl WarmingService {
             return WarmingReport::default();
         }
 
+        if self.client.registry_type() == RegistryKind::Huggingface.as_str() {
+            return match &self.proxy {
+                Some(proxy) => {
+                    proxy
+                        .hf_warm(&self.registry_name, package, self.concurrency)
+                        .await
+                }
+                None => {
+                    WarmingReport::failed(package, None, "no proxy to warm a Hub registry through")
+                }
+            };
+        }
+
         let (name, pinned_version) = split_package_spec(package);
 
         let versions: Vec<String> = match pinned_version {

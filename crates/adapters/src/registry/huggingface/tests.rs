@@ -423,7 +423,9 @@ async fn upstreams_codes_are_kept_and_a_gated_repository_is_told_apart() {
 
     // Through `RegistryClient`: not found stays `NotFound`; gated is not one.
     match c.fetch_artifact(&file("o/gated", "model.bin")).await {
-        Err(CoreError::Registry(m)) => assert!(m.contains("GatedRepo"), "{m}"),
+        Err(CoreError::AccessDenied(d)) => {
+            assert!(d.message.contains("GatedRepo"), "{}", d.message)
+        }
         Err(e) => panic!("gated read as {e:?}"),
         Ok(_) => panic!("gated served"),
     }

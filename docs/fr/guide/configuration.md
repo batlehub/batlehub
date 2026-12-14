@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: da465e7d5c9f1b73
+sourceHash: 551685742e0fc547
 ---
 
 # Référence de configuration
@@ -1918,6 +1918,30 @@ pour tous les registres. Un téléchargement à froid est diffusé au client
 pendant sa mise en cache : sa taille ne fait plus la course avec le délai de
 lecture du client ([Cache](/fr/guide/caching#cold-fill)).
 
+**`huggingface`** — mandate les modèles et les jeux de données du Hub Hugging
+Face pour `hf`, `huggingface_hub` et `transformers` (RFC 0058), en mode proxy
+uniquement. `max_artifact_size_bytes` est **obligatoire** sur ce type : les
+500 Mio par défaut refusent les poids de presque tous les modèles.
+`[registries.huggingface]` décide de ce qui est servi du Hub ; ses clés
+(`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`)
+sont décrites sur la page [Hugging Face Hub](/fr/registries/huggingface#configuration-du-serveur).
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "hf"
+mode = "proxy"                         # upstream defaults to https://huggingface.co
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+repo_types = ["model", "dataset"]      # default ["model"]
+pickle = "deny"
+```
+
+`[registries.refs]` s'y applique comme à une forge, et `warm_packages` prend
+des entrées `depot@rev` (un nom seul vaut `@main`, un jeu de données s'écrit
+`datasets/org/nom`).
+
 ---
 
 **Les champs de `[registries.cache]` :**
@@ -2033,8 +2057,8 @@ demandent aucune configuration.
 | `admin` | chaîne[] | `[]` | Permissions accordées aux admins (hérite de celles des utilisateurs et des anonymes) |
 | `groups` | table | `{}` | Permissions dynamiques par groupe (voir la [section 4](#_4-permissions-reference)) |
 
-**`[registries.refs]` — la résolution de ref d'une forge git (`github`, `gitlab`
-et `forgejo` uniquement ; RFC 0019) :**
+**`[registries.refs]` — la résolution de ref git (`github`, `gitlab`,
+`forgejo` et `huggingface` uniquement ; RFC 0019) :**
 
 | Champ | Type | Défaut | Notes |
 |---|---|---|---|

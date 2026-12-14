@@ -335,6 +335,7 @@ pub(super) fn build_warming_map(
     pool: sqlx::PgPool,
     coordinator: Arc<dyn batlehub_core::ports::WarmCoordinator>,
     proxy_metrics: Arc<batlehub_core::services::ProxyMetrics>,
+    proxy: &Arc<batlehub_core::services::ProxyService>,
 ) -> batlehub_web::handlers::back_office::ops::warming::WarmingServiceMap {
     use batlehub_adapters::db::PgArtifactMetaRepository;
     use batlehub_core::services::WarmingService;
@@ -355,6 +356,7 @@ pub(super) fn build_warming_map(
                 coordinator: Arc::clone(&coordinator),
                 metrics: Arc::clone(&proxy_metrics),
                 platforms: reg.cache.warm_platforms.clone(),
+                proxy: Some(Arc::clone(proxy)),
             });
             warming_map.insert(reg.name.clone(), warming_svc);
         }

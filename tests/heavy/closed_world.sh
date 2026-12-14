@@ -116,6 +116,9 @@ ANSIBLE_CORE_VERSION="${HEAVY_CW_ANSIBLE:-2.19.3}"
 # RFC 0058 §6.8: the Hub client and the Xet client it installs by default.
 HF_HUB_VERSION="${HEAVY_CW_HF_HUB:-2.7.0}"
 HF_XET_VERSION="${HEAVY_CW_HF_XET:-1.8.2}"
+# Case 8's loader. No torch: `AutoConfig` + `AutoTokenizer` read the same
+# documents and files `AutoModel` would, without a CPU torch install.
+HF_TRANSFORMERS_VERSION="${HEAVY_CW_TRANSFORMERS:-5.27.1}"
 
 # The second half's pins. A *tool* installer is pinned twice over — the client
 # and the thing it installs — because both are versions this suite asserts
@@ -245,6 +248,7 @@ GIT_REG="git-$HEAVY_RUN"
 HF_REG="hf-$HEAVY_RUN"
 HF_ALLOW_REG="hf-allow-$HEAVY_RUN"
 HF_OC_REG="hf-oc-$HEAVY_RUN"
+HF_STALE_REG="hf-stale-$HEAVY_RUN"
 # The repository the `git` phase clones and builds against: small, no
 # dependencies of its own, and a macro whose expansion is the program.
 GIT_REPO="${HEAVY_CW_GIT_REPO:-rust-lang/cfg-if}"
@@ -4232,11 +4236,11 @@ RUST
   heavy_log "CLOSED-WORLD-GIT-OK ($GIT_REPO at $head, cloned by git and built by cargo)"
 }
 
-# ── §27. Hugging Face Hub (RFC 0058 phases 1–2) ────────────────────────────────
+# ── §27. Hugging Face Hub (RFC 0058 phases 1–4) ────────────────────────────────
 #
 # `hf` and `huggingface_hub` with `hf_xet` installed, pointed at the instance
-# through `HF_ENDPOINT`, against the real huggingface.co: the phase-1 cases of
-# RFC 0058 §6.8 (1–7, 9, 30, 31). The client never reaches the Hub, its CDN or
+# through `HF_ENDPOINT`, against the real huggingface.co: the cases of
+# RFC 0058 §6.8 (1–10, 30, 31). The client never reaches the Hub, its CDN or
 # the Xet CAS — the closed world sees to that — so a download that succeeds is
 # one the instance answered whole, with every `xetHash` stripped (no
 # `xet-read-token` request ever reaches it). What happens between the instance
@@ -4273,8 +4277,9 @@ phase_huggingface() {
   uv venv --quiet "$venv" >"$out" 2>&1 \
     || { cat "$out" >&2; heavy_fail "huggingface: creating the virtualenv failed"; }
   uv pip install --quiet --python "$venv/bin/python" \
-    "huggingface_hub==$HF_HUB_VERSION" "hf_xet==$HF_XET_VERSION" >>"$out" 2>&1 \
-    || { cat "$out" >&2; heavy_fail "huggingface: installing huggingface_hub==$HF_HUB_VERSION and hf_xet==$HF_XET_VERSION failed"; }
+    "huggingface_hub==$HF_HUB_VERSION" "hf_xet==$HF_XET_VERSION" \
+    "transformers==$HF_TRANSFORMERS_VERSION" >>"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "huggingface: installing huggingface_hub==$HF_HUB_VERSION, hf_xet==$HF_XET_VERSION and transformers==$HF_TRANSFORMERS_VERSION failed"; }
   "$venv/bin/python" -c 'import hf_xet' >>"$out" 2>&1 \
     || { cat "$out" >&2; heavy_fail "huggingface: hf_xet is not importable — case 1 would not prove the Xet hints are stripped"; }
 
@@ -4431,6 +4436,52 @@ sys.exit(0 if "model.safetensors" in names and "pytorch_model.bin" not in names 
   done
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "$HEAVY_BASE/proxy/$HF_REG/api/models/$repo/revision/main")" == 200 ]] \
     || heavy_fail "huggingface: repeated hf_ tokens got this address banned"
+
+  # Case 10: a dataset, served where `repo_types` names it and refused where
+  # it does not — refused by this instance, not by an allowlist.
+  local dataset="hf-internal-testing/fixtures_image_utils"
+  heavy_mark huggingface-dataset
+  heavy_log "case 10: hf download --repo-type dataset $dataset README.md"
+  hf_run "$HF_REG" c10 "$venv/bin/hf" download --repo-type dataset "$dataset" README.md \
+    || { cat "$out" >&2; heavy_fail "huggingface: a dataset was refused by repo_types = [\"model\", \"dataset\"]"; }
+  heavy_wire_re_after huggingface-dataset "/proxy/$HF_REG/datasets/$dataset/resolve/[^ ]*README[.]md -> 200" \
+    "huggingface: the dataset's README.md was not served by this instance"
+  hf_run "$HF_STALE_REG" c10b "$venv/bin/hf" download --repo-type dataset "$dataset" README.md \
+    && heavy_fail "huggingface: a dataset was served by repo_types = [\"model\"]"
+  heavy_wire_re_after huggingface-dataset "/proxy/$HF_STALE_REG/(api/)?datasets/$dataset/[^ ]* -> 404" \
+    "huggingface: the dataset was not refused with a 404 by repo_types = [\"model\"]"
+  curl -sS "$HEAVY_BASE/proxy/$HF_STALE_REG/api/datasets/$dataset/revision/main" | grep -qF "(repo_types)" \
+    || heavy_fail "huggingface: the refusal on $HF_STALE_REG does not name repo_types"
+
+  # Case 8: a model loaded, then the instance's egress to the Hub cut, then
+  # loaded again by a client with an empty cache — from the branch's last
+  # commit and the files the instance holds.
+  local load="from transformers import AutoConfig, AutoTokenizer
+c = AutoConfig.from_pretrained('$repo'); t = AutoTokenizer.from_pretrained('$repo')
+print('CLOSED-WORLD-RAN', c.model_type, len(t('hello world')['input_ids']))"
+  heavy_mark huggingface-load
+  heavy_log "case 8: AutoConfig + AutoTokenizer.from_pretrained($repo), Hub reachable"
+  hf_run "$HF_STALE_REG" c8 "$venv/bin/python" -c "$load" \
+    || { cat "$out" >&2; heavy_fail "huggingface: from_pretrained failed with the Hub reachable"; }
+  grep -q "CLOSED-WORLD-RAN bert" "$out" || { tail -n 20 "$out" >&2; heavy_fail "huggingface: from_pretrained did not load a bert"; }
+  heavy_log "case 8: cutting $HF_STALE_REG's egress (upstreams -> a closed port, by reload)"
+  aw_reload "/^name = \"$HF_STALE_REG\"\$/,/^upstreams/ s|^upstreams = .*|upstreams = [\"http://127.0.0.1:9\"]|"
+  local code=""
+  for _ in $(seq 1 20); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "$HEAVY_BASE/proxy/$HF_STALE_REG/api/models/$repo")"
+    [[ "$code" == 502 ]] && break
+    sleep 1
+  done
+  [[ "$code" == 502 ]] || heavy_fail "huggingface: $HF_STALE_REG still answers its info document ($code) — the cut did not cut"
+  sleep 11 # past branch_ttl_secs = 10: the ref has to be asked for again
+  heavy_mark huggingface-stale
+  heavy_log "case 8: the same load, empty client cache, Hub unreachable from the instance"
+  hf_run "$HF_STALE_REG" c8b "$venv/bin/python" -c "$load" \
+    || { cat "$out" >&2; grep -E " -> [45][0-9][0-9]" <(sed -n '/^### huggingface-stale/,$p' "$HEAVY_LOG") >&2 || true
+         heavy_fail "huggingface: from_pretrained failed with the Hub cut (the failing requests above)"; }
+  grep -q "CLOSED-WORLD-RAN bert" "$out" || { tail -n 20 "$out" >&2; heavy_fail "huggingface: from_pretrained did not load a bert from the instance alone"; }
+  heavy_wire_re_after huggingface-stale "/proxy/$HF_STALE_REG/$repo/resolve/main/config[.]json -> 200 .*X-BatleHub-Ref-Stale: true" \
+    "huggingface: config.json at main was not served flagged X-BatleHub-Ref-Stale: true"
 
   heavy_log "CLOSED-WORLD-HUGGINGFACE-OK ($repo at $sha, through this instance only)"
 }

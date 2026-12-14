@@ -835,9 +835,10 @@ max_artifact_size_bytes = 1000000000
 max_size_bytes = 10000000000
 
 # No `[registries.security]` here, so `pickle` would default to `warn`; case 5
-# is the refusal.
+# is the refusal. Datasets served for case 10.
 [registries.huggingface]
 pickle = "deny"
+repo_types = ["model", "dataset"]
 
 [registries.rbac]
 anonymous = ["releases:read", "releases:list"]
@@ -881,3 +882,24 @@ admin = ["*"]
 [[registries.rules]]
 kind = "package_allowlist"
 packages = ["openai-community/*"]
+
+# ── RFC 0058 phase 4: `hf-stale`, cases 8 and 10 ──────────────────────────────
+#
+# Case 8 cuts this registry's egress by a reload pointing `upstreams` at a
+# closed port, so the other three keep the Hub. The branch TTL is the floor,
+# so the ref is past it by the time the cut client asks. Its `repo_types` is
+# the default `["model"]`: case 10's refusal, with no allowlist to refuse first.
+[[registries]]
+type = "huggingface"
+name = "hf-stale-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.refs]
+branch_ttl_secs = 10
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
