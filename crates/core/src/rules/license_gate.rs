@@ -16,6 +16,10 @@ use crate::rules::{Rule, RuleContext, RuleDecision};
 /// rule that claimed to gate on transitive licences would be claiming more than
 /// it can see.
 ///
+/// A kind whose metadata already declares the licence (a Hub model card's
+/// `cardData.license`, RFC 0058 §5.5) puts it in `extra.license`; the rule
+/// reads it when nothing is recorded, so that kind is never "unknown" first.
+///
 /// # The unknown case is the whole design
 ///
 /// The manifest lives inside the archive, which means the licence is recorded
@@ -111,6 +115,15 @@ impl Rule for LicenseGateRule {
             }
         };
 
+        // A kind whose metadata declares the licence before any byte (a Hub
+        // model card, RFC 0058 §5.5) is known on the first request too.
+        let license = license.or_else(|| {
+            ctx.package
+                .extra
+                .get("license")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
         let Some(license) = license else {
             return if self.allow_unknown {
                 RuleDecision::Allow
@@ -305,6 +318,38 @@ mod tests {
             vec![Role::Admin],
             true,
         )
+    }
+
+    #[tokio::test]
+    async fn a_licence_the_metadata_declares_is_known_on_the_first_request() {
+        let mut m = meta();
+        m.extra = serde_json::json!({ "license": "other" });
+        let id = identity(Role::Anonymous);
+        fn ctx<'a>(id: &'a Identity, m: &'a PackageMetadata) -> RuleContext<'a> {
+            RuleContext {
+                identity: id,
+                package: m,
+                action: Action::ReleasesRead,
+                cache_entry: None,
+                requested_version: None,
+            }
+        }
+        let empty: Arc<dyn SbomRepository> = Arc::new(MemSbomRepo::default());
+        let mut r = rule(Arc::clone(&empty), &["mit"], &[]);
+        r.allow_unknown = true;
+        match r.evaluate(&ctx(&id, &m)).await {
+            RuleDecision::Deny { reason } => assert!(reason.contains("'other'"), "{reason}"),
+            other => panic!("a declared licence off the allow list passed: {other:?}"),
+        }
+        m.extra = serde_json::json!({ "license": "MIT" });
+        assert!(matches!(r.evaluate(&ctx(&id, &m)).await, RuleDecision::Allow));
+        // A recorded licence still wins over the metadata's.
+        let recorded = MemSbomRepo::with("npm", "left-pad", "1.3.0", "AGPL-3.0");
+        let r = rule(recorded, &["mit"], &[]);
+        assert!(matches!(
+            r.evaluate(&ctx(&id, &m)).await,
+            RuleDecision::Deny { .. }
+        ));
     }
 
     #[tokio::test]

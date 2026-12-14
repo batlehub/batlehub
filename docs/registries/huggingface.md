@@ -75,7 +75,7 @@ pickle = "deny"                        # .bin, .pt, .ckpt…; prefer .safetensor
 | `remote_code` | as `pickle` | a repository's `.py` files, which `trust_remote_code` runs |
 | `xet_above_bytes` | `50000000000` | files above this are served over Xet; at most the default, the size above which the client refuses HTTP |
 
-The registry's `package_allowlist` reads `org/*` prefixes, and a legacy name (`gpt2`) is matched as the name it canonicalises to (`openai-community/gpt2`). `path_allow` narrows the files served in every repository. `[registries.refs] mutable_refs = "deny"` serves only a commit or a tag.
+The registry's `package_allowlist` reads `org/*` prefixes, and a legacy name (`gpt2`) is matched as the name it canonicalises to (`openai-community/gpt2`). `path_allow` narrows the files served in every repository. `[registries.refs] mutable_refs = "deny"` serves only a commit or a tag. A `license_gate` rule reads the licence the model card declares (`license:` in its front matter) from the first request on. Blocking a version blocks a commit, or a branch or tag by its name: a blocked tag leaves `list_repo_refs` and is refused on download, while its commit still reads by SHA.
 
 ## What is refused, and how the client says it
 

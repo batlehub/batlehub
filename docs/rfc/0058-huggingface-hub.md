@@ -2531,7 +2531,8 @@ are left as accepted; these notes win where they disagree.
 | Phase | State |
 | --- | --- |
 | 1 | Built 2026-12-14; closed-world `huggingface` and `authz.sh live:huggingface` green against `huggingface.co` |
-| 2–7 | Not started |
+| 2 | Built 2026-12-14; heavy case 7 in the closed-world `huggingface` phase |
+| 3–7 | Not started |
 
 ### 16.1 Phase 1: the kind, the read side, the memory controls
 
@@ -2625,6 +2626,32 @@ mockito test pins it. `huggingface_hub` 2.7.0 also calls
 share one budget (`run_actix_server` needs every server dependency, Postgres
 included); the `security.scan-buffer` warning reads the role from the file,
 not a `--roles` flag.
+
+### 16.2 Phase 2: the rest of policy
+
+**Most of it landed in phase 1.** `path_allow` already filtered every
+listing and refused on `resolve` (`HuggingfacePolicy::judge_path`), and a
+blocked commit already left `refs` and was refused by the rule chain. What
+phase 2 added is the two cases phase 1 did not see.
+
+- **A block on a ref's name.** A block whose version is `v1.0`, `main` or
+  `refs/pr/1` matched nothing: versions of this kind are commits. The
+  `refs` filter now drops a ref whose commit *or* name is blocked, and
+  `hf_commit` refuses a blocked name before resolving it (no upstream call),
+  with *blocked: ref '<name>' of <repo> is blocked on registry '<reg>'*. A
+  block on a name is not a block on the commit it points at: the commit
+  still reads by its SHA and under its other refs.
+- **The licence at resolve** is not written into the SBOM repository, as
+  §5.5 has it. The client puts the model card's `cardData.license` in the
+  metadata's `extra.license` (a list joined with ` OR `, which matches no
+  single allowed licence), and `license_gate` reads it when nothing is
+  recorded. Same effect on the request path, with no SBOM row for a commit
+  that has no SBOM; the Explorer's licence column (phase 4) reads the same
+  field. The refusal text is the rule's own
+  (*blocked: licence 'other' is not on the allow list (mit)*), not §4.5's
+  mock, and a card that declares no licence is refused only under
+  `allow_unknown = false`, as on every kind; §4.5's mock line saying
+  otherwise was wrong.
 
 ## 17. References and sources
 

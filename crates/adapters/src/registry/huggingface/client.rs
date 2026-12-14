@@ -105,6 +105,20 @@ fn parse_time(s: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|d| d.with_timezone(&Utc))
 }
 
+/// The licence the model card declares (`cardData.license`), what
+/// `license_gate` reads (RFC 0058 §5.5). A list is kept whole, joined with
+/// ` OR `, so it matches no single allowed licence: the refusing direction.
+pub(super) fn card_license(revision: &serde_json::Value) -> Option<String> {
+    match &revision["cardData"]["license"] {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        serde_json::Value::Array(list) => {
+            let names: Vec<&str> = list.iter().filter_map(serde_json::Value::as_str).collect();
+            (!names.is_empty()).then(|| names.join(" OR "))
+        }
+        _ => None,
+    }
+}
+
 /// Upstream's refusal, with the headers the client keys its errors on.
 fn refusal(resp: &reqwest::Response) -> HfError {
     let header = |name: &str| {
@@ -373,8 +387,10 @@ impl RegistryClient for HuggingfaceRegistryClient {
                     let url = self.resolve_url(&rp, &rev.sha, "README.md");
                     MetadataReadme::linked(url, ReadmeFormat::Markdown)
                 });
-            let mut extra =
-                serde_json::json!({ "commit": rev.sha, "gated": gated, "private": private });
+            let mut extra = serde_json::json!({
+                "commit": rev.sha, "gated": gated, "private": private,
+                "license": card_license(&rev.document),
+            });
             if let Some(readme) = readme {
                 extra["readme"] = serde_json::to_value(readme)
                     .map_err(|e| CoreError::Registry(format!("the model card's link: {e}")))?;
@@ -402,6 +418,7 @@ impl RegistryClient for HuggingfaceRegistryClient {
                 "size": entry.size,
                 "lfs": entry.lfs_oid.is_some(),
                 "xetHash": entry.xet_hash,
+                "license": card_license(&rev.document),
             }),
         );
         meta.published_at = rev.last_modified;

@@ -281,6 +281,8 @@ async fn a_git_file_is_checksummed_gitsha1_and_an_lfs_file_bare_sha256() {
     assert_ne!(sum, BLOB, "a git blob id is never bare hex");
     assert!(git.published_at.is_some());
     assert_eq!(git.extra["size"], 6);
+    // The model card's licence rides on every file's metadata, for license_gate.
+    assert_eq!(git.extra["license"], "mit");
     // The bytes the blob id names verify through `integrity`.
     assert_eq!(
         batlehub_core::services::integrity::verify(&sum, b"hello\n"),
@@ -452,4 +454,24 @@ async fn a_gated_repository_resolves_its_ref_through_revision() {
     let (c, _) = client(&hub, None);
     let main = c.resolve_ref("o/r", "main").await.unwrap();
     assert_eq!((main.kind, main.sha.as_str()), (RefKind::Branch, SHA));
+}
+
+#[test]
+fn the_card_licence_is_a_string_or_a_list_kept_whole() {
+    use super::client::card_license;
+    let rev = |card: serde_json::Value| serde_json::json!({ "cardData": card });
+    assert_eq!(
+        card_license(&rev(serde_json::json!({"license": "apache-2.0"}))).as_deref(),
+        Some("apache-2.0")
+    );
+    assert_eq!(
+        card_license(&rev(serde_json::json!({"license": ["mit", "other"]}))).as_deref(),
+        Some("mit OR other")
+    );
+    assert_eq!(
+        card_license(&rev(serde_json::json!({"license": " "}))),
+        None
+    );
+    assert_eq!(card_license(&rev(serde_json::json!({}))), None);
+    assert_eq!(card_license(&serde_json::json!({})), None);
 }

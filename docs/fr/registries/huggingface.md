@@ -80,7 +80,7 @@ pickle = "deny"                        # .bin, .pt, .ckpt…; prefer .safetensor
 | `remote_code` | comme `pickle` | les fichiers `.py` d'un dépôt, qu'exécute `trust_remote_code` |
 | `xet_above_bytes` | `50000000000` | au-delà, les fichiers sont servis par Xet ; au plus la valeur par défaut, taille au-delà de laquelle le client refuse HTTP |
 
-Le `package_allowlist` du registre accepte des préfixes `org/*`, et un nom historique (`gpt2`) est comparé sous le nom canonique qu'il prend (`openai-community/gpt2`). `path_allow` restreint les fichiers servis dans chaque dépôt. `[registries.refs] mutable_refs = "deny"` ne sert qu'un commit ou une étiquette.
+Le `package_allowlist` du registre accepte des préfixes `org/*`, et un nom historique (`gpt2`) est comparé sous le nom canonique qu'il prend (`openai-community/gpt2`). `path_allow` restreint les fichiers servis dans chaque dépôt. `[registries.refs] mutable_refs = "deny"` ne sert qu'un commit ou une étiquette. Une règle `license_gate` lit la licence que déclare la fiche du modèle (`license:` dans son en-tête) dès la première requête. Bloquer une version bloque un commit, ou une branche ou une étiquette par son nom : une étiquette bloquée disparaît de `list_repo_refs` et son téléchargement est refusé, tandis que son commit reste lisible par son SHA.
 
 ## Ce qui est refusé, et comment le client le dit
 

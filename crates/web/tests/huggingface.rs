@@ -1,4 +1,4 @@
-//! RFC 0058 phase 1: a `huggingface` registry read as `HF_ENDPOINT`.
+//! RFC 0058 phases 1 and 2: a `huggingface` registry read as `HF_ENDPOINT`.
 //!
 //! The upstream is a mockito Hub; the grants are written by hand so a grant
 //! on a *namespace* can be told from one on the registry:
@@ -112,6 +112,7 @@ async fn hub_repo(server: &mut ServerGuard, id: &str, gated: serde_json::Value, 
             serde_json::json!({
                 "id": id, "sha": SHA, "lastModified": "2024-01-01T00:00:00.000Z",
                 "gated": gated, "private": private, "siblings": siblings,
+                "cardData": {"license": "other"},
             })
             .to_string(),
         )
@@ -606,6 +607,93 @@ async fn refs_drop_blocked_commits() {
     let doc = json_of(call_service(&app, get(&api("/refs"), Some(USER_TOKEN))).await).await;
     assert_eq!(doc["pullRequests"], serde_json::json!([]));
     assert_eq!(doc["branches"][0]["targetCommit"], SHA);
+}
+
+/// A block on a ref's *name* (RFC 0058 phase 2): the ref leaves `refs` and
+/// is refused on `resolve`, while its commit, not blocked, still reads.
+#[actix_web::test]
+async fn a_blocked_ref_name_leaves_refs_and_is_refused() {
+    let server = hub().await;
+    let app = app(&server).await;
+    block_version(&app, REG, REPO, "main").await;
+    let doc = json_of(call_service(&app, get(&api("/refs"), Some(USER_TOKEN))).await).await;
+    assert_eq!(doc["branches"], serde_json::json!([]));
+    assert_eq!(doc["pullRequests"][0]["targetCommit"], PR_SHA);
+
+    let resp = call_service(
+        &app,
+        get(&resolve("main", "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 403);
+    let message = header(&resp, "x-error-message")
+        .unwrap_or_default()
+        .to_owned();
+    assert!(message.contains("blocked: ref 'main'"), "{message}");
+    assert!(header(&resp, "x-error-code").is_none());
+
+    let resp = call_service(
+        &app,
+        get(&resolve(SHA, "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+}
+
+/// `license_gate` reads the model card's licence at resolve (RFC 0058 §5.5):
+/// the first request is judged, not waved through as "unknown".
+#[actix_web::test]
+async fn the_model_card_licence_is_judged_on_the_first_request() {
+    use batlehub_adapters::in_memory::InMemorySbomRepository;
+    use batlehub_core::ports::SbomRepository;
+    use batlehub_core::rules::LicenseGateRule;
+    use batlehub_core::services::RegistryPolicy;
+    use std::time::Duration;
+
+    let server = hub().await;
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let set = Arc::clone(&slot);
+    let app = app_with_parts(&server, policy(), move |svc| {
+        *set.lock().unwrap() = Some(svc.hot.clone());
+    })
+    .await;
+    let hot_lock = slot.lock().unwrap().take().unwrap();
+    let gate = |allow: &str| {
+        Arc::new(RegistryPolicy {
+            metadata_ttl: Some(Duration::from_secs(300)),
+            firewall_only: false,
+            serve_stale_metadata: false,
+            artifact_ttl: None,
+            rules: vec![Box::new(LicenseGateRule::new(
+                InMemorySbomRepository::new() as Arc<dyn SbomRepository>,
+                vec![allow.to_owned()],
+                vec![],
+                true,
+                vec![],
+                true,
+            ))],
+        })
+    };
+    hot_lock
+        .write()
+        .await
+        .policies
+        .insert(REG.to_owned(), gate("mit"));
+    let file = resolve(SHA, "model.safetensors");
+    let resp = call_service(&app, get(&file, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 403);
+    let message = header(&resp, "x-error-message")
+        .unwrap_or_default()
+        .to_owned();
+    assert!(message.contains("licence 'other'"), "{message}");
+
+    hot_lock
+        .write()
+        .await
+        .policies
+        .insert(REG.to_owned(), gate("other"));
+    let resp = call_service(&app, get(&file, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
 }
 
 #[actix_web::test]

@@ -1,8 +1,8 @@
 //! The Hugging Face Hub's listing filter (RFC 0058 §5.5): the unit is a path
 //! inside a commit, not a version. A path the registry's policy refuses
 //! (`path_allow`, `pickle`, `remote_code`) leaves `siblings`, `tree` and
-//! `paths-info`, so `snapshot_download` never asks for it; a blocked commit
-//! leaves `refs`. Every entry at or below `xet_above_bytes` loses its
+//! `paths-info`, so `snapshot_download` never asks for it; a ref whose
+//! commit or name is blocked leaves `refs`. Every entry at or below `xet_above_bytes` loses its
 //! `xetHash`, so the client takes it over HTTP through this instance (§4.2).
 
 use serde_json::Value;
@@ -29,13 +29,17 @@ pub fn strip(
         DocumentKind::HF_REFS => {
             for list in ["branches", "tags", "converts", "pullRequests"] {
                 if let Some(Value::Array(refs)) = json.get_mut(list) {
+                    // A block names a commit, or a ref by its name (`v1.0`,
+                    // `refs/pr/1`): either takes the ref out.
                     refs.retain(|r| {
                         let commit = r.get("targetCommit").and_then(Value::as_str);
-                        let keep = !commit.is_some_and(|c| blocked.contains(c));
-                        if !keep {
-                            removed.extend(commit.map(str::to_owned));
-                        }
-                        keep
+                        let name = r.get("name").and_then(Value::as_str);
+                        let hit = [commit, name]
+                            .into_iter()
+                            .flatten()
+                            .find(|v| blocked.contains(v));
+                        removed.extend(hit.map(str::to_owned));
+                        hit.is_none()
                     });
                 }
             }
@@ -161,6 +165,23 @@ mod tests {
         let blocked = BlockedVersions::new(RegistryKind::Huggingface, vec!["bbb".to_owned()]);
         let removed = strip(DocumentKind::HF_REFS, None, &mut refs, &blocked);
         assert_eq!(removed, ["bbb"]);
+        assert_eq!(refs["branches"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_blocked_tag_name_leaves_refs_and_its_commit_stays_under_other_names() {
+        let mut refs = json!({"branches": [
+            {"name": "main", "ref": "refs/heads/main", "targetCommit": "aaa"},
+        ], "tags": [
+            {"name": "v1.0", "ref": "refs/tags/v1.0", "targetCommit": "aaa"},
+            {"name": "v2.0", "ref": "refs/tags/v2.0", "targetCommit": "ccc"},
+        ]});
+        let blocked = BlockedVersions::new(RegistryKind::Huggingface, vec!["v1.0".to_owned()]);
+        let removed = strip(DocumentKind::HF_REFS, None, &mut refs, &blocked);
+        assert_eq!(removed, ["v1.0"]);
+        assert_eq!(refs["tags"].as_array().unwrap().len(), 1);
+        assert_eq!(refs["tags"][0]["name"], "v2.0");
+        // A block on a name is not a block on the commit it points at.
         assert_eq!(refs["branches"].as_array().unwrap().len(), 1);
     }
 }

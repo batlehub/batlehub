@@ -4232,11 +4232,11 @@ RUST
   heavy_log "CLOSED-WORLD-GIT-OK ($GIT_REPO at $head, cloned by git and built by cargo)"
 }
 
-# ── §27. Hugging Face Hub (RFC 0058 phase 1) ─────────────────────────────────
+# ── §27. Hugging Face Hub (RFC 0058 phases 1–2) ────────────────────────────────
 #
 # `hf` and `huggingface_hub` with `hf_xet` installed, pointed at the instance
 # through `HF_ENDPOINT`, against the real huggingface.co: the phase-1 cases of
-# RFC 0058 §6.8 (1–6, 9, 30, 31). The client never reaches the Hub, its CDN or
+# RFC 0058 §6.8 (1–7, 9, 30, 31). The client never reaches the Hub, its CDN or
 # the Xet CAS — the closed world sees to that — so a download that succeeds is
 # one the instance answered whole, with every `xetHash` stripped (no
 # `xet-read-token` request ever reaches it). What happens between the instance
@@ -4399,6 +4399,26 @@ sys.exit(0 if "model.safetensors" in names and "pytorch_model.bin" not in names 
       '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) && index($0, "operation=\"fetch_artifact\"") { n += $NF } END { print n + 0 }')" \
       == "$fetched" ]] \
     || heavy_fail "huggingface: a refused pickle or gated file still cost an upstream file fetch"
+
+  # Case 7: a tag blocked by its name leaves `refs` and is refused on resolve.
+  # bloom-560m is the smallest public repository found carrying a tag.
+  local tagged="bigscience/bloom-560m" tag="gs555750"
+  heavy_log "case 7: tag $tag of $tagged in the block list"
+  local list_tags="from huggingface_hub import HfApi; print(' '.join(t.name for t in HfApi().list_repo_refs('$tagged').tags))"
+  hf_run "$HF_REG" c7 "$venv/bin/python" -c "$list_tags" \
+    || { cat "$out" >&2; heavy_fail "huggingface: list_repo_refs($tagged) failed"; }
+  grep -qw -- "$tag" "$out" \
+    || { tail -n 20 "$out" >&2; heavy_fail "huggingface: $tagged no longer carries $tag upstream — pick another tagged repository"; }
+  heavy_block "$HF_REG" "$tagged" "$tag"
+  hf_run "$HF_REG" c7 "$venv/bin/python" -c "$list_tags" \
+    || { cat "$out" >&2; heavy_fail "huggingface: list_repo_refs($tagged) failed after the block"; }
+  grep -qw -- "$tag" "$out" \
+    && { tail -n 20 "$out" >&2; heavy_fail "huggingface: list_repo_refs still names the blocked tag $tag"; }
+  hf_run "$HF_REG" c7 "$venv/bin/hf" download "$tagged" config.json --revision "$tag" \
+    && heavy_fail "huggingface: a blocked tag was downloaded"
+  hf_refused "the tag refusal was not the client's error" "403 Forbidden"
+  hf_refused "the tag refusal did not name the tag" "blocked: ref '$tag'"
+  heavy_unblock "$HF_REG" "$tagged" "$tag"
 
   # Case 30: a Hugging Face token is told it is the wrong token, outside the
   # IP ban — the next anonymous read from this address still answers.

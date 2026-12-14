@@ -174,8 +174,9 @@ impl ProxyService {
     }
 
     /// `rev` of the admitted repository `req.package_id.name`, resolved and
-    /// judged: `[registries.refs]` on the ref, the rule chain on the commit's
-    /// metadata, then `gated` and `private` from the `revision` document.
+    /// judged: a block on the ref's name, `[registries.refs]` on the ref, the
+    /// rule chain on the commit's metadata, then `gated` and `private` from
+    /// the `revision` document.
     pub async fn hf_commit(&self, req: &ProxyRequest) -> Result<HfCommit, CoreError> {
         let registry = req.package_id.registry.clone();
         let name = req.package_id.name.clone();
@@ -189,6 +190,18 @@ impl ProxyService {
             p.frozen = hot.air_gap.enabled;
             (hot.ref_resolutions.clone(), p)
         };
+        // A ref blocked by its name (`v1.0`, `main`) is refused before it is
+        // resolved; a blocked commit is the rule chain's, below.
+        let rev = &req.package_id.version;
+        if self
+            .blocked_versions_for(&registry, &name, RegistryKind::Huggingface)
+            .await
+            .contains(rev)
+        {
+            return Err(CoreError::access_denied(format!(
+                "blocked: ref '{rev}' of {name} is blocked on registry '{registry}'"
+            )));
+        }
         let forge = client.forge().ok_or_else(|| {
             CoreError::NotSupported("this registry's client resolves no ref".to_owned())
         })?;
