@@ -43,6 +43,7 @@ fn client(
     (
         HuggingfaceRegistryClient::from_parts(
             &base,
+            "hf",
             http,
             None,
             super::super::http_client::no_redirect_client_pair(&UpstreamHttpOptions::default())
@@ -474,4 +475,150 @@ fn the_card_licence_is_a_string_or_a_list_kept_whole() {
     );
     assert_eq!(card_license(&rev(serde_json::json!({}))), None);
     assert_eq!(card_license(&serde_json::json!({})), None);
+}
+
+// ── Resume (RFC 0058 §5.3 L2) ────────────────────────────────────────────────
+
+/// One scripted answer of [`scripted_hub`]: raw bytes written on one
+/// connection, which is then closed (a reset mid-body when the bytes are
+/// shorter than their `Content-Length`) or held open silent (a stall).
+struct Reply(&'static str, bool);
+
+/// A Hub that answers each connection with the next [`Reply`] and records
+/// each request head, lowercased. mockito cannot cut a body mid-way.
+async fn scripted_hub(
+    replies: Vec<Reply>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        let mut replies = replies.into_iter();
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+            let Some(Reply(raw, stall)) = replies.next() else {
+                continue; // dropped: a connection reset
+            };
+            sock.write_all(raw.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+            if stall {
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    drop(sock);
+                });
+            }
+        }
+    });
+    (base, seen)
+}
+
+fn plain_client(base: &str) -> HuggingfaceRegistryClient {
+    HuggingfaceRegistryClient::from_parts(
+        base,
+        "hf",
+        crate::registry::http_client::new_http_client(Some(10), &UpstreamHttpOptions::default())
+            .unwrap(),
+        None,
+        super::super::http_client::no_redirect_client_pair(&UpstreamHttpOptions::default())
+            .unwrap(),
+    )
+}
+
+/// The first leg: a 10-byte file whose connection drops after 5.
+const CUT_AT_5: Reply = Reply(
+    "HTTP/1.1 200 OK\r\netag: \"abc\"\r\ncontent-length: 10\r\nconnection: close\r\n\r\nhello",
+    false,
+);
+
+const TAIL_206: Reply = Reply(
+    "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 5-9/10\r\ncontent-length: 5\r\nconnection: close\r\n\r\nworld",
+    false,
+);
+
+async fn collect(c: &HuggingfaceRegistryClient, offset: u64) -> Result<Vec<u8>, CoreError> {
+    let f = c
+        .fetch_artifact_from(&file("o/r", "model.safetensors"), offset)
+        .await?;
+    assert!(f.cache_control.is_none());
+    let chunks: Vec<_> = f.stream.try_collect().await?;
+    Ok(chunks.concat())
+}
+
+#[tokio::test]
+async fn a_cut_body_is_resumed_from_its_offset_under_the_first_etag() {
+    let (base, seen) = scripted_hub(vec![CUT_AT_5, TAIL_206]).await;
+    let body = collect(&plain_client(&base), 0).await.unwrap();
+    assert_eq!(body, b"helloworld", "every byte once");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].contains("range:"), "{}", seen[0]);
+    assert!(
+        seen[1].starts_with(&format!("get /o/r/resolve/{SHA}/model.safetensors ")),
+        "the resume re-resolves: {}",
+        seen[1]
+    );
+    assert!(seen[1].contains("\r\nrange: bytes=5-\r\n"), "{}", seen[1]);
+    assert!(seen[1].contains("\r\nif-range: \"abc\"\r\n"), "{}", seen[1]);
+}
+
+#[tokio::test]
+async fn a_resume_answered_200_fails_the_transfer() {
+    let whole = Reply(
+        "HTTP/1.1 200 OK\r\netag: \"def\"\r\ncontent-length: 10\r\nconnection: close\r\n\r\nHELLOWORLD",
+        false,
+    );
+    let (base, _) = scripted_hub(vec![CUT_AT_5, whole]).await;
+    let err = collect(&plain_client(&base), 0).await.unwrap_err();
+    assert!(err.to_string().contains("another object"), "{err}");
+}
+
+#[tokio::test]
+async fn three_resumes_without_progress_exhaust_the_transfer() {
+    let busy = || {
+        Reply(
+            "HTTP/1.1 503 Service Unavailable\r\nretry-after: 0\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            false,
+        )
+    };
+    let (base, seen) = scripted_hub(vec![CUT_AT_5, busy(), busy(), busy(), TAIL_206]).await;
+    let err = collect(&plain_client(&base), 0).await.unwrap_err();
+    assert!(
+        err.to_string().contains("3 resumes without progress"),
+        "{err}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 4, "one leg and three resumes");
+}
+
+#[tokio::test]
+async fn an_idle_leg_is_cut_and_resumed() {
+    let stalled = Reply(
+        "HTTP/1.1 200 OK\r\netag: \"abc\"\r\ncontent-length: 10\r\n\r\nhello",
+        true,
+    );
+    let (base, _) = scripted_hub(vec![stalled, TAIL_206]).await;
+    let c = plain_client(&base).with_idle(std::time::Duration::from_millis(200));
+    assert_eq!(collect(&c, 0).await.unwrap(), b"helloworld");
+}
+
+#[tokio::test]
+async fn a_ranged_fetch_asks_for_the_tail_without_a_validator() {
+    let (base, seen) = scripted_hub(vec![TAIL_206]).await;
+    assert_eq!(collect(&plain_client(&base), 5).await.unwrap(), b"world");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains("\r\nrange: bytes=5-\r\n"), "{}", seen[0]);
+    assert!(!seen[0].contains("if-range"), "{}", seen[0]);
 }

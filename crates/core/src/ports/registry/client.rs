@@ -470,6 +470,22 @@ pub trait RegistryClient: Send + Sync {
     /// upstream `Cache-Control` header.
     async fn fetch_artifact(&self, pkg: &PackageId) -> Result<FetchedArtifact, CoreError>;
 
+    /// The artifact's bytes from `offset` to its end (RFC 0058 §5.3 L2, L3):
+    /// what a client's `Range: bytes=N-` is served from when the fill has not
+    /// written that far. The default is [`CoreError::NotSupported`], so every
+    /// kind without a ranged upstream is unchanged; a wrapper forwards it
+    /// explicitly, or it never runs in production.
+    async fn fetch_artifact_from(
+        &self,
+        pkg: &PackageId,
+        offset: u64,
+    ) -> Result<FetchedArtifact, CoreError> {
+        Err(CoreError::NotSupported(format!(
+            "{} cannot fetch {pkg} from byte {offset}",
+            self.registry_type()
+        )))
+    }
+
     /// Resolve a coordinate from a **listing document the caller already has**,
     /// without going upstream.
     ///

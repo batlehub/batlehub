@@ -28,12 +28,14 @@ use batlehub_core::{
     entities::{Action, HuggingfaceRepoType, PackageId},
     error::CoreError,
     ports::{DocumentKind, HfError, HfTreeEntry, HfTreeQuery, HfUpstreamRefusal},
-    services::{HfCommit, HfWarning, ProxyRequest, ProxyService},
+    services::{ByteRange, HfCommit, HfWarning, ProxyRequest, ProxyService},
 };
 
 use crate::error::AppError;
 use crate::extractors::AuthIdentity;
-use crate::handlers::proxy::common::{forge_ref_headers, proxy_stream, registry_public_base};
+use crate::handlers::proxy::common::{
+    forge_ref_headers, proxy_answer, proxy_stream, registry_public_base,
+};
 use crate::handlers::schemas::{ArtifactBytes, UpstreamDocument};
 
 /// The most of a `paths-info` body read before it is parsed.
@@ -797,10 +799,64 @@ fn file_headers(
     commit_headers(headers, commit, warnings);
 }
 
+/// What a `Range` header asks of a file of `size` bytes (RFC 9110 §14).
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// No header, or one this kind does not serve: a multi-range, a suffix
+    /// (`bytes=-N`), anything malformed. Answered as if absent.
+    Whole,
+    Part(ByteRange),
+    /// `N` at or past the end: `416`.
+    Unsatisfiable,
+}
+
+fn asked_range(value: Option<&str>, size: u64) -> Asked {
+    let Some(spec) = value.and_then(|v| v.trim().strip_prefix("bytes=")) else {
+        return Asked::Whole;
+    };
+    let Some((first, last)) = spec.split_once('-').filter(|_| !spec.contains(',')) else {
+        return Asked::Whole;
+    };
+    let Ok(start) = first.trim().parse::<u64>() else {
+        return Asked::Whole;
+    };
+    let end = match last.trim() {
+        "" => None,
+        last => match last.parse::<u64>() {
+            Ok(end) if end >= start => Some(end),
+            _ => return Asked::Whole,
+        },
+    };
+    if start >= size {
+        return Asked::Unsatisfiable;
+    }
+    // A last position past the end is clamped (RFC 9110 §14.1.2).
+    Asked::Part(ByteRange {
+        start,
+        end: end.map(|e| e.min(size - 1)),
+    })
+}
+
+/// `response`, a `200` of the whole file, turned into the `206` of
+/// `range`: its stream already holds exactly those bytes.
+fn partial(response: HttpResponse, range: ByteRange, size: u64) -> HttpResponse {
+    use actix_web::body::{MessageBody, SizedStream};
+    let end = range.end.unwrap_or(size - 1);
+    let (mut head, mut body) = response.into_parts();
+    *head.status_mut() = StatusCode::PARTIAL_CONTENT;
+    head.headers_mut().insert(
+        header::CONTENT_RANGE,
+        header_text(&format!("bytes {}-{end}/{size}", range.start)),
+    );
+    let stream = futures::stream::poll_fn(move |cx| std::pin::Pin::new(&mut body).poll_next(cx));
+    head.set_body(SizedStream::new(end - range.start + 1, stream))
+        .map_into_boxed_body()
+}
+
 async fn resolve_answer(
     svc: web::Data<Arc<ProxyService>>,
     identity: AuthIdentity,
-    head: bool,
+    (head, range): (bool, Option<String>),
     (registry, repo, rev, file): (String, String, String, String),
 ) -> Result<HttpResponse, Fail> {
     let repo = match repo.strip_prefix("datasets/") {
@@ -813,24 +869,50 @@ async fn resolve_answer(
     // The path policy, then the tree index: a refused file is refused before
     // anything about it is asked upstream.
     let (entry, warnings) = svc.hf_file(&commit, &file, &identity.0).await?;
+    let accept_ranges = (header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if head {
-        let mut response = HttpResponse::Ok().finish();
+        let mut response = HttpResponse::Ok().insert_header(accept_ranges).finish();
         file_headers(response.headers_mut(), &commit, &entry, &warnings);
         return Ok(response);
     }
     let pkg = PackageId::new(&registry, &commit.name, commit.commit()).with_artifact(&file);
-    let net = identity.1.clone();
-    let response = proxy_stream(
-        svc,
-        pkg,
-        AuthIdentity(identity.0, net),
-        Action::ReleasesRead,
-        None,
-    )
-    .await?;
+    // §5.3 L3: the range is judged against the tree entry's size, which
+    // `HEAD` already tells this caller; the rule chain still runs below.
+    let (response, ranged) = match asked_range(range.as_deref(), entry.size) {
+        Asked::Unsatisfiable => {
+            return Ok(HttpResponse::RangeNotSatisfiable()
+                .insert_header(accept_ranges)
+                .insert_header((header::CONTENT_RANGE, format!("bytes */{}", entry.size)))
+                .finish());
+        }
+        Asked::Whole => {
+            let net = identity.1.clone();
+            let response = proxy_stream(
+                svc,
+                pkg,
+                AuthIdentity(identity.0, net),
+                Action::ReleasesRead,
+                None,
+            )
+            .await?;
+            (response, None)
+        }
+        Asked::Part(r) => {
+            let req = proxy_request(&identity, pkg.clone(), Action::ReleasesRead);
+            let (response, ranged) = svc.handle_range(req, r).await.map_err(AppError::from)?;
+            let response = proxy_answer(&svc, pkg, &identity.0, response, None).await?;
+            (response, ranged.then_some(r))
+        }
+    };
     let mut response = with_error_message(response).await;
     if response.status().is_success() {
         file_headers(response.headers_mut(), &commit, &entry, &warnings);
+        response
+            .headers_mut()
+            .insert(accept_ranges.0, accept_ranges.1);
+        if let Some(r) = ranged {
+            response = partial(response, r, entry.size);
+        }
     }
     Ok(response)
 }
@@ -849,9 +931,11 @@ async fn resolve_answer(
     ),
     responses(
         (status = 200, description = "The file, with `X-Repo-Commit`, `X-Linked-Etag`, `X-Linked-Size`", body = ArtifactBytes, content_type = "application/octet-stream"),
+        (status = 206, description = "`Range: bytes=N-` or `bytes=N-M`: those bytes, with `Content-Range`; a closed range once the file is verified", body = ArtifactBytes, content_type = "application/octet-stream"),
         (status = 400, description = "Traversal in the revision or the path"),
         (status = 403, description = "Refused: grant, policy, format or ref rule (`X-Error-Message`)"),
         (status = 404, description = "No such repository, revision or file (upstream's `X-Error-Code`)"),
+        (status = 416, description = "`Range` starts at or past the end; `Content-Range: bytes */<size>`"),
         (status = 429, description = "The transfer budget is full; `Retry-After`"),
     ),
     security(("bearer_token" = [])),
@@ -868,7 +952,12 @@ pub async fn hf_resolve(
     svc: web::Data<Arc<ProxyService>>,
 ) -> HttpResponse {
     let head = req.method() == Method::HEAD;
-    respond(resolve_answer(svc, identity, head, path.into_inner()).await)
+    let range = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    respond(resolve_answer(svc, identity, (head, range), path.into_inner()).await)
 }
 
 #[cfg(test)]

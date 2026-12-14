@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
@@ -24,8 +26,8 @@ use batlehub_core::{
 const DOCUMENT_CAP: usize = 32 * 1024 * 1024;
 
 /// A file body that sends nothing for this long is cut: a stall counts as a
-/// reset on this kind, before the client's own 10 s read timeout fires
-/// (RFC 0058 §5.3 L2). Until resume lands (phase 3) the cut fails the fill.
+/// reset on this kind, before the client's own 10 s read timeout fires, and
+/// is resumed (RFC 0058 §5.3 L2).
 const BODY_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `stream`, ended with an error once no chunk arrives for `idle`.
@@ -53,6 +55,159 @@ fn idle_cut(
     ))
 }
 
+/// The most resumes in a row that bring no byte before a transfer fails.
+const MAX_STALLS: u32 = 3;
+
+/// The longest `Retry-After` honoured between two resumes.
+const RETRY_AFTER_MAX: u64 = 60;
+
+/// One file's transfer across legs (RFC 0058 §5.3 L2). A leg that errors,
+/// idles for [`BODY_IDLE`] or ends short of the length the first answer
+/// announced is resumed with `GET` on `resolve` again (a fresh signed CDN
+/// URL), `Range: bytes=<offset>-` and `If-Range: <the first ETag>`; only a
+/// `206` at `offset` is appended, so each byte is yielded once and the
+/// caller's hash covers the whole file.
+struct Transfer {
+    http: UpstreamClient,
+    basic_auth: Option<(String, String)>,
+    url: String,
+    registry: Arc<str>,
+    idle: std::time::Duration,
+    validator: Option<String>,
+    /// The file's length, when the first answer said.
+    total: Option<u64>,
+    /// The bytes yielded so far, plus the starting offset.
+    offset: u64,
+    body: Option<batlehub_core::ports::ByteStream>,
+    /// Resumes since the last byte arrived.
+    stalls: u32,
+    /// A failed resume's `Retry-After`, for the next wait.
+    retry_after: Option<u64>,
+}
+
+impl Transfer {
+    fn leg(&self) -> UpstreamRequest {
+        let mut req = self
+            .http
+            .basic_auth_get(&self.basic_auth, &self.url)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if self.offset > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={}-", self.offset));
+        }
+        if let Some(v) = &self.validator {
+            req = req.header(reqwest::header::IF_RANGE, v.as_str());
+        }
+        req
+    }
+
+    /// A `206` that starts at `offset`: its `Content-Range` total (`None`
+    /// for `*`); anything else is another object's bytes.
+    fn ranged_total(&self, resp: &reqwest::Response) -> Result<Option<u64>, String> {
+        let refused = || {
+            format!(
+                "the Hub did not answer the file from byte {} (status {}); \
+                 the bytes already sent belong to another object",
+                self.offset,
+                resp.status()
+            )
+        };
+        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(refused());
+        }
+        // `bytes <start>-<end>/<total|*>`
+        let range = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("bytes "))
+            .ok_or_else(refused)?;
+        let (span, total) = range.split_once('/').ok_or_else(refused)?;
+        let start: u64 = span
+            .split_once('-')
+            .and_then(|(s, _)| s.parse().ok())
+            .ok_or_else(refused)?;
+        if start != self.offset {
+            return Err(refused());
+        }
+        Ok(total.parse().ok())
+    }
+
+    fn count(&self, outcome: &'static str) {
+        metrics::counter!("batlehub_upstream_resumes_total",
+            "registry" => self.registry.to_string(), "outcome" => outcome)
+        .increment(1);
+    }
+
+    /// The next chunk, across as many legs as it takes; `None` at the end.
+    async fn next(&mut self) -> Option<Result<bytes::Bytes, CoreError>> {
+        use futures::StreamExt as _;
+        loop {
+            let cause = match self.body.as_mut() {
+                Some(body) => match body.next().await {
+                    Some(Ok(chunk)) => {
+                        if !chunk.is_empty() {
+                            self.offset += chunk.len() as u64;
+                            self.stalls = 0;
+                        }
+                        return Some(Ok(chunk));
+                    }
+                    Some(Err(e)) => e.to_string(),
+                    None => match self.total {
+                        Some(total) if self.offset < total => {
+                            format!("the body ended at byte {} of {total}", self.offset)
+                        }
+                        _ => return None,
+                    },
+                },
+                None => "the resume was not answered".to_owned(),
+            };
+            self.body = None;
+            if self.stalls >= MAX_STALLS {
+                self.count("exhausted");
+                return Some(Err(CoreError::Registry(format!(
+                    "the Hub transfer stopped at byte {} after {MAX_STALLS} resumes \
+                     without progress: {cause}",
+                    self.offset
+                ))));
+            }
+            // The first resume is immediate; later ones are spread so a blip
+            // does not send every running fill back at once.
+            if self.stalls > 0 {
+                let ms = match self.retry_after.take() {
+                    Some(s) => s.min(RETRY_AFTER_MAX) * 1000,
+                    None => rand::random_range(1000..4000),
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+            self.stalls += 1;
+            tracing::info!(registry = %self.registry, offset = self.offset, %cause, "resuming a Hub transfer");
+            let resp = match self.leg().send().await {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            if !resp.status().is_success() {
+                self.retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()?.trim().parse().ok());
+                continue;
+            }
+            match self.ranged_total(&resp) {
+                Ok(total) => self.total = self.total.or(total),
+                Err(e) => {
+                    self.count("refused");
+                    return Some(Err(CoreError::Registry(e)));
+                }
+            }
+            self.count("resumed");
+            self.body = Some(idle_cut(
+                Box::pin(resp.bytes_stream().map_err(to_registry_error)),
+                self.idle,
+            ));
+        }
+    }
+}
+
 /// The longest `X-Error-Code` / `X-Error-Message` kept from upstream.
 const ERROR_HEADER_MAX: usize = 512;
 
@@ -72,6 +227,10 @@ pub struct HuggingfaceRegistryClient {
     /// The model card's read (`fetch_linked_readme`): the credential on the
     /// Hub's origin only, every redirect checked by hand.
     readme: (reqwest::Client, reqwest::Client),
+    /// The registry's name, the `registry` label of the resume metric.
+    registry: Arc<str>,
+    /// [`BODY_IDLE`], shorter in tests.
+    idle: std::time::Duration,
 }
 
 /// A repository name split into the URL pieces the Hub uses.
@@ -168,11 +327,16 @@ fn next_cursor(headers: &reqwest::header::HeaderMap) -> Option<String> {
 }
 
 impl HuggingfaceRegistryClient {
-    pub fn new(base_url: impl Into<String>, opts: &UpstreamHttpOptions) -> Result<Self, CoreError> {
+    pub fn new(
+        base_url: impl Into<String>,
+        registry: &str,
+        opts: &UpstreamHttpOptions,
+    ) -> Result<Self, CoreError> {
         let http = new_http_client(Some(10), opts).map_err(CoreError::Other)?;
         let readme = no_redirect_client_pair(opts)?;
         Ok(Self::from_parts(
             base_url,
+            registry,
             http,
             opts.basic_auth.clone(),
             readme,
@@ -181,6 +345,7 @@ impl HuggingfaceRegistryClient {
 
     pub(super) fn from_parts(
         base_url: impl Into<String>,
+        registry: &str,
         http: UpstreamClient,
         basic_auth: Option<(String, String)>,
         readme: (reqwest::Client, reqwest::Client),
@@ -190,7 +355,15 @@ impl HuggingfaceRegistryClient {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             basic_auth,
             readme,
+            registry: Arc::from(registry),
+            idle: BODY_IDLE,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_idle(mut self, idle: std::time::Duration) -> Self {
+        self.idle = idle;
+        self
     }
 
     fn api_url(&self, rp: &RepoPath<'_>, tail: &str) -> String {
@@ -432,19 +605,60 @@ impl RegistryClient for HuggingfaceRegistryClient {
     /// [`UpstreamClient`]. The content is addressed by commit and `oid`, so
     /// upstream's `cache-control: no-store` is never reported (RFC 0058 §5.3 L7).
     async fn fetch_artifact(&self, pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        self.fetch_artifact_from(pkg, 0).await
+    }
+
+    /// The file from `offset`, as a stream that resumes itself when a leg is
+    /// cut (RFC 0058 §5.3 L2): see [`Transfer`].
+    async fn fetch_artifact_from(
+        &self,
+        pkg: &PackageId,
+        offset: u64,
+    ) -> Result<FetchedArtifact, CoreError> {
         let rp = repo_path(&pkg.name)?;
         let path = pkg.artifact.as_deref().ok_or_else(|| {
             CoreError::InvalidInput(format!("{}: a Hub file is named by its path", pkg.name))
         })?;
-        let req = self
-            .get(&self.resolve_url(&rp, &pkg.version, path))
-            .header(reqwest::header::ACCEPT_ENCODING, "identity");
-        let resp = self.send(req).await?;
+        let mut t = Transfer {
+            http: self.http.clone(),
+            basic_auth: self.basic_auth.clone(),
+            url: self.resolve_url(&rp, &pkg.version, path),
+            registry: Arc::clone(&self.registry),
+            idle: self.idle,
+            validator: None,
+            total: None,
+            offset,
+            body: None,
+            stalls: 0,
+            retry_after: None,
+        };
+        let resp = self.send(t.leg()).await?;
+        // A strong validator only: `If-Range` refuses a weak one (RFC 9110 §13.1.5).
+        t.validator = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.starts_with("W/"))
+            .map(str::to_owned);
+        if offset == 0 {
+            t.total = resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()?.parse().ok());
+        } else {
+            t.total = t.ranged_total(&resp).map_err(CoreError::Registry)?;
+        }
+        t.body = Some(idle_cut(
+            Box::pin(resp.bytes_stream().map_err(to_registry_error)),
+            t.idle,
+        ));
         Ok(FetchedArtifact {
-            stream: idle_cut(
-                Box::pin(resp.bytes_stream().map_err(to_registry_error)),
-                BODY_IDLE,
-            ),
+            stream: Box::pin(futures::stream::unfold(Some(t), |t| async move {
+                let mut t = t?;
+                let item = t.next().await?;
+                let more = item.is_ok();
+                Some((item, more.then_some(t)))
+            })),
             cache_control: None,
         })
     }
@@ -547,6 +761,8 @@ mod readme_tests {
                     .unwrap();
                 (plain.clone(), plain)
             },
+            registry: Arc::from("hf"),
+            idle: BODY_IDLE,
         };
         let meta = client
             .resolve_metadata(&PackageId::new("hf", "a/card", sha))

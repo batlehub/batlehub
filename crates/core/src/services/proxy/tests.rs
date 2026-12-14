@@ -4918,3 +4918,289 @@ async fn introspection_reads_at_most_the_scan_cap_stored_size_or_not() {
     let data = read(body, None, cap).await.unwrap();
     assert_eq!(data.len() as u64, 2 * MIB);
 }
+
+// ── RFC 0058 §5.3 L4: content already held is linked, not fetched ──────────
+
+/// A content-addressed store: `link_content` points a key at `blob/<hash>`
+/// when that blob is there.
+struct Linking(Arc<MemStorage>);
+
+#[async_trait]
+impl StorageBackend for Linking {
+    async fn store(&self, key: &str, data: Bytes, meta: StorageMeta) -> Result<(), CoreError> {
+        self.0.store(key, data, meta).await
+    }
+    async fn link_content(&self, key: &str, hash: &str, _size: u64) -> Result<bool, CoreError> {
+        let blob = self
+            .0
+            .data
+            .lock()
+            .unwrap()
+            .get(&format!("blob/{hash}"))
+            .cloned();
+        let Some(blob) = blob else { return Ok(false) };
+        self.0.data.lock().unwrap().insert(key.to_owned(), blob);
+        Ok(true)
+    }
+    async fn retrieve(&self, key: &str) -> Result<Option<StoredArtifact>, CoreError> {
+        self.0.retrieve(key).await
+    }
+    async fn exists(&self, key: &str) -> Result<bool, CoreError> {
+        self.0.exists(key).await
+    }
+    async fn delete(&self, key: &str) -> Result<bool, CoreError> {
+        self.0.delete(key).await
+    }
+    async fn delete_by_prefix(&self, prefix: &str) -> Result<usize, CoreError> {
+        self.0.delete_by_prefix(prefix).await
+    }
+    async fn stat_by_prefix(&self, prefix: &str) -> Result<(u64, u64), CoreError> {
+        self.0.stat_by_prefix(prefix).await
+    }
+    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, CoreError> {
+        self.0.list_keys(prefix).await
+    }
+}
+
+/// A Hub file whose `lfs.oid` is `sha256(BODY)`; fetching it is the bug.
+struct LfsFile;
+
+#[async_trait]
+impl RegistryClient for LfsFile {
+    fn registry_type(&self) -> &str {
+        "huggingface"
+    }
+    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+        let mut meta = PackageMetadata::minimal(
+            pkg.clone(),
+            serde_json::json!({ "size": BODY.len(), "lfs": true }),
+        );
+        meta.checksum = Some(sha256_hex(BODY));
+        Ok(meta)
+    }
+    async fn fetch_artifact(&self, _pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        Err(CoreError::Registry(
+            "fetched although the content is held".into(),
+        ))
+    }
+}
+
+fn linking_proxy(blob_held: bool) -> (ProxyService, Arc<MemStorage>, Arc<SpyArtifactMeta>) {
+    let mem = MemStorage::new();
+    if blob_held {
+        mem.data.lock().unwrap().insert(
+            format!("blob/{}", sha256_hex(BODY)),
+            Bytes::from_static(BODY),
+        );
+    }
+    let meta = SpyArtifactMeta::new();
+    let mut svc = proxy("hf", Arc::new(LfsFile), SpyRepo::new(), vec![]);
+    svc.storage = Arc::new(Linking(Arc::clone(&mem)));
+    svc.artifact_meta = meta.clone();
+    (svc, mem, meta)
+}
+
+#[tokio::test]
+async fn an_lfs_file_already_held_is_linked_and_served_without_a_fetch() {
+    let (svc, mem, meta) = linking_proxy(true);
+    let Ok(ProxyResponse::Stream(stream)) = svc.handle(req("hf")).await else {
+        panic!("served from the held blob");
+    };
+    let served = crate::ports::collect_byte_stream(stream).await.unwrap();
+    assert_eq!(&served[..], BODY);
+    let key = format!("artifact:{}", req("hf").package_id.cache_key());
+    assert!(mem.data.lock().unwrap().contains_key(&key));
+    assert_eq!(meta.recorded_keys(), vec![key]);
+}
+
+#[tokio::test]
+async fn an_lfs_file_not_held_is_fetched() {
+    let (svc, _, _) = linking_proxy(false);
+    let err = svc
+        .handle(req("hf"))
+        .await
+        .err()
+        .expect("the fetch is reached");
+    assert!(err.to_string().contains("fetched although"), "{err}");
+}
+
+/// Records the net value of every gauge.
+#[derive(Default)]
+struct GaugeSum(Arc<Mutex<f64>>);
+
+struct SumFn(Arc<Mutex<f64>>);
+
+impl metrics::GaugeFn for SumFn {
+    fn increment(&self, v: f64) {
+        *self.0.lock().unwrap() += v;
+    }
+    fn decrement(&self, v: f64) {
+        *self.0.lock().unwrap() -= v;
+    }
+    fn set(&self, v: f64) {
+        *self.0.lock().unwrap() = v;
+    }
+}
+
+impl metrics::Recorder for GaugeSum {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        metrics::Counter::noop()
+    }
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        assert_eq!(key.name(), "batlehub_proxy_fill_bytes_in_flight");
+        metrics::Gauge::from_arc(Arc::new(SumFn(Arc::clone(&self.0))))
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+#[test]
+fn bytes_in_flight_are_given_back_when_the_fill_ends() {
+    let rec = GaugeSum::default();
+    let during = metrics::with_local_recorder(&rec, || {
+        let mut guard = super::cache::BytesInFlight {
+            registry: Arc::from("reg"),
+            bytes: 0,
+        };
+        guard.add(5);
+        guard.add(7);
+        let during = *rec.0.lock().unwrap();
+        drop(guard);
+        during
+    });
+    assert_eq!(during, 12.0);
+    assert_eq!(*rec.0.lock().unwrap(), 0.0);
+}
+
+// ── RFC 0058 §5.3 L3: `Range` during a fill ────────────────────────────────
+
+/// A Hub file whose upstream body arrives as the test sends it, and whose
+/// ranged fetches are recorded.
+struct GatedFile {
+    body: Mutex<Option<tokio::sync::mpsc::Receiver<Result<Bytes, CoreError>>>>,
+    from: Mutex<Vec<u64>>,
+}
+
+#[async_trait]
+impl RegistryClient for GatedFile {
+    fn registry_type(&self) -> &str {
+        "huggingface"
+    }
+    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+        let mut meta = PackageMetadata::minimal(pkg.clone(), serde_json::json!({}));
+        meta.checksum = Some(sha256_hex(BODY));
+        Ok(meta)
+    }
+    async fn fetch_artifact(&self, _pkg: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        let rx = self.body.lock().unwrap().take().expect("fetched once");
+        Ok(FetchedArtifact {
+            stream: Box::pin(stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|c| (c, rx))
+            })),
+            cache_control: None,
+        })
+    }
+    async fn fetch_artifact_from(
+        &self,
+        _pkg: &PackageId,
+        offset: u64,
+    ) -> Result<FetchedArtifact, CoreError> {
+        self.from.lock().unwrap().push(offset);
+        Ok(FetchedArtifact {
+            stream: Box::pin(stream::once(async { Ok(Bytes::from_static(b"tail")) })),
+            cache_control: None,
+        })
+    }
+}
+
+fn gated_proxy() -> (
+    Arc<ProxyService>,
+    Arc<GatedFile>,
+    tokio::sync::mpsc::Sender<Result<Bytes, CoreError>>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let client = Arc::new(GatedFile {
+        body: Mutex::new(Some(rx)),
+        from: Mutex::default(),
+    });
+    let svc = proxy("hf", client.clone(), SpyRepo::new(), vec![]);
+    (Arc::new(svc), client, tx)
+}
+
+/// q21: a closed range during a fill is answered only once the fill is
+/// verified and stored, never from bytes the digest has not covered.
+#[tokio::test]
+async fn a_closed_range_during_a_fill_waits_for_the_end() {
+    let (svc, _, tx) = gated_proxy();
+    let range = ByteRange {
+        start: 4,
+        end: Some(7),
+    };
+    let asked = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        async move { svc.handle_range(req("hf"), range).await }
+    });
+    for b in BODY.chunks(5) {
+        tx.send(Ok(Bytes::copy_from_slice(b))).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!asked.is_finished(), "answered before the fill ended");
+    drop(tx);
+    let (response, ranged) = tokio::time::timeout(Duration::from_secs(5), asked)
+        .await
+        .expect("answered once the fill ends")
+        .unwrap()
+        .unwrap();
+    assert!(ranged);
+    let body = crate::ports::collect_byte_stream(response.into_stream().ok().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(&body[..], &BODY[4..=7]);
+}
+
+/// q58: `bytes=N-` more than a segment past what the fill has received is
+/// fetched from `N` for this request, not parked behind the fill.
+#[tokio::test]
+async fn a_range_beyond_the_fill_is_fetched_uncached_from_its_offset() {
+    let (svc, client, _tx) = gated_proxy();
+    let start = crate::ports::FILL_SEGMENT_BYTES as u64 + 10;
+    let (response, ranged) = tokio::time::timeout(
+        Duration::from_secs(5),
+        svc.handle_range(req("hf"), ByteRange { start, end: None }),
+    )
+    .await
+    .expect("not parked behind the fill")
+    .unwrap();
+    assert!(ranged);
+    let body = crate::ports::collect_byte_stream(response.into_stream().ok().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"tail");
+    assert_eq!(*client.from.lock().unwrap(), vec![start]);
+}

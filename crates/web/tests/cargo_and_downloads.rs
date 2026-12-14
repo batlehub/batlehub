@@ -348,6 +348,27 @@ async fn proxy_npm_tarball_accessible_by_user() {
     assert!(std::str::from_utf8(&body).unwrap().contains("lodash"));
 }
 
+/// RFC 0058 §14 q4: only the huggingface kind answers `Range`; an npm
+/// tarball is `200` whole, cold and cached.
+#[actix_web::test]
+async fn proxy_npm_tarball_ignores_range() {
+    let app = make_app(InMemoryRepo::new()).await;
+    let mut whole = None;
+    for _ in 0..2 {
+        let req = TestRequest::get()
+            .uri("/proxy/npm/lodash/4.17.21/tarball")
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .insert_header(("Range", "bytes=2-4"))
+            .to_request();
+        let resp = call_service(&app, req).await;
+        assert_eq!(resp.status(), 200);
+        assert!(resp.headers().get("content-range").is_none());
+        let body = actix_web::test::read_body(resp).await;
+        assert!(body.len() > 3);
+        assert_eq!(whole.get_or_insert_with(|| body.clone()), &body);
+    }
+}
+
 //
 // `…/{version}/tarball`, `…/{version}/download` and `…/{version}/vsix` end in a
 // verb, because that is the address the package manager is specified to fetch.

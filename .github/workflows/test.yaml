@@ -1029,6 +1029,12 @@ jobs:
           # and .NET and Terraform for RFC 0040's kinds; pnpm, yarn 4,
           # micromamba, php + composer and ansible-core are installed by the suite.
           - suite: client_setup
+          # huggingface: RFC 0058 §6.8 cases 11–13 — huggingface_hub and hf_xet
+          # in a run-local virtualenv built with uv (installed below), against
+          # the mock Hub of perf/mock-upstream (built by the suite in release)
+          # serving a 6 GiB file: ~18 GiB of disk across the instance's
+          # storage and the clients' caches, each deleted once hashed.
+          - suite: huggingface
     services:
       postgres:
         image: postgres:17-alpine
@@ -1109,7 +1115,7 @@ jobs:
           mise --version
       - name: Install uv
         # db_calls: psycopg, to mint the PAT its token-auth scenarios present.
-        if: matrix.suite == 'galaxy' || matrix.suite == 'db_calls' || matrix.suite == 'client_setup'
+        if: matrix.suite == 'galaxy' || matrix.suite == 'db_calls' || matrix.suite == 'client_setup' || matrix.suite == 'huggingface'
         run: |
           # From the release archive rather than the `curl | sh` installer:
           # one URL, one version, and nothing else enters the runner. The

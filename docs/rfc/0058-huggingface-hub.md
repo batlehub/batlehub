@@ -2532,7 +2532,8 @@ are left as accepted; these notes win where they disagree.
 | --- | --- |
 | 1 | Built 2026-12-14; closed-world `huggingface` and `authz.sh live:huggingface` green against `huggingface.co` |
 | 2 | Built 2026-12-14; heavy case 7 in the closed-world `huggingface` phase |
-| 3–7 | Not started |
+| 3 | Built 2026-12-14; `tests/heavy/huggingface.sh` cases 11–13 green at 1 GiB against the mock Hub |
+| 4–7 | Not started |
 
 ### 16.1 Phase 1: the kind, the read side, the memory controls
 
@@ -2652,6 +2653,57 @@ phase 2 added is the two cases phase 1 did not see.
   mock, and a card that declares no licence is refused only under
   `allow_unknown = false`, as on every kind; §4.5's mock line saying
   otherwise was wrong.
+
+### 16.3 Phase 3: large files
+
+**What a real client found.** Case 13 as first written passed, and showed
+that a file over `max_artifact_size_bytes` was refused only once the fill
+had streamed it up to the limit: the client received all but the last MiB,
+and each of its retries cost another ranged upstream read. The tree gives the
+size before any byte, so `hf_file` now refuses such a file at once, `HEAD`
+and `GET` alike, with *<path> of <repo> is <n> bytes, above the <limit>-byte
+limit of registry '<reg>'*, and nothing is fetched.
+
+**Where the build differs.**
+
+- **`fetch_artifact_from(pkg, offset)`** takes neither `meta` nor a
+  validator. The resume of L2 lives inside the Hub client: its stream holds
+  the first answer's strong `ETag` and length, and on a reset, a 10 s idle,
+  or a body short of the length, it sends `GET` on `resolve` again (a fresh
+  signed URL), not a `HEAD` then a `GET`, with `Range` and `If-Range`. A weak
+  or absent `ETag` resumes without `If-Range` and accepts only a `206` at the
+  offset; the final SHA-256 is then the only check that the object did not
+  change. The core uses `fetch_artifact_from` only for the uncached range of
+  L3. `CoordinateGuard`, `FanoutRegistryClient` and `OfflineRegistryClient`
+  forward it; the builder's chain has no other wrapper.
+- **Fills are not keyed on the `oid`.** Artifact keys stay
+  (registry, repository, commit, path), which eviction, purge and the
+  Explorer read. Instead `StorageBackend::link_content` maps a new key onto a
+  `blob/<sha256>` the router already holds, so an LFS file unchanged between
+  two commits is fetched once. Two fills of one `oid` running at the same
+  time under two commits still both fetch it. Linking is skipped above the
+  registry's own limit, because the blob may be another registry's.
+- **`Range` reaches the core through a task-local** around
+  `ProxyService::handle`, not a field of `ProxyRequest` (built in about 45
+  places), so every check of `handle` stays on the path. "Beyond what the
+  fill has written" (q58) is more than one segment past the bytes the fill
+  has received; such a `bytes=N-` is served uncached under a permit. A cold
+  `bytes=N-` with `N` past the first segment therefore starts the fill and
+  also reads the range uncached. A multi-range, suffix or malformed header is
+  answered `200` whole; the `416` is decided in the handler after the grants,
+  the ref and the rule chain.
+- **Metrics**: `batlehub_upstream_resumes_total{registry, outcome}`,
+  `batlehub_proxy_fill_bytes_in_flight{registry}` (all kinds, given back on
+  every way a fill ends), and the `registry` label on
+  `batlehub_proxy_fill_active` (in the changelog).
+- **Heavy cases.** Case 12's "the tap cut once mid-body" is `curl -C -`
+  through the tap (the tap cannot cut a body), which proves a `206` from a
+  mid-file offset and a reassembled file with the right SHA-256. The live
+  probe of `Range`/`If-Range` on a `cas-bridge` URL (case 11) is not run.
+- **Soak**: three arms on a 64 MiB file of the mock (`HEAD`, closed 1 MiB
+  ranges, open ranges in the last MiB); an arm's own check now fails the load
+  (`checks{declared:yes}` above 98 %), not only the pre-flight.
+- **Shortcuts left in code**: a ranged cache hit opens the stored file twice.
 
 ## 17. References and sources
 

@@ -416,7 +416,7 @@ fn make_one(
             url, opts,
         )?),
         RegistryKind::Huggingface => Arc::new(
-            batlehub_adapters::registry::HuggingfaceRegistryClient::new(url, opts)?,
+            batlehub_adapters::registry::HuggingfaceRegistryClient::new(url, registry_name, opts)?,
         ),
         // No upstream client: a caffeine registry is local only (RFC 0055
         // §6.5). The kind still needs a client for `registry_type`, so it gets

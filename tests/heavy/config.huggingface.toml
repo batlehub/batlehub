@@ -1,0 +1,83 @@
+# Server configuration for the heavy Hugging Face large-file suite
+# (tests/heavy/huggingface.sh, RFC 0058 §6.8 cases 11–13). See
+# tests/heavy/config.npm.toml for the env-var conventions; `${HEAVY_RUN}` keeps
+# each run's registries out of the last one's, and `${HEAVY_HF_UPSTREAM}` is
+# the mock Hub (perf/mock-upstream) the suite starts — its root, because a
+# huggingface upstream is the Hub's root, never a path under it.
+#
+# Anonymous upstream: the mock serves no token, so the server warns
+# `huggingface.anonymous-upstream` at startup, as it should.
+
+[server]
+host = "127.0.0.1"
+port = 8230
+roles = ["proxy"]
+# Fixed, so the transfer budget the memory assertion of case 11 reads is the
+# same on a runner and in a dev container whose cgroup says otherwise:
+# min(1024 − 320, 40 % × 1024) / 8 = 51 permits, 408 MiB.
+memory_limit_bytes = 1073741824
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 5
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+[storage]
+type = "filesystem"
+# Overridden per run by PROXY_CACHE__STORAGE__PATH (lib.sh).
+path = "./tmp/heavy-huggingface-storage"
+
+# Cases 11 and 12: one registry each, so case 12's fill is a fresh one.
+[[registries]]
+type = "huggingface"
+name = "hf-big-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = 50000000000
+
+[registries.cache]
+max_size_bytes = 50000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries]]
+type = "huggingface"
+name = "hf-join-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = 50000000000
+
+[registries.cache]
+max_size_bytes = 50000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+# Case 13: the cap one byte under the file.
+[[registries]]
+type = "huggingface"
+name = "hf-cap-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = ${HEAVY_HF_CAP_BYTES}
+
+[registries.cache]
+max_size_bytes = 50000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]

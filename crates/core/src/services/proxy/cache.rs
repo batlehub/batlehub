@@ -11,7 +11,7 @@ use futures::{stream, StreamExt};
 
 use crate::entities::{AccessEvent, PackageMetadata, RegistryKind};
 use crate::error::CoreError;
-use crate::ports::{ArtifactMetaRecord, ByteStream, Phase, RegistryClient};
+use crate::ports::{ArtifactMetaRecord, ByteStream, Phase, RegistryClient, FILL_SEGMENT_BYTES};
 use crate::services::cache_control::parse_cache_control;
 use crate::services::hot_config::{IntegrityPolicy, S3_PART_CEILING_BYTES};
 use crate::services::integrity::{IntegrityOutcome, StreamingVerifier};
@@ -64,6 +64,29 @@ fn budget_identity(req: &ProxyRequest) -> String {
         .clone()
         .or_else(|| req.ip_address.clone())
         .unwrap_or_else(|| "anonymous".to_owned())
+}
+
+/// This fill's share of `batlehub_proxy_fill_bytes_in_flight`, given back on
+/// drop, so a fill that ends by any path (done, error, panic, cancel) leaks
+/// none of it.
+pub(super) struct BytesInFlight {
+    pub(super) registry: Arc<str>,
+    pub(super) bytes: u64,
+}
+
+impl BytesInFlight {
+    pub(super) fn add(&mut self, n: u64) {
+        self.bytes = self.bytes.saturating_add(n);
+        metrics::gauge!("batlehub_proxy_fill_bytes_in_flight", "registry" => Arc::clone(&self.registry))
+            .increment(n as f64);
+    }
+}
+
+impl Drop for BytesInFlight {
+    fn drop(&mut self) {
+        metrics::gauge!("batlehub_proxy_fill_bytes_in_flight", "registry" => Arc::clone(&self.registry))
+            .decrement(self.bytes as f64);
+    }
 }
 
 fn artifact_key_for(req: &ProxyRequest) -> String {
@@ -121,9 +144,34 @@ impl ProxyService {
         // cache hit. The hash is computed by streaming the stored bytes through a
         // `StreamingVerifier` (memory stays bounded regardless of artifact size);
         // a verified entry is then re-opened from storage to serve.
+        // Under `verify_on_serve` a range is not answered: the file is
+        // re-hashed whole and served `200` (§14 q21; config refuses the pair
+        // on the one kind that asks, q49).
         let response_stream = if integrity.enabled && integrity.verify_on_serve {
             self.reverify_on_serve(&req, &artifact_key, artifact.stream, timing)
                 .await?
+        } else if let Some(range) = super::range::asked() {
+            tracing::debug!(key = %artifact_key, start = range.start, end = ?range.end, "ranged read: cache hit");
+            let stream = match range.start {
+                0 => artifact.stream,
+                // shortcut: the lookup's stream from 0 is dropped and the
+                // file reopened at the offset (one extra open); pass the
+                // offset to `fresh_cached_artifact` if S3 GETs show it.
+                start => {
+                    drop(artifact);
+                    self.storage
+                        .retrieve_from(&artifact_key, start)
+                        .await?
+                        .ok_or_else(|| {
+                            CoreError::Registry(format!(
+                                "artifact '{artifact_key}' vanished during a ranged read"
+                            ))
+                        })?
+                        .stream
+                }
+            };
+            super::range::answered();
+            super::range::bounded(stream, range)
         } else {
             artifact.stream
         };
@@ -321,12 +369,23 @@ impl ProxyService {
         // store-then-serve: streaming never hands out bytes it would hold.
         let hold = self.hot.read().await.security.contains_key(registry_name);
 
+        // RFC 0058 §5.3 L4: an LFS file whose bytes another commit already
+        // stored is linked, not fetched. The verdict gate ran in the rule
+        // chain before this, on this coordinate, so linking skips no hold.
+        let is_hf = client.registry_type() == RegistryKind::Huggingface.as_str();
+        if is_hf && integrity.enabled && !refresh {
+            if let Some(served) = self
+                .serve_linked(&req, &metadata, &artifact_key, integrity, limit, timing)
+                .await
+            {
+                return served;
+            }
+        }
+
         // RFC 0058 §5.3 L5: a huggingface fill holds a transfer-budget permit
         // from before its first byte. A request that would join a running
         // fill takes none; one that waited and then joined drops its own.
-        let permit = match client.registry_type() == RegistryKind::Huggingface.as_str()
-            && !self.fills.is_running(&artifact_key)
-        {
+        let permit = match is_hf && !self.fills.is_running(&artifact_key) {
             true => Some(
                 self.fills
                     .budget()
@@ -390,20 +449,60 @@ impl ProxyService {
             }
         };
 
-        let stream = match Arc::clone(&fill).serve(hold).await? {
-            fill::Served::Stream(stream) => first_byte_timed(stream, &fill, timing.start),
-            fill::Served::FromStorage => {
-                self.storage
-                    .retrieve(&artifact_key)
+        // RFC 0058 §5.3 L3: `bytes=N-` joins the fill at `N`; a closed range
+        // waits for the end, so it is never a complete answer of unchecked
+        // bytes (§14 q21).
+        let range = super::range::asked();
+        let wait_for_end = hold || range.is_some_and(|r| r.end.is_some());
+        let from = match range {
+            Some(r) if !wait_for_end => r.start,
+            _ => 0,
+        };
+        // "Beyond": more than one segment past what the fill has received,
+        // a fill restarted from zero after a takeover or a client
+        // reconnecting high. Parked behind it, the reader would outlast the
+        // client's read timeout, so it is fetched from `N` for itself (q58).
+        let beyond = from > fill.received() + FILL_SEGMENT_BYTES as u64;
+        let served = match beyond {
+            true => None,
+            false => Some(Arc::clone(&fill).serve_from(wait_for_end, from).await?),
+        };
+        let stream = match served {
+            None => {
+                tracing::debug!(key = %artifact_key, start = from, "ranged read: beyond the fill, uncached");
+                let stream = self.fetch_uncached_from(&req, &client, from, limit).await?;
+                super::range::answered();
+                stream
+            }
+            Some(fill::Served::Stream(stream)) => {
+                if range.is_some() {
+                    tracing::debug!(key = %artifact_key, start = from, "ranged read: joined the fill");
+                    super::range::answered();
+                }
+                first_byte_timed(stream, &fill, timing.start)
+            }
+            Some(fill::Served::FromStorage) => {
+                let start = range.map_or(0, |r| r.start);
+                let stream = self
+                    .storage
+                    .retrieve_from(&artifact_key, start)
                     .await?
                     .ok_or_else(|| {
                         CoreError::Registry(format!(
                             "artifact '{artifact_key}' vanished immediately after caching"
                         ))
                     })?
-                    .stream
+                    .stream;
+                match range {
+                    Some(range) => {
+                        tracing::debug!(key = %artifact_key, start, end = ?range.end, "ranged read: waited for the fill");
+                        super::range::answered();
+                        super::range::bounded(stream, range)
+                    }
+                    None => stream,
+                }
             }
-            fill::Served::NoStore => {
+            Some(fill::Served::NoStore) => {
                 // Upstream forbade caching, so there was nothing to share: the
                 // starter takes the stream its fill already opened, a joiner
                 // fetches for itself.
@@ -455,6 +554,113 @@ impl ProxyService {
         }
         super::finish_request(&timing.registry_label, "allowed", timing.start);
         Ok(ProxyResponse::Stream(stream))
+    }
+
+    /// `Range: bytes=from-` fetched for this request alone (RFC 0058 §5.3
+    /// L3, §14 q58), under a transfer-budget permit held until the stream is
+    /// dropped and cut at `limit`. These bytes are not hash-verified as a
+    /// whole: only the fill's digest covers a file, and this read never ends
+    /// it. That is the RFC's accepted cost of not parking the client.
+    async fn fetch_uncached_from(
+        &self,
+        req: &ProxyRequest,
+        client: &Arc<dyn RegistryClient>,
+        from: u64,
+        limit: u64,
+    ) -> Result<ByteStream, CoreError> {
+        let permit = self
+            .fills
+            .budget()
+            .acquire(TransferClass::Download, &budget_identity(req))
+            .await?;
+        let fetched = client.fetch_artifact_from(&req.package_id, from).await?;
+        let mut left = limit.saturating_sub(from);
+        Ok(Box::pin(fetched.stream.map(move |chunk| {
+            let _held = &permit;
+            let b = chunk?;
+            left = left.checked_sub(b.len() as u64).ok_or_else(|| {
+                CoreError::Registry("ranged read exceeds the artifact size limit".to_owned())
+            })?;
+            Ok(b)
+        })))
+    }
+
+    /// Serve `artifact_key` from content storage already holds under the
+    /// file's LFS `oid` (its bare SHA-256), as a cache hit. `None` when there
+    /// is no such content or linking failed: the caller fills as usual.
+    async fn serve_linked(
+        &self,
+        req: &ProxyRequest,
+        metadata: &PackageMetadata,
+        artifact_key: &str,
+        integrity: &IntegrityPolicy,
+        limit: u64,
+        timing: &RequestTiming,
+    ) -> Option<Result<ProxyResponse, CoreError>> {
+        let oid = metadata.checksum.as_deref().filter(|c| {
+            c.len() == 64
+                && c.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })?;
+        // The blob may be another registry's, fetched under a higher limit:
+        // above this one's, the fill refuses it as it would any other.
+        let size = metadata
+            .extra
+            .get("size")?
+            .as_u64()
+            .filter(|s| *s <= limit)?;
+        match self.storage.link_content(artifact_key, oid, size).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                tracing::warn!(key = %artifact_key, error = %e, "linking held content failed; filling");
+                return None;
+            }
+        }
+        // Deleted between the link and here: a plain miss, so fill.
+        let artifact = match self.storage.retrieve(artifact_key).await {
+            Ok(Some(artifact)) => artifact,
+            Ok(None) => return None,
+            Err(e) => return Some(Err(e)),
+        };
+        let registry_name = req.package_id.registry.as_str();
+        tracing::debug!(key = %artifact_key, "LFS content already held; linked, not fetched");
+        if let Err(e) = self
+            .artifact_meta
+            .record_artifact(ArtifactMetaRecord {
+                key: artifact_key,
+                registry: registry_name,
+                package_name: &req.package_id.name,
+                version: &req.package_id.version,
+                size: Some(size),
+                checksum: Some(oid),
+            })
+            .await
+        {
+            tracing::warn!(key = %artifact_key, error = %e, "record_artifact failed");
+        }
+        self.maybe_introspect_artifact(
+            registry_name,
+            artifact_key,
+            metadata,
+            RegistryKind::Huggingface.as_str(),
+        )
+        .await;
+        let served = self
+            .serve_cache_hit(
+                req.clone(),
+                artifact_key.to_owned(),
+                artifact,
+                integrity,
+                timing,
+            )
+            .await;
+        // A new coordinate for the catalogue, as a fill's is.
+        self.repo.flush_access_events().await;
+        if let Some(cache) = &self.explore_cache {
+            cache.invalidate(Some(registry_name)).await;
+        }
+        Some(served)
     }
 
     /// The detached half of a cold miss: upstream → segments in storage, read
@@ -541,6 +747,10 @@ impl ProxyService {
             instrument_upstream(upstream.stream, limit, verifier, Arc::clone(&outcome_slot));
         // RFC 0058 §5.3 L5: a permit-holding fill whose upstream has not sent
         // 8 MiB within 120 s is cut, so a trickling peer cannot pin a permit.
+        let mut in_flight = BytesInFlight {
+            registry: Arc::clone(&timing.registry_label),
+            bytes: 0,
+        };
         let slow_cut = writer.holds_permit();
         let mut deadline = tokio::time::Instant::now() + SLOW_PEER;
         let mut since_deadline = 0u64;
@@ -559,6 +769,7 @@ impl ProxyService {
             };
             let Some(chunk) = next else { break };
             let chunk = chunk?;
+            in_flight.add(chunk.len() as u64);
             since_deadline += chunk.len() as u64;
             if since_deadline >= PERMIT_BYTES {
                 since_deadline %= PERMIT_BYTES;
@@ -581,6 +792,7 @@ impl ProxyService {
         // segment becomes readable, then promoted onto the artifact key — on
         // the router, assembled straight into `blob/<sha256>`.
         let (count, store_outcome) = writer.seal().await?;
+        drop(in_flight);
         metrics::counter!("batlehub_cached_bytes_total", "registry" => timing.registry_label.clone())
             .increment(store_outcome.size);
         let assembly = Instant::now();

@@ -316,6 +316,21 @@ pub trait StorageBackend: Send + Sync {
         assembled
     }
 
+    /// Make `key` the content already stored under the SHA-256 `content_hash`
+    /// (bare lowercase hex) of `size` bytes, without its bytes being sent
+    /// again: `true` when done, `false` with nothing written when this
+    /// backend holds no such content. Only a content-addressed backend can;
+    /// the default says it cannot.
+    async fn link_content(
+        &self,
+        key: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> Result<bool, CoreError> {
+        let _ = (key, content_hash, size);
+        Ok(false)
+    }
+
     /// [`retrieve`](Self::retrieve) from byte `offset` on: the stream starts
     /// there and `meta.size`, when known, is the length still to come. An
     /// offset at or past the end yields an empty stream. The default reads

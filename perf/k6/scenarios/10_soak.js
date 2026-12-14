@@ -64,6 +64,8 @@ export const options = {
     // failed. A soak whose error rate climbs has already told you something,
     // whatever the memory curve says.
     http_req_failed: ["rate<0.02"],
+    // The verified arms' answers, at the same tolerance.
+    "checks{declared:yes}": ["rate>0.98"],
   },
   // A soak's value is the curve, and summary percentiles hide it. The script
   // reads this file back to report the trend across the run.
@@ -113,6 +115,15 @@ export function mixed() {
   });
 
   check(res, { [`${arm.op} not 5xx`]: (r) => r.status < 500 });
+  // An arm with a `verify` can be wrong in a `2xx` (a range served whole), which
+  // "not 5xx" passes; `declared` holds it to the pre-flight's check.
+  if (arm.verify) {
+    check(
+      res,
+      { [`${arm.op} as declared`]: (r) => arm.expect.includes(r.status) && arm.verify(r, req) },
+      { declared: "yes" },
+    );
+  }
 }
 
 export function setup() {

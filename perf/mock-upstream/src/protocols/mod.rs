@@ -23,7 +23,7 @@ mod galaxy;
 mod godist;
 mod goproxy;
 mod helm;
-mod huggingface;
+pub mod huggingface;
 mod marketplaces;
 mod maven;
 mod mise_java;

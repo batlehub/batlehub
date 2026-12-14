@@ -342,7 +342,10 @@ mod tests {
             other => panic!("a declared licence off the allow list passed: {other:?}"),
         }
         m.extra = serde_json::json!({ "license": "MIT" });
-        assert!(matches!(r.evaluate(&ctx(&id, &m)).await, RuleDecision::Allow));
+        assert!(matches!(
+            r.evaluate(&ctx(&id, &m)).await,
+            RuleDecision::Allow
+        ));
         // A recorded licence still wins over the metadata's.
         let recorded = MemSbomRepo::with("npm", "left-pad", "1.3.0", "AGPL-3.0");
         let r = rule(recorded, &["mit"], &[]);

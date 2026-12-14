@@ -25,9 +25,10 @@
  *                Mostly `[200]`; the miss arm is allowed its `404`.
  *   - `request`  `(n) => {url, method?, body?, headers?}`, where `n` is a
  *                rotation index bounded by the arm's own coordinate space.
- *   - `verify`   optional `(res) => bool`, the pre-flight's second check for
- *                an arm whose failure is a `200` too: git answers a refusal
- *                as an `ERR` pkt-line in a `200`.
+ *   - `verify`   optional `(res, req) => bool`, a second check for an arm
+ *                whose failure is a `200` too: git answers a refusal as an
+ *                `ERR` pkt-line in a `200`, and a range served whole is a
+ *                `200` of the right bytes. `req` is what `request(n)` built.
  *
  * **Every coordinate space is bounded, and that is load-bearing.** A space that
  * grows with the run adds a cache entry, a metadata row and a stored object per
@@ -96,6 +97,20 @@ const CAFFEINE_PACK = encoding.b64decode(
 );
 
 const p = (path) => `${BASE_URL}${path}`;
+
+/**
+ * The mock Hub's large file, `soak-hf/big/model.safetensors`: its size is the
+ * mock's `--hf-big-bytes`, which `perf/scripts/soak.sh` sets to this. A mock
+ * started without it serves 1 MiB, and the ranged arms' pre-flight says so.
+ */
+const HF_BIG_BYTES = Number(__ENV.BATLEHUB_SOAK_HF_BIG_BYTES || 64 * 1024 * 1024);
+const MIB = 1024 * 1024;
+const hfBig = () => p(`/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/big/resolve/main/model.safetensors`);
+/** A `206` of exactly `bytes=start-end` of the large file, and nothing else. */
+const hfRange = (res, start, end) =>
+  res.status === 206 &&
+  res.headers["Content-Range"] === `bytes ${start}-${end}/${HF_BIG_BYTES}` &&
+  res.headers["Content-Length"] === String(end - start + 1);
 
 /// A well-formed store hash for arm index `n`.
 ///
@@ -779,8 +794,8 @@ export const ARMS = [
   // What `hf download` asks, in its order: the revision, the tree, a cold
   // `HEAD` (answered from the tree index, else `paths-info`), the file. The
   // mock's four repositories of one commit each (`protocols/huggingface.rs`);
-  // `main` is a branch, so every answer also carries `MUTABLE_REF`. Phase 1's
-  // minimal arm: the ranged and Xet arms come with RFC 0058 phases 3 and 7.
+  // `main` is a branch, so every answer also carries `MUTABLE_REF`. The Xet
+  // arm comes with RFC 0058 phase 7.
   {
     op: "hf_revision",
     kind: "huggingface",
@@ -866,6 +881,51 @@ export const ARMS = [
         `/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/model${n % 4}/resolve/main/${n % 8 < 4 ? "config.json" : "model.safetensors"}`,
       ),
     }),
+  },
+  // Phase 3's ranged arm (§13): the large file is one cache entry, read by
+  // `HEAD` then 1 MiB closed ranges at 64 fixed offsets (the cached-file path,
+  // after a fill the first one waits for) and open `bytes=N-` tails of at most
+  // 1 MiB. A `200` is a range served whole and fails `verify`.
+  {
+    op: "hf_big_head",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    doc: "HEAD of the large LFS file: its size from the tree index",
+    request: () => ({ method: "HEAD", url: hfBig() }),
+    verify: (res) => res.headers["X-Linked-Size"] === String(HF_BIG_BYTES),
+  },
+  {
+    op: "hf_big_range",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 2,
+    expect: [206],
+    space: 64,
+    doc: "a closed 1 MiB range of the large file, from storage",
+    request: (n) => {
+      const start = (n % (HF_BIG_BYTES / MIB)) * MIB;
+      return { url: hfBig(), headers: { Range: `bytes=${start}-${start + MIB - 1}` } };
+    },
+    verify: (res, req) => {
+      const [start, end] = req.headers.Range.slice(6).split("-").map(Number);
+      return hfRange(res, start, end);
+    },
+  },
+  {
+    op: "hf_big_tail",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [206],
+    space: 16,
+    doc: "an open `bytes=N-` read of the large file's last MiB",
+    request: (n) => ({
+      url: hfBig(),
+      headers: { Range: `bytes=${HF_BIG_BYTES - ((n % 16) + 1) * 64 * 1024}-` },
+    }),
+    verify: (res, req) => hfRange(res, Number(req.headers.Range.slice(6, -1)), HF_BIG_BYTES - 1),
   },
 
   // ── Node.js distributions ─────────────────────────────────────────────────

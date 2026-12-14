@@ -180,7 +180,7 @@ async fn app_with_parts(
 ) -> impl TestService {
     let mut parts = local_registry_app_parts(REG, "huggingface", RegistryMode::Proxy, None);
     let client =
-        HuggingfaceRegistryClient::new(server.url(), &UpstreamHttpOptions::default()).unwrap();
+        HuggingfaceRegistryClient::new(server.url(), REG, &UpstreamHttpOptions::default()).unwrap();
     {
         let mut hot = parts.proxy_svc.hot.write().await;
         hot.registries
@@ -304,6 +304,7 @@ async fn head_answers_the_file_headers_from_the_tree_index() {
     assert!(resp.headers().get("location").is_none());
     assert!(resp.headers().get("x-xet-hash").is_none());
     assert!(resp.headers().get("x-hf-warning").is_none());
+    assert_eq!(header(&resp, "accept-ranges"), Some("bytes"));
     assert!(read_body(resp).await.is_empty());
 }
 
@@ -609,6 +610,52 @@ async fn refs_drop_blocked_commits() {
     assert_eq!(doc["branches"][0]["targetCommit"], SHA);
 }
 
+/// A file the tree says is over the registry's limit is refused before any
+/// byte is fetched, on `HEAD` and `GET` alike (RFC 0058 phase 3, case 13).
+#[actix_web::test]
+async fn a_file_over_the_limit_is_refused_from_its_tree_size() {
+    let mut server = Server::new_async().await;
+    hub_repo(&mut server, REPO, serde_json::Value::Bool(false), false).await;
+    let fetched = server
+        .mock(
+            "GET",
+            Matcher::Regex(format!("^/{}/resolve/", regex_escape(REPO))),
+        )
+        .expect(0)
+        .create_async()
+        .await;
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let set = Arc::clone(&slot);
+    let app = app_with_parts(&server, policy(), move |svc| {
+        *set.lock().unwrap() = Some(svc.hot.clone());
+    })
+    .await;
+    let hot = slot.lock().unwrap().take().unwrap();
+    hot.write()
+        .await
+        .registry_artifact_limits
+        .insert(REG.to_owned(), BODY.len() as u64 - 1);
+    let file = resolve(SHA, "model.safetensors");
+    for head in [true, false] {
+        let req = TestRequest::default()
+            .method(if head {
+                actix_web::http::Method::HEAD
+            } else {
+                actix_web::http::Method::GET
+            })
+            .uri(&file)
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .to_request();
+        let resp = call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 403, "head={head}");
+        let message = header(&resp, "x-error-message")
+            .unwrap_or_default()
+            .to_owned();
+        assert!(message.contains("byte limit"), "{message}");
+    }
+    fetched.assert_async().await;
+}
+
 /// A block on a ref's *name* (RFC 0058 phase 2): the ref leaves `refs` and
 /// is refused on `resolve`, while its commit, not blocked, still reads.
 #[actix_web::test]
@@ -910,4 +957,74 @@ async fn a_security_registry_holds_a_commit_until_scanned_and_sends_no_weights()
         .unwrap()
         .unwrap();
     assert_eq!(stored.state, VerdictState::Allowed);
+}
+
+fn ranged(range: &str) -> actix_http::Request {
+    with_token(
+        TestRequest::get()
+            .uri(&resolve(SHA, "model.safetensors"))
+            .insert_header(("Range", range)),
+        Some(USER_TOKEN),
+    )
+    .to_request()
+}
+
+/// §5.3 L3: a cached file answers one range with `206` and the headers of
+/// a `200`; past the end is `416`; a form this kind does not serve is the
+/// whole file.
+#[actix_web::test]
+async fn a_cached_file_answers_a_range() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let whole = call_service(
+        &app,
+        get(&resolve(SHA, "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(whole.status().as_u16(), 200);
+    assert_eq!(header(&whole, "accept-ranges"), Some("bytes"));
+    assert_eq!(read_body(whole).await.as_ref(), BODY);
+
+    for (range, body, content_range) in [
+        ("bytes=2-4", &b"igh"[..], "bytes 2-4/7"),
+        ("bytes=3-", b"ghts", "bytes 3-6/7"),
+        ("bytes=5-99", b"ts", "bytes 5-6/7"),
+    ] {
+        let resp = call_service(&app, ranged(range)).await;
+        assert_eq!(resp.status().as_u16(), 206, "{range}");
+        assert_eq!(header(&resp, "content-range"), Some(content_range));
+        // `Content-Length` is written from the body's declared size.
+        assert_eq!(
+            actix_web::body::MessageBody::size(resp.response().body()),
+            actix_web::body::BodySize::Sized(body.len() as u64)
+        );
+        assert_eq!(header(&resp, "accept-ranges"), Some("bytes"));
+        assert_eq!(header(&resp, "x-repo-commit"), Some(SHA));
+        assert_eq!(header(&resp, "x-linked-size"), Some("7"));
+        assert_eq!(read_body(resp).await.as_ref(), body, "{range}");
+    }
+
+    let resp = call_service(&app, ranged("bytes=9-")).await;
+    assert_eq!(resp.status().as_u16(), 416);
+    assert_eq!(header(&resp, "content-range"), Some("bytes */7"));
+
+    for range in ["bytes=0-1,3-4", "bytes=-3", "bytes=4-2", "items=0-1"] {
+        let resp = call_service(&app, ranged(range)).await;
+        assert_eq!(resp.status().as_u16(), 200, "{range}");
+        assert!(resp.headers().get("content-range").is_none());
+        assert_eq!(read_body(resp).await.as_ref(), BODY, "{range}");
+    }
+}
+
+/// A range on a file not yet cached starts its fill and is answered from
+/// it: open-ended by joining, closed once the fill is verified.
+#[actix_web::test]
+async fn a_cold_file_answers_a_range_from_its_fill() {
+    for (range, body) in [("bytes=3-", &b"ghts"[..]), ("bytes=1-2", b"ei")] {
+        let server = hub().await;
+        let app = app(&server).await;
+        let resp = call_service(&app, ranged(range)).await;
+        assert_eq!(resp.status().as_u16(), 206, "{range}");
+        assert_eq!(read_body(resp).await.as_ref(), body, "{range}");
+    }
 }

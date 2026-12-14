@@ -81,6 +81,27 @@ struct Args {
     /// mirror's, because the index is not what the soak is measuring.
     #[arg(long, default_value = "64")]
     apk_packages: usize,
+
+    /// Size in bytes of the large LFS file `soak-hf/big/model.safetensors`
+    /// (RFC 0058 §13 cases 11–13). Streamed, never held: its SHA-256 is
+    /// computed once at startup by streaming it: ~6 s/GiB in a release build
+    /// (38 s for 6 GiB measured), during which `/health` does not answer yet.
+    #[arg(long, default_value = "1048576")]
+    hf_big_bytes: u64,
+
+    /// Lifetime of the signed CDN URL `resolve` hands out for the large file;
+    /// past it the CDN route answers `403`.
+    #[arg(long, default_value = "3600")]
+    hf_url_ttl_secs: u64,
+
+    /// Reset the connection after this many bytes of a full-body (non-ranged)
+    /// CDN answer for the large file. Once, unless `--hf-reset-every`.
+    #[arg(long)]
+    hf_reset_after_bytes: Option<u64>,
+
+    /// Cut every full-body answer, not only the first.
+    #[arg(long)]
+    hf_reset_every: bool,
 }
 
 #[actix_web::main]
@@ -97,11 +118,19 @@ async fn main() -> std::io::Result<()> {
     // a channel-sized index is seconds of CPU to generate and the whole point
     // is that generating it is not what gets measured.
     let repodata = web::Data::new(protocols::conda::RepodataCache::default());
+    let started = std::time::Instant::now();
+    let hf_big = web::Data::new(protocols::huggingface::Big::new(args.hf_big_bytes));
+    println!(
+        "hf big file: {} bytes, sha256 in {:.1}s",
+        args.hf_big_bytes,
+        started.elapsed().as_secs_f64()
+    );
 
     HttpServer::new(move || {
         App::new()
             .app_data(args.clone())
             .app_data(repodata.clone())
+            .app_data(hf_big.clone())
             .service(health)
             .configure(protocols::configure)
     })

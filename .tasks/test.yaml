@@ -356,6 +356,11 @@ tasks:
     cmds:
       - bash tests/heavy/soak.sh
 
+  test:huggingface-heavy:
+    desc: "Heavy Hugging Face Hub large-file suite (RFC 0058 §6.8 cases 11–13): the real huggingface_hub against a huggingface registry over the mock Hub (perf/mock-upstream) — a 6 GiB file resumed across a CDN reset with If-Range, the peak heap under the transfer budget, two clients and two ranges on one fill, and max_artifact_size_bytes refusing with no staging left (needs DATABASE_URL + uv; PyPI only). HEAVY_HF_BIG_BYTES sizes the file"
+    cmds:
+      - bash tests/heavy/huggingface.sh
+
   test:pypi-heavy:
     desc: "Heavy PyPI integration: `twine upload` then `pip install`, and the PEP 658 `.metadata` sibling pip refuses to do without (needs DATABASE_URL + network)"
     cmds:

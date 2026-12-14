@@ -26009,6 +26009,16 @@
               }
             }
           },
+          "206": {
+            "description": "`Range: bytes=N-` or `bytes=N-M`: those bytes, with `Content-Range`; a closed range once the file is verified",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Traversal in the revision or the path"
           },
@@ -26017,6 +26027,9 @@
           },
           "404": {
             "description": "No such repository, revision or file (upstream's `X-Error-Code`)"
+          },
+          "416": {
+            "description": "`Range` starts at or past the end; `Content-Range: bytes */<size>`"
           },
           "429": {
             "description": "The transfer budget is full; `Retry-After`"

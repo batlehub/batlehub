@@ -7,6 +7,8 @@ pub use fill::{sweep_fills, FillCoordinator, FILL_SWEEP_LEADER_KEY};
 mod attestations;
 pub(crate) mod handle;
 mod passthrough;
+mod range;
+pub use range::ByteRange;
 mod resolve;
 
 pub use discovery::DiscoveryOutcome;

@@ -272,7 +272,7 @@ cargo build "${BUILD_FLAGS[@]}" --manifest-path perf/mock-upstream/Cargo.toml >>
 log "Starting the mock upstream on $SOAK_UPSTREAM_PORT"
 "./perf/mock-upstream/target/$TARGET_DIR/mock-upstream" \
   --port "$SOAK_UPSTREAM_PORT" --delay-ms "$UPSTREAM_DELAY_MS" \
-  --artifact-size-kb "$ARTIFACT_KB" --gems "$GEMS" >"$UPSTREAM_LOG" 2>&1 &
+  --artifact-size-kb "$ARTIFACT_KB" --gems "$GEMS" --hf-big-bytes "${BATLEHUB_SOAK_HF_BIG_BYTES:-67108864}" >"$UPSTREAM_LOG" 2>&1 &
 UPSTREAM_PID=$!
 for _ in $(seq 1 30); do
   curl -sf -o /dev/null "$SOAK_UPSTREAM_URL/health" && break

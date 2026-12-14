@@ -9,6 +9,22 @@ use crate::rules::{RuleContext, RuleDecision};
 use crate::services::authz::evaluate_chain;
 
 use super::{ProxyRequest, ProxyResponse, ProxyService, RequestTiming, StreamedIndex};
+
+/// The largest artifact `registry` fills: its own limit, else the instance's
+/// (RFC 0048 §15 Q11), capped on S3 where a fill above 10 000 segments
+/// cannot be assembled (RFC 0058 §4.3).
+pub(super) fn artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
+    let limit = hot
+        .registry_artifact_limits
+        .get(registry)
+        .copied()
+        .or(hot.max_artifact_size_bytes)
+        .unwrap_or(500 * 1024 * 1024);
+    match hot.s3_registries.contains(registry) {
+        true => limit.min(crate::services::hot_config::S3_PART_CEILING_BYTES),
+        false => limit,
+    }
+}
 use crate::entities::Action;
 
 /// Largest artifact that re-serve verification (`verify_on_serve`) will retain in
@@ -149,20 +165,7 @@ impl ProxyService {
                 .get(registry_name)
                 .cloned()
                 .unwrap_or_default();
-            // RFC 0048 §15 Q11: the registry's own limit, else the instance's.
-            let limit = hot
-                .registry_artifact_limits
-                .get(registry_name)
-                .copied()
-                .or(hot.max_artifact_size_bytes)
-                .unwrap_or(500 * 1024 * 1024);
-            // RFC 0058 §4.3: on S3 a fill above 10 000 segments cannot be
-            // assembled, so it is refused as it crosses the ceiling rather
-            // than after the whole body was written.
-            let limit = match hot.s3_registries.contains(registry_name) {
-                true => limit.min(crate::services::hot_config::S3_PART_CEILING_BYTES),
-                false => limit,
-            };
+            let limit = artifact_limit(&hot, registry_name);
             let revalidate = hot
                 .generic_revalidate
                 .get(registry_name)

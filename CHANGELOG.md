@@ -64,6 +64,11 @@ version of any of them, not only the package's first publisher.
 
 ### Changed
 
+- **`batlehub_proxy_fill_active` has a `registry` label** (RFC 0058 §10.1).
+  A query or alert on the bare series now sees one series per registry: use
+  `sum(batlehub_proxy_fill_active)` for the old per-replica figure. New beside
+  it: `batlehub_proxy_fill_bytes_in_flight{registry}`, the bytes running fills
+  have received so far.
 - **Dependencies, 2026-12-08.** In-range bumps across the Rust workspace, `fuzz/`,
   `ui/`, `docs/` and the mise toolchain (pnpm 11.29). Majors: `tikv-jemallocator`
   / `tikv-jemalloc-ctl` 0.8 (jemalloc 5.4), `metrics` 0.25 with

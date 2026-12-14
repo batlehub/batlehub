@@ -85,7 +85,9 @@ pub use local_registry::{
     SIGNATURE_SUFFIX, VERSION_SIBLING_SUFFIXES,
 };
 pub use metrics::ProxyMetrics;
-pub use proxy::{HfCommit, HfWarning, ProxyRequest, ProxyResponse, ProxyService, StreamedIndex};
+pub use proxy::{
+    ByteRange, HfCommit, HfWarning, ProxyRequest, ProxyResponse, ProxyService, StreamedIndex,
+};
 pub use pulls::pullers::{pullers_for, refused_for, Puller};
 pub use pulls::{pulls_for, Pull};
 pub use quota::{

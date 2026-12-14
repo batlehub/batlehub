@@ -267,7 +267,20 @@ impl ProxyService {
             index.spawn_walk(Arc::new(hub), registry, name, sha, who);
         }
         match found {
-            TreeLookup::Entry(entry) => Ok((entry, warnings)),
+            // Known from the tree before any byte: refused here rather than
+            // after the fill streamed it up to the limit (RFC 0058 phase 3).
+            TreeLookup::Entry(entry) => {
+                let limit = super::handle::artifact_limit(&*self.hot.read().await, registry);
+                if entry.size > limit {
+                    return Err(CoreError::access_denied(format!(
+                        "{path} of {name} is {} bytes, above the {limit}-byte limit of \
+                         registry '{registry}'",
+                        entry.size
+                    ))
+                    .into());
+                }
+                Ok((entry, warnings))
+            }
             TreeLookup::Missing => Err(HfError::Upstream(HfUpstreamRefusal {
                 status: 404,
                 error_code: Some("EntryNotFound".to_owned()),
