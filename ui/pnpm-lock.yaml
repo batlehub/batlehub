@@ -20,8 +20,8 @@ importers:
   .:
     dependencies:
       '@lucide/vue':
-        specifier: ^1.88.0
-        version: 1.88.0(vue@3.5.47(typescript@6.0.3))
+        specifier: ^1.89.0
+        version: 1.89.0(vue@3.5.47(typescript@6.0.3))
       '@shikijs/langs':
         specifier: ^4.6.1
         version: 4.6.1
@@ -458,8 +458,8 @@ packages:
   '@lezer/yaml@1.0.4':
     resolution: {integrity: sha512-2lrrHqxalACEbxIbsjhqGpSW8kWpUKuY6RHgnSAFZa6qK62wvnPxA8hGOwOoDbwHcOFs5M4o27mjGu+P7TvBmw==}
 
-  '@lucide/vue@1.88.0':
-    resolution: {integrity: sha512-+wtuGkpUt7XrEzVWRt7Licm5rZRuNatdHtyBjKfqNipEnqGy4I8a6nC42u3+MLNvhU90i6TQ2AqZzZHTgt2UUQ==}
+  '@lucide/vue@1.89.0':
+    resolution: {integrity: sha512-UxuR7PqY6VHi5VW6BqmavX6Eh0yeG9GvrQf0r6zhsOYu9mNbJXs83NGKPMmIpZvL4+Jzz4K6WZEY9bKAy8n6rA==}
     peerDependencies:
       vue: '>=3.0.1'
 
@@ -3531,7 +3531,7 @@ snapshots:
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.13
 
-  '@lucide/vue@1.88.0(vue@3.5.47(typescript@6.0.3))':
+  '@lucide/vue@1.89.0(vue@3.5.47(typescript@6.0.3))':
     dependencies:
       vue: 3.5.47(typescript@6.0.3)
 
