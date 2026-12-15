@@ -54,6 +54,7 @@
 # only, for the client's own wheels.
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+HTTP_CODE_FMT='%{http_code}'
 
 heavy_init huggingface 8230 8231
 # `large` (cases 11–13 and 34, the mock Hub), `many` (case 32, the mock Hub),
@@ -62,7 +63,7 @@ heavy_init huggingface 8230 8231
 # the mock Hub):
 # `bash tests/heavy/huggingface.sh local` runs one part.
 HF_PARTS="${*:-large many xet local hybrid}"
-want() { [[ " $HF_PARTS " == *" $1 "* ]]; }
+want() { local part="$1"; [[ " $HF_PARTS " == *" $part "* ]]; }
 heavy_need uv "uv (https://docs.astral.sh/uv/)"
 heavy_need python3 "python3"
 heavy_need sha256sum "coreutils"
@@ -146,7 +147,7 @@ from huggingface_hub import hf_hub_download
 print("HF-PATH", os.path.realpath(hf_hub_download(sys.argv[1], sys.argv[2])))' \
     "$REPO" "$FILE" >"$out" 2>&1
 }
-hf_path() { awk '/^HF-PATH /{print $2}' "$1"; }
+hf_path() { local out="$1"; awk '/^HF-PATH /{print $2}' "$out"; }
 
 # metric <name> <label-fragment>... — the sum of a counter/gauge's samples
 # whose labels contain every fragment.
@@ -165,7 +166,8 @@ metric() {
 
 # hf_sql <sql> — rows of the run's database, `|`-separated.
 hf_sql() {
-  "$PY" - "$1" <<'PY'
+  local sql="$1"
+  "$PY" - "$sql" <<'PY'
 import os, sys, psycopg
 with psycopg.connect(os.environ["DATABASE_URL"]) as c:
     for row in c.execute(sys.argv[1]).fetchall():
@@ -182,12 +184,12 @@ server_pid() {
   heavy_fail "no batlehub process running config.huggingface.toml"
 }
 # rss_kib <pid> — VmRSS, KiB.
-rss_kib() { awk '/^VmRSS/ {print $2}' "/proc/$1/status"; }
+rss_kib() { local pid="$1"; awk '/^VmRSS/ {print $2}' "/proc/$pid/status"; }
 
 mock_stats() { curl -fsS "$HEAVY_HF_UPSTREAM/_mock/stats"; }
 mock_reset() { curl -fsS -X POST -o /dev/null "$HEAVY_HF_UPSTREAM/_mock/stats/reset"; }
 # jq-less field read: mock_field <json> <python expression over `s`>
-mock_field() { "$PY" -c 'import json, sys; s = json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$1" "$2"; }
+mock_field() { local json="$1" expr="$2"; "$PY" -c 'import json, sys; s = json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$json" "$expr"; }
 
 if want large; then
   # The tree entry's `lfs.oid`, through the instance: what the file must hash to.
@@ -371,7 +373,7 @@ PY
   heavy_log "case 12: curl -C from byte $CUT_AT through the tap"
   part="$HEAVY_WORK/resume.part"
   curl -sS -r "0-$((CUT_AT - 1))" -o "$part" "$URL" || heavy_fail "case 12: the first half did not download"
-  code="$(curl -sS -C - -o "$part" -w '%{http_code}' "$URL")" || heavy_fail "case 12: curl -C failed"
+  code="$(curl -sS -C - -o "$part" -w "$HTTP_CODE_FMT" "$URL")" || heavy_fail "case 12: curl -C failed"
   [[ "$code" == 206 ]] || heavy_fail "case 12: curl -C was answered $code, not 206"
   heavy_wire_re_after case12 "-> 206 [(]$((BIG_BYTES - CUT_AT))B[)] [|] Range: bytes=$CUT_AT-" \
     "case 12: no 206 from byte $CUT_AT on the wire"
@@ -392,7 +394,7 @@ PY
   grep -qF "byte limit" "$HEAVY_WORK/c13.out" \
     || { tail -n 20 "$HEAVY_WORK/c13.out" >&2; heavy_fail "case 13: the client's error does not name the size limit"; }
   rm -rf "$HEAVY_WORK/c13"
-  code="$(curl -sS -o /dev/null -w '%{http_code}' "$HEAVY_TAP_BASE/proxy/$CAP_REG/$REPO/resolve/main/$FILE" || true)"
+  code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$HEAVY_TAP_BASE/proxy/$CAP_REG/$REPO/resolve/main/$FILE" || true)"
   heavy_log "case 13: a plain GET answered $code"
   [[ "$code" == 403 ]] || heavy_fail "case 13: a GET of a file over the cap answered $code, not 403"
   [[ "$(metric batlehub_cached_bytes_total "registry=\"$CAP_REG\"")" == "$cached0" ]] \
@@ -429,33 +431,36 @@ if want many; then
   # many_get <repo> <file> <label> — `hf_hub_download` of one dataset file
   # with the client's own timeouts (10 s on the HEAD), its own cache.
   many_get() {
-    local home="$HEAVY_WORK/many-$3"
+    local repo="$1" file="$2" label="$3"
+    local home="$HEAVY_WORK/many-$label"
     env -u HF_TOKEN -u HF_HUB_ETAG_TIMEOUT -u HF_HUB_DOWNLOAD_TIMEOUT \
       HF_ENDPOINT="$HEAVY_TAP_BASE/proxy/$MANY_REG" HF_HOME="$home" HF_HUB_CACHE="$home/hub" \
       XDG_CACHE_HOME="$home/xdg" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1 \
       "$PY" -c 'import sys
 from huggingface_hub import hf_hub_download
 print("HF-BODY", open(hf_hub_download(sys.argv[1], sys.argv[2], repo_type="dataset")).read().strip())' \
-      "$1" "$2" >"$HEAVY_WORK/$3.out" 2>&1
+      "$repo" "$file" >"$HEAVY_WORK/$label.out" 2>&1
   }
   # walk_of <name> → `complete|refused|entry_count` of its one commit.
   walk_of() {
+    local name="$1"
     hf_sql "SELECT complete, refused, entry_count FROM hf_tree_commits WHERE registry = '$MANY_REG'
-            AND repository IN ('soak-hf/$1', 'datasets/soak-hf/$1')"
+            AND repository IN ('soak-hf/$name', 'datasets/soak-hf/$name')"
   }
   # wait_walk <name> <ere on walk_of> — up to 30 minutes.
   wait_walk() {
-    local st=""
+    local name="$1" ere="$2" st=""
     for _ in $(seq 1 1800); do
-      st="$(walk_of "$1")"
-      [[ "$st" =~ $2 ]] && return 0
+      st="$(walk_of "$name")"
+      [[ "$st" =~ $ere ]] && return 0
       sleep 1
     done
-    heavy_fail "case 32: the walk of soak-hf/$1 did not reach /$2/ in 30 minutes (state '$st')"
+    heavy_fail "case 32: the walk of soak-hf/$name did not reach /$ere/ in 30 minutes (state '$st')"
   }
   # head_max_ms <mark> <repo> — the slowest `HEAD` of a file of <repo> on the wire.
   head_max_ms() {
-    awk -v mark="### $1" -v p="HEAD /proxy/$MANY_REG/datasets/$2/resolve/" '
+    local mark="$1" repo="$2"
+    awk -v mark="### $mark" -v p="HEAD /proxy/$MANY_REG/datasets/$repo/resolve/" '
       index($0, mark) == 1 { seen = 1; next }
       seen && index($0, p) == 1 && match($0, /\[[0-9]+ms\]$/) {
         ms = substr($0, RSTART + 1, RLENGTH - 4) + 0; if (ms > max) max = ms }
@@ -581,7 +586,7 @@ print("HF-PATH", os.path.realpath(hf_hub_download(sys.argv[1], sys.argv[2])))' \
       "${XDL_REPO:-$XREPO}" "$FILE" >"$out" 2>&1
   }
   xet_stats() { curl -fsS "$HEAVY_HF_UPSTREAM/_mock/stats/xet"; }
-  xet_fault() { curl -fsS -X POST -o /dev/null "$HEAVY_HF_UPSTREAM/_mock/hf-xet/fault/$1"; }
+  xet_fault() { local what="$1"; curl -fsS -X POST -o /dev/null "$HEAVY_HF_UPSTREAM/_mock/hf-xet/fault/$what"; }
   # stored_ranges <registry> [xorb] — the xorb ranges the instance records as
   # held for it: their cache rows (`xet:{xorb}`), which eviction counts.
   stored_ranges() {
@@ -593,11 +598,12 @@ print(c.execute("SELECT count(*) FROM artifact_cache_meta WHERE registry = %s AN
   }
   # held_zero — `batlehub_xet_held_requests` back to 0 within 10 s.
   held_zero() {
+    local who="$1"
     for _ in $(seq 1 20); do
       [[ "$(metric batlehub_xet_held_requests)" == 0 ]] && return 0
       sleep 0.5
     done
-    heavy_fail "$1: batlehub_xet_held_requests is $(metric batlehub_xet_held_requests), not back to 0"
+    heavy_fail "$who: batlehub_xet_held_requests is $(metric batlehub_xet_held_requests), not back to 0"
   }
   check_xet_blob() {  # <path> <who> [bytes oid] — case 26's file is not XOID's
     local path="$1" who="$2" size="${3:-$XET_BYTES}" oid="${4:-$XOID}" got
@@ -610,11 +616,13 @@ print(c.execute("SELECT count(*) FROM artifact_cache_meta WHERE registry = %s AN
   }
   # cas_token <registry> <repo> <commit> — a CAS token of the instance, anonymous.
   cas_token() {
-    curl -fsS "$HEAVY_BASE/proxy/$1/api/models/$2/xet-read-token/$3" \
+    local reg="$1" repo="$2" commit="$3"
+    curl -fsS "$HEAVY_BASE/proxy/$reg/api/models/$repo/xet-read-token/$commit" \
       | "$PY" -c 'import json, sys; print(json.load(sys.stdin)["accessToken"])'
   }
   commit_of() {
-    curl -fsS "$HEAVY_BASE/proxy/$1/api/models/$2/revision/main" \
+    local reg="$1" repo="$2"
+    curl -fsS "$HEAVY_BASE/proxy/$reg/api/models/$repo/revision/main" \
       | "$PY" -c 'import json, sys; print(json.load(sys.stdin)["sha"])'
   }
 
@@ -690,9 +698,9 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     || heavy_fail "case 25: no reconstruction for the replay"
   replay="${url/token=$tok/token=$other}"
   [[ "$replay" != "$url" ]] || heavy_fail "case 25: the xorb URL carries no token= to swap"
-  code="$(curl -sS -o /dev/null -w '%{http_code}' "$replay")"
+  code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$replay")"
   [[ "$code" == 403 ]] || heavy_fail "case 25: a xorb URL replayed with another repository's token answered $code, not 403"
-  code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $other" -H 'Range: bytes=0-1023' \
+  code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $other" -H 'Range: bytes=0-1023' \
     "$HEAVY_TAP_BASE/proxy/$XET_REG/_xet/v2/reconstructions/$XHASH")"
   [[ "$code" == 403 ]] || heavy_fail "case 25: the reconstruction asked with another repository's token answered $code, not 403"
   [[ "$(mock_field "$(xet_stats)" 's["xorb"]')" == 0 ]] || heavy_fail "case 25: a xorb range was fetched upstream"
@@ -701,7 +709,7 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   # ── Case 27 ──
   heavy_mark case27
   mock_reset
-  code="$(curl -sS -o "$HEAVY_WORK/c27.body" -w '%{http_code}' -H "Authorization: Bearer $tok" \
+  code="$(curl -sS -o "$HEAVY_WORK/c27.body" -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $tok" \
     -H 'Range: bytes=0-1023' "$HEAVY_TAP_BASE/proxy/$XET_REG/_xet/v2/reconstructions/$PHASH")"
   [[ "$code" == 403 ]] || heavy_fail "case 27: the pickle's reconstruction answered $code, not 403"
   grep -qi "pickle" "$HEAVY_WORK/c27.body" || { cat "$HEAVY_WORK/c27.body" >&2; heavy_fail "case 27: the 403 does not name the pickle rule"; }
@@ -852,9 +860,10 @@ if want local; then
 
   # said <file> <ere> <explanation> — an assertion on what the client printed.
   said() {
-    grep -qiE -- "$2" "$1" 2>/dev/null && return 0
-    tail -n 40 "$1" >&2
-    heavy_fail "$3 (nothing matching /$2/)"
+    local file="$1" ere="$2" why="$3"
+    grep -qiE -- "$ere" "$file" 2>/dev/null && return 0
+    tail -n 40 "$file" >&2
+    heavy_fail "$why (nothing matching /$ere/)"
   }
   # hf_as <label> <token> <hf args…> — the `hf` CLI against the local
   # registry through the tap, its own home; HF_HUB_DISABLE_XET=1 unless
@@ -869,15 +878,17 @@ if want local; then
       HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_VERBOSITY=debug HF_HUB_DOWNLOAD_TIMEOUT=60 \
       "$VENV/bin/hf" "$@" >"$HEAVY_WORK/$label.out" 2>&1
   }
-  commits_of() { hf_sql "SELECT count(*) FROM hf_commits WHERE registry = '$LOCAL_REG' AND repository = '$1'"; }
+  commits_of() { local repo="$1"; hf_sql "SELECT count(*) FROM hf_commits WHERE registry = '$LOCAL_REG' AND repository = '$repo'"; }
   head_of() {
-    curl -fsS -H "Authorization: Bearer $T_PUB" "$HEAVY_BASE/proxy/$LOCAL_REG/api/models/$1/revision/main" \
+    local repo="$1"
+    curl -fsS -H "Authorization: Bearer $T_PUB" "$HEAVY_BASE/proxy/$LOCAL_REG/api/models/$repo/revision/main" \
       | "$PY" -c 'import json, sys; print(json.load(sys.stdin)["sha"])'
   }
   # A model folder: config.json, a model card, and one valid safetensors file
   # of <bytes> payload bytes.
   make_model() {
-    "$PY" - "$1" "$2" <<'PY'
+    local dir="$1" bytes="$2"
+    "$PY" - "$dir" "$bytes" <<'PY'
 import json, os, struct, sys
 d, n = sys.argv[1], int(sys.argv[2])
 os.makedirs(d, exist_ok=True)
@@ -892,7 +903,8 @@ with open(f"{d}/model.safetensors", "wb") as f:
 PY
   }
   put_lines_after() {  # <mark> → the part PUT lines of the local registry
-    awk -v mark="### $1" -v p="PUT /proxy/$LOCAL_REG/_upload/" \
+    local mark="$1"
+    awk -v mark="### $mark" -v p="PUT /proxy/$LOCAL_REG/_upload/" \
       'index($0, mark) == 1 { s = 1; next } s && index($0, p) == 1' "$HEAVY_LOG"
   }
 
@@ -943,7 +955,7 @@ PY
 
   # ── Case 29: the same commit body again ──
   heavy_mark case29
-  code="$(curl -sS -o "$HEAVY_WORK/c29.json" -w '%{http_code}' -X POST \
+  code="$(curl -sS -o "$HEAVY_WORK/c29.json" -w "$HTTP_CODE_FMT" -X POST \
     -H "Authorization: Bearer $T_PUB" -H "Content-Type: application/x-ndjson" \
     --data-binary "@$TAP_SAVE_BODY_DIR/$BODY14" "$LBASE/api/models/acme/tiny/commit/main")"
   [[ "$code" == 200 ]] || { cat "$HEAVY_WORK/c29.json" >&2; heavy_fail "case 29: the replayed commit answered $code"; }
@@ -1006,14 +1018,14 @@ PY
   tok="$(grep -oE "PUT /proxy/$LOCAL_REG/_upload/1[?]token=[^ ]+" "$HEAVY_LOG" | head -1 | sed 's/.*token=//')"
   head -c 1024 /dev/urandom >"$HEAVY_WORK/part.bin"
   for t in "$tok" "$(printf 'f%.0s' $(seq 64))"; do
-    code="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT --data-binary "@$HEAVY_WORK/part.bin" "$LBASE/_upload/1?token=$t")"
+    code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" -X PUT --data-binary "@$HEAVY_WORK/part.bin" "$LBASE/_upload/1?token=$t")"
     [[ "$code" == 404 ]] || heavy_fail "case 19: a part PUT with a spent or forged token answered $code, not 404"
   done
   never="$(printf never | sha256sum | cut -d' ' -f1)"
   printf '%s\n%s\n' '{"key":"header","value":{"summary":"never","description":""}}' \
     "{\"key\":\"lfsFile\",\"value\":{\"path\":\"w.safetensors\",\"algo\":\"sha256\",\"oid\":\"$never\",\"size\":5}}" \
     >"$HEAVY_WORK/c19.ndjson"
-  code="$(curl -sS -o "$HEAVY_WORK/c19.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $T_PUB" \
+  code="$(curl -sS -o "$HEAVY_WORK/c19.json" -w "$HTTP_CODE_FMT" -X POST -H "Authorization: Bearer $T_PUB" \
     -H "Content-Type: application/x-ndjson" --data-binary "@$HEAVY_WORK/c19.ndjson" \
     "$LBASE/api/models/acme/tiny/commit/main")"
   [[ "$code" == 403 ]] || { cat "$HEAVY_WORK/c19.json" >&2; heavy_fail "case 19: a commit of an oid never uploaded answered $code"; }
@@ -1023,17 +1035,17 @@ PY
 
   # ── Case 28: no dedup across a repository the caller cannot read ──
   heavy_mark case28
-  code="$(curl -sS -o "$HEAVY_WORK/c28-create.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $T_OTHER" \
+  code="$(curl -sS -o "$HEAVY_WORK/c28-create.json" -w "$HTTP_CODE_FMT" -X POST -H "Authorization: Bearer $T_OTHER" \
     -H "Content-Type: application/json" -d '{"name":"copy","organization":"other","type":"model"}' "$LBASE/api/repos/create")"
   [[ "$code" == 200 ]] || { cat "$HEAVY_WORK/c28-create.json" >&2; heavy_fail "case 28: other/copy was not created ($code)"; }
-  code="$(curl -sS -o "$HEAVY_WORK/c28-batch.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $T_OTHER" \
+  code="$(curl -sS -o "$HEAVY_WORK/c28-batch.json" -w "$HTTP_CODE_FMT" -X POST -H "Authorization: Bearer $T_OTHER" \
     -H "Content-Type: application/vnd.git-lfs+json" \
     -d "{\"operation\":\"upload\",\"transfers\":[\"basic\",\"multipart\"],\"hash_algo\":\"sha256\",\"objects\":[{\"oid\":\"$SAFE_OID\",\"size\":$SAFE_SIZE}]}" \
     "$LBASE/other/copy.git/info/lfs/objects/batch")"
   [[ "$code" == 200 ]] || { cat "$HEAVY_WORK/c28-batch.json" >&2; heavy_fail "case 28: the batch answered $code"; }
   verify="$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["objects"][0]["actions"]["verify"]["href"])' "$HEAVY_WORK/c28-batch.json")" \
     || { cat "$HEAVY_WORK/c28-batch.json" >&2; heavy_fail "case 28: the batch answered no actions for an oid held only in acme/tiny"; }
-  code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $T_OTHER" \
+  code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" -X POST -H "Authorization: Bearer $T_OTHER" \
     -H "Content-Type: application/vnd.git-lfs+json" -d "{\"oid\":\"$SAFE_OID\",\"size\":$SAFE_SIZE}" "$verify")"
   [[ "$code" == 404 ]] || heavy_fail "case 28: verify before the upload answered $code, not 404"
   hf_as c28 "$T_OTHER" upload other/copy "$LMODEL" \
@@ -1154,20 +1166,22 @@ if want hybrid; then
 
   # hold <file> <ere> <explanation> — an assertion on what the client printed.
   hold() {
-    grep -qiE -- "$2" "$1" 2>/dev/null && return 0
-    tail -n 40 "$1" >&2
-    heavy_fail "$3 (nothing matching /$2/)"
+    local file="$1" ere="$2" why="$3"
+    grep -qiE -- "$ere" "$file" 2>/dev/null && return 0
+    tail -n 40 "$file" >&2
+    heavy_fail "$why (nothing matching /$ere/)"
   }
   # hf_create <label> <token> <registry> <repo> — `HfApi.create_repo`
   # through the tap, as `hf upload` calls it first.
   hf_create() {
-    env -u HF_TOKEN HF_HUB_DISABLE_TELEMETRY=1 HF_HOME="$HEAVY_WORK/home-$1" \
+    local label="$1" token="$2" reg="$3" repo="$4"
+    env -u HF_TOKEN HF_HUB_DISABLE_TELEMETRY=1 HF_HOME="$HEAVY_WORK/home-$label" \
       "$PY" -c 'import sys
 from huggingface_hub import HfApi
 print("URL", HfApi(endpoint=sys.argv[1], token=sys.argv[2]).create_repo(sys.argv[3]))' \
-      "$HEAVY_TAP_BASE/proxy/$3" "$2" "$4" >"$HEAVY_WORK/$1.out" 2>&1
+      "$HEAVY_TAP_BASE/proxy/$reg" "$token" "$repo" >"$HEAVY_WORK/$label.out" 2>&1
   }
-  hub_stats() { mock_field "$(mock_stats)" "$1"; }
+  hub_stats() { local expr="$1"; mock_field "$(mock_stats)" "$expr"; }
 
   # ── Case 18 ──
   mock_reset

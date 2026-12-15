@@ -68,6 +68,7 @@
 # place rather than in twenty-two.
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+HTTP_CODE_FMT='%{http_code}'
 
 # What provides npm and node, for heavy_need's hint.
 readonly NODEJS=nodejs
@@ -412,7 +413,7 @@ done
 # refusal has to be *this* proxy's, or no connection at all.
 heavy_log "Egress control: a client process reaching two real registries"
 for host in "https://registry.npmjs.org/left-pad" "https://proxy.golang.org/rsc.io/quote/@v/list"; do
-  status="$("${DENY[@]}" curl -sS --max-time 20 -w '%{http_code}' \
+  status="$("${DENY[@]}" curl -sS --max-time 20 -w "$HTTP_CODE_FMT" \
     -o "$HEAVY_WORK/egress.body" "$host" 2>"$HEAVY_WORK/egress.txt")" || status="unreachable"
   case "$status" in
     403)
@@ -1507,7 +1508,7 @@ mise_auto_wire_cases() {
       "mise-auto-wire: the overlay name's listing was not answered 404"
   fi
   local code
-  code="$(curl -sS -o "$out.nw" -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" \
+  code="$(curl -sS -o "$out.nw" -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $ADMIN_TOKEN" \
     "$HEAVY_TAP_BASE/proxy/$MV_REG/mise-versions/data/acme-deploy.toml")"
   [[ "$code" == 404 ]] && grep -q '"overlay_tool"' "$out.nw" \
     || { cat "$out.nw" >&2; heavy_fail "mise-auto-wire: data/acme-deploy.toml answered $code, not the local 404 overlay_tool"; }
@@ -1530,7 +1531,7 @@ mise_auto_wire_cases() {
 
   # 7. A host the server does not wire: `404 not_wired`, readable by curl.
   heavy_log "mise-auto-wire §7: an unwired host answers not_wired"
-  code="$(curl -sS -o "$out.nw" -w '%{http_code}' \
+  code="$(curl -sS -o "$out.nw" -w "$HTTP_CODE_FMT" \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     "$HEAVY_TAP_BASE/proxy/$MV_REG/mise-versions/_wire/nowhere.example.com/x")"
   [[ "$code" == 404 ]] && grep -q '"not_wired"' "$out.nw" \
@@ -1566,7 +1567,7 @@ EOF
     grep -q "\"GET /$d/aw-$d-1.0.0.tar.gz" "$flog" \
       || { cat "$flog" >&2; heavy_fail "mise-auto-wire: the file host never served /$d/ — the request did not reach its registry"; }
   done
-  code="$(curl -sS -o "$out.c" -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" \
+  code="$(curl -sS -o "$out.c" -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $ADMIN_TOKEN" \
     "$HEAVY_TAP_BASE/proxy/$MV_REG/mise-versions/_wire/127.0.0.1:$port/c/aw-c-1.0.0.tar.gz")"
   [[ "$code" == 404 ]] && grep -q '"not_wired"' "$out.c" \
     || { cat "$out.c" >&2; heavy_fail "mise-auto-wire: /c/ answered $code, not 404 not_wired"; }
@@ -1819,11 +1820,11 @@ print("https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0
 PY
   ) || heavy_fail "mise-java: the document still lists $MJ_BLOCKED, or does not list $MJ_JDK"
   local code
-  code="$(curl -s -o "$base/blocked.txt" -w '%{http_code}' "$HEAVY_BASE/proxy/$MJ_REG/mise-java/dl/${blocked_url#https://}")"
+  code="$(curl -s -o "$base/blocked.txt" -w "$HTTP_CODE_FMT" "$HEAVY_BASE/proxy/$MJ_REG/mise-java/dl/${blocked_url#https://}")"
   [[ "$code" == 403 ]] || heavy_fail "mise-java: the blocked row's URL answered $code, not 403"
   grep -q "heavy: administratively blocked" "$base/blocked.txt" \
     || { cat "$base/blocked.txt" >&2; heavy_fail "mise-java: the 403 does not carry the block's reason"; }
-  code="$(curl -s -o /dev/null -w '%{http_code}' "$HEAVY_BASE/proxy/$MJ_REG/mise-java/dl/169.254.169.254/latest/meta-data")"
+  code="$(curl -s -o /dev/null -w "$HTTP_CODE_FMT" "$HEAVY_BASE/proxy/$MJ_REG/mise-java/dl/169.254.169.254/latest/meta-data")"
   [[ "$code" == 404 ]] || heavy_fail "mise-java: a URL no row names answered $code, not 404"
 
   # obs. 12 — the document read, the server restarted, the archive asked for:
@@ -3325,7 +3326,7 @@ command -v curl >/dev/null 2>&1 || { echo "no curl in the image: the egress cont
 # every assertion below pass for the wrong reason.
 # As §0 on the host: the denial answers `403 closed world: …`, which `curl`
 # exits 0 on, so the body is what says whether this container is closed.
-probe_status="$(curl -sS --max-time 20 -w '%{http_code}' -o /tmp/egress.body "$probe")" || probe_status=unreachable
+probe_status="$(curl -sS --max-time 20 -w "$HTTP_CODE_FMT" -o /tmp/egress.body "$probe")" || probe_status=unreachable
 case "$probe_status" in
   403) grep -q "closed world" /tmp/egress.body || { echo "the container got a 403 from something other than the closed-world proxy" >&2; exit 98; } ;;
   unreachable) ;;
@@ -3399,7 +3400,7 @@ base="$1"; arch="$2"; pkg="$3"; cmd="$4"; probe="$5"
 command -v curl >/dev/null 2>&1 || { echo "no curl in the image: the egress control cannot be run" >&2; exit 96; }
 # As §0 on the host: the denial answers `403 closed world: …`, which `curl`
 # exits 0 on, so the body is what says whether this container is closed.
-probe_status="$(curl -sS --max-time 20 -w '%{http_code}' -o /tmp/egress.body "$probe")" || probe_status=unreachable
+probe_status="$(curl -sS --max-time 20 -w "$HTTP_CODE_FMT" -o /tmp/egress.body "$probe")" || probe_status=unreachable
 case "$probe_status" in
   403) grep -q "closed world" /tmp/egress.body || { echo "the container got a 403 from something other than the closed-world proxy" >&2; exit 98; } ;;
   unreachable) ;;
@@ -3904,7 +3905,7 @@ cf_req() {
   shift 4
   local -a auth=()
   [[ "$token" == "-" ]] || auth=(-H "Authorization: Bearer $token")
-  "${DENY[@]}" curl -sS -o "$out" -w '%{http_code}' -X "$method" "${auth[@]}" "$@" \
+  "${DENY[@]}" curl -sS -o "$out" -w "$HTTP_CODE_FMT" -X "$method" "${auth[@]}" "$@" \
     "$HEAVY_TAP_BASE/proxy/$CAFFEINE_REG/caffeine/$path"
 }
 
@@ -4073,7 +4074,7 @@ with tarfile.open(sys.argv[1], "w", format=tarfile.USTAR_FORMAT) as t:
   [[ "$(cf_json "$body" 'd["latest"]')" == 1.1.0 ]] \
     || { cat "$body" >&2; heavy_fail "caffeine: fmt 1.1.0 is not latest once published"; }
   heavy_mark caffeine-yank
-  code="$(curl -sS -o "$body" -w '%{http_code}' -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  code="$(curl -sS -o "$body" -w "$HTTP_CODE_FMT" -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' \
     --data '{"packages":[{"name":"fmt","version":"1.1.0"}]}' \
     "$HEAVY_TAP_BASE/api/v1/admin/registries/$CAFFEINE_REG/bulk-yank")"
@@ -4098,7 +4099,7 @@ with tarfile.open(sys.argv[1], "w", format=tarfile.USTAR_FORMAT) as t:
 
 # cf_import <body-out> <token> <json body> — POST an import; status on stdout.
 cf_import() {
-  "${DENY[@]}" curl -sS -o "$1" -w '%{http_code}' -X POST -H "Authorization: Bearer $2" \
+  "${DENY[@]}" curl -sS -o "$1" -w "$HTTP_CODE_FMT" -X POST -H "Authorization: Bearer $2" \
     -H 'Content-Type: application/json' --data "$3" \
     "$HEAVY_TAP_BASE/api/v1/admin/registries/$CAFFEINE_REG/caffeine/import"
 }
@@ -4259,13 +4260,15 @@ RUST
 # hf_upstream_calls <registry> — every upstream call the instance has timed
 # for <registry> (documents and files), from its own histogram.
 hf_upstream_calls() {
-  curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$1\"" \
+  local reg="$1"
+  curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$reg\"" \
     '/^batlehub_upstream_request_duration_seconds_count/ && index($0, r) { n += $NF } END { print n + 0 }'
 }
 
 # hf_cache_hits <registry> — `batlehub_artifact_cache_hits_total` for it.
 hf_cache_hits() {
-  curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$1\"" \
+  local reg="$1"
+  curl -fsS "$HEAVY_BASE/metrics" | awk -v r="registry=\"$reg\"" \
     '/^batlehub_artifact_cache_hits_total/ && index($0, r) { n += $NF } END { print n + 0 }'
 }
 
@@ -4304,7 +4307,8 @@ phase_huggingface() {
     cw_step "$out" "$dir" env -u HF_TOKEN "${DENY[@]}" "${envs[@]}" "$@"
   }
   hf_refused() {  # <why> <fixed text> — the client's output names the refusal
-    grep -qF -- "$2" "$out" || { tail -n 40 "$out" >&2; heavy_fail "huggingface: $1 (no \"$2\" in the client's output)"; }
+    local why="$1" text="$2"
+    grep -qF -- "$text" "$out" || { tail -n 40 "$out" >&2; heavy_fail "huggingface: $why (no \"$text\" in the client's output)"; }
   }
 
   # Case 1: a whole repository with hf_xet installed, from the instance only.
@@ -4438,7 +4442,7 @@ sys.exit(0 if "model.safetensors" in names and "pytorch_model.bin" not in names 
   for _ in 1 2 3 4 5 6; do
     hf_run "$HF_REG" c30 env HF_HUB_DISABLE_IMPLICIT_TOKEN=0 HF_TOKEN="hf_$(printf 'b%.0s' $(seq 1 34))" "$venv/bin/hf" download "$repo" config.json || true
   done
-  [[ "$(curl -s -o /dev/null -w '%{http_code}' "$HEAVY_BASE/proxy/$HF_REG/api/models/$repo/revision/main")" == 200 ]] \
+  [[ "$(curl -s -o /dev/null -w "$HTTP_CODE_FMT" "$HEAVY_BASE/proxy/$HF_REG/api/models/$repo/revision/main")" == 200 ]] \
     || heavy_fail "huggingface: repeated hf_ tokens got this address banned"
 
   # Case 10: a dataset, served where `repo_types` names it and refused where
@@ -4577,7 +4581,7 @@ print('CLOSED-WORLD-RAN', c.model_type, len(t('hello world')['input_ids']))"
   # answered from the cache, so only what was never asked shows the cut.
   local code=""
   for _ in $(seq 1 20); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' "$HEAVY_BASE/proxy/$HF_STALE_REG/api/models/$repo/revision/cut-probe-$HEAVY_RUN")"
+    code="$(curl -s -o /dev/null -w "$HTTP_CODE_FMT" "$HEAVY_BASE/proxy/$HF_STALE_REG/api/models/$repo/revision/cut-probe-$HEAVY_RUN")"
     [[ "$code" == 502 ]] && break
     sleep 1
   done

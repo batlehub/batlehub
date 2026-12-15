@@ -226,6 +226,7 @@ WHO_DENIED="the denied user"
 SUBJECT_DENIED="user:authz-denied"
 # The verb the client phases assert a pull with, and ask `explain` about.
 VERB_RELEASES_READ="releases:read"
+AUTHZ_READER="user:authz-reader"
 
 # ── Assertion helpers ────────────────────────────────────────────────────────
 
@@ -468,7 +469,7 @@ phase_matrix() {
     GET "$T_LISTER" "/proxy/$NPM/$PKG/1.0.0/tarball"
 
   authz_oracle source:read "$NPM" "$SUBJECT_DENIED" deny "$PKG"
-  authz_oracle source:read "$NPM" "user:authz-reader" allow "$PKG"
+  authz_oracle source:read "$NPM" "$AUTHZ_READER" allow "$PKG"
 
   # ── 2. releases:list — wired on one document path and not the other ────────
   #
@@ -2270,7 +2271,7 @@ YML
 
   # The oracle agrees with the answers above (§11.6).
   local verdict
-  verdict="$(authz_explain "$GALAXY_R" "user:authz-reader" "$VERB_RELEASES_READ" "$ns.$name" "$version")"
+  verdict="$(authz_explain "$GALAXY_R" "$AUTHZ_READER" "$VERB_RELEASES_READ" "$ns.$name" "$version")"
   [[ "$verdict" == "allow" ]] \
     || heavy_fail "galaxy: explain says '$verdict' for the reader the server just served"
   verdict="$(authz_explain "$GALAXY_R" "$SUBJECT_DENIED" "$VERB_RELEASES_READ" "$ns.$name" "$version")"
@@ -2342,7 +2343,7 @@ phase_helm() {
   AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
 
   local verdict
-  verdict="$(authz_explain "$HELM_R" "user:authz-reader" "$VERB_RELEASES_READ" "authzchart" "9.8.7")"
+  verdict="$(authz_explain "$HELM_R" "$AUTHZ_READER" "$VERB_RELEASES_READ" "authzchart" "9.8.7")"
   [[ "$verdict" == "allow" ]] \
     || heavy_fail "helm: explain says '$verdict' for the reader the server just served"
   verdict="$(authz_explain "$HELM_R" "$SUBJECT_DENIED" "$VERB_RELEASES_READ" "authzchart" "9.8.7")"
@@ -2429,11 +2430,11 @@ phase_huggingface() {
   AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
 
   local verdict
-  verdict="$(authz_explain "$HF_R" "user:authz-reader" "$VERB_RELEASES_READ" "acme/authz")"
+  verdict="$(authz_explain "$HF_R" "$AUTHZ_READER" "$VERB_RELEASES_READ" "acme/authz")"
   [[ "$verdict" == "allow" ]] || heavy_fail "huggingface: explain says '$verdict' for the reader the server just served"
   verdict="$(authz_explain "$HF_R" "$SUBJECT_DENIED" "$VERB_RELEASES_READ" "acme/authz")"
   [[ "$verdict" == "deny" ]] || heavy_fail "huggingface: explain says '$verdict' for the caller the server just refused"
-  verdict="$(authz_explain "$HF_R" "user:authz-reader" "releases:publish" "hfsealed/authz")"
+  verdict="$(authz_explain "$HF_R" "$AUTHZ_READER" "releases:publish" "hfsealed/authz")"
   [[ "$verdict" == "deny" ]] || heavy_fail "huggingface: explain says '$verdict' for the sealed publish the server just refused"
   return 0
 }
@@ -2510,7 +2511,7 @@ open(sys.argv[2], "wb").write(z.compress(open(sys.argv[1], "rb").read()))' "$pac
   authz_refused_anonymous releases:read "caffeine, the archive" GET "$file"
   authz_refused_anonymous releases:list "caffeine, the versions" GET "$base/-/packs/authzpack"
 
-  authz_oracle "$VERB_RELEASES_READ" "$CAFFEINE_R" "user:authz-reader" allow authzpack 1.0.0
+  authz_oracle "$VERB_RELEASES_READ" "$CAFFEINE_R" "$AUTHZ_READER" allow authzpack 1.0.0
   authz_oracle "$VERB_RELEASES_READ" "$CAFFEINE_R" "$SUBJECT_DENIED" deny authzpack 1.0.0
   return 0
 }

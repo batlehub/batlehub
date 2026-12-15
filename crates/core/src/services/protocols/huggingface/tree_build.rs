@@ -116,32 +116,7 @@ async fn build_dir(
             format!("{at}/{name}")
         }
     };
-    for (name, op) in &node.files {
-        let path = join(name);
-        let existing = entries.get(name);
-        match op {
-            TreeOp::Put { blob, file } => {
-                if existing.is_some_and(|e| e.file.is_none()) && !node.dirs.contains_key(name) {
-                    return Err(conflict(&path, "is a directory"));
-                }
-                entries.insert(
-                    name.clone(),
-                    HfGitEntry {
-                        name: name.clone(),
-                        oid: blob.clone(),
-                        file: Some(file.clone()),
-                    },
-                );
-            }
-            TreeOp::Delete => match existing {
-                Some(e) if e.file.is_some() => {
-                    entries.remove(name);
-                }
-                _ => return Err(missing(&path)),
-            },
-            TreeOp::DeleteFolder => {}
-        }
-    }
+    apply_files(node, &mut entries, &join)?;
     for (name, sub) in &node.dirs {
         let path = join(name);
         let had = entries
@@ -190,6 +165,41 @@ async fn build_dir(
         });
     }
     Ok(Some(sha))
+}
+
+/// The file operations of `node` over its parent's entries.
+fn apply_files(
+    node: &Dir,
+    entries: &mut BTreeMap<String, HfGitEntry>,
+    join: &dyn Fn(&str) -> String,
+) -> Result<(), CoreError> {
+    for (name, op) in &node.files {
+        let path = join(name);
+        let existing = entries.get(name);
+        match op {
+            TreeOp::Put { blob, file } => {
+                if existing.is_some_and(|e| e.file.is_none()) && !node.dirs.contains_key(name) {
+                    return Err(conflict(&path, "is a directory"));
+                }
+                entries.insert(
+                    name.clone(),
+                    HfGitEntry {
+                        name: name.clone(),
+                        oid: blob.clone(),
+                        file: Some(file.clone()),
+                    },
+                );
+            }
+            TreeOp::Delete => match existing {
+                Some(e) if e.file.is_some() => {
+                    entries.remove(name);
+                }
+                _ => return Err(missing(&path)),
+            },
+            TreeOp::DeleteFolder => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
