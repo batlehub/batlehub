@@ -725,10 +725,9 @@ impl HuggingfacePolicy {
     pub const HUB_FILE_LIMIT_BYTES: u64 = 500_000_000_000;
     /// The extensions `pickle` governs; `.bin` is matched by extension alone
     /// (RFC 0058 §14 q5).
-    pub const PICKLE_EXTENSIONS: &'static [&'static str] =
-        &["bin", "pt", "pth", "pkl", "pickle", "ckpt", "joblib"];
-    pub const PICKLE_WEIGHTS: &'static str = "PICKLE_WEIGHTS";
-    pub const REMOTE_CODE: &'static str = "REMOTE_CODE";
+    pub const PICKLE_EXTENSIONS: &[&str] = &["bin", "pt", "pth", "pkl", "pickle", "ckpt", "joblib"];
+    pub const PICKLE_WEIGHTS: &str = "PICKLE_WEIGHTS";
+    pub const REMOTE_CODE: &str = "REMOTE_CODE";
 
     /// `path_allow`, then `pickle`, then `remote_code`. `path_allow` keeps `*`
     /// inside one segment, as on `generic` (RFC 0047 §15 Q7): an allowlist

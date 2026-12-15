@@ -124,6 +124,8 @@ uv venv --quiet "$VENV" >"$HEAVY_WORK/venv.log" 2>&1 \
 heavy_start_server tests/heavy/config.huggingface.toml
 # Case 26 reads each request's wall time off the tap.
 export TAP_LOG_MS=1
+# Case 12's closed range waits for a whole fill through the tap: 6 GiB on CI took 160 s.
+export TAP_BACKEND_TIMEOUT=900
 # Case 29 replays a commit body byte for byte.
 export TAP_SAVE_BODY_DIR="$HEAVY_WORK/bodies" TAP_SAVE_BODY_RE="/commit/"
 mkdir -p "$TAP_SAVE_BODY_DIR"

@@ -162,7 +162,6 @@ pub struct XorbUrl<'a> {
 ///
 /// Stateless: verification needs only the configured secrets, so it holds
 /// across replicas with no shared store.
-
 #[derive(Clone)]
 pub struct SignedUrlService {
     secret: Vec<u8>,

@@ -2440,10 +2440,9 @@ async fn queueing_scans_on_a_registry_without_the_section_does_nothing() {
     assert_eq!(outcomes(&body), ["not_gated"]);
 }
 
-// ── RFC 0058 §14 q44, q55: `[worker] scan_max_bytes` ─────────────────────────
+// RFC 0058 §14 q44, q55: `[worker] scan_max_bytes`
 
-/// A storage that records a size for every key and fails the test if a
-/// stream is ever opened.
+/// Fails the test if a stream is ever opened.
 struct SizedOnly(u64);
 
 #[async_trait]
@@ -2482,7 +2481,6 @@ impl batlehub_core::ports::StorageBackend for SizedOnly {
     }
 }
 
-/// Counts the upstream fetches of the client it wraps.
 struct CountingFetches(Arc<dyn RegistryClient>, Arc<AtomicUsize>);
 
 #[async_trait]
@@ -2505,8 +2503,6 @@ impl RegistryClient for CountingFetches {
     }
 }
 
-/// A worker over the lab's stores whose storage records every file as
-/// 1 GiB, with a 1 MiB scan cap; and the upstream fetch counter.
 async fn too_large_worker(lab: &Lab) -> (ScanWorker, Arc<AtomicUsize>) {
     let fetches = Arc::new(AtomicUsize::new(0));
     {
@@ -2574,7 +2570,6 @@ async fn a_file_above_scan_max_bytes_is_skipped_unopened_and_held_fail_closed() 
         "{:?}",
         stored.findings
     );
-    // `scanner_error = quarantine` (the default): held.
     assert_eq!(stored.state, VerdictState::Quarantined);
     let (code, body) = status(&app, &tarball("1.1.0")).await;
     assert_eq!(code, 403, "{body}");
@@ -2583,8 +2578,6 @@ async fn a_file_above_scan_max_bytes_is_skipped_unopened_and_held_fail_closed() 
 #[actix_web::test]
 async fn a_file_above_scan_max_bytes_is_served_fail_open() {
     let (app, lab) = lab(SecurityMode::Block, old()).await;
-    // What a reload to `scanner_error = "ignore"` does: the worker's profile
-    // and the gate that re-judges the stored row both change.
     {
         let mut hot = lab.hot.write().await;
         let mut sec = hot.security[REG].clone();

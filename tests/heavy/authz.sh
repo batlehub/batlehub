@@ -3035,6 +3035,12 @@ drifted from the file and this check is no longer checking anything"
       # registry.devfile.io, through the real `batlehub publish`: the `403`
       # naming the claim, the `503` with upstream down, the holder's publish.
       devfile:stack:claim) continue ;;
+      # The same shape (RFC 0058 §5.7): asked only on a hybrid registry whose
+      # Hub has the name, and this suite's huggingface phase is local. Covered
+      # on the wire in `tests/heavy/huggingface.sh` case 18, through the real
+      # `huggingface_hub` against the mock Hub: the `403` naming the claim, the
+      # one `info` read, and the holder's creation.
+      huggingface:repo:claim) continue ;;
       # Every other verb falls through to the coverage check below, which is the
       # point: a verb added tomorrow is not in this list, so it is required to
       # have been exercised.
@@ -4190,7 +4196,8 @@ live_hf_venv() {
   return $?
 }
 live_run_huggingface() {
-  local suffix="$1" login="$2" token="$3"
+  # $2, the login, is the pair's argument every live runner takes; hf sends the token only.
+  local suffix="$1" token="$3"
   local home="$HEAVY_WORK/live-hf-$suffix"
   rm -rf "$home"
   mkdir -p "$home"

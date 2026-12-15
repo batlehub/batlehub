@@ -1,11 +1,4 @@
-//! RFC 0058 phases 1 and 2: a `huggingface` registry read as `HF_ENDPOINT`.
-//!
-//! The upstream is a mockito Hub; the grants are written by hand so a grant
-//! on a *namespace* can be told from one on the registry:
-//! - `user` (`USER_TOKEN`) lists and reads every repository, and publishes to
-//!   `acme` (what `whoami-v2` reports);
-//! - anyone lists and reads under `gpt2`, a legacy one-segment name — which
-//!   must not admit `openai-community/gpt2`, the name the Hub redirects it to.
+//! RFC 0058 phases 1–2 against a mockito Hub; anonymous reads `gpt2`, which must not admit `openai-community/gpt2`, its redirect target.
 
 use crate::common;
 #[allow(unused_imports)]
@@ -79,7 +72,6 @@ fn grants() -> RegistryGrants {
     }
 }
 
-/// One file of the commit, as `tree` and `paths-info` spell it.
 fn entry(path: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "file", "oid": BODY_GIT, "size": BODY.len(), "path": path,
@@ -95,7 +87,6 @@ const FILES: [&str; 4] = [
     "README.md",
 ];
 
-/// A Hub that knows `id` at [`SHA`], with `gated`/`private` as given.
 async fn hub_repo(server: &mut ServerGuard, id: &str, gated: serde_json::Value, private: bool) {
     let esc = regex_escape(id);
     let siblings: Vec<_> = FILES
@@ -183,7 +174,6 @@ async fn app_with_parts(
     build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
 }
 
-/// The app's parts with [`REG`] pointed at `server`.
 async fn hub_parts(server: &Server, policy: HuggingfacePolicy) -> LocalRegistryAppParts {
     let parts = local_registry_app_parts(REG, "huggingface", RegistryMode::Proxy, None);
     let client =
@@ -235,8 +225,6 @@ fn resolve(rev: &str, path: &str) -> String {
     format!("/proxy/{REG}/{REPO}/resolve/{rev}/{path}")
 }
 
-/// Every read route answers the granted user, and refuses the anonymous
-/// caller the registry grants nothing.
 #[actix_web::test]
 async fn every_read_route_needs_a_grant() {
     let server = hub().await;
@@ -330,7 +318,6 @@ async fn get_streams_the_file_with_the_same_headers() {
     assert_eq!(read_body(resp).await.as_ref(), BODY);
 }
 
-/// A branch is followed with `MUTABLE_REF` in `X-HF-Warning`, the commit pinned.
 #[actix_web::test]
 async fn a_branch_resolves_to_its_commit_with_a_warning() {
     let server = hub().await;
@@ -350,7 +337,6 @@ async fn a_branch_resolves_to_its_commit_with_a_warning() {
     assert!(warning.starts_with("MUTABLE_REF; "), "{warning}");
 }
 
-/// `refs%2Fpr%2F1` is decoded once, to `refs/pr/1`, and resolved as that ref.
 #[actix_web::test]
 async fn an_encoded_revision_is_decoded_once() {
     let server = hub().await;
@@ -359,8 +345,7 @@ async fn an_encoded_revision_is_decoded_once() {
     assert_eq!(resp.status().as_u16(), 200);
     assert_eq!(header(&resp, "x-batlehub-ref-requested"), Some("refs/pr/1"));
     assert_eq!(header(&resp, "x-batlehub-resolved-commit"), Some(PR_SHA));
-    // Decoded twice it would be `refs%2Fpr%2F1` → `refs/pr/1` → asked as-is;
-    // decoded once from `%252F` it is the literal `refs%2Fpr%2F1`, no ref.
+    // Decoded twice, `%252F` would become `refs/pr/1` and be asked as-is.
     let resp = call_service(
         &app,
         get(&api("/revision/refs%252Fpr%252F1"), Some(USER_TOKEN)),
@@ -386,8 +371,7 @@ async fn traversal_is_refused_with_400() {
     }
 }
 
-/// The grant is checked on the canonical name: anonymous holds `gpt2`, and
-/// `gpt2` is `openai-community/gpt2` upstream.
+/// Anonymous holds `gpt2`, which is `openai-community/gpt2` upstream.
 #[actix_web::test]
 async fn a_grant_on_the_legacy_name_does_not_admit_the_canonical_one() {
     let mut server = hub().await;
@@ -418,7 +402,6 @@ async fn a_grant_on_the_legacy_name_does_not_admit_the_canonical_one() {
     .status()
     .as_u16();
     assert!(matches!(status, 401 | 403), "{status}");
-    // The positive control: the namespace grant does admit its own repository.
     let status = call_service(
         &app,
         get(&format!("/proxy/{REG}/api/models/gpt2/tiny/refs"), None),
@@ -437,7 +420,6 @@ async fn gated_and_private_repositories_are_refused() {
         let mut server = Server::new_async().await;
         hub_repo(&mut server, REPO, gated, private).await;
         let app = app(&server).await;
-        // Every document of the repository, not only its files (refs too).
         let uris = [
             api(""),
             api("/revision/main"),
@@ -468,7 +450,6 @@ async fn gated_and_private_repositories_are_refused() {
             );
             assert!(resp.headers().get("x-error-code").is_none());
         }
-        // Allowed by the policy, served.
         let mut open = policy();
         open.gated = HuggingfaceAccess::Allow;
         open.private = HuggingfaceAccess::Allow;
@@ -482,8 +463,6 @@ async fn gated_and_private_repositories_are_refused() {
     }
 }
 
-/// Denied formats are absent from every listing and refused on resolve;
-/// warned ones are served with `X-HF-Warning`; `xetHash` is never sent.
 #[actix_web::test]
 async fn pickle_and_remote_code_deny_and_warn() {
     let server = hub().await;
@@ -564,7 +543,6 @@ async fn path_allow_admits_only_its_globs() {
     assert_eq!(tree.as_array().unwrap().len(), 1);
 }
 
-/// The next page is this instance's, at the commit, with upstream's cursor.
 #[actix_web::test]
 async fn the_tree_link_is_rewritten_here() {
     let server = hub().await;
@@ -605,7 +583,6 @@ async fn paths_info_is_bounded() {
     assert_eq!(call_service(&app, req).await.status().as_u16(), 400);
 }
 
-/// A blocked commit's ref is absent from `refs`.
 #[actix_web::test]
 async fn refs_drop_blocked_commits() {
     let server = hub().await;
@@ -616,8 +593,7 @@ async fn refs_drop_blocked_commits() {
     assert_eq!(doc["branches"][0]["targetCommit"], SHA);
 }
 
-/// A file the tree says is over the registry's limit is refused before any
-/// byte is fetched, on `HEAD` and `GET` alike (RFC 0058 phase 3, case 13).
+/// RFC 0058 phase 3, case 13.
 #[actix_web::test]
 async fn a_file_over_the_limit_is_refused_from_its_tree_size() {
     let mut server = Server::new_async().await;
@@ -662,8 +638,6 @@ async fn a_file_over_the_limit_is_refused_from_its_tree_size() {
     fetched.assert_async().await;
 }
 
-/// A block on a ref's *name* (RFC 0058 phase 2): the ref leaves `refs` and
-/// is refused on `resolve`, while its commit, not blocked, still reads.
 #[actix_web::test]
 async fn a_blocked_ref_name_leaves_refs_and_is_refused() {
     let server = hub().await;
@@ -693,8 +667,7 @@ async fn a_blocked_ref_name_leaves_refs_and_is_refused() {
     assert_eq!(resp.status().as_u16(), 200);
 }
 
-/// `license_gate` reads the model card's licence at resolve (RFC 0058 §5.5):
-/// the first request is judged, not waved through as "unknown".
+/// RFC 0058 §5.5: the first request is judged, not waved through as "unknown".
 #[actix_web::test]
 async fn the_model_card_licence_is_judged_on_the_first_request() {
     use batlehub_adapters::in_memory::InMemorySbomRepository;
@@ -769,9 +742,7 @@ async fn whoami_lists_the_publishable_namespaces() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
-/// Every other `/api/…` is `404` (`xet-read-token` is served since phase 7,
-/// `huggingface_xet.rs`); the write routes are
-/// `405` on a proxy registry (phase 5 registers them for `local`).
+/// `xet-read-token` is served since phase 7; the write routes are `local` only (phase 5).
 #[actix_web::test]
 async fn unknown_api_paths_are_404_and_writes_405() {
     let server = hub().await;
@@ -814,7 +785,6 @@ async fn a_hub_token_is_refused_with_the_instruction() {
         .contains("batlehub-cli auth token"));
 }
 
-/// A full transfer budget refuses the fill after its wait: `429`, `Retry-After`.
 #[actix_web::test]
 async fn a_full_budget_is_429_with_retry_after() {
     use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass, MAX_WAITERS};
@@ -824,7 +794,6 @@ async fn a_full_budget_is_429_with_retry_after() {
         .acquire(TransferClass::Download, "someone else")
         .await
         .unwrap();
-    // A full queue refuses at once, rather than after the download's wait.
     for i in 0..MAX_WAITERS {
         let b = Arc::clone(&budget);
         actix_web::rt::spawn(async move {
@@ -846,8 +815,7 @@ async fn a_full_budget_is_429_with_retry_after() {
     assert!(resp.headers().get("retry-after").is_some());
 }
 
-/// A download waits `DOWNLOAD_WAIT` for a permit, then is answered `429`
-/// before `huggingface_hub`'s 10 s read timeout would read it as a reset.
+/// Answered before `huggingface_hub`'s 10 s read timeout reads it as a reset.
 #[actix_web::test]
 async fn a_download_is_refused_429_within_the_client_read_timeout() {
     use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass, DOWNLOAD_WAIT};
@@ -872,8 +840,6 @@ async fn a_download_is_refused_429_within_the_client_read_timeout() {
     assert!(waited < std::time::Duration::from_secs(10), "{waited:?}");
 }
 
-/// A byte scanner that counts its scans: what a `yara` or `guarddog` is to
-/// the worker.
 #[derive(Default)]
 struct ByteScanner(std::sync::atomic::AtomicUsize);
 
@@ -897,10 +863,7 @@ impl batlehub_core::ports::ArtifactScanner for ByteScanner {
     }
 }
 
-/// RFC 0058 §6.5, §14 q6: under `[registries.security]` a commit is held at
-/// first sight and the worker judges it without sending any file to a byte
-/// scanner, so a fail-closed `scanner_error` does not hold it for good; the
-/// weights are judged by `pickle` and `remote_code` on the request path.
+/// RFC 0058 §6.5, §14 q6: a fail-closed `scanner_error` must not hold a commit for good.
 #[actix_web::test]
 async fn a_security_registry_holds_a_commit_until_scanned_and_sends_no_weights() {
     use batlehub_adapters::in_memory::{
@@ -924,7 +887,6 @@ async fn a_security_registry_holds_a_commit_until_scanned_and_sends_no_weights()
     sec.required_scanners = vec!["bytes".to_owned()];
     sec.scanner_error = ScannerErrorMode::Quarantine;
     sec.min_age = Duration::ZERO;
-    // Never mature: the first sight is a hold, not a scan behind a serve.
     sec.mature_age = Duration::from_secs(100 * 365 * 86_400);
     let scanner = Arc::new(ByteScanner::default());
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -1016,9 +978,7 @@ fn ranged(range: &str) -> actix_http::Request {
     .to_request()
 }
 
-/// §5.3 L3: a cached file answers one range with `206` and the headers of
-/// a `200`; past the end is `416`; a form this kind does not serve is the
-/// whole file.
+/// RFC 0058 §5.3 L3
 #[actix_web::test]
 async fn a_cached_file_answers_a_range() {
     let server = hub().await;
@@ -1040,7 +1000,6 @@ async fn a_cached_file_answers_a_range() {
         let resp = call_service(&app, ranged(range)).await;
         assert_eq!(resp.status().as_u16(), 206, "{range}");
         assert_eq!(header(&resp, "content-range"), Some(content_range));
-        // `Content-Length` is written from the body's declared size.
         assert_eq!(
             actix_web::body::MessageBody::size(resp.response().body()),
             actix_web::body::BodySize::Sized(body.len() as u64)
@@ -1063,8 +1022,6 @@ async fn a_cached_file_answers_a_range() {
     }
 }
 
-/// A range on a file not yet cached starts its fill and is answered from
-/// it: open-ended by joining, closed once the fill is verified.
 #[actix_web::test]
 async fn a_cold_file_answers_a_range_from_its_fill() {
     for (range, body) in [("bytes=3-", &b"ghts"[..]), ("bytes=1-2", b"ei")] {
@@ -1076,8 +1033,7 @@ async fn a_cold_file_answers_a_range_from_its_fill() {
     }
 }
 
-/// RFC 0058 §4.2 *When the Hub is down*: a branch resolved once is served
-/// at that commit, warned and flagged stale; a ref never resolved is `502`.
+/// RFC 0058 §4.2 *When the Hub is down*.
 #[actix_web::test]
 async fn a_branch_is_served_stale_while_the_hub_is_down() {
     use batlehub_core::entities::ForgeRefsPolicy;
@@ -1089,7 +1045,6 @@ async fn a_branch_is_served_stale_while_the_hub_is_down() {
         let mut hot = svc.hot.try_write().expect("not yet shared");
         hot.ref_resolutions =
             Some(batlehub_adapters::in_memory::InMemoryRefResolutionRepository::new());
-        // Every lookup re-asks the Hub, and the metadata is expired at once.
         hot.forge_refs.insert(
             REG.to_owned(),
             ForgeRefsPolicy {
@@ -1125,7 +1080,6 @@ async fn a_branch_is_served_stale_while_the_hub_is_down() {
     assert!(resp.headers().get("x-batlehub-ref-stale").is_none());
     assert_eq!(read_body(resp).await.as_ref(), BODY);
 
-    // The Hub goes down: mockito answers `501` to every unmatched request.
     server.reset();
     for req in [head(&uri), get(&uri, Some(USER_TOKEN))] {
         let resp = call_service(&app, req).await;
@@ -1137,8 +1091,6 @@ async fn a_branch_is_served_stale_while_the_hub_is_down() {
         let body = read_body(resp).await;
         assert!(body.is_empty() || body.as_ref() == BODY);
     }
-    // An API document is read live from the Hub, so it carries the header
-    // when only `refs` is down; with the whole Hub down it is a `502`.
     let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 502);
     server
@@ -1168,7 +1120,6 @@ async fn a_branch_is_served_stale_while_the_hub_is_down() {
         "{message}"
     );
 
-    // The Hub answers again, and refuses: a refusal is never served stale.
     server
         .mock("GET", Matcher::Regex("/refs".into()))
         .with_status(403)
@@ -1181,9 +1132,7 @@ async fn a_branch_is_served_stale_while_the_hub_is_down() {
     assert!(message.contains("the Hub answered 403"), "{message}");
 }
 
-/// RFC 0058 §4.2: the API documents read once are served as last cached
-/// while the Hub is down, filtered by the policy in force then; a refusal is
-/// never masked, and a document never read is `502`.
+/// RFC 0058 §4.2
 #[actix_web::test]
 async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
     use batlehub_core::entities::ForgeRefsPolicy;
@@ -1244,7 +1193,6 @@ async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
     assert_eq!(resp.status().as_u16(), 200);
     held.push(json_of(resp).await);
     assert_eq!(held[2].as_array().map(Vec::len), Some(2), "{}", held[2]);
-    // A directory the commit lacks: the Hub's `404` is kept as well.
     server
         .mock(
             "GET",
@@ -1258,7 +1206,6 @@ async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
     let resp = call_service(&app, get(&absent, Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 404);
 
-    // The Hub goes down: mockito answers `501` to every unmatched request.
     server.reset();
     for (tail, before) in gets.iter().zip(&held) {
         let resp = call_service(&app, get(&api(tail), Some(USER_TOKEN))).await;
@@ -1279,7 +1226,6 @@ async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
     let resp = call_service(&app, get(&absent, Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 404);
 
-    // A path the policy refuses now is absent from the copy.
     let mut narrowed = policy();
     narrowed.path_allow = vec![glob::Pattern::new("model.safetensors").unwrap()];
     svc.hot
@@ -1305,11 +1251,9 @@ async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
     let info = json_of(call_service(&app, get(&api(""), Some(USER_TOKEN))).await).await;
     assert_eq!(info["siblings"].as_array().map(Vec::len), Some(1), "{info}");
 
-    // A document never read is `502`.
     let resp = call_service(&app, get(&api("/tree/main/onnx"), Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 502);
 
-    // The Hub answers again, and refuses: a refusal is never served stale.
     server
         .mock("GET", Matcher::Any)
         .with_status(403)
@@ -1317,28 +1261,20 @@ async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
         .await;
     let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 403);
-    // Relayed as the Hub's own answer, as before the cache.
     let resp = call_service(&app, get(&api("/refs"), Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 502);
     let message = header(&resp, "x-error-message").unwrap_or_default();
     assert_eq!(message, "the Hub answered 403");
 }
 
-// ── Warming (RFC 0058 §4.1, §14 q49) ─────────────────────────────────────────
-
-/// The files of the warmed commit: what the default [`policy`] serves, and
-/// what it refuses (`pickle`, `remote_code`).
 const WARM_SERVED: [&str; 3] = ["model.safetensors", "config.json", "README.md"];
 const WARM_REFUSED: [&str; 2] = ["pytorch_model.bin", "modeling_gpt2.py"];
 
 fn warm_body(path: &str) -> String {
-    // Distinct bodies: one shared SHA-256 would let the held-content link
-    // serve the second file without asking the Hub.
+    // One shared SHA-256 would let the held-content link serve the second file without asking the Hub.
     format!("the bytes of {path}")
 }
 
-/// A Hub that knows [`REPO`] at [`SHA`] with one unpaginated tree, and one
-/// `resolve` mock per file, each expecting the hits `fetches` gives it.
 async fn warm_hub(fetches: impl Fn(&str) -> usize) -> (ServerGuard, Vec<mockito::Mock>) {
     use sha2::Digest;
     let mut server = Server::new_async().await;
@@ -1417,9 +1353,6 @@ async fn warm_app(
     (app, proxy)
 }
 
-/// A bare `repo` warms `@main`: every served file is fetched once, through
-/// the fill, under the key a client's read then answers from without asking
-/// the Hub; the refused files are never fetched; a second warm skips all.
 #[actix_web::test]
 async fn warming_fills_every_served_file_once_and_a_read_hits_the_cache() {
     let (server, resolves) = warm_hub(|f| usize::from(WARM_SERVED.contains(&f))).await;
@@ -1446,7 +1379,6 @@ async fn warming_fills_every_served_file_once_and_a_read_hits_the_cache() {
     }
 }
 
-/// `path_allow` bounds a warm as it bounds a read.
 #[actix_web::test]
 async fn warming_fetches_nothing_outside_path_allow() {
     let allowed = ["model.safetensors", "README.md"];
@@ -1478,8 +1410,6 @@ impl std::io::Write for LogBuf {
     }
 }
 
-/// With no `path_allow`, the warm logs the commit's total size at `WARN`
-/// (`huggingface.unbounded-warm`); with one, it does not.
 #[actix_web::test]
 async fn an_unbounded_warm_logs_the_total_size() {
     let total: usize = WARM_SERVED
@@ -1513,7 +1443,7 @@ async fn an_unbounded_warm_logs_the_total_size() {
     }
 }
 
-/// RFC 0058 §4.5: the Explorer lists a repository as one row per commit.
+/// RFC 0058 §4.5
 #[actix_web::test]
 async fn the_explorer_lists_a_commit_with_its_licence_gate_and_cached_size() {
     let server = hub().await;
@@ -1546,9 +1476,7 @@ async fn the_explorer_lists_a_commit_with_its_licence_gate_and_cached_size() {
     assert_eq!(body["selected"]["hub"], row["hub"]);
 }
 
-/// RFC 0058 §16.4: commits have no order, so the package page opens on the
-/// commit `main` resolves to, whichever way the SHAs sort, even when a tag
-/// was resolved after it.
+/// RFC 0058 §16.4: commits have no order.
 #[actix_web::test]
 async fn the_explorer_opens_on_mains_commit() {
     use batlehub_core::entities::{AccessAction, AccessEvent, AccessResult, PackageId, RefKind};
@@ -1606,9 +1534,7 @@ async fn the_explorer_opens_on_mains_commit() {
     }
 }
 
-/// A commit whose walk was refused past the tree cap answers `413` with
-/// §4.5's text (heavy case 32 found a `403` "more than this instance
-/// indexes"): a size refusal, not a policy one.
+/// §4.5's text; heavy case 32 found a `403` here.
 #[actix_web::test]
 async fn a_commit_past_the_tree_cap_is_refused_413_with_the_cap() {
     use batlehub_core::ports::{HuggingfaceRepoStore, InMemoryHuggingfaceRepoStore};

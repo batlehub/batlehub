@@ -3,72 +3,38 @@
 //! # Why this file exists
 //!
 //! The 2026-08-26 security survey (`docs/internal/security-survey-2026-08-26.md`)
-//! found the *same* defect in eight places: a local-registry read path that
-//! serves package data without evaluating the registry rule chain, or without
-//! checking per-package visibility, while the equivalent proxy-mode read
-//! enforces both. It was found one ecosystem at a time — maven, nuget,
-//! terraform twice, conda, goproxy, jetbrains, pypi — because the check is
-//! applied **by convention rather than by construction**. It had already been
-//! found and fixed once before that, on the OpenVSX route
-//! (`handlers/proxy/openvsx.rs`), and came back.
-//!
-//! A per-handler code review cannot close this class, and neither can static
-//! analysis: a handler with a guarded proxy branch and an unguarded local branch
-//! *mentions* `authorize_read` either way, so "does this function call the
-//! chain?" answers yes for exactly the routes that are broken. The question is
-//! per-path, not per-function, and the only reliable way to ask it is to make
-//! the request and look at the status code.
+//! found the *same* defect in eight places, one ecosystem at a time: a local
+//! read path serving package data without the rule chain or the visibility
+//! check its proxy twin enforces. The check was applied **by convention rather
+//! than by construction**, and static analysis cannot see it: a handler with one
+//! guarded and one unguarded branch *mentions* `authorize_read` either way. The
+//! question is per-path, so the only reliable way to ask it is the request.
 //!
 //! # What it asserts
 //!
-//! For each row: a registry in local mode whose `[registries.rbac]` grants
-//! **anonymous nothing**, holding one published package at the default
-//! `Visibility::Public`. An anonymous request to the route must not be answered
-//! with `200`. The package is public, so only the rule chain can refuse — which
-//! is the point.
-//!
-//! Every row is paired with a positive control: the identical request as
-//! `USER_TOKEN`, which the policy *does* grant, must return `200`. Without it a
-//! row could pass because the route 404s for an unrelated reason — a seeding
-//! mistake, a path typo — and assert nothing at all. A row whose control fails
-//! is a broken test, not a passing gate, and is reported as such.
+//! Per row: a local registry granting **anonymous nothing**, holding one public
+//! package. An anonymous request must not get `200`; only the rule chain can
+//! refuse. Each row's positive control (the same request as `USER_TOKEN`) must
+//! get `200`, or the row could pass on an unrelated 404 and assert nothing.
 //!
 //! # Known gaps
 //!
-//! Rows for defects the survey found and that are not yet fixed are marked
-//! [`Expect::KnownGap`]. They are held to the *current* behaviour, so the suite
-//! is green on a tree with open findings — but the ratchet works in both
-//! directions: fixing a handler without flipping its row fails this file, and so
-//! does a row marked `Denied` that regresses. Deleting the row is the only way
-//! to make a gap disappear quietly, and that shows up in review.
+//! [`Expect::KnownGap`] rows hold unfixed findings to the *current* behaviour,
+//! and the ratchet works both ways: fixing a handler without flipping its row
+//! fails, and so does a `Denied` row that regresses.
 //!
 //! # Adding a registry type
 //!
-//! Two steps, and the second is enforced.
+//! 1. Add rows to [`matrix`], one per read route. `Row::new(kind, uri)` expects
+//!    both gates to refuse and seeds `pkg` / `9.8.7`; chain `.pkg()`, `.coord()`,
+//!    `.meta()`, `.vis()` or `.no_control()` only for what is *not* true of the
+//!    route. What is written beside a row is what is unusual about it.
+//! 2. Classify every new route in [`ROUTE_INVENTORY`]: enforced both ways by
+//!    `the_route_inventory_matches_the_router`, which prints the line to paste.
 //!
-//! 1. Add rows to [`matrix`] — one per read route, with both axes. A row is
-//!    `Row::new(kind, uri)`, which expects both gates to refuse and seeds
-//!    `pkg` / `9.8.7`; chain `.pkg()`, `.coord()`, `.meta()`, `.vis()` or
-//!    `.no_control()` for whatever is *not* true of your route, and nothing
-//!    else. What is written beside a row is what is unusual about it.
-//! 2. Add every one of the new routes to [`ROUTE_INVENTORY`], classified.
-//!
-//! Step 2 is not optional and not a convention: `the_route_inventory_matches_the_router`
-//! asserts the inventory against the live route table in both directions, so a
-//! route this server registers and nobody has classified fails the build, and the
-//! failure prints the line to paste. That check exists because this file's own
-//! guidance used to end at step 1 — "not covered until someone does" — which is
-//! the same *by convention rather than by construction* failure the matrix was
-//! written to end, one level up. The ninth ecosystem would have arrived with no
-//! rows and a green suite.
-//!
-//! Coverage is not all-or-nothing: [`Coverage::NoRow`] records a package read
-//! nobody has exercised yet, so the list is honest while it shrinks.
-//! `report_read_surface_coverage` prints the ratio on every run, because a green
-//! suite covering 43 of 97 routes otherwise looks exactly like one covering all
-//! of them.
-//!
-//! `task authz-matrix` prints the table.
+//! [`Coverage::NoRow`] records a package read nobody has exercised yet;
+//! `report_read_surface_coverage` prints the ratio on every run. `task
+//! authz-matrix` prints the table.
 
 use crate::common;
 #[allow(unused_imports)]
@@ -873,10 +839,7 @@ fn matrix() -> Vec<Row> {
     rows
 }
 
-/// The hosted repository the huggingface rows read: `acme/pkg`, created on
-/// a `local` registry (RFC 0058 phase 5), holding its initial commit only.
-/// Its documents name the repository; the tree and the file do not, so those
-/// rows look for what they serve instead.
+/// `acme/pkg`, hosted on a `local` registry (RFC 0058 phase 5), at its initial commit.
 fn huggingface_rows() -> Vec<Row> {
     const HF: &str = "huggingface";
     vec![
@@ -911,15 +874,12 @@ fn hf_paths_info_body() -> (Vec<u8>, &'static str) {
     )
 }
 
-/// `_fetch_upload_modes`' body.
 fn hf_preupload_body() -> (Vec<u8>, &'static str) {
     let body = json!({"files": [{"path": "matrix.safetensors", "sample": "", "size": 20}]});
     (serde_json::to_vec(&body).expect("body"), "application/json")
 }
 
-/// Create `acme/pkg` on a huggingface registry, with the policy the kind
-/// reads per request; `publish_fixture` cannot, a hosted repository is not a
-/// package version.
+/// `publish_fixture` cannot: a hosted repository is not a package version.
 async fn hf_seed(parts: &LocalRegistryAppParts, name: &str) {
     use batlehub_core::entities::{
         FormatAction, HuggingfaceAccess, HuggingfacePolicy, HuggingfaceRepoType,
@@ -1140,18 +1100,9 @@ async fn app_for(row: &Row) -> impl TestService {
 }
 
 //
-// The rows above are only as good as their coverage, and until this section
-// existed nothing failed when a route shipped without one. The file's own
-// guidance said as much — "a new ecosystem's read routes are not covered until
-// someone does" — which is the same *by convention rather than by construction*
-// failure the matrix exists to end, moved up one level. A ninth ecosystem would
-// have arrived with no rows, a green suite and no signal.
-//
-// So the inventory below names **every** `GET` this server registers under
-// `/proxy/**`, and the test asserts it against the live route table in both
-// directions. Adding a route fails until it is classified here; deleting one
-// fails until its entry goes. Neither can happen by accident, and neither can
-// happen without a reviewer seeing the diff.
+// The inventory below names **every** `GET` under `/proxy/**`, asserted against
+// the live route table both ways: a ninth ecosystem cannot arrive with no rows
+// and a green suite.
 //
 // # How to extend
 //
@@ -1410,7 +1361,6 @@ const ROUTE_INVENTORY: &[(&str, Coverage)] = &[
     ("/proxy/{registry}/{platform}/{shard}.msgpack.zst", Coverage::NoRow("package read, not yet exercised: one package's records, content-addressed, and served only while the registry blocks nothing")),
     ("/proxy/{registry}/{project}/-/archive/{tag}/{filename}", Coverage::NoRow("package read, not yet exercised")),
     ("/proxy/{registry}/{project}/-/raw/{git_ref}/{path}", Coverage::NoRow("package read, not yet exercised")),
-    // ── huggingface (RFC 0058) ──────────────────────────────────────────────
     ("/proxy/{registry}/api/whoami-v2", Coverage::NoPackage("echoes the caller's own instance identity and the namespaces it may publish to, never a package (RFC 0058 §14 q41)")),
     ("/proxy/{registry}/api/{rt}/{repo}", Coverage::Row),
     ("/proxy/{registry}/api/{rt}/{repo}/revision/{rev}", Coverage::Row),
@@ -1860,8 +1810,7 @@ fn allowlist_leaves_alone(row: &Row) -> bool {
     if JUDGED_ANYWAY.contains(&row.uri) {
         return false;
     }
-    // A publish-side POST gated `releases:publish`, answering the caller's
-    // own paths: the allowlist filters reads, and no kind's publish reads it.
+    // Publish-side: the allowlist filters reads only.
     const PUBLISH_SIDE: &[&str] = &["/proxy/reg/api/models/acme/pkg/preupload/main"];
     WHOLE_ANYWAY.contains(&row.uri)
         || PUBLISH_SIDE.contains(&row.uri)
@@ -1931,15 +1880,9 @@ async fn every_read_route_enforces_the_package_allowlist() {
 }
 
 //
-// Everything above this line is about reads, and until now so was the whole
-// file: [`ROUTE_INVENTORY`] filters the router on `item.get`, so a `PUT` that
-// publishes a package, a `DELETE` that yanks one and the owners API were not
-// merely uncovered — they were not *counted*. RFC 0015 §11.1 names that as the
-// first thing to fix, and the reason is the same one the read half opens with:
-// today's write authority is one `has_role_at_least(&Role::User)` repeated at
-// seven call sites (`local_registry/publish.rs`, six more in `lifecycle.rs`),
-// applied by convention rather than by construction. A handler that forgets it
-// looks exactly like one that does not.
+// The write half (RFC 0015 §11.1): write authority is one
+// `has_role_at_least(&Role::User)` repeated at seven call sites, applied by
+// convention rather than by construction.
 //
 // # What a write row asserts
 //
@@ -1949,22 +1892,9 @@ async fn every_read_route_enforces_the_package_allowlist() {
 // 2. The registry's published state for the coordinate is **byte-identical**
 //    afterwards.
 //
-// The second is what makes the row a test of the write rather than of the
-// response. A handler that validates its payload, mutates, and *then* refuses
-// passes (1) and fails (2); so does one that answers `400` for an unrelated
-// reason while a side effect has already landed. The fingerprint is
-// `get_versions`, serialised — it carries the yank, deprecation, unlist and
-// retention flags as well as the version set, so a yank that succeeded shows up
-// even though the version count did not change.
-//
-// # The positive control is not optional here
-//
-// It matters more than on the read side. A write row sends a body, and a body
-// the handler rejects produces a `400` that reads as *denied* — a row that
-// asserts nothing while looking green. So the control makes the identical
-// request as `USER_TOKEN` and requires a `2xx` *and* a changed fingerprint.
-// Refusal is only attributable to authorization once the same payload is known
-// to work for someone.
+// (2) catches a handler that mutates and *then* refuses. The control matters
+// more here: a rejected body is a `400` that reads as *denied*, so it requires
+// a `2xx` *and* a changed fingerprint as `USER_TOKEN`.
 
 use batlehub_core::ports::{LocalRegistryBackend, OwnershipPort};
 
@@ -2552,11 +2482,7 @@ fn write_matrix() -> Vec<WriteRow> {
             vsix_publish_body,
         )
         .pkg("acme.ext"),
-        // ── huggingface (RFC 0058 phase 5) ──────────────────────────────────
-        // The probe reads the hosted store: the repository, its refs and the
-        // permitted caller's open upload tokens. The fixture is `local`, so
-        // the hybrid claim check (`huggingface:repo:claim`, §5.7) never runs
-        // here; it has its own tests in `hybrid_huggingface_registry.rs`.
+        // huggingface (RFC 0058 phase 5); the hybrid claim check has its own tests.
         WriteRow::new(
             "huggingface",
             Verb::Post,
@@ -2620,7 +2546,6 @@ fn hf_tag_body() -> (Vec<u8>, &'static str) {
     (br#"{"tag": "v1"}"#.to_vec(), "application/json")
 }
 
-/// `lfs.py:post_lfs_batch_info`'s body, one object.
 fn hf_batch_body() -> (Vec<u8>, &'static str) {
     let oid = hex::encode(Sha256::digest(FIXTURE_BYTES));
     let body = json!({
@@ -2633,7 +2558,6 @@ fn hf_batch_body() -> (Vec<u8>, &'static str) {
     (serde_json::to_vec(&body).expect("body"), "application/json")
 }
 
-/// A one-file commit, as `create_commit` streams it.
 fn hf_commit_body() -> (Vec<u8>, &'static str) {
     use base64::Engine as _;
     let content = base64::engine::general_purpose::STANDARD.encode(FIXTURE_BYTES);
@@ -2733,7 +2657,6 @@ async fn write_app_for(row: &WriteRow) -> (impl TestService, StateProbe) {
 struct StateProbe {
     backend: Arc<dyn LocalRegistryBackend>,
     ownership: Option<Arc<dyn OwnershipPort>>,
-    /// A huggingface registry's hosted store, which no package version reflects.
     hf: Option<Arc<dyn batlehub_core::ports::HuggingfaceRepoStore>>,
 }
 
@@ -3151,25 +3074,9 @@ fn report_write_surface_coverage() {
 /// Every `Coverage::Row` claim names a route a row actually reaches, and every
 /// route a row reaches is claimed.
 ///
-/// # Why this is measured rather than reviewed
-///
-/// [`ROUTE_INVENTORY`]'s `Coverage::Row` entries were hand-maintained, and the
-/// only thing checking them was `every_row_is_accounted_for_in_the_inventory` —
-/// which compares two *counts*. Counts cannot see a swap: one route over-claimed
-/// and one under-claimed net to zero, and the report prints the same ratio
-/// either way. An over-claim is the worse half, because it is a route this file
-/// says is covered and is not, which is precisely the "wrong *covered*" the
-/// inventory's own header calls "exactly the outcome this file exists to
-/// prevent".
-///
-/// That header goes on to say the mapping is stated rather than inferred
-/// because a hand-written matcher got it wrong in both directions — a path
-/// parameter is not always one segment, so a greedy matcher claims coverage
-/// that does not exist. True, and the conclusion does not follow: actix already
-/// holds the answer. `HttpRequest::match_pattern` reports the pattern the real
-/// router selected for a request that was really made, so there is no
-/// approximation to get wrong. The inventory stays stated; this asserts the
-/// statement against the router instead of against a count.
+/// Counts (`every_row_is_accounted_for_in_the_inventory`) cannot see a swap of
+/// one over-claim for one under-claim, so this asserts the stated inventory
+/// against `HttpRequest::match_pattern`, the pattern the real router selected.
 ///
 /// Each row is routed on an app of its own kind: a registry's protocol routes
 /// sit in a scope guarded by its kind (TD-0004 §1).

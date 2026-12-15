@@ -247,7 +247,9 @@ async function loadRefShas() {
     const bySha: Record<string, ForgeRefDto[]> = {};
     for (const r of data.refs ?? []) {
       map[r.git_ref] = r.sha;
-      (bySha[r.sha] ??= []).push(r);
+      const refs = bySha[r.sha] ?? [];
+      refs.push(r);
+      bySha[r.sha] = refs;
     }
     refShas.value = map;
     commitRefs.value = bySha;

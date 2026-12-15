@@ -1,10 +1,4 @@
-//! RFC 0058 phase 7: the Xet read side of a `huggingface` proxy registry —
-//! the CAS token, `v2/reconstructions`, the xorb range cache, the file pass
-//! and its held final block (I2), and the telemetry route — against a
-//! mockito Hub, CAS and CDN serving the real fixture of 7A (one xorb range of
-//! `hf-internal-testing/tiny-random-gpt2`'s `model.safetensors`).
-//!
-//! The registry's `xet_above_bytes` is lowered to 1 000 bytes in the policy.
+//! RFC 0058 phase 7, the Xet read side, against the real fixture of 7A; `xet_above_bytes` is 1 000 here.
 
 use crate::common;
 #[allow(unused_imports)]
@@ -30,18 +24,14 @@ const REPO: &str = "hf-internal-testing/tiny-random-gpt2";
 const SHA: &str = "71034c5d8bde858ff824298bdedc65515b97d2b9";
 const OTHER: &str = "acme/other";
 const OTHER_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-/// The fixture's file and xorb.
 const FILE: &str = "f8accece953fd366d4ce30597b97acc1ccedc3c785187a5ef6ecb4a8e1755122";
 const XORB: &str = "b8cfb9c1f6d87757ddb987f60b3f039fa0462d47dedb9a789cf89491a155a55f";
 const LFS_OID: &str = "8111d5afb0715dbf5a31396d31432cb56370ba23f6650a035ea0fc8a20b4e500";
 const SIZE: u64 = 453_864;
-/// `pytorch_model.bin`, which `pickle = "deny"` filters out.
 const PICKLE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const OTHER_FILE: &str = "2222222222222222222222222222222222222222222222222222222222222222";
-/// The fixture's file under a tree that publishes another SHA-256.
 const TAMPERED: &str = "acme/tampered";
 const TAMPERED_SHA: &str = "1111111111111111111111111111111111111111";
-/// The fixture's bytes as a file of two terms, for the checkpoint.
 const SPLIT: &str = "acme/split";
 const SPLIT_SHA: &str = "2222222222222222222222222222222222222222";
 const SPLIT_FILE: &str = "4444444444444444444444444444444444444444444444444444444444444444";
@@ -87,12 +77,10 @@ fn file_entry(path: &str, xet: &str, oid: &str) -> serde_json::Value {
     })
 }
 
-/// A Hub that knows `id` at `sha` with `files`, one page.
 async fn hub_repo(server: &mut ServerGuard, id: &str, sha: &str, files: &[(&str, &str)]) {
     hub_repo_with(server, id, sha, files, LFS_OID).await;
 }
 
-/// [`hub_repo`], every file's `lfs.oid` being `oid`.
 async fn hub_repo_with(
     server: &mut ServerGuard,
     id: &str,
@@ -147,8 +135,6 @@ async fn hub_repo_with(
         .await;
 }
 
-/// The Hub of both repositories, its CAS (the fixture's reconstruction, its
-/// xorb URL on this mock), and the upstream token route.
 async fn hub() -> ServerGuard {
     let mut server = Server::new_async().await;
     let files = [("model.safetensors", FILE), ("pytorch_model.bin", PICKLE)];
@@ -219,7 +205,6 @@ async fn hub() -> ServerGuard {
     server
 }
 
-/// The CDN's answer for the fixture's range: `body`, expected `hits` times.
 async fn cdn(server: &mut ServerGuard, body: Vec<u8>, hits: usize) -> mockito::Mock {
     server
         .mock("GET", Matcher::Regex(format!("^/cdn/{XORB}")))
@@ -277,14 +262,12 @@ fn header<'a>(resp: &'a actix_web::dev::ServiceResponse, name: &str) -> Option<&
     resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
-/// The path and query of a URL this instance handed out.
 fn local(url: &str) -> String {
     url.get(url.find("/proxy/").expect("an instance URL")..)
         .expect("path")
         .to_owned()
 }
 
-/// A CAS token for `id` at `sha`, as the user.
 async fn cas_token(app: &impl TestService, id: &str, sha: &str) -> String {
     let uri = format!("/proxy/{REG}/api/models/{id}/xet-read-token/{sha}");
     let resp = call_service(app, get(&uri, Some(USER_TOKEN)).to_request()).await;
@@ -302,7 +285,6 @@ fn reconstruction(file: &str, token: &str, range: &str) -> actix_http::Request {
     .to_request()
 }
 
-/// The xorb URL of the fixture's one range, from a fresh reconstruction.
 async fn xorb_url(app: &impl TestService) -> String {
     let token = cas_token(app, REPO, SHA).await;
     let resp = call_service(app, reconstruction(FILE, &token, "bytes=0-1023")).await;
@@ -407,7 +389,6 @@ async fn the_reconstruction_is_relayed_with_every_xorb_url_on_this_instance() {
     );
     assert_eq!(fetches[0]["ranges"][0]["bytes"]["start"], 486_722);
 
-    // Past the end of the file: upstream's 416, relayed.
     let resp = call_service(&app, reconstruction(FILE, &token, "bytes=900000-900001")).await;
     assert_eq!(resp.status(), 416);
 }
@@ -433,7 +414,6 @@ async fn a_reconstruction_out_of_scope_or_policy_is_403_never_404() {
     let resp = call_service(&app, get(&v1, Some(&token)).to_request()).await;
     assert_eq!(resp.status(), 404);
 
-    // A path_allow that leaves the file out refuses it too.
     let mut narrow = policy();
     narrow.path_allow = vec![glob::Pattern::new("*.json").unwrap()];
     let (app, _) = self::app(&server, narrow).await;
@@ -461,7 +441,6 @@ async fn a_xorb_range_is_fetched_once_then_served_from_the_cache() {
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
     assert!(svc.storage.exists(&key).await.unwrap());
 
-    // A sub-range of the signed range, and one past its end.
     let part = get(&url, None)
         .insert_header(("Range", "bytes=486722-486729"))
         .to_request();
@@ -479,8 +458,6 @@ async fn a_corrupt_upstream_range_is_refused_and_not_stored() {
     let mut server = hub().await;
     let mut corrupt = XORB_BYTES.to_vec();
     corrupt[0] = 7; // the first chunk header's version
-                    // Each request fetches it again; the file pass the reconstruction
-                    // started may add one fetch of its own.
     let cdn = server
         .mock("GET", Matcher::Regex(format!("^/cdn/{XORB}")))
         .match_header("range", "bytes=486722-904005")
@@ -526,7 +503,6 @@ async fn a_forged_or_expired_xorb_url_is_403() {
             "{u}"
         );
     }
-    // Signed with the right key, but expired.
     let exp = chrono::Utc::now().timestamp() - 1;
     let sig = SignedUrlService::new(SECRET, vec![], 300).sign_xorb(&XorbUrl {
         registry: REG,
@@ -546,10 +522,7 @@ async fn a_forged_or_expired_xorb_url_is_403() {
     );
 }
 
-/// A xorb URL outlives the CAS token it was signed under, as the Hub's do
-/// (its token 15 min, its xorb URLs an hour): heavy case 26 at 20 GB asked a
-/// 16 GB block whose ranges were still being fetched when the token expired,
-/// and every one left was refused `403`. The token itself is not extended.
+/// Heavy case 26: xorb URLs must outlive the CAS token, as the Hub's do.
 #[actix_web::test]
 async fn a_xorb_url_is_served_after_its_cas_token_expired() {
     let mut server = hub().await;
@@ -568,7 +541,6 @@ async fn a_xorb_url_is_served_after_its_cas_token_expired() {
     let now = chrono::Utc::now().timestamp();
     assert!(exp >= now + 49 * 60, "the URL lives {} s", exp - now);
 
-    // The token expires.
     let store = svc.hot.read().await.huggingface_hosted.clone();
     let hash = hash_upload_token(&token);
     let mut row = store
@@ -586,7 +558,7 @@ async fn a_xorb_url_is_served_after_its_cas_token_expired() {
     assert_eq!(read_body(resp).await.as_ref(), XORB_BYTES);
 }
 
-/// §6.4, §14 q33: no CAS token reaches a log line or a span field.
+/// §6.4, §14 q33
 #[actix_web::test]
 async fn no_cas_token_reaches_a_log_line() {
     #[derive(Clone, Default)]
@@ -624,10 +596,7 @@ async fn no_cas_token_reaches_a_log_line() {
         .expect("token")
         .to_owned();
     let log = String::from_utf8(buf.0.lock().expect("lock").clone()).expect("utf-8");
-    // The capture works. Not the fill's own `debug!` line: tracing caches a
-    // callsite's interest process-wide, and the file passes of the parallel
-    // tests hit that callsite with no subscriber first, so in a parallel run
-    // it is cached `never` (alone, it is seen).
+    // Not the fill's own `debug!`: tracing caches a callsite's interest process-wide.
     assert!(log.contains("capture-probe"), "the capture works: {log}");
     assert!(!log.contains(&token), "a CAS token reached the log");
     assert!(
@@ -636,10 +605,6 @@ async fn no_cas_token_reaches_a_log_line() {
     );
 }
 
-// ── The file pass and I2 (RFC 0058 §5.4.2) ───────────────────────────────────
-
-/// The xorb URL of the fixture's one range as the final block hands it out:
-/// the whole file asked, so the block reaches the end.
 async fn final_block_url(app: &impl TestService, id: &str, sha: &str) -> String {
     let token = cas_token(app, id, sha).await;
     let resp = call_service(app, reconstruction(FILE, &token, "bytes=0-453863")).await;
@@ -667,8 +632,6 @@ async fn a_whole_file_read_waits_for_the_pass_and_the_verdict_is_recorded() {
         .expect("a pass ran");
     assert_eq!(pass.verdict, Some(HfPassVerdict::Verified));
 
-    // Verified: the final block is no longer held, and a partial read is not
-    // §14 q40's residual any more; the terms answer without upstream.
     let token = cas_token(&app, REPO, SHA).await;
     let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-453863")).await;
     let doc: serde_json::Value = serde_json::from_slice(&read_body(resp).await).unwrap();
@@ -691,7 +654,6 @@ async fn a_file_that_does_not_hash_to_its_oid_is_refused_and_purged() {
     let cdn = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
     let (app, svc) = app(&server, policy()).await;
     let url = final_block_url(&app, TAMPERED, TAMPERED_SHA).await;
-    // Dropping `file` from a held URL breaks its signature.
     let unheld = url.replace(&format!("&file={FILE}"), "");
     assert_eq!(
         call_service(&app, get(&unheld, None).to_request())
@@ -712,9 +674,7 @@ async fn a_file_that_does_not_hash_to_its_oid_is_refused_and_purged() {
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
     assert!(!svc.storage.exists(&key).await.unwrap(), "ranges purged");
 
-    // Every later read of the file is refused, a final-block URL handed out
-    // before the verdict included, and none fetches upstream (heavy case 23:
-    // ranges staged after the purge outlived it).
+    // Heavy case 23: ranges staged after the purge outlived it.
     let token = cas_token(&app, TAMPERED, TAMPERED_SHA).await;
     let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;
     assert_eq!(resp.status(), 502);
@@ -724,8 +684,6 @@ async fn a_file_that_does_not_hash_to_its_oid_is_refused_and_purged() {
     cdn.assert_async().await;
 }
 
-/// The fixture's range cut after its fourth chunk: two descriptors, the bytes
-/// and decompressed lengths of each half.
 fn split_fixture() -> ((u64, u64), (u64, u64), u64) {
     use batlehub_core::services::protocols::huggingface::chunk;
     let (mut at, mut idx, mut cut, mut first_len) = (0usize, 0, 0usize, 0u64);
@@ -814,7 +772,6 @@ async fn an_interrupted_pass_resumes_from_its_checkpoint() {
     let (_app, svc) = app(&server, policy()).await;
     let store = svc.hot.read().await.huggingface_hosted.clone();
 
-    // The first pass stops on the second range, its checkpoint kept.
     assert!(svc
         .hf_xet_file_pass(REG, (SPLIT, SPLIT_SHA), SPLIT_FILE)
         .await
@@ -827,8 +784,6 @@ async fn an_interrupted_pass_resumes_from_its_checkpoint() {
     assert_eq!(cp.offset, first_len, "the first term's bytes were kept");
     assert!(cp.sha_state.is_some() && cp.verdict.is_none());
 
-    // The second starts from the checkpoint: upstream is asked from the cut
-    // on, the first range is not fetched again, and the digest is the file's.
     broken.remove_async().await;
     server
         .mock("GET", Matcher::Regex(format!("^/cdn/{XORB}")))
@@ -849,7 +804,7 @@ async fn an_interrupted_pass_resumes_from_its_checkpoint() {
     first.assert_async().await;
 }
 
-// ── Telemetry at the host root (RFC 0058 §5.4.2 row 5, §6.4) ─────────────────
+// RFC 0058 §5.4.2 row 5, §6.4
 
 #[actix_web::test]
 async fn telemetry_is_absorbed_capped_and_absent_without_a_huggingface_registry() {
@@ -880,9 +835,7 @@ async fn telemetry_is_absorbed_capped_and_absent_without_a_huggingface_registry(
     assert_eq!(resp.status(), 404);
 }
 
-/// L6: a stored xorb range has a cache row, so the size cap counts and
-/// evicts it, and the next read fetches it again; the row names no
-/// repository, so the Explorer's per-commit size never counts it.
+/// L6
 #[actix_web::test]
 async fn a_xorb_range_is_counted_and_evicted_by_the_size_cap() {
     use batlehub_adapters::in_memory::InMemoryArtifactMetaRepository;
@@ -934,20 +887,17 @@ async fn a_xorb_range_is_counted_and_evicted_by_the_size_cap() {
     assert!(!svc.storage.exists(&key).await.unwrap());
     assert!(meta.list_artifacts(REG).await.unwrap().is_empty());
 
-    // Evicted: the same signed URL fetches it again.
     read().await;
     assert_eq!(meta.list_artifacts(REG).await.unwrap().len(), 1);
     cdn.assert_async().await;
 }
 
-/// §7.6: one allowed download per file read through Xet, recorded at its
-/// first block; a re-ask of that block, or a later block, records none.
+/// §7.6
 #[actix_web::test]
 async fn a_xet_download_is_audited_once_per_token_and_file() {
     use batlehub_core::entities::{AccessAction, EventFilter};
 
     let mut server = hub().await;
-    // A later block: any document will do, it is not served.
     server
         .mock("GET", format!("/cas/v2/reconstructions/{FILE}").as_str())
         .match_header("range", Matcher::Regex("^bytes=1024-".to_owned()))
@@ -978,7 +928,6 @@ async fn a_xet_download_is_audited_once_per_token_and_file() {
     assert_eq!(pkg.artifact.as_deref(), Some("model.safetensors"));
     assert!(events[0].user_id.is_some(), "{events:?}");
 
-    // A new token is a new download.
     let token = cas_token(&app, REPO, SHA).await;
     let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;
     assert_eq!(resp.status(), 200);
@@ -986,10 +935,7 @@ async fn a_xet_download_is_audited_once_per_token_and_file() {
     assert_eq!(downloads().await.len(), 2);
 }
 
-/// Found by heavy case 24: a malformed range on the final block failed the
-/// pass, which was retried every 15 s while the held requests waited out
-/// their 240 s; the pass now ends `mismatch` on an I1 failure, and a request
-/// that followed the failed fill is refused with it rather than held.
+/// Heavy case 24: a malformed final-block range is `mismatch`, not a pass retried while held requests wait.
 #[actix_web::test]
 async fn a_malformed_final_block_range_fails_the_pass_and_is_not_held() {
     let mut server = hub().await;
@@ -1012,7 +958,6 @@ async fn a_malformed_final_block_range_fails_the_pass_and_is_not_held() {
         started.elapsed() < std::time::Duration::from_secs(30),
         "held"
     );
-    // The pass the reconstruction spawned ends on the same refusal.
     let store = svc.hot.read().await.huggingface_hosted.clone();
     let mut verdict = None;
     for _ in 0..100 {

@@ -1,11 +1,4 @@
-//! RFC 0058 phase 5, step B: a `local` huggingface registry creates
-//! repositories, branches and tags, and answers the read routes from its own
-//! database and key space. No upstream exists in this file: the registry's
-//! client is the fixture's `FixedRegistry`, which speaks no Hub, so any read
-//! that asked one would fail.
-//!
-//! `user` (`USER_TOKEN`) reads everything and publishes under `acme`; the
-//! admin publishes anywhere; anonymous callers get nothing.
+//! RFC 0058 phase 5: a `local` huggingface registry; its client is `FixedRegistry`, which speaks no Hub.
 
 use crate::common;
 #[allow(unused_imports)]
@@ -74,8 +67,6 @@ async fn app() -> App<impl TestService> {
     app_with(policy(), grants(), None).await
 }
 
-/// The app with `policy`, `grants` and, when set, a blocking storage quota
-/// of `quota_bytes` per user.
 async fn app_with(
     policy: HuggingfacePolicy,
     grants: RegistryGrants,
@@ -84,8 +75,6 @@ async fn app_with(
     app_full(policy, grants, quota_bytes, None).await
 }
 
-/// [`app_with`], and with `sbom` a `license_gate` allowing `mit` only, over
-/// the SBOM store the local service records licences in.
 async fn app_full(
     policy: HuggingfacePolicy,
     grants: RegistryGrants,
@@ -203,8 +192,7 @@ async fn create_answers_the_url_then_409_and_refuses_a_name_with_no_organisation
     let url = body["url"].as_str().expect("url");
     assert!(url.ends_with(&format!("/proxy/{REG}/{REPO}")), "{url}");
 
-    // `create_repo(exist_ok=True)` reads `url` from the 409 (found by
-    // `tests/heavy/huggingface.sh` case 15: `KeyError: 'url'`).
+    // `create_repo(exist_ok=True)` reads `url` from the 409 (heavy case 15).
     let resp = call_service(
         &app,
         post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "llm")),
@@ -234,7 +222,6 @@ async fn create_answers_the_url_then_409_and_refuses_a_name_with_no_organisation
 async fn create_needs_releases_publish_on_the_name() {
     let App { app, .. } = app().await;
     let uri = format!("/proxy/{REG}/api/repos/create");
-    // `user` publishes under `acme` only.
     let resp = call_service(
         &app,
         post_json(&uri, Some(USER_TOKEN), create_body(Some("other"), "llm")),
@@ -282,8 +269,6 @@ async fn the_initial_commit_is_read_back_with_its_git_id() {
         serde_json::json!([{"rfilename": ".gitattributes"}])
     );
 
-    // The id is git's: rebuilt from the stored row, over a tree holding the
-    // Hub's `.gitattributes` blob.
     let commit = store
         .get_commit(REG, REPO, &head)
         .await
@@ -348,7 +333,6 @@ async fn the_initial_commit_is_read_back_with_its_git_id() {
         &git::MODEL_GITATTRIBUTES.as_bytes()[..7]
     );
 
-    // No grant, no answer; a file that is not there keeps the Hub's code.
     assert!(matches!(
         call_service(&app, get(&uri, None)).await.status().as_u16(),
         401 | 403
@@ -404,7 +388,6 @@ async fn branches_and_tags_are_created_once() {
     )
     .await;
     assert_eq!(resp.status().as_u16(), 409);
-    // A name is a branch or a tag, never both.
     let resp = call_service(
         &app,
         post_json(&tag, Some(USER_TOKEN), serde_json::json!({"tag": "dev"})),
@@ -429,7 +412,6 @@ async fn branches_and_tags_are_created_once() {
         "tag"
     );
 
-    // Publishing needs the grant; reading does not give it.
     let resp = call_service(
         &app,
         post_json(&branch("x"), Some(USER_TOKEN), serde_json::json!({})),
@@ -501,8 +483,6 @@ async fn what_is_not_served_is_refused_with_its_reason() {
     assert_eq!(resp.status().as_u16(), 405);
 }
 
-// ── Step 5C: the upload chain (§5.6 P1, P2) ─────────────────────────────────
-
 const SEG: usize = 8 * 1024 * 1024;
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -514,7 +494,6 @@ fn git_lfs(tail: &str) -> String {
     format!("/proxy/{REG}/{REPO}.git/info/lfs/objects/{tail}")
 }
 
-/// The path of an `href` the instance built from its public base.
 fn local_uri(href: &str) -> String {
     let at = href.find("/proxy/").expect("an instance URL");
     href[at..].to_owned()
@@ -540,8 +519,7 @@ async fn batch(
     call_service(app, post_json(&git_lfs("batch"), Some(token), body)).await
 }
 
-/// A `PUT` as `_upload_single_part`/`_upload_parts_iteratively` send it: no
-/// `Authorization`.
+/// No `Authorization`, as `_upload_single_part` sends it.
 async fn put(app: &impl TestService, uri: &str, body: Vec<u8>) -> actix_web::dev::ServiceResponse {
     let req = TestRequest::put().uri(uri).set_payload(body).to_request();
     call_service(app, req).await
@@ -586,8 +564,7 @@ async fn a_multipart_upload_is_hashed_in_flight_completed_and_verified() {
     let answer = json_of(resp).await;
     let object = &answer["objects"][0];
     let upload = &object["actions"]["upload"];
-    // `lfs_upload` reads `chunk_size` with `int()`, and the part count must
-    // be ⌈size / chunk_size⌉ (`_get_sorted_parts_urls`).
+    // ⌈size / chunk_size⌉ parts, `chunk_size` read with `int()` (`_get_sorted_parts_urls`).
     assert_eq!(upload["header"]["chunk_size"], SEG.to_string());
     let part = |n: &str| local_uri(upload["header"][n].as_str().expect("part URL"));
     assert!(upload["header"].get("3").is_none());
@@ -595,9 +572,7 @@ async fn a_multipart_upload_is_hashed_in_flight_completed_and_verified() {
         .as_str()
         .expect("verify");
 
-    // Before any byte, verify knows nothing of it.
     assert_eq!(verify(&app, verify_href, &oid, file.len()).await, 404);
-    // A part above the next expected one is refused.
     assert_eq!(
         put(&app, &part("2"), b"tail!".to_vec())
             .await
@@ -609,8 +584,6 @@ async fn a_multipart_upload_is_hashed_in_flight_completed_and_verified() {
     let first = put(&app, &part("1"), file[..SEG].to_vec()).await;
     assert_eq!(first.status().as_u16(), 200);
     let etag1 = etag(&first);
-    // A re-sent part gets its ETag back and writes nothing: other bytes of
-    // the same length would break the digest if they landed.
     let again = put(&app, &part("1"), vec![b'z'; SEG]).await;
     assert_eq!(again.status().as_u16(), 200);
     assert_eq!(etag(&again), etag1);
@@ -648,9 +621,7 @@ async fn a_multipart_upload_is_hashed_in_flight_completed_and_verified() {
         content(&local, &oid).await.as_deref(),
         Some(file.as_slice())
     );
-    // Idempotent: the client's backoff may send it again.
     assert_eq!(call_service(&app, send(body)).await.status().as_u16(), 200);
-    // No byte lands once the digest was checked.
     assert_eq!(
         put(&app, &part("2"), b"tail!".to_vec())
             .await
@@ -658,7 +629,6 @@ async fn a_multipart_upload_is_hashed_in_flight_completed_and_verified() {
             .as_u16(),
         409
     );
-    // Between the upload and the commit, the publisher's own token answers.
     assert_eq!(verify(&app, verify_href, &oid, file.len()).await, 200);
     assert_eq!(verify(&app, verify_href, &oid, file.len() + 1).await, 404);
 }
@@ -686,7 +656,6 @@ async fn a_basic_upload_is_one_put_and_a_wrong_digest_keeps_nothing() {
         local_uri(upload["href"].as_str().expect("href"))
     };
 
-    // A Content-Length other than the object's size is refused unread.
     assert_eq!(
         put(&app, &href(0), file[..3].to_vec())
             .await
@@ -702,14 +671,11 @@ async fn a_basic_upload_is_one_put_and_a_wrong_digest_keeps_nothing() {
         Some(file.as_slice())
     );
 
-    // Bytes that are not the declared oid: refused, nothing promoted, and
-    // the token is spent.
     let resp = put(&app, &href(1), other.clone()).await;
     assert_eq!(resp.status().as_u16(), 422);
     assert_eq!(content(&local, &other_oid).await, None);
     assert_eq!(content(&local, &sha256_hex(&other)).await, None);
     assert_eq!(put(&app, &href(1), other).await.status().as_u16(), 404);
-    // No token, or a made-up one.
     let uri = format!("/proxy/{REG}/_upload/1");
     assert_eq!(put(&app, &uri, file.clone()).await.status().as_u16(), 400);
     assert_eq!(
@@ -721,12 +687,10 @@ async fn a_basic_upload_is_one_put_and_a_wrong_digest_keeps_nothing() {
     );
 }
 
-/// §14 q22: a held `oid` skips the upload only when it is held in a
-/// repository the caller may read.
+/// §14 q22: a held `oid` skips the upload only when held where the caller may read.
 #[actix_web::test]
 async fn a_held_object_is_skipped_only_for_a_caller_who_can_read_it() {
     use batlehub_core::ports::{HfCommit, HfCommitWrite, HfHeldObject, HfRepository};
-    // `user` reads and publishes under `acme` only.
     let mut g = grants();
     g.registry = Node::new(
         Tier::Registry,
@@ -789,11 +753,8 @@ async fn a_held_object_is_skipped_only_for_a_caller_who_can_read_it() {
     );
     let answer = json_of(batch(&app, ADMIN_TOKEN, &[(&secret, 14)]).await).await;
     assert!(answer["objects"][0].get("actions").is_none(), "{answer}");
-    // Nor does verify say it is held somewhere the caller cannot read.
     let href = git_lfs("verify");
     assert_eq!(verify(&app, &href, &secret, 14).await, 404);
-    // The `.gitattributes` every repository holds is readable in `acme/llm`;
-    // named twice, it is answered once.
     let attrs = sha256_hex(git::MODEL_GITATTRIBUTES.as_bytes());
     let size = git::MODEL_GITATTRIBUTES.len();
     let answer = json_of(batch(&app, USER_TOKEN, &[(&attrs, size), (&attrs, size)]).await).await;
@@ -825,8 +786,7 @@ async fn a_batch_is_refused_above_xet_above_the_quota_or_64_open_uploads() {
         message(&resp)
     );
 
-    // The sum is reserved at once: 2 × 80 does not fit 150, 80 does, and the
-    // reservation counts against the next batch.
+    // Reserved at once: 2 × 80 does not fit 150, 80 does and counts against the next batch.
     let resp = batch(&app, USER_TOKEN, &[(&oid(1), 80), (&oid(2), 80)]).await;
     assert_eq!(resp.status().as_u16(), 403);
     assert!(message(&resp).contains("quota"), "{}", message(&resp));
@@ -861,7 +821,6 @@ async fn a_batch_is_refused_above_xet_above_the_quota_or_64_open_uploads() {
         "{}",
         message(&resp)
     );
-    // Another publisher is not held by it.
     assert_eq!(
         batch(&app, ADMIN_TOKEN, &[(&oid(64), 10)])
             .await
@@ -880,7 +839,6 @@ async fn preupload_answers_each_mode_and_refuses_pickle_before_any_byte() {
         {"path": "empty.txt", "sample": "", "size": 0},
         {"path": "model.safetensors", "sample": "", "size": 2 * 1024 * 1024},
     ]});
-    // The repository must exist.
     let resp = call_service(&app, post_json(&uri, Some(USER_TOKEN), files.clone())).await;
     assert_eq!(resp.status().as_u16(), 404);
     assert_eq!(create(&app).await, 200);
@@ -918,8 +876,7 @@ async fn preupload_answers_each_mode_and_refuses_pickle_before_any_byte() {
     assert!(matches!(resp.status().as_u16(), 401 | 403));
 }
 
-/// §6.4, §14 q33: the token rides in the query and no log line or span
-/// field carries it.
+/// §6.4, §14 q33: no log line or span field carries the query token.
 #[actix_web::test]
 async fn no_upload_token_reaches_a_log_line() {
     #[derive(Clone, Default)]
@@ -965,8 +922,6 @@ async fn no_upload_token_reaches_a_log_line() {
         assert!(!log.contains(&token), "a token reached the log");
     }
 }
-
-// ── Step D: the commit ─────────────────────────────────────────────────────
 
 /// One NDJSON body, as `_send_commit` joins it.
 fn ndjson(lines: &[serde_json::Value]) -> Vec<u8> {
@@ -1017,7 +972,6 @@ async fn commit_main(app: &impl TestService, body: Vec<u8>) -> actix_web::dev::S
     commit_to(app, USER_TOKEN, &api("/commit/main"), body).await
 }
 
-/// `commitOid` of a `200`, or the status.
 async fn oid_of(resp: actix_web::dev::ServiceResponse) -> Result<String, u16> {
     match resp.status().as_u16() {
         200 => Ok(json_of(resp).await["commitOid"]
@@ -1028,7 +982,6 @@ async fn oid_of(resp: actix_web::dev::ServiceResponse) -> Result<String, u16> {
     }
 }
 
-/// A one-part LFS upload of `bytes` to `acme/llm` as `user`, verified.
 async fn upload_basic(app: &impl TestService, bytes: &[u8]) -> String {
     let oid = sha256_hex(bytes);
     let answer = json_of(batch(app, USER_TOKEN, &[(&oid, bytes.len())]).await).await;
@@ -1049,8 +1002,6 @@ async fn head_of(store: &Arc<dyn HuggingfaceRepoStore>, repo: &str) -> String {
         .commit
 }
 
-/// The id `git commit-tree <tree> -p <parent>` gives with `who` as author and
-/// committer at `time`, computed here and not through the crate under test.
 fn git_commit_id(tree: &str, parent: &str, who: &str, time: i64, message: &[u8]) -> String {
     use sha1::Digest as _;
     let id = format!("{who} <{who}@{REG}> {time} +0000\n");
@@ -1063,17 +1014,7 @@ fn git_commit_id(tree: &str, parent: &str, who: &str, time: i64, message: &[u8])
     hex::encode(h.finalize())
 }
 
-/// The full chain as `hf upload` drives it with `HF_HUB_DISABLE_XET=1`, and
-/// the commit's tree and id equal to what git computes for the same files.
-///
-/// The tree id was computed with git 2.53 in a scratch repository holding
-/// the same four files (`.gitattributes` = the model default plus a
-/// `weights.raw filter=lfs diff=lfs merge=lfs -text` line, `weights.raw` the
-/// LFS pointer text): `git hash-object -w --no-filters <f>`, `git
-/// update-index --add --cacheinfo 100644,<blob>,<f>` per file, then `git
-/// write-tree`. The commit pin below is `git commit-tree 7c5f48… -p <parent>
-/// -m "Upload model" -m "two files"` with author and committer
-/// `hf-0123456789abcdef <hf-0123456789abcdef@hf>` at `1700000000 +0000`.
+/// Pins computed with git 2.53 over the same four files (`write-tree`, `commit-tree … -m "Upload model" -m "two files"`).
 #[actix_web::test]
 async fn a_commit_through_the_whole_upload_chain_has_the_id_git_computes() {
     assert_eq!(
@@ -1123,8 +1064,6 @@ async fn a_commit_through_the_whole_upload_chain_has_the_id_git_computes() {
     assert_eq!(resp.status().as_u16(), 200);
     let answer = json_of(resp).await;
     let sha = answer["commitOid"].as_str().expect("commitOid").to_owned();
-    // `CommitInfo` splits it at `/commit/` and parses the rest against
-    // HF_ENDPOINT, which is the registry's base.
     let url = answer["commitUrl"].as_str().expect("commitUrl");
     assert!(
         url.ends_with(&format!("/proxy/{REG}/{REPO}/commit/{sha}")),
@@ -1136,8 +1075,6 @@ async fn a_commit_through_the_whole_upload_chain_has_the_id_git_computes() {
         .await
         .expect("store")
         .expect("the commit");
-    // `weights.raw` is covered by no default pattern: the commit added a
-    // `.gitattributes` line for it, as the Hub does.
     assert_eq!(c.tree, "7c5f4847144c84ddce63a6fc243f5288f918b307");
     assert_eq!(c.parent.as_deref(), Some(initial.as_str()));
     assert_eq!(
@@ -1151,7 +1088,6 @@ async fn a_commit_through_the_whole_upload_chain_has_the_id_git_computes() {
         )
     );
     assert_eq!(head_of(&store, REPO).await, sha);
-    // The batch's reservation was converted: no completed upload remains.
     assert_eq!(
         store
             .completed_upload(REG, REPO, "user-1", &oid)
@@ -1192,9 +1128,7 @@ async fn a_commit_through_the_whole_upload_chain_has_the_id_git_computes() {
     assert!(content(&local, &oid).await.is_some());
 }
 
-/// A regular-file commit sent twice is one commit, with or without
-/// `parentCommit` (`upload_large_folder` retries one it did not hear back
-/// from); a `parentCommit` the branch has moved past is `412`.
+/// `upload_large_folder` retries a commit it did not hear back from.
 #[actix_web::test]
 async fn the_same_commit_twice_is_one_commit_and_a_stale_parent_is_412() {
     let App { app, store, .. } = app().await;
@@ -1233,8 +1167,6 @@ async fn the_same_commit_twice_is_one_commit_and_a_stale_parent_is_412() {
     assert_eq!(head_of(&store, REPO).await, b);
 }
 
-/// The header is judged before any file line is read: a commit refused on
-/// it writes no byte; a pickle path is refused; a tag is not a branch.
 #[actix_web::test]
 async fn a_commit_refused_on_its_header_writes_nothing() {
     let App { app, store, local } = app().await;
@@ -1263,7 +1195,6 @@ async fn a_commit_refused_on_its_header_writes_nothing() {
 
     let secret = b"never stored";
     let body = || ndjson(&[header_line("x", "", None), file_line("a.txt", secret)]);
-    // A tag, a commit id, `create_pr`, no grant to publish there.
     let initial = head_of(&store, REPO).await;
     for (uri, token, status) in [
         (api("/commit/v1"), USER_TOKEN, 400),
@@ -1280,7 +1211,6 @@ async fn a_commit_refused_on_its_header_writes_nothing() {
     }
     assert_eq!(content(&local, &sha256_hex(secret)).await, None);
 
-    // A pickle path: refused, and the branch does not move.
     let resp = commit_main(
         &app,
         ndjson(&[
@@ -1316,8 +1246,6 @@ async fn a_line_above_1_5_mib_or_a_path_above_1024_bytes_is_413() {
     assert_eq!(resp.status().as_u16(), 413);
 }
 
-/// An `lfsFile` names an object the caller completed for this repository,
-/// or one held in a repository the caller can read; nothing else.
 #[actix_web::test]
 async fn an_lfs_file_the_caller_never_uploaded_here_is_refused() {
     let App { app, store, .. } = app().await;
@@ -1345,7 +1273,6 @@ async fn an_lfs_file_the_caller_never_uploaded_here_is_refused() {
     .await;
     assert_eq!(resp.status().as_u16(), 403);
 
-    // Completed by `user` for acme/llm: not an object of acme/other.
     let bytes = b"uploaded to acme/llm only".to_vec();
     let oid = upload_basic(&app, &bytes).await;
     let body = || {
@@ -1361,7 +1288,6 @@ async fn an_lfs_file_the_caller_never_uploaded_here_is_refused() {
             .as_u16(),
         403
     );
-    // A wrong size is refused too.
     let wrong = ndjson(&[
         header_line("x", "", None),
         lfs_line("w.safetensors", &oid, bytes.len() + 1),
@@ -1369,20 +1295,14 @@ async fn an_lfs_file_the_caller_never_uploaded_here_is_refused() {
     assert_eq!(commit_main(&app, wrong).await.status().as_u16(), 400);
     let llm = oid_of(commit_main(&app, body()).await).await;
     assert!(llm.is_ok(), "{llm:?}");
-    // Once committed to acme/llm, which the caller reads, acme/other may
-    // reference it.
     let before = head_of(&store, "acme/other").await;
     let moved = oid_of(commit_to(&app, USER_TOKEN, other, body()).await).await;
     assert!(moved.is_ok(), "{moved:?}");
     assert_ne!(head_of(&store, "acme/other").await, before);
-    // Same parent id, tree, author, second and message: the same git id in
-    // two repositories, as git would give.
     let _ = llm;
 }
 
-/// A commit replacing `.gitattributes` must keep every `filter=lfs` line of
-/// the current one: an LFS file committed earlier would otherwise stop being
-/// marked, and no tree is read whole to find out (§14 q25, q45).
+/// An LFS file committed earlier must stay marked (§14 q25, q45).
 #[actix_web::test]
 async fn a_gitattributes_dropping_an_lfs_line_is_refused() {
     let App { app, store, .. } = app().await;
@@ -1405,7 +1325,6 @@ async fn a_gitattributes_dropping_an_lfs_line_is_refused() {
     .await;
     assert_eq!(resp.status().as_u16(), 400);
     assert_eq!(head_of(&store, REPO).await, before);
-    // Adding a line is fine.
     let added = format!("{current}*.raw filter=lfs diff=lfs merge=lfs -text\n");
     let ok = oid_of(
         commit_main(
@@ -1421,10 +1340,7 @@ async fn a_gitattributes_dropping_an_lfs_line_is_refused() {
     assert!(ok.is_ok(), "{ok:?}");
 }
 
-/// `create_commit` posts the model card to `validate-yaml` before any
-/// upload of a commit holding `README.md`, and reads `errors` from a `400`
-/// (`hf_api.py:_validate_yaml`): a `404` here failed every `hf upload` of a
-/// folder with a model card (found by `tests/heavy/huggingface.sh` case 14).
+/// `hf_api.py:_validate_yaml` runs before any upload; a 404 failed every `hf upload` with a card (heavy case 14).
 #[actix_web::test]
 async fn validate_yaml_answers_what_create_commit_reads() {
     let App { app, .. } = app().await;
@@ -1485,7 +1401,6 @@ async fn create_refuses_a_name_whose_versions_were_deleted() {
     assert_eq!(resp.status().as_u16(), 410);
 }
 
-/// `[registries.refs] mutable_refs` on a hosted branch, as on a proxied one.
 #[actix_web::test]
 async fn mutable_refs_warn_or_deny_on_a_hosted_branch() {
     let App { app, store, local } = app().await;
@@ -1518,8 +1433,6 @@ async fn mutable_refs_warn_or_deny_on_a_hosted_branch() {
     assert!(at.headers().get("x-hf-warning").is_none());
 }
 
-/// The model card's `license:` reaches `license_gate` for a hosted commit,
-/// and a commit that leaves the card alone keeps its parent's.
 #[actix_web::test]
 async fn license_gate_refuses_a_hosted_commit_whose_card_says_other() {
     let sbom = batlehub_adapters::in_memory::InMemorySbomRepository::new()
@@ -1577,8 +1490,7 @@ async fn license_gate_refuses_a_hosted_commit_whose_card_says_other() {
     assert_eq!(call_service(&app, read(&mit)).await.status().as_u16(), 200);
 }
 
-/// §5.6 P3: content no commit references is removed once its upload is old
-/// enough (here: at once); content a commit references stays.
+/// §5.6 P3
 #[actix_web::test]
 async fn the_sweep_removes_unreferenced_content_and_keeps_what_a_commit_holds() {
     let App { app, local, .. } = app().await;
@@ -1596,7 +1508,6 @@ async fn the_sweep_removes_unreferenced_content_and_keeps_what_a_commit_holds() 
     .await;
     assert_eq!(resp.status().as_u16(), 200);
     let orphan_oid = upload_basic(&app, b"uploaded, never committed").await;
-    // A regular file written, then the commit refused on a later line.
     let refused = b"refused notes";
     let resp = commit_main(
         &app,
@@ -1616,13 +1527,10 @@ async fn the_sweep_removes_unreferenced_content_and_keeps_what_a_commit_holds() 
     assert!(content(&local, &sha256_hex(b"kept notes")).await.is_some());
     assert_eq!(content(&local, &orphan_oid).await, None);
     assert_eq!(content(&local, &sha256_hex(refused)).await, None);
-    // A second pass finds nothing left to do.
     assert_eq!(local.hf_sweep(REG, std::time::Duration::ZERO).await, 0);
 }
 
-/// The registry's own `max_artifact_size_bytes` bounds a commit, not
-/// `[limits]`: `tests/heavy/huggingface.sh` case 33 met the 500 MiB instance
-/// default on a registry configured for 2 GB.
+/// Not `[limits]`: heavy case 33 met the 500 MiB instance default on a 2 GB registry.
 #[actix_web::test]
 async fn a_commit_is_bounded_by_the_registry_limit_not_the_instance_one() {
     let App { app, local, .. } = app().await;
@@ -1672,9 +1580,7 @@ fn bulk_delete_req(name: &str, version: &str) -> actix_http::Request {
         .to_request()
 }
 
-/// RFC 0016 through `delete_repo`: `releases:delete` first, then the whole
-/// repository goes, its name stays spent, an open upload into it dies, and
-/// the sweep drops the content no other repository holds.
+/// RFC 0016 through `delete_repo`.
 #[actix_web::test]
 async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
     let App { app, local, store } = app().await;
@@ -1696,7 +1602,6 @@ async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
             .await
             .is_ok()
     );
-    // An upload into llm left open: its token dies with the repository.
     let open = vec![b'o'; 2 * 1024 * 1024];
     let answer = json_of(batch(&app, USER_TOKEN, &[(&sha256_hex(&open), open.len())]).await).await;
     let href = local_uri(
@@ -1705,7 +1610,6 @@ async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
             .expect("href"),
     );
 
-    // No `releases:delete`: refused before anything is told.
     let resp = call_service(&app, delete_req(Some(USER_TOKEN), "acme", "llm")).await;
     assert_eq!(resp.status().as_u16(), 403);
     assert!(store.repository(REG, REPO).await.expect("store").is_some());
@@ -1714,7 +1618,6 @@ async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
     assert_eq!(resp.status().as_u16(), 200);
     assert_eq!(json_of(resp).await, serde_json::json!({"ok": true}));
 
-    // A read is the client's RepositoryNotFoundError, never a fall-through.
     let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
     assert_eq!(resp.status().as_u16(), 404);
     assert_eq!(
@@ -1732,7 +1635,6 @@ async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
             .and_then(|v| v.to_str().ok()),
         Some("RepoNotFound")
     );
-    // The name is spent: the RFC 0016 tombstone, and `create` refuses it `410`.
     assert_eq!(
         local
             .backend
@@ -1753,7 +1655,6 @@ async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
         .await
         .is_some());
 
-    // The admin path is the same deletion: `@*`, the whole repository.
     let resp = call_service(&app, bulk_delete_req("acme/other", "main")).await;
     assert_eq!(json_of(resp).await["succeeded"], 0, "a revision is refused");
     let resp = call_service(&app, bulk_delete_req("acme/other", "*")).await;

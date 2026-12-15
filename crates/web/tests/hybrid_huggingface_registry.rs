@@ -1,13 +1,4 @@
-//! RFC 0058 phase 6: a `hybrid` huggingface registry owns a repository per
-//! name, decided at creation (§5.7). A repository created here is answered
-//! from the hosted store and the Hub is never asked about it; any other is
-//! proxied. Creating a name the Hub has needs `huggingface:repo:claim`, and a
-//! Hub that cannot be asked (an outage, or a `401` `whoami-v2` does not vouch
-//! for) refuses the creation with `503`.
-//!
-//! The Hub is a mockito server. `user` (`USER_TOKEN`) reads everything and
-//! publishes under `acme` and `openai-community`; the claim, when a test
-//! grants it, is on `openai-community`.
+//! RFC 0058 phase 6, §5.7: a `hybrid` registry owns a repository per name, decided at creation.
 
 use crate::common;
 #[allow(unused_imports)]
@@ -99,7 +90,6 @@ fn regex_escape(s: &str) -> String {
     s.replace('.', "\\.")
 }
 
-/// The Hub's info document of `id`: its status is the claim check's answer.
 async fn info(server: &mut ServerGuard, id: &str, status: usize) -> Mock {
     server
         .mock("GET", format!("/api/models/{id}").as_str())
@@ -118,7 +108,6 @@ async fn whoami(server: &mut ServerGuard, status: usize) -> Mock {
         .await
 }
 
-/// `id` at [`SHA`] on the Hub: what a proxied `revision` read asks.
 async fn hub_repo(server: &mut ServerGuard, id: &str) {
     let esc = regex_escape(id);
     server
@@ -150,7 +139,6 @@ async fn hub_repo(server: &mut ServerGuard, id: &str) {
         .await;
 }
 
-/// Any request about `id` beyond its info document: none is expected.
 async fn never_asked(server: &mut ServerGuard, id: &str) -> Vec<Mock> {
     let esc = regex_escape(id);
     let mut mocks = Vec::new();
@@ -212,7 +200,6 @@ async fn a_repository_created_here_is_answered_here_and_the_hub_is_never_asked()
         call_service(&app, create_req("acme/llm")).await.status(),
         200
     );
-    // `create_repo(exist_ok=True)` again: answered here, the Hub not asked.
     assert_eq!(
         call_service(&app, create_req("acme/llm")).await.status(),
         409
@@ -270,7 +257,6 @@ async fn creating_a_name_the_hub_has_needs_the_claim() {
     );
     asked.assert_async().await;
 
-    // A gated repository: the same refusal, word for word.
     let mut gated = Server::new_async().await;
     gated
         .mock("GET", format!("/api/models/{HUB_REPO}").as_str())
@@ -283,7 +269,6 @@ async fn creating_a_name_the_hub_has_needs_the_claim() {
         status_and_text(call_service(&app, create_req(HUB_REPO)).await).await;
     assert_eq!((status, gated_text), (403, text));
 
-    // The claim holder creates it, and the Hub is not asked.
     let mut claimed = Server::new_async().await;
     let not_asked = info(&mut claimed, HUB_REPO, 200).await.expect(0);
     let App { app, .. } = hybrid_app(&claimed, true).await;
@@ -306,8 +291,6 @@ async fn a_claimed_name_is_no_longer_served_from_the_proxy_cache() {
     assert_eq!(header(&resp, "x-batlehub-origin"), Some("local"));
     assert_ne!(sha_of(resp).await, SHA);
 
-    // Every other way into the proxy path (a legacy alias, a warm, the
-    // Explorer) passes the grant on the canonical name, which refuses it.
     let user = Identity {
         user_id: Some("user".to_owned()),
         role: Role::User,
@@ -347,7 +330,7 @@ async fn a_401_is_absent_only_while_whoami_vouches_for_the_token() {
     let mut server = Server::new_async().await;
     info(&mut server, "acme/a", 401).await;
     info(&mut server, "acme/b", 401).await;
-    // Believed for five minutes: two creations, one whoami-v2.
+    // Believed for five minutes.
     let vouched = whoami(&mut server, 200).await.expect(1);
     let App { app, .. } = hybrid_app(&server, false).await;
     assert_eq!(call_service(&app, create_req("acme/a")).await.status(), 200);
@@ -384,8 +367,6 @@ async fn a_write_into_a_hub_repository_is_refused_with_the_reason() {
         assert_eq!(status, 403, "{uri}: {text}");
         assert!(text.contains("it is the Hub's repository"), "{uri}: {text}");
     }
-    // A caller with no grant to publish learns nothing about which names are
-    // hosted: the grant refuses first.
     let req = TestRequest::post()
         .uri(&format!("{base}/preupload/main"))
         .set_json(serde_json::json!({"files": []}))
@@ -407,8 +388,7 @@ fn delete_req(token: &str, id: &str) -> actix_http::Request {
         .to_request()
 }
 
-/// RFC 0016 on a hybrid registry: a repository deleted here keeps its name,
-/// so neither a read nor a new creation reaches the Hub, which has the name.
+/// RFC 0016
 #[actix_web::test]
 async fn a_deleted_repository_never_falls_through_to_the_hub() {
     let mut server = Server::new_async().await;
@@ -431,10 +411,8 @@ async fn a_deleted_repository_never_falls_through_to_the_hub() {
         assert_eq!(resp.status(), 404, "{uri}");
         assert_eq!(header(&resp, "x-error-code"), Some("RepoNotFound"), "{uri}");
     }
-    // The claim does not bring the name back: it is spent.
     let (status, text) = status_and_text(call_service(&app, create_req(HUB_REPO)).await).await;
     assert_eq!(status, 410, "{text}");
-    // Nor does any other way into the proxy path.
     let user = Identity {
         user_id: Some("user".to_owned()),
         role: Role::User,
@@ -450,8 +428,6 @@ async fn a_deleted_repository_never_falls_through_to_the_hub() {
     }
 }
 
-/// A name the Hub owns is not this registry's to delete; a caller with no
-/// `releases:delete` is refused before learning which names are hosted.
 #[actix_web::test]
 async fn deleting_a_hub_repository_is_refused() {
     let mut server = Server::new_async().await;

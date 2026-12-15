@@ -548,7 +548,7 @@ re-resolved is served at the last commit it resolved to, with the
 | `max_artifact_size_bytes` above 500 000 000 000 on this kind | the Hub has no such file; a larger number is not a decision |
 | `repo_types` empty, or naming anything but `model` and `dataset` | an empty list serves nothing; `space` is a non-goal |
 | `[registries.integrity] verify_on_serve = true` on a `huggingface` registry | *registry 'hf': verify_on_serve re-hashes the whole file before its first byte, which outlasts the client's 10 s timeout; the fill's SHA-256 is the check* (§14 q49) |
-| a `huggingface` registry whose transfer budget (§5.3 L5) is under 4 permits | *registry 'hf' needs at least <n> MiB of memory limit (found <m>); see the chart's resources note* (§14 q51) |
+| a `huggingface` registry whose transfer budget (§5.3 L5) is under 4 permits | *registry 'hf' needs at least &lt;n> MiB of memory limit (found &lt;m>); see the chart's resources note* (§14 q51) |
 | a `huggingface` registry with no `[server.signed_urls]` key | the xorb URLs of §5.4.2 are signed with it (§14 q59) |
 | `gated`, `private`, `pickle`, `remote_code` outside their vocabularies | a typo must not fall back to the default |
 | an upstream URL with a path (`https://huggingface.co/api`) | the client builds every path from the endpoint root; a path here would double it |
@@ -608,7 +608,7 @@ On `local` and `hybrid` registries, the write side, driven by
 
 | Method and path | Answered | Action |
 | --- | --- | --- |
-| `POST /api/repos/create` `{name, organization, visibility, type}` | `200 {url}`; `409` when it exists (the client's `exist_ok` reads that); `400` when `organization` is null and `name` has no `/`, with *"name an organisation: hf upload <org>/<name>"*, because no personal namespace exists for grants to name (§14 q41) | `releases:publish` on the name; plus `huggingface:repo:claim` when the Hub has it (hybrid) |
+| `POST /api/repos/create` `{name, organization, visibility, type}` | `200 {url}`; `409` when it exists (the client's `exist_ok` reads that); `400` when `organization` is null and `name` has no `/`, with *"name an organisation: `hf upload <org>/<name>`"*, because no personal namespace exists for grants to name (§14 q41) | `releases:publish` on the name; plus `huggingface:repo:claim` when the Hub has it (hybrid) |
 | `POST /api/{rt}/{repo}/preupload/{rev}` `{files: [{path, sample, size}]}` | `{files: [{path, uploadMode, shouldIgnore: false}]}`: `regular` up to 1 MiB, `lfs` above; format and `path_allow` refusals here | `releases:publish` |
 | `POST /{prefix}{repo}.git/info/lfs/objects/batch` `{operation: "upload", transfers, objects: [{oid, size}]}` | `basic` up to 8 MiB, `multipart` with `chunk_size` above (q12); an object already held in a repository the caller can read gets no `actions` (the client skips it); others get `upload` (one `href`, or one URL per part, all under `/_upload/…?token=…`) and `verify`. Refused here: an object above `xet_above_bytes` (q24) and an object whose size the quota cannot hold, staged bytes included (q34) | `releases:publish` |
 | `PUT /_upload/{part}?token=…` | the part, to a segment of the token's own staging key; the response `ETag` is the part's SHA-256; refused once the token is completed | the upload token |
@@ -714,12 +714,12 @@ integration case of §6.8 and §13.
 | stale `parentCommit` | `412` *the branch 'main' moved; fetch and retry* |
 | quota | `403` *quota of namespace 'acme' exceeded: 140 GB requested, 12 GB left* |
 | `create_pr=1` | `400` *pull requests are not served; push to a branch instead* |
-| no organisation | `400` *name an organisation: hf upload <org>/<name>* |
+| no organisation | `400` *name an organisation: hf upload &lt;org>/&lt;name>* |
 | Hub down, nothing cached | `502` *upstream unreachable and nothing cached for Qwen/Qwen3-8B at main* |
 | transfer budget full (§5.3 L5) | `429` on a download (*the instance's transfer budget is full; retry*) with a jittered `Retry-After`, which `http_get` retries (it retries only `408` and `429`, `file_download.py:393-400`); `503` on Xet and upload routes, which `hf_xet` and `http_backoff` retry; nothing printed unless every retry fails |
 | tree over the entry cap | `413` *org/dataset at 3f9a2c… has more than 1 000 000 files; this instance serves at most 1 000 000 per commit* |
 | commit line, path or size over its bound | `413` *commit line above 1.5 MiB*, *path above 1 024 bytes*, *commit above 100 000 operations* or *regular files above 1 GiB in one commit; split it into several commits* |
-| `no-store` artifact above the buffer (any kind) | `502` *upstream marks <name> no-store and it is above the 32 MiB this instance buffers ([limits] no_store_buffer_bytes)* |
+| `no-store` artifact above the buffer (any kind) | `502` *upstream marks &lt;name> no-store and it is above the 32 MiB this instance buffers ([limits] no_store_buffer_bytes)* |
 
 ---
 
@@ -2689,7 +2689,7 @@ phase 2 added is the two cases phase 1 did not see.
   `refs/pr/1` matched nothing: versions of this kind are commits. The
   `refs` filter now drops a ref whose commit *or* name is blocked, and
   `hf_commit` refuses a blocked name before resolving it (no upstream call),
-  with *blocked: ref '<name>' of <repo> is blocked on registry '<reg>'*. A
+  with *blocked: ref '&lt;name>' of &lt;repo> is blocked on registry '&lt;reg>'*. A
   block on a name is not a block on the commit it points at: the commit
   still reads by its SHA and under its other refs.
 - **The licence at resolve** is not written into the SBOM repository, as
@@ -2711,8 +2711,8 @@ that a file over `max_artifact_size_bytes` was refused only once the fill
 had streamed it up to the limit: the client received all but the last MiB,
 and each of its retries cost another ranged upstream read. The tree gives the
 size before any byte, so `hf_file` now refuses such a file at once, `HEAD`
-and `GET` alike, with *<path> of <repo> is <n> bytes, above the <limit>-byte
-limit of registry '<reg>'*, and nothing is fetched.
+and `GET` alike, with *&lt;path> of &lt;repo> is &lt;n> bytes, above the &lt;limit>-byte
+limit of registry '&lt;reg>'*, and nothing is fetched.
 
 **Where the build differs.**
 
@@ -2786,7 +2786,7 @@ client that needs a listing fails while the Hub is down.
   `[registries.cache] serve_stale`. A Hub `401`/`403` now maps to
   `AccessDenied` (it was `Registry`), so a refusal is never served stale. A
   ref never resolved answers `502` with *upstream unreachable and nothing
-  cached for <repo> at <rev>: <the upstream error>*.
+  cached for &lt;repo> at &lt;rev>: &lt;the upstream error>*.
 - **API documents served stale (2026-12-15).** The first build fetched the
   documents live, so with the Hub down `revision`, the info, `tree`,
   `paths-info` and `refs` answered `502` and only `resolve` survived. They

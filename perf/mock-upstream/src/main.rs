@@ -86,7 +86,9 @@ struct Args {
     /// (RFC 0058 §13 cases 11–13). Streamed, never held: its SHA-256 is
     /// computed once at startup by streaming it: ~6 s/GiB in a release build
     /// (38 s for 6 GiB measured), during which `/health` does not answer yet.
-    #[arg(long, default_value = "1048576")]
+    /// The default is the size `perf/k6/soak_arms.js` expects, so every
+    /// script running the soak arms (soak, breaking point, profile) agrees.
+    #[arg(long, default_value = "67108864")]
     hf_big_bytes: u64,
 
     /// Lifetime of the signed CDN URL `resolve` hands out for the large file;

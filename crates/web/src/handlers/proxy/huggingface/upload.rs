@@ -433,7 +433,7 @@ async fn read_part(mut payload: web::Payload, expected: u64) -> Result<Bytes, Fa
         (status = 503, description = "Another part of this token is in flight, or the transfer budget is full; `Retry-After`"),
     ),
 )]
-#[put("/proxy/{registry}/_upload/{part:[0-9]{1,9}}")]
+#[put("/proxy/{registry}/_upload/{part:[0-9]+}")]
 pub async fn hf_upload_part(
     req: HttpRequest,
     path: web::Path<(String, u32)>,

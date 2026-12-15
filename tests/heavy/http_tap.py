@@ -170,7 +170,9 @@ class Tap(BaseHTTPRequestHandler):
             # client fetched over `https://`, and a client that requires TLS
             # (Terraform does) refuses to follow them.
             headers["X-Forwarded-Proto"] = "https"
-        conn = http.client.HTTPConnection("127.0.0.1", BACKEND_PORT, timeout=120)
+        # A closed range asked during a fill waits for the fill (RFC 0058 §5.3 L3):
+        # minutes on a 6 GiB file, which the huggingface suite raises this for.
+        conn = http.client.HTTPConnection("127.0.0.1", BACKEND_PORT, timeout=float(os.environ.get("TAP_BACKEND_TIMEOUT", "120")))
         conn.request(self.command, self.path, body=body, headers=headers)
         resp = conn.getresponse()
 

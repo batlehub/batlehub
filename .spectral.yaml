@@ -119,3 +119,51 @@ overrides:
       - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1api~1version'
     rules:
       owasp:api2:2023-read-restricted: off
+  # Hugging Face (RFC 0058). The LFS upload URLs the batch hands out carry
+  # their own capability, `?token=`, and `huggingface_hub` sends nothing else
+  # to them; `verify` reads the same token. The xorb URLs a reconstruction
+  # hands out are signed by this instance (`token`, `exp`, `sig`) and `hf_xet`
+  # fetches them as given, without a header.
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1_upload'
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1_upload~1%7Bpart%7D'
+    rules:
+      owasp:api2:2023-write-restricted: off
+      owasp:api2:2023-no-credentials-in-url: off
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1%7Brepo%7D.git~1info~1lfs~1objects~1verify'
+    rules:
+      owasp:api2:2023-no-credentials-in-url: off
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1_xet~1xorbs~1%7Bxorb%7D~1%7Bstart%7D-%7Bend%7D'
+    rules:
+      owasp:api2:2023-read-restricted: off
+      owasp:api2:2023-no-credentials-in-url: off
+  # `hf_xet`'s telemetry is absorbed unread from an anonymous client (no
+  # identity is ever attached to it), rate-limited per address and capped at
+  # 64 KiB.
+  - files:
+      - 'ui/openapi.json#/paths/~1v1~1telemetry'
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1v1~1telemetry'
+    rules:
+      owasp:api2:2023-write-restricted: off
+  # Refused by design, so no success response: v1 reconstructions (404, keeps
+  # `hf_xet` on v2), ref deletion and history squash (405, §4.4), the Xet
+  # write token (403, the client falls back to LFS, §5.6 P5).
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1_xet~1v1~1reconstructions~1%7Bfile_hash%7D'
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1api~1%7Brt%7D~1%7Brepo%7D~1%7Bwhat%7D~1%7Bname%7D'
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1api~1%7Brt%7D~1%7Brepo%7D~1super-squash~1%7Bbranch%7D'
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1api~1%7Brt%7D~1%7Brepo%7D~1xet-write-token~1%7Brev%7D'
+    rules:
+      operation-success-response: off
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1_xet~1v1~1reconstructions~1%7Bfile_hash%7D'
+    rules:
+      owasp:api2:2023-read-restricted: off
+  # The real route is `{rt:models|datasets}`, which keeps it off OpenVSX's
+  # `/api/{namespace}/{extension}`; a path template cannot carry the regex.
+  - files:
+      - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1api~1%7Brt%7D~1%7Brepo%7D'
+    rules:
+      path-params: off

@@ -149,7 +149,7 @@ impl FillCoordinator {
     pub(super) fn is_running(&self, key: &str) -> bool {
         self.inflight
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(key)
     }
 

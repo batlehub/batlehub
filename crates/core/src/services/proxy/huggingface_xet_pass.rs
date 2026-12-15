@@ -105,7 +105,10 @@ impl VerdictWatch {
     /// Whether the caller reads the verdict, and ensures a pass, now; each
     /// is granted to one caller per interval.
     fn due(&self, now: tokio::time::Instant) -> (bool, bool) {
-        let mut d = self.due.lock().unwrap_or_else(|p| p.into_inner());
+        let mut d = self
+            .due
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let poll = now >= d.0;
         if poll {
             d.0 = now + HOLD_POLL;
@@ -119,7 +122,7 @@ impl VerdictWatch {
 }
 
 fn lock(m: &Mutex<LocalState>) -> std::sync::MutexGuard<'_, LocalState> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// One held request; its drop releases the counts.

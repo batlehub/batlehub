@@ -193,7 +193,7 @@ pub struct XorbQuery {
         (status = 503, description = "The transfer budget is full, or the file is still being verified after 240 s; `Retry-After`"),
     ),
 )]
-#[get("/proxy/{registry}/_xet/xorbs/{xorb}/{start:[0-9]{1,20}}-{end:[0-9]{1,20}}")]
+#[get("/proxy/{registry}/_xet/xorbs/{xorb}/{start:[0-9]+}-{end:[0-9]+}")]
 pub async fn hf_xet_xorb(
     req: HttpRequest,
     path: web::Path<(String, String, u64, u64)>,

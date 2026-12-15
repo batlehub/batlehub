@@ -4454,7 +4454,8 @@ sys.exit(0 if "model.safetensors" in names and "pytorch_model.bin" not in names 
     && heavy_fail "huggingface: a dataset was served by repo_types = [\"model\"]"
   heavy_wire_re_after huggingface-dataset "/proxy/$HF_STALE_REG/(api/)?datasets/$dataset/[^ ]* -> 404" \
     "huggingface: the dataset was not refused with a 404 by repo_types = [\"model\"]"
-  curl -sS "$HEAVY_BASE/proxy/$HF_STALE_REG/api/datasets/$dataset/revision/main" | grep -qF "(repo_types)" \
+  refusal="$(curl -sS "$HEAVY_BASE/proxy/$HF_STALE_REG/api/datasets/$dataset/revision/main")"
+  grep -qF "(repo_types)" <<<"$refusal" \
     || heavy_fail "huggingface: the refusal on $HF_STALE_REG does not name repo_types"
 
   # Cases 20 and 22 against the real Hub (RFC 0058 §6.8, §16.7): a Xet-backed

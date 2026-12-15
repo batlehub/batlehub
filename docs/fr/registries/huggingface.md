@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/huggingface.md
-sourceHash: 204427a873c89ce9
+sourceHash: 013d0acd04e74366
 ---
 
 # Hugging Face Hub

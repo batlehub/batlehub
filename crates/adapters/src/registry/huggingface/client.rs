@@ -770,7 +770,7 @@ mod readme_tests {
     /// The commit's metadata links its model card when it has one, and the
     /// link is read back on the Hub's origin.
     #[tokio::test]
-    async fn the_model_card_is_linked_at_the_commit_and_read() {
+    async fn the_model_card_is_linked_at_the_commit_and_read() -> anyhow::Result<()> {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         let mut server = mockito::Server::new_async().await;
         for (repo, files) in [("a/card", vec!["README.md"]), ("a/none", vec![])] {
@@ -795,10 +795,12 @@ mod readme_tests {
             basic_auth: None,
             // The SSRF-guarded half would refuse the loopback mock.
             readme: {
-                let plain = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .unwrap();
+                use crate::registry::http_client::apply_upstream_tls;
+                let plain = apply_upstream_tls(
+                    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+                    &UpstreamHttpOptions::default(),
+                )?
+                .build()?;
                 (plain.clone(), plain)
             },
             registry: Arc::from("hf"),
@@ -828,6 +830,7 @@ mod readme_tests {
             .await
             .unwrap();
         assert!(MetadataReadme::from_extra(&meta.extra).is_none());
+        Ok(())
     }
 }
 
