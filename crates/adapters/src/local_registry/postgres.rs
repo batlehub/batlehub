@@ -655,6 +655,29 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn record_tombstone(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        deleted_by: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let result = sqlx::query(
+            "INSERT INTO local_packages \
+               (registry, name, version, checksum, index_metadata, status, deleted_at, deleted_by) \
+             VALUES ($1, $2, $3, NULL, '{}'::jsonb, 'deleted', NOW(), $4) \
+             ON CONFLICT (registry, name, version) DO NOTHING",
+        )
+        .bind(registry)
+        .bind(name)
+        .bind(version)
+        .bind(deleted_by)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn find_tombstone(
         &self,
         registry: &str,

@@ -726,8 +726,12 @@ impl LocalRegistryService {
                 tracing::warn!(registry, error = %e, "huggingface sweep: upload row not deleted");
                 continue;
             }
-            self.hf_refund(registry, &t.publisher, t.reserved_bytes)
-                .await;
+            // A deleted repository's released content has no publisher: nothing
+            // was reserved for it.
+            if !t.publisher.is_empty() {
+                self.hf_refund(registry, &t.publisher, t.reserved_bytes)
+                    .await;
+            }
         }
         if removed > 0 {
             tracing::info!(

@@ -1482,7 +1482,7 @@ async fn create_refuses_a_name_whose_versions_were_deleted() {
         post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "gone")),
     )
     .await;
-    assert_eq!(resp.status().as_u16(), 409);
+    assert_eq!(resp.status().as_u16(), 410);
 }
 
 /// `[registries.refs] mutable_refs` on a hosted branch, as on a proxied one.
@@ -1650,4 +1650,125 @@ async fn a_commit_is_bounded_by_the_registry_limit_not_the_instance_one() {
         file_line("bigger.txt", &[b'y'; 8_000]),
     ]);
     assert_eq!(oid_of(commit_main(&app, body).await).await, Err(413));
+}
+
+fn delete_req(token: Option<&str>, org: &str, name: &str) -> actix_http::Request {
+    // `hf_api.py:delete_repo`'s request: `DELETE`, `{name, organization, type}`.
+    let req = TestRequest::delete()
+        .uri(&format!("/proxy/{REG}/api/repos/delete"))
+        .set_json(serde_json::json!({"name": name, "organization": org, "type": "model"}));
+    match token {
+        Some(t) => req.insert_header(("Authorization", bearer(t))),
+        None => req,
+    }
+    .to_request()
+}
+
+fn bulk_delete_req(name: &str, version: &str) -> actix_http::Request {
+    TestRequest::post()
+        .uri(&format!("/api/v1/admin/registries/{REG}/bulk-delete"))
+        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+        .set_json(serde_json::json!({"packages": [{"name": name, "version": version}]}))
+        .to_request()
+}
+
+/// RFC 0016 through `delete_repo`: `releases:delete` first, then the whole
+/// repository goes, its name stays spent, an open upload into it dies, and
+/// the sweep drops the content no other repository holds.
+#[actix_web::test]
+async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
+    let App { app, local, store } = app().await;
+    let uri = format!("/proxy/{REG}/api/repos/create");
+    assert_eq!(create(&app).await, 200);
+    let other = post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "other"));
+    assert_eq!(call_service(&app, other).await.status().as_u16(), 200);
+    let (own, shared) = (b"only in llm".as_slice(), b"in both".as_slice());
+    let body = ndjson(&[
+        header_line("w", "", None),
+        file_line("own.txt", own),
+        file_line("shared.txt", shared),
+    ]);
+    assert!(oid_of(commit_main(&app, body).await).await.is_ok());
+    let body = ndjson(&[header_line("s", "", None), file_line("shared.txt", shared)]);
+    let other_commit = format!("/proxy/{REG}/api/models/acme/other/commit/main");
+    assert!(
+        oid_of(commit_to(&app, USER_TOKEN, &other_commit, body).await)
+            .await
+            .is_ok()
+    );
+    // An upload into llm left open: its token dies with the repository.
+    let open = vec![b'o'; 2 * 1024 * 1024];
+    let answer = json_of(batch(&app, USER_TOKEN, &[(&sha256_hex(&open), open.len())]).await).await;
+    let href = local_uri(
+        answer["objects"][0]["actions"]["upload"]["href"]
+            .as_str()
+            .expect("href"),
+    );
+
+    // No `releases:delete`: refused before anything is told.
+    let resp = call_service(&app, delete_req(Some(USER_TOKEN), "acme", "llm")).await;
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(store.repository(REG, REPO).await.expect("store").is_some());
+
+    let resp = call_service(&app, delete_req(Some(ADMIN_TOKEN), "acme", "llm")).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(json_of(resp).await, serde_json::json!({"ok": true}));
+
+    // A read is the client's RepositoryNotFoundError, never a fall-through.
+    let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 404);
+    assert_eq!(
+        resp.headers()
+            .get("x-error-code")
+            .and_then(|v| v.to_str().ok()),
+        Some("RepoNotFound")
+    );
+    // Deleted again: `missing_ok=True` reads this 404 as done.
+    let resp = call_service(&app, delete_req(Some(ADMIN_TOKEN), "acme", "llm")).await;
+    assert_eq!(resp.status().as_u16(), 404);
+    assert_eq!(
+        resp.headers()
+            .get("x-error-code")
+            .and_then(|v| v.to_str().ok()),
+        Some("RepoNotFound")
+    );
+    // The name is spent: the RFC 0016 tombstone, and `create` refuses it `410`.
+    assert_eq!(
+        local
+            .backend
+            .list_tombstones(REG, Some(REPO))
+            .await
+            .expect("ts")
+            .len(),
+        1
+    );
+    assert_eq!(create(&app).await, 410);
+    assert!(put(&app, &href, open).await.status().as_u16() >= 400);
+
+    local.hf_sweep(REG, std::time::Duration::ZERO).await;
+    assert_eq!(content(&local, &sha256_hex(own)).await, None);
+    assert!(content(&local, &sha256_hex(shared)).await.is_some());
+    let attributes = git::initial_gitattributes("model");
+    assert!(content(&local, &sha256_hex(attributes.as_bytes()))
+        .await
+        .is_some());
+
+    // The admin path is the same deletion: `@*`, the whole repository.
+    let resp = call_service(&app, bulk_delete_req("acme/other", "main")).await;
+    assert_eq!(json_of(resp).await["succeeded"], 0, "a revision is refused");
+    let resp = call_service(&app, bulk_delete_req("acme/other", "*")).await;
+    assert_eq!(json_of(resp).await["succeeded"], 1);
+    let resp = call_service(
+        &app,
+        get(
+            &format!("/proxy/{REG}/api/models/acme/other/revision/main"),
+            Some(USER_TOKEN),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 404);
+    local.hf_sweep(REG, std::time::Duration::ZERO).await;
+    assert_eq!(content(&local, &sha256_hex(shared)).await, None);
+    let other = post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "other"));
+    assert_eq!(call_service(&app, other).await.status().as_u16(), 410);
 }

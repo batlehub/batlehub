@@ -3122,7 +3122,12 @@ impl AppConfig {
                 kind
             );
         }
-        if registry.mode == RegistryMode::Hybrid && registry.upstreams.is_empty() {
+        // A hybrid huggingface registry defaults to the Hub, as its proxy mode
+        // does (RFC 0058 §4.1): its upstream is never a guess.
+        if registry.mode == RegistryMode::Hybrid
+            && registry.upstreams.is_empty()
+            && kind != batlehub_core::entities::RegistryKind::Huggingface
+        {
             bail!(
                 "registry '{}': hybrid mode requires at least one upstream URL",
                 registry.name

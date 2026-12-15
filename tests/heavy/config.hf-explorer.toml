@@ -1,0 +1,49 @@
+# Server configuration for the Hugging Face Explorer suite
+# (tests/heavy/hf_explorer.sh, RFC 0058 phase 4's Explorer columns).
+#
+# `${DATABASE_URL}` and `${HEAVY_RUN}` are interpolated from the environment;
+# the port, the storage path and `static_dir` come from the
+# `PROXY_CACHE__SERVER__*` / `PROXY_CACHE__STORAGE__PATH` variables the suite
+# exports. The SPA is served by this same server: one origin, as deployed.
+
+[server]
+host = "127.0.0.1"
+port = 8240
+
+[server.signed_urls]
+secret = "heavy-xet-url-signing-secret-not-a-real-key-0123456789"
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 5
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+[[auth.tokens]]
+value = "heavy-user-token"
+role = "user"
+user_id = "ci-user"
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-hf-explorer-storage"
+
+# The real Hub, anonymous: `openai-community/gpt2` read at two of its commits.
+[[registries]]
+type = "huggingface"
+name = "hf-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 10000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

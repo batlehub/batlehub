@@ -130,6 +130,14 @@ hf repos tag create <org>/<name> v1.0 --revision main
 
 Une étiquette ne bouge jamais, un nom est une branche ou une étiquette mais pas les deux, et rien ici ne supprime une branche, une étiquette ou un commit : l'historique est conservé, et `super_squash_history` comme les pull requests (`create_pr=True`) sont refusés.
 
+Un dépôt entier se supprime avec le verbe du client lui-même, ou par un administrateur à travers la même suppression que pour toute autre sorte (`batlehub-cli package delete <registre>/<org>/<nom>@*` ; un dépôt se supprime en entier, la version est donc `*`) :
+
+```sh
+hf repos delete <org>/<nom> -y           # HfApi().delete_repo("<org>/<nom>")
+```
+
+Il faut `releases:delete` sur le nom et, sauf pour un administrateur, en être propriétaire. Le nom reste consommé (RFC 0016) : un téléchargement répond `404 RepoNotFound`, et `create_repo` le refuse en `410` pour toujours, ce que `hf upload` affiche tel quel. Ses commits, branches et étiquettes disparaissent aussitôt ; ses fichiers au prochain balayage du contenu non référencé, sauf ce qu'un autre dépôt du registre détient encore. Les envois restés ouverts vers lui sont annulés et leur quota réservé rendu ; le quota de ses fichiers déjà commités ne l'est pas.
+
 Publier demande `releases:publish` sur le nom, que tout utilisateur détient sur un registre `local` ou `hybrid` sauf si un espace de noms le retire. Ce qui est refusé, et où :
 
 | Refus | Où | Ce que le client affiche |
@@ -152,7 +160,7 @@ Un registre `hybrid` tranche dépôt par dépôt, une fois, à la création : un
 type = "huggingface"
 name = "models"
 mode = "hybrid"
-upstreams = ["https://huggingface.co"]   # obligatoire en mode hybride
+# upstreams vaut https://huggingface.co par défaut, comme en mode proxy
 max_artifact_size_bytes = 50000000000
 
 [registries.upstream_auth]               # nécessaire pour créer un nom que le Hub masque
@@ -169,6 +177,7 @@ match = "meta-llama"
 - **La vérification échoue fermée.** Quand le Hub ne peut pas être interrogé (indisponible, un `5xx`, un délai dépassé), la création répond `503` plutôt que de supposer le nom libre. Le Hub répond `401` pour un nom qu'il n'a pas, comme pour un jeton qu'il refuse : un `401` ne vaut « absent » que si `/api/whoami-v2` accepte le jeton du registre, réponse tenue pour vraie cinq minutes ; sinon c'est aussi un `503`. Un registre sans `upstream_auth` ne peut donc créer un nouveau nom que si le créateur détient la revendication. Le Hub n'est pas interrogé pour qui la détient.
 - **Écrire dans un dépôt qui appartient au Hub est refusé** : `preupload`, le lot LFS, un commit, une branche ou une étiquette sur un nom qui n'a pas été créé ici répond `403` en nommant le verbe de revendication. `hf upload` d'un nom que le Hub possède échoue là, ou dès `create_repo`.
 - **Un dépôt créé ne retombe jamais sur le Hub.** Une fois un nom créé ici, sa copie mandatée antérieure reste en stockage jusqu'à son éviction et n'est plus servie : ni par son nom, ni par un nom historique comme `gpt2`, ni par un préchauffage, ni dans l'Explorateur.
+- **Un dépôt supprimé reste celui du registre.** Supprimer un dépôt créé ici ne rend pas son nom au Hub : il répond `404` et n'est plus jamais recréé. Supprimer un nom que le Hub possède répond `403` : ce n'est pas au registre de le supprimer.
 
 Un modèle republié dans une zone isolée reçoit de nouveaux identifiants de commit : un code épinglé sur un commit du Hub y échoue avec `RevisionNotFound`. Étiquetez le commit hébergé et épinglez l'étiquette (`revision="v1.0"`), qui survit au passage : voir [Air gap](#air-gap).
 
@@ -199,7 +208,7 @@ Aucun de ces refus ne porte les codes d'erreur du Hub : `EntryNotFound` laissera
 
 Une branche dont la résolution a expiré (`[registries.refs] branch_ttl_secs`, 60 s par défaut) est redemandée au Hub ; quand le Hub est injoignable (erreur de transport, `5xx` ou `429`) et que `[registries.cache] serve_stale` est actif (par défaut), la branche est servie au dernier commit vers lequel elle a été résolue, et chaque réponse porte `X-BatleHub-Ref-Stale: true`. Un refus du Hub (`401`, `403`, `404`) n'est jamais masqué ainsi. Une référence que cette instance n'a jamais résolue reçoit un `502`, l'erreur du Hub en fin de message.
 
-Seuls les téléchargements de fichiers (`resolve`) survivent à une panne : les documents de l'API (`revision`, `tree`, `paths-info`, `refs`, les informations du dépôt) ne sont pas mis en cache et répondent `502` tant que le Hub est indisponible ; un client qui liste un dépôt échoue donc là où un client qui télécharge des fichiers nommés réussit.
+Les documents de l'API (les informations du dépôt, `revision`, `tree` page par page, `paths-info`, `refs`) sont mis en cache tels que le Hub les a envoyés, par le commit qu'ils décrivent, chaque fois que le Hub répond. Tant qu'il est injoignable, ils sont servis depuis cette copie, ceux d'une branche à son dernier commit et signalés de la même façon, et toujours filtrés par la politique en vigueur : un chemin refusé depuis la copie en est absent. Un répertoire absent du commit garde le `404` du Hub. Un document jamais demandé avant la panne reçoit un `502` ; un client qui liste un dépôt (`snapshot_download`) traverse donc une panne seulement pour ce qui a été lu avant elle. Un document de plus de 4 Mio est servi mais pas conservé.
 
 ## Préchauffage
 

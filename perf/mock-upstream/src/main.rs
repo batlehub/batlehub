@@ -94,6 +94,13 @@ struct Args {
     #[arg(long, default_value = "3600")]
     hf_url_ttl_secs: u64,
 
+    /// Lifetime of the CAS token and the signed xorb URLs a reconstruction
+    /// hands out, the Hub's hour by default: kept apart from
+    /// `--hf-url-ttl-secs`, which a suite shortens for the CDN, because a
+    /// 16 GB block cannot be fetched inside that.
+    #[arg(long, default_value = "3600")]
+    hf_xet_url_ttl_secs: u64,
+
     /// Reset the connection after this many bytes of a full-body (non-ranged)
     /// CDN answer for the large file. Once, unless `--hf-reset-every`.
     #[arg(long)]
@@ -108,6 +115,12 @@ struct Args {
     /// `--hf-big-bytes`; xorbs are encoded per request, never held.
     #[arg(long, default_value = "9000001")]
     hf_xet_bytes: u64,
+
+    /// Size in bytes of `soak-hf/xet-hp/model.safetensors`, heavy case 26's
+    /// file (§6.8: 20 GB), so the other Xet cases keep `--hf-xet-bytes`.
+    /// Defaults to `--hf-xet-bytes`.
+    #[arg(long)]
+    hf_xet_hp_bytes: Option<u64>,
 }
 
 #[actix_web::main]
@@ -128,6 +141,7 @@ async fn main() -> std::io::Result<()> {
     let hf_big = web::Data::new(protocols::huggingface::Big::new(
         args.hf_big_bytes,
         args.hf_xet_bytes,
+        args.hf_xet_hp_bytes.unwrap_or(args.hf_xet_bytes),
     ));
     println!(
         "hf big file: {} bytes, sha256 in {:.1}s",

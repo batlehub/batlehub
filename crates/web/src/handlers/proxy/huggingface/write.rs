@@ -21,6 +21,7 @@ use super::read::{fail_response, repo_name, require_type, respond, Fail};
 use crate::error::AppError;
 use crate::extractors::AuthIdentity;
 use crate::handlers::proxy::common::registry_public_base;
+use crate::handlers::schemas::OkResponse;
 use crate::RegistryModeMap;
 
 /// The longest create/branch/tag body read.
@@ -142,14 +143,15 @@ pub struct HfRepoUrl {
     pub name: String,
 }
 
-async fn create_answer(
-    req: &HttpRequest,
-    (svc, local, modes): (&ProxyService, &LocalRegistryService, &RegistryModeMap),
-    identity: &AuthIdentity,
+/// The repository `create_repo` and `delete_repo` name in their body:
+/// `organization` and `name`, or a `name` with its `/`, and `type`.
+fn named_repo(
     registry: &str,
-    asked: HfCreateRepo,
-) -> Result<HttpResponse, Fail> {
-    let id = match (asked.organization.as_deref(), asked.name.as_str()) {
+    organization: Option<&str>,
+    name: &str,
+    repo_type: Option<&str>,
+) -> Result<(batlehub_core::entities::HuggingfaceRepoType, String), Fail> {
+    let id = match (organization, name) {
         (Some(org), name) if !org.is_empty() => format!("{org}/{name}"),
         (_, name) if name.contains('/') => name.to_owned(),
         _ => {
@@ -158,7 +160,7 @@ async fn create_answer(
             )
         }
     };
-    let rt = match asked.repo_type.as_deref() {
+    let rt = match repo_type {
         None | Some("model") => "models",
         Some("dataset") => "datasets",
         Some(other) => {
@@ -168,7 +170,22 @@ async fn create_answer(
             .into())
         }
     };
-    let (kind, name) = repo_name(rt, &id)?;
+    Ok(repo_name(rt, &id)?)
+}
+
+async fn create_answer(
+    req: &HttpRequest,
+    (svc, local, modes): (&ProxyService, &LocalRegistryService, &RegistryModeMap),
+    identity: &AuthIdentity,
+    registry: &str,
+    asked: HfCreateRepo,
+) -> Result<HttpResponse, Fail> {
+    let (kind, name) = named_repo(
+        registry,
+        asked.organization.as_deref(),
+        &asked.name,
+        asked.repo_type.as_deref(),
+    )?;
     require_type(svc, registry, kind)
         .await
         .map_err(|e| AppError::forbidden(e.message))?;
@@ -180,16 +197,27 @@ async fn create_answer(
         }
     };
     let url = format!("{}/{name}", registry_public_base(req, registry));
+    // A deleted name is `410`, not RFC 0016's `409`: `create_repo(exist_ok=True)`,
+    // which `hf upload` calls, reads a `409` as "exists" and its `url`, then
+    // fails further on; a `410` it raises with this text (`hf_api.py`).
+    let spent = |e: batlehub_core::error::CoreError| match e {
+        batlehub_core::error::CoreError::Conflict(m) => {
+            Fail::App(AppError::with_status(StatusCode::GONE, m))
+        }
+        e => e.into(),
+    };
     if modes.get(registry) == RegistryMode::Hybrid
         && !local
             .hf_create_precheck(registry, &name, &identity.0)
-            .await?
+            .await
+            .map_err(spent)?
     {
         check_claim((svc, local), registry, &name, identity).await?;
     }
     if !local
         .hf_create_repo(registry, &name, kind, private, &identity.0)
-        .await?
+        .await
+        .map_err(spent)?
     {
         // `create_repo(exist_ok=True)`, which `hf upload` calls every time,
         // reads `url` from the 409's body (`hf_api.py:create_repo`).
@@ -215,6 +243,7 @@ async fn create_answer(
         (status = 403, description = "No `releases:publish` on the name, a type the registry does not serve, or (hybrid) a name the Hub has without `huggingface:repo:claim`"),
         (status = 405, description = "A proxy registry"),
         (status = 409, description = "The repository exists; `url` names it, as `create_repo(exist_ok=True)` reads it"),
+        (status = 410, description = "The name was deleted here (RFC 0016) and is spent for good"),
         (status = 503, description = "Hybrid: the Hub cannot tell whether it has the name, and the caller holds no `huggingface:repo:claim`"),
     ),
     security(("bearer_token" = [])),
@@ -237,6 +266,83 @@ pub async fn hf_create_repo(
         }
         let asked = body(&payload)?;
         create_answer(&req, (&svc, &local, &modes), &identity, &registry, asked).await
+    };
+    respond(result.await)
+}
+
+/// `delete_repo`'s body (`hf_api.py`): `organization` is null when the
+/// client was given a name with no `/`.
+#[derive(Deserialize, Default, ToSchema)]
+pub struct HfDeleteRepo {
+    #[serde(default)]
+    pub name: String,
+    pub organization: Option<String>,
+    /// `model` (when absent) or `dataset`.
+    #[serde(rename = "type")]
+    pub repo_type: Option<String>,
+}
+
+/// Delete a repository created here, whole (RFC 0016, RFC 0058 §5.7): the
+/// same deletion as the admin bulk delete of `<name>@*`, so its name stays
+/// spent, a hybrid registry never asks the Hub for it, and its content is
+/// left to the unreferenced sweep.
+#[utoipa::path(
+    delete,
+    path = "/proxy/{registry}/api/repos/delete",
+    tag = "proxy/huggingface",
+    params(("registry" = String, Path, description = "Registry name")),
+    request_body(content = HfDeleteRepo, content_type = "application/json"),
+    responses(
+        (status = 200, description = "Deleted; the name can never be created again", body = OkResponse),
+        (status = 400, description = "No organisation"),
+        (status = 403, description = "No `releases:delete` on the name, not an owner of it, or (hybrid) a name the Hub owns"),
+        (status = 404, description = "No such repository, or deleted already (`X-Error-Code: RepoNotFound`)"),
+        (status = 405, description = "A proxy registry"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[delete("/proxy/{registry}/api/repos/delete")]
+pub async fn hf_delete_repo(
+    req: HttpRequest,
+    path: web::Path<String>,
+    payload: web::Bytes,
+    identity: AuthIdentity,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
+) -> HttpResponse {
+    let registry = path.into_inner();
+    let result = async {
+        writable(&req, &registry, &modes)?;
+        if payload.len() > BODY_MAX {
+            return Err(AppError::payload_too_large("a delete body is at most 64 KiB").into());
+        }
+        let asked: HfDeleteRepo = body(&payload)?;
+        let (_, name) = named_repo(
+            &registry,
+            asked.organization.as_deref(),
+            &asked.name,
+            asked.repo_type.as_deref(),
+        )?;
+        // The grant is judged before anything about the name is told.
+        if local
+            .delete_version(&registry, &name, "*", &identity.0)
+            .await?
+        {
+            return Ok(HttpResponse::Ok().json(OkResponse::new()));
+        }
+        if modes.get(&registry) == RegistryMode::Hybrid
+            && !local.hf_is_hosted(&registry, &name).await?
+        {
+            return Err(AppError::forbidden(format!(
+                "'{name}' was not created on registry '{registry}': it is the Hub's repository, \
+                 which this registry cannot delete"
+            ))
+            .into());
+        }
+        Err(AppError::not_found(format!(
+            "RepoNotFound: {name} is not a repository of registry '{registry}'"
+        ))
+        .into())
     };
     respond(result.await)
 }

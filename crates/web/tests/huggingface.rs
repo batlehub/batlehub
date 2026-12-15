@@ -817,13 +817,23 @@ async fn a_hub_token_is_refused_with_the_instruction() {
 /// A full transfer budget refuses the fill after its wait: `429`, `Retry-After`.
 #[actix_web::test]
 async fn a_full_budget_is_429_with_retry_after() {
-    use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass};
+    use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass, MAX_WAITERS};
     let server = hub().await;
     let budget = TransferBudget::new(1);
     let _held = budget
         .acquire(TransferClass::Download, "someone else")
         .await
         .unwrap();
+    // A full queue refuses at once, rather than after the 30 s wait.
+    for i in 0..MAX_WAITERS {
+        let b = Arc::clone(&budget);
+        actix_web::rt::spawn(async move {
+            let _ = b.acquire(TransferClass::Download, &format!("w{i}")).await;
+        });
+    }
+    while budget.waiting() < MAX_WAITERS {
+        actix_web::rt::task::yield_now().await;
+    }
     let fills =
         batlehub_core::services::proxy::FillCoordinator::default().with_budget(Arc::clone(&budget));
     let app = app_with_parts(&server, policy(), |svc| svc.fills = Arc::new(fills)).await;
@@ -1145,6 +1155,149 @@ async fn a_branch_is_served_stale_while_the_hub_is_down() {
     assert!(message.contains("the Hub answered 403"), "{message}");
 }
 
+/// RFC 0058 §4.2: the API documents read once are served as last cached
+/// while the Hub is down, filtered by the policy in force then; a refusal is
+/// never masked, and a document never read is `502`.
+#[actix_web::test]
+async fn the_api_documents_are_served_stale_while_the_hub_is_down() {
+    use batlehub_core::entities::ForgeRefsPolicy;
+    use batlehub_core::services::hot_config::RegistryPolicy;
+    use std::time::Duration;
+
+    let mut server = hub().await;
+    let mut parts = hub_parts(&server, policy()).await;
+    {
+        let svc = Arc::get_mut(&mut parts.proxy_svc).expect("the only handle");
+        let mut hot = svc.hot.try_write().expect("not yet shared");
+        hot.ref_resolutions =
+            Some(batlehub_adapters::in_memory::InMemoryRefResolutionRepository::new());
+        hot.forge_refs.insert(
+            REG.to_owned(),
+            ForgeRefsPolicy {
+                branch_ttl: Duration::ZERO,
+                ..ForgeRefsPolicy::default()
+            },
+        );
+        hot.policies.insert(
+            REG.to_owned(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: Some(Duration::ZERO),
+                firewall_only: false,
+                serve_stale_metadata: true,
+                artifact_ttl: None,
+                rules: vec![],
+            }),
+        );
+    }
+    let svc = Arc::clone(&parts.proxy_svc);
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    let page2 = format!("/tree/{SHA}?recursive=true&cursor=Q1VSU09S");
+    let paths_info = || {
+        TestRequest::post()
+            .uri(&api("/paths-info/main"))
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload("paths=model.safetensors&paths=README.md")
+            .to_request()
+    };
+    let gets = [
+        "",
+        "/revision/main",
+        "/tree/main?recursive=true",
+        &page2,
+        "/refs",
+    ];
+    let mut held = Vec::new();
+    for tail in gets {
+        let resp = call_service(&app, get(&api(tail), Some(USER_TOKEN))).await;
+        assert_eq!(resp.status().as_u16(), 200, "{tail}");
+        assert!(resp.headers().get("x-batlehub-ref-stale").is_none());
+        held.push(json_of(resp).await);
+    }
+    let resp = call_service(&app, paths_info()).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    held.push(json_of(resp).await);
+    assert_eq!(held[2].as_array().map(Vec::len), Some(2), "{}", held[2]);
+    // A directory the commit lacks: the Hub's `404` is kept as well.
+    server
+        .mock(
+            "GET",
+            Matcher::Regex(format!("/tree/{SHA}/additional_chat_templates")),
+        )
+        .with_status(404)
+        .with_header("x-error-code", "EntryNotFound")
+        .create_async()
+        .await;
+    let absent = api("/tree/main/additional_chat_templates");
+    let resp = call_service(&app, get(&absent, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 404);
+
+    // The Hub goes down: mockito answers `501` to every unmatched request.
+    server.reset();
+    for (tail, before) in gets.iter().zip(&held) {
+        let resp = call_service(&app, get(&api(tail), Some(USER_TOKEN))).await;
+        assert_eq!(resp.status().as_u16(), 200, "{tail}");
+        if tail.contains("main") || tail.is_empty() || *tail == "/refs" {
+            assert_eq!(
+                header(&resp, "x-batlehub-ref-stale"),
+                Some("true"),
+                "{tail}"
+            );
+        }
+        assert_eq!(&json_of(resp).await, before, "{tail}");
+    }
+    let resp = call_service(&app, paths_info()).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "x-batlehub-ref-stale"), Some("true"));
+    assert_eq!(&json_of(resp).await, &held[5]);
+    let resp = call_service(&app, get(&absent, Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 404);
+
+    // A path the policy refuses now is absent from the copy.
+    let mut narrowed = policy();
+    narrowed.path_allow = vec![glob::Pattern::new("model.safetensors").unwrap()];
+    svc.hot
+        .write()
+        .await
+        .huggingface
+        .insert(REG.to_owned(), narrowed);
+    let tree = json_of(
+        call_service(
+            &app,
+            get(&api("/tree/main?recursive=true"), Some(USER_TOKEN)),
+        )
+        .await,
+    )
+    .await;
+    let paths: Vec<_> = tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["path"])
+        .collect();
+    assert_eq!(paths, ["model.safetensors"]);
+    let info = json_of(call_service(&app, get(&api(""), Some(USER_TOKEN))).await).await;
+    assert_eq!(info["siblings"].as_array().map(Vec::len), Some(1), "{info}");
+
+    // A document never read is `502`.
+    let resp = call_service(&app, get(&api("/tree/main/onnx"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 502);
+
+    // The Hub answers again, and refuses: a refusal is never served stale.
+    server
+        .mock("GET", Matcher::Any)
+        .with_status(403)
+        .create_async()
+        .await;
+    let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 403);
+    // Relayed as the Hub's own answer, as before the cache.
+    let resp = call_service(&app, get(&api("/refs"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 502);
+    let message = header(&resp, "x-error-message").unwrap_or_default();
+    assert_eq!(message, "the Hub answered 403");
+}
+
 // ── Warming (RFC 0058 §4.1, §14 q49) ─────────────────────────────────────────
 
 /// The files of the warmed commit: what the default [`policy`] serves, and
@@ -1365,4 +1518,110 @@ async fn the_explorer_lists_a_commit_with_its_licence_gate_and_cached_size() {
     assert_eq!(row["hub"]["cached_files"], 2, "{row}");
     assert_eq!(row["hub"]["cached_bytes"], 2 * BODY.len(), "{row}");
     assert_eq!(body["selected"]["hub"], row["hub"]);
+}
+
+/// RFC 0058 §16.4: commits have no order, so the package page opens on the
+/// commit `main` resolves to, whichever way the SHAs sort, even when a tag
+/// was resolved after it.
+#[actix_web::test]
+async fn the_explorer_opens_on_mains_commit() {
+    use batlehub_core::entities::{AccessAction, AccessEvent, AccessResult, PackageId, RefKind};
+    use batlehub_core::ports::{RefResolutionRepository, StoredRefResolution};
+    for main_at in [SHA, PR_SHA] {
+        let server = hub().await;
+        let refs = batlehub_adapters::in_memory::InMemoryRefResolutionRepository::new();
+        let parts = hub_parts(&server, policy()).await;
+        parts.proxy_svc.hot.write().await.ref_resolutions = Some(refs.clone());
+        let other = if main_at == SHA { PR_SHA } else { SHA };
+        for (git_ref, kind, sha, ago) in [
+            ("main", RefKind::Branch, main_at, 60),
+            ("v1", RefKind::Tag, other, 0),
+        ] {
+            let resolution = StoredRefResolution {
+                kind,
+                sha: sha.to_owned(),
+                resolved_at: chrono::Utc::now() - chrono::Duration::seconds(ago),
+                previous: None,
+            };
+            refs.upsert(REG, REPO, git_ref, &resolution).await.unwrap();
+        }
+        for sha in [SHA, PR_SHA] {
+            parts
+                .proxy_svc
+                .repo
+                .record_access(AccessEvent {
+                    reason_code: None,
+                    id: uuid::Uuid::new_v4(),
+                    user_id: Some("seed".to_owned()),
+                    user_role: Role::User,
+                    package_id: Some(PackageId::new(REG, REPO, sha)),
+                    action: AccessAction::Download,
+                    result: AccessResult::Allowed,
+                    timestamp: chrono::Utc::now(),
+                    ip_address: None,
+                    user_agent: None,
+                    throttled_count: None,
+                    detail: None,
+                })
+                .await
+                .unwrap();
+        }
+        let app =
+            build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+        let uri = format!(
+            "/api/v1/explore/packages/{REG}/{}",
+            REPO.replace('/', "%2F")
+        );
+        let resp = call_service(&app, get(&uri, Some(ADMIN_TOKEN))).await;
+        let body = json_of(resp).await;
+        assert_eq!(body["versions"].as_array().map(Vec::len), Some(2), "{body}");
+        assert_eq!(body["default_version"], main_at, "{body}");
+        assert_eq!(body["versions"][0]["version"], main_at, "{body}");
+    }
+}
+
+/// A commit whose walk was refused past the tree cap answers `413` with
+/// §4.5's text (heavy case 32 found a `403` "more than this instance
+/// indexes"): a size refusal, not a policy one.
+#[actix_web::test]
+async fn a_commit_past_the_tree_cap_is_refused_413_with_the_cap() {
+    use batlehub_core::ports::{HuggingfaceRepoStore, InMemoryHuggingfaceRepoStore};
+    use batlehub_core::services::protocols::huggingface::tree_index::TreeIndex;
+    let server = hub().await;
+    let store = Arc::new(InMemoryHuggingfaceRepoStore::default());
+    let ttl = std::time::Duration::from_secs(60);
+    assert!(store
+        .acquire_walk(REG, REPO, SHA, "w", ttl)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(store.mark_refused(REG, REPO, SHA, "w").await.unwrap());
+    let app = app_with_parts(&server, policy(), |svc| {
+        let index = Arc::new(TreeIndex::new(store, "test"));
+        svc.hot
+            .try_write()
+            .expect("unshared")
+            .huggingface_tree_index = index;
+    })
+    .await;
+    for method in [actix_web::http::Method::HEAD, actix_web::http::Method::GET] {
+        let req = with_token(
+            TestRequest::default()
+                .method(method.clone())
+                .uri(&resolve(SHA, "model.safetensors")),
+            Some(USER_TOKEN),
+        )
+        .to_request();
+        let resp = call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 413, "{method}");
+    }
+    let resp = call_service(&app, get(&resolve(SHA, "config.json"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 413);
+    let body = String::from_utf8_lossy(&read_body(resp).await).into_owned();
+    assert!(
+        body.contains(
+            "has more than 1000000 files; this instance serves at most 1000000 per commit"
+        ),
+        "{body}"
+    );
 }

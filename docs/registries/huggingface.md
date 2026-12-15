@@ -125,6 +125,14 @@ hf repos tag create <org>/<name> v1.0 --revision main
 
 A tag never moves, a name is a branch or a tag but not both, and nothing here deletes a branch, a tag or a commit: history is kept, and `super_squash_history` and pull requests (`create_pr=True`) are refused.
 
+A whole repository is deleted with the client's own verb, or by an administrator through the same deletion as every other kind's (`batlehub-cli package delete <registry>/<org>/<name>@*`; a repository is deleted whole, so the version is `*`):
+
+```sh
+hf repos delete <org>/<name> -y          # HfApi().delete_repo("<org>/<name>")
+```
+
+It needs `releases:delete` on the name and, unless the caller is an administrator, ownership of it. The name stays spent (RFC 0016): a download of it answers `404 RepoNotFound`, and `create_repo` refuses it with `410` for good, which `hf upload` reports as is. Its commits, branches and tags go at once; its files go with the next unreferenced-content sweep, except content another repository of the registry still holds. Uploads left open into it are cancelled and their reserved quota given back; the quota its committed files used is not.
+
 Publishing needs `releases:publish` on the name, which every user holds on a `local` or `hybrid` registry unless a namespace withholds it. What is refused, and where:
 
 | Refusal | Where | What the client prints |
@@ -147,7 +155,7 @@ A `hybrid` registry decides per repository, once, at creation: a repository crea
 type = "huggingface"
 name = "models"
 mode = "hybrid"
-upstreams = ["https://huggingface.co"]   # required in hybrid mode
+# upstreams defaults to https://huggingface.co, as in proxy mode
 max_artifact_size_bytes = 50000000000
 
 [registries.upstream_auth]               # needed to create a name the Hub hides
@@ -164,6 +172,7 @@ match = "meta-llama"
 - **The check fails closed.** When the Hub cannot be asked (down, a `5xx`, a timeout), the creation answers `503` rather than guessing the name is free. The Hub answers a name it does not have `401`, the same as a token it refuses, so a `401` counts as "absent" only while `/api/whoami-v2` accepts the registry's own token, an answer believed for five minutes; otherwise it is a `503` too. A registry with no `upstream_auth` therefore cannot create a new name unless the creator holds the claim. A claim holder is not checked against the Hub at all.
 - **Writing into a repository the Hub owns is refused**: `preupload`, the LFS batch, a commit, a branch or a tag on a name not created here answers `403` naming the claim verb. `hf upload` of a name the Hub has fails there, or at `create_repo`.
 - **A created repository never falls through.** Once a name is created here, its earlier proxied copy stays in storage until evicted and is not served, by name, by a legacy alias such as `gpt2`, by a warm or in the Explorer.
+- **A deleted repository stays this registry's.** Deleting a repository created here does not hand its name back to the Hub: it answers `404` and is never created again. Deleting a name the Hub owns answers `403`: it is not this registry's to delete.
 
 A model republished inside an air gap gets new commit ids, so code pinned to a Hub commit fails there with `RevisionNotFound`. Tag the hosted commit and pin the tag (`revision="v1.0"`), which survives the move: see [Air gap](#air-gap).
 
@@ -194,7 +203,7 @@ None of these refusals uses the Hub's own error codes: `EntryNotFound` would lea
 
 A branch whose resolution has expired (`[registries.refs] branch_ttl_secs`, 60 s by default) is asked about again; when the Hub cannot be reached (a transport error, a `5xx` or a `429`) and `[registries.cache] serve_stale` is on (the default), the branch is served at the last commit it resolved to, and every response carries `X-BatleHub-Ref-Stale: true`. A refusal from the Hub (`401`, `403`, `404`) is never masked that way. A ref this instance has never resolved answers `502`, the Hub's error at the end of the message.
 
-Only file downloads (`resolve`) survive an outage: the API documents (`revision`, `tree`, `paths-info`, `refs`, the repository's info) are not cached and answer `502` while the Hub is down, so a client that lists a repository fails where one that downloads named files does not.
+The API documents (the repository's info, `revision`, `tree` page by page, `paths-info`, `refs`) are cached as the Hub sent them, by the commit they describe, each time the Hub answers. While it cannot be reached they are answered from that copy, a branch's at its last commit and flagged the same way, and still filtered by the policy in force: a path refused since the copy was made is absent from it. A directory the commit lacks keeps the Hub's `404`. A document never asked before the outage answers `502`, so a client that lists a repository (`snapshot_download`) works through an outage only for what was read before it; a document above 4 MiB is answered but not kept.
 
 ## Warming
 

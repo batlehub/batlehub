@@ -2,7 +2,8 @@
 # Heavy Hugging Face Hub suite (RFC 0058 §6.8): large files through a proxy
 # registry (cases 11–13), the Xet read side (cases 20–27), publishing to a `local` one (cases 14–17, 19, 28,
 # 29, 33; their text is in the `local` half below), and who owns a name on a
-# `hybrid` one (case 18, in the `hybrid` half).
+# `hybrid` one (case 18, in the `hybrid` half); deleting a hosted repository
+# (case 36 local, case 37 hybrid).
 #
 # The real `huggingface_hub` client against a `huggingface` registry whose
 # upstream is the mock Hub of `perf/mock-upstream` — because no runner pulls
@@ -29,23 +30,38 @@
 #       the client fails, nothing is cached (no `batlehub_cached_bytes_total`,
 #       a second request is again refused rather than hit), and no staging
 #       file or directory is left in the storage.
+#   34. The mock's CDN answers the file `cache-control: no-store`, as the
+#       Hub's does: case 11's fill is cached all the same — a second client
+#       is served it with no CDN request, `batlehub_no_store_refusals_total`
+#       never moves (the 32 MiB `no_store_buffer_bytes` cap is not this
+#       kind's path) — and case 11's peak is the case's peak.
+#   32. (`many`) A dataset commit of 1 000 000 files on the mock, its tree
+#       paged 1 000 at a time: eight clients' `HEAD`s on the cold commit,
+#       started together, each answer inside the client's 10 s; the walk
+#       runs once (one first page, 1 000 pages); the allocated peak stays
+#       within 64 MiB of the baseline through it; and a commit of 1 000 001
+#       files is refused 413 with §4.5's text once its walk ends, its rows
+#       deleted.
 #
 # Run via `task test:huggingface-heavy` or directly. Environment knobs:
 # DATABASE_URL (required), HEAVY_PORT (8230), HEAVY_TAP_PORT (8231),
 # HEAVY_HF_MOCK_PORT (8232), HEAVY_HF_BIG_BYTES (6 GiB — the mock hashes it at
 # startup, ~6 s/GiB; a local run can use less), HEAVY_HF_XET_BYTES (300 MiB,
 # the Xet file of cases 20–27), HEAVY_HF_URL_TTL_SECS (60),
-# HEAVY_HF_C33_FILES (1100, case 33's file count), COVERAGE. Network: PyPI
+# HEAVY_HF_C33_FILES (5000) and HEAVY_HF_C33_BYTES (200000), case 33's file
+# count and size, COVERAGE. `CI` set: HEAVY_HF_XET_HP_BYTES (case 26's own
+# file) defaults to 20 GB, as §6.8 asks; elsewhere to HEAVY_HF_XET_BYTES. Network: PyPI
 # only, for the client's own wheels.
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 heavy_init huggingface 8230 8231
-# `large` (cases 11–13, the mock Hub), `xet` (cases 20–27, the mock Hub's CAS),
+# `large` (cases 11–13 and 34, the mock Hub), `many` (case 32, the mock Hub),
+# `xet` (cases 20–27, the mock Hub's CAS),
 # `local` (cases 14–17, 19, 28, 29, 33, no upstream) and `hybrid` (case 18,
 # the mock Hub):
 # `bash tests/heavy/huggingface.sh local` runs one part.
-HF_PARTS="${*:-large xet local hybrid}"
+HF_PARTS="${*:-large many xet local hybrid}"
 want() { [[ " $HF_PARTS " == *" $1 "* ]]; }
 heavy_need uv "uv (https://docs.astral.sh/uv/)"
 heavy_need python3 "python3"
@@ -56,6 +72,10 @@ HF_XET_VERSION="${HEAVY_HF_XET:-1.8.2}"
 BIG_BYTES="${HEAVY_HF_BIG_BYTES:-6442450944}"
 URL_TTL="${HEAVY_HF_URL_TTL_SECS:-60}"
 XET_BYTES="${HEAVY_HF_XET_BYTES:-314572800}"
+# Case 26's own file: §6.8's 20 GB where CI runs it, the other Xet cases' size
+# elsewhere. 20 GB needs ~45 GB free beside the rest (the instance's ranges
+# and the client's copy; .github/workflows/test.yaml moves TMPDIR to /mnt).
+XET_HP_BYTES="${HEAVY_HF_XET_HP_BYTES:-$([[ -n "${CI:-}" ]] && echo 20000000000 || echo "$XET_BYTES")}"
 MOCK_PORT="${HEAVY_HF_MOCK_PORT:-8232}"
 CUT_AT=$((BIG_BYTES / 2))
 MIB=$((1024 * 1024))
@@ -69,16 +89,17 @@ JOIN_REG="hf-join-$HEAVY_RUN"
 CAP_REG="hf-cap-$HEAVY_RUN"
 
 # ── The mock Hub ──────────────────────────────────────────────────────────────
-if want large || want xet || want hybrid; then
+if want large || want many || want xet || want hybrid; then
   heavy_log "Building the mock Hub (perf/mock-upstream, release)"
   cargo build --release --manifest-path perf/mock-upstream/Cargo.toml >"$HEAVY_WORK/mock-build.log" 2>&1 \
     || { cat "$HEAVY_WORK/mock-build.log" >&2; heavy_fail "the mock upstream did not build"; }
   ! curl -s -o /dev/null "$HEAVY_HF_UPSTREAM/health" \
     || heavy_fail "port $MOCK_PORT already answers: a mock from an earlier run is still up"
-  heavy_log "Starting the mock Hub: $BIG_BYTES bytes, URL TTL ${URL_TTL}s, reset at $CUT_AT"
+  heavy_log "Starting the mock Hub: $BIG_BYTES bytes, URL TTL ${URL_TTL}s, reset at $CUT_AT, Xet $XET_BYTES / $XET_HP_BYTES bytes"
   perf/mock-upstream/target/release/mock-upstream --port "$MOCK_PORT" \
     --hf-big-bytes "$BIG_BYTES" --hf-url-ttl-secs "$URL_TTL" \
-    --hf-reset-after-bytes "$CUT_AT" --hf-xet-bytes "$XET_BYTES" >"$HEAVY_WORK/mock.log" 2>&1 &
+    --hf-reset-after-bytes "$CUT_AT" --hf-xet-bytes "$XET_BYTES" \
+    --hf-xet-hp-bytes "$XET_HP_BYTES" >"$HEAVY_WORK/mock.log" 2>&1 &
   MOCK_PID=$!
   HEAVY_EXTRA_PIDS+=("$MOCK_PID")
   # It hashes the whole file before it binds: ~6 s/GiB in release.
@@ -140,6 +161,27 @@ metric() {
     END { printf "%.0f\n", s + 0 }' <<<"$body"
 }
 
+# hf_sql <sql> — rows of the run's database, `|`-separated.
+hf_sql() {
+  "$PY" - "$1" <<'PY'
+import os, sys, psycopg
+with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+    for row in c.execute(sys.argv[1]).fetchall():
+        print("|".join("" if v is None else str(v) for v in row))
+PY
+}
+# server_pid — the batlehub process of this run: $HEAVY_SERVER_PID is
+# setsid or cargo, never the server.
+server_pid() {
+  local p
+  for p in $(pgrep -x batlehub || true); do
+    grep -qa "config.huggingface.toml" "/proc/$p/cmdline" 2>/dev/null && { echo "$p"; return 0; }
+  done
+  heavy_fail "no batlehub process running config.huggingface.toml"
+}
+# rss_kib <pid> — VmRSS, KiB.
+rss_kib() { awk '/^VmRSS/ {print $2}' "/proc/$1/status"; }
+
 mock_stats() { curl -fsS "$HEAVY_HF_UPSTREAM/_mock/stats"; }
 mock_reset() { curl -fsS -X POST -o /dev/null "$HEAVY_HF_UPSTREAM/_mock/stats/reset"; }
 # jq-less field read: mock_field <json> <python expression over `s`>
@@ -176,6 +218,8 @@ if want large; then
   BASELINE="$(metric batlehub_memory_allocated_bytes)"
   [[ "$BASELINE" -gt 0 ]] || heavy_fail "batlehub_memory_allocated_bytes is not exported (jemalloc stats off?)"
   resumed0="$(metric batlehub_upstream_resumes_total "registry=\"$BIG_REG\"" 'outcome="resumed"')"
+  NOSTORE0="$(metric batlehub_no_store_refusals_total)"
+  CACHED0="$(metric batlehub_cached_bytes_total "registry=\"$BIG_REG\"")"
   ( while :; do metric batlehub_memory_allocated_bytes >>"$HEAVY_WORK/mem.samples" 2>/dev/null || true; sleep 1; done ) &
   SAMPLER=$!
   HEAVY_EXTRA_PIDS+=("$SAMPLER")
@@ -218,6 +262,26 @@ if want large; then
     || heavy_fail "case 11: peak allocated $((PEAK / MIB)) MiB is over baseline + budget $(((BASELINE + BUDGET) / MIB)) MiB"
   heavy_wire_re_after case11 "GET /proxy/$BIG_REG/$REPO/resolve/main/$FILE -> 200 [(]${BIG_BYTES}B[)]" \
     "case 11: the client's GET was not one whole 200 through the tap"
+
+  # ── Case 34: a `no-store` CDN answer is filled and cached all the same ──
+  heavy_mark case34
+  curl -fsS -o /dev/null -D "$HEAVY_WORK/c34.headers" -L --head "$HEAVY_HF_UPSTREAM/$REPO/resolve/main/$FILE" \
+    || heavy_fail "case 34: the mock's CDN did not answer a HEAD"
+  grep -qi '^cache-control: no-store' "$HEAVY_WORK/c34.headers" \
+    || { cat "$HEAVY_WORK/c34.headers" >&2; heavy_fail "case 34: the mock's CDN does not answer no-store, so the case proves nothing"; }
+  [[ "$(metric batlehub_no_store_refusals_total)" == "$NOSTORE0" ]] \
+    || heavy_fail "case 34: batlehub_no_store_refusals_total moved: the no-store cap read a huggingface fill"
+  cached=$(( $(metric batlehub_cached_bytes_total "registry=\"$BIG_REG\"") - CACHED0 ))
+  [[ "$cached" == "$BIG_BYTES" ]] || heavy_fail "case 34: $cached bytes cached for a no-store file of $BIG_BYTES"
+  mock_reset
+  hf_download "$BIG_REG" c34 "$HEAVY_WORK/c34.out" \
+    || { tail -40 "$HEAVY_WORK/c34.out" >&2; heavy_fail "case 34: the second client's download failed"; }
+  check_blob "$(hf_path "$HEAVY_WORK/c34.out")" "case 34 (second client)"
+  rm -rf "$HEAVY_WORK/c34"
+  stats="$(mock_stats)"
+  [[ "$(mock_field "$stats" 's["cdn"]["full"] + s["cdn"]["ranged"]')" == 0 ]] \
+    || heavy_fail "case 34: the second client cost a CDN request: $stats"
+  heavy_log "CASE-34-OK: no-store file of $BIG_BYTES B cached, second client from storage; peak $((PEAK / MIB)) MiB on baseline $((BASELINE / MIB)) MiB (case 11)"
 
   # ── Case 12: two clients and two ranges on one fill ───────────────────────────
   # A fresh registry is not a fresh fill: a cached file is content-addressed
@@ -351,12 +415,117 @@ PY
   [[ "$blobs" -le 1 ]] || heavy_fail "case 13: $blobs copies of the big file in the storage, case 12 accounts for 1"
 
 fi
+# ══ Case 32: a dataset commit of a million files (the mock Hub) ══════════════
+#
+# `soak-hf/many` (1 000 000 files, the tree cap) and `soak-hf/many-over`
+# (1 000 001), each a recursive `tree` of 1 000 pages behind `Link` cursors.
+# A file's `HEAD` on a cold commit is answered from `paths-info` while the
+# walk indexes the commit in the background (§5.2, §14 q45).
+if want many; then
+  MANY_REG="hf-many-$HEAVY_RUN"
+  many_stats() { curl -fsS "$HEAVY_HF_UPSTREAM/_mock/stats/many"; }
+  # many_get <repo> <file> <label> — `hf_hub_download` of one dataset file
+  # with the client's own timeouts (10 s on the HEAD), its own cache.
+  many_get() {
+    local home="$HEAVY_WORK/many-$3"
+    env -u HF_TOKEN -u HF_HUB_ETAG_TIMEOUT -u HF_HUB_DOWNLOAD_TIMEOUT \
+      HF_ENDPOINT="$HEAVY_TAP_BASE/proxy/$MANY_REG" HF_HOME="$home" HF_HUB_CACHE="$home/hub" \
+      XDG_CACHE_HOME="$home/xdg" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1 \
+      "$PY" -c 'import sys
+from huggingface_hub import hf_hub_download
+print("HF-BODY", open(hf_hub_download(sys.argv[1], sys.argv[2], repo_type="dataset")).read().strip())' \
+      "$1" "$2" >"$HEAVY_WORK/$3.out" 2>&1
+  }
+  # walk_of <name> → `complete|refused|entry_count` of its one commit.
+  walk_of() {
+    hf_sql "SELECT complete, refused, entry_count FROM hf_tree_commits WHERE registry = '$MANY_REG'
+            AND repository IN ('soak-hf/$1', 'datasets/soak-hf/$1')"
+  }
+  # wait_walk <name> <ere on walk_of> — up to 30 minutes.
+  wait_walk() {
+    local st=""
+    for _ in $(seq 1 1800); do
+      st="$(walk_of "$1")"
+      [[ "$st" =~ $2 ]] && return 0
+      sleep 1
+    done
+    heavy_fail "case 32: the walk of soak-hf/$1 did not reach /$2/ in 30 minutes (state '$st')"
+  }
+  # head_max_ms <mark> <repo> — the slowest `HEAD` of a file of <repo> on the wire.
+  head_max_ms() {
+    awk -v mark="### $1" -v p="HEAD /proxy/$MANY_REG/datasets/$2/resolve/" '
+      index($0, mark) == 1 { seen = 1; next }
+      seen && index($0, p) == 1 && match($0, /\[[0-9]+ms\]$/) {
+        ms = substr($0, RSTART + 1, RLENGTH - 4) + 0; if (ms > max) max = ms }
+      END { print max + 0 }' "$HEAVY_LOG"
+  }
+
+  mock_reset
+  sleep 6
+  BASE32="$(metric batlehub_memory_allocated_bytes)"
+  SRV32="$(server_pid)"
+  : >"$HEAVY_WORK/mem32.samples"
+  ( while :; do echo "$(metric batlehub_memory_allocated_bytes 2>/dev/null) $(rss_kib "$SRV32")" >>"$HEAVY_WORK/mem32.samples"; sleep 1; done ) &
+  SAMPLER32=$!
+  HEAVY_EXTRA_PIDS+=("$SAMPLER32")
+
+  # Eight clients' HEADs, started together, on the cold commit.
+  heavy_mark case32
+  t0=$EPOCHREALTIME
+  pids=()
+  for i in 0 1 7 4242 123456 500000 777777 999999; do
+    many_get soak-hf/many "$(printf 'f%07d.txt' "$i")" "c32-$i" &
+    pids+=($!)
+  done
+  fails=0
+  for p in "${pids[@]}"; do wait "$p" || fails=$((fails + 1)); done
+  [[ "$fails" == 0 ]] || { tail -20 "$HEAVY_WORK"/c32-*.out >&2; heavy_fail "case 32: $fails of 8 clients failed on the cold commit"; }
+  grep -q "^HF-BODY row 999999$" "$HEAVY_WORK/c32-999999.out" || heavy_fail "case 32: f0999999.txt's bytes are not 'row 999999'"
+  heads="$(heavy_wire_count_after case32 "^HEAD /proxy/$MANY_REG/datasets/soak-hf/many/resolve/main/f[0-9]{7}[.]txt -> 200")"
+  slowest="$(head_max_ms case32 soak-hf/many)"
+  heavy_log "case 32: $heads HEADs answered 200 on the cold commit, the slowest in ${slowest} ms"
+  [[ "$heads" -ge 8 ]] || heavy_fail "case 32: $heads HEADs answered 200, not 8"
+  [[ "$slowest" -lt 10000 ]] || heavy_fail "case 32: a cold HEAD took ${slowest} ms, over the client's 10 s"
+  wait_walk many '^True\|False\|1000000$'
+  t32=$("$PY" -c "print(f'{$EPOCHREALTIME - $t0:.0f}')")
+  stats="$(many_stats)"
+  heavy_log "case 32: the walk of 1 000 000 entries complete ${t32}s after the first HEAD; mock $stats"
+  [[ "$(mock_field "$stats" 's["tree_first"]')" == 1 ]] \
+    || heavy_fail "case 32: the tree was walked $(mock_field "$stats" 's["tree_first"]') times from its first page, not once"
+  [[ "$(mock_field "$stats" 's["tree_pages"]')" == 1000 ]] \
+    || heavy_fail "case 32: $(mock_field "$stats" 's["tree_pages"]') tree pages asked, not 1 000"
+
+  # 1 000 001 files: the first HEAD is answered (cold), the walk then refuses.
+  heavy_mark case32-over
+  many_get soak-hf/many-over f0000000.txt c32-over-cold \
+    || { tail -20 "$HEAVY_WORK/c32-over-cold.out" >&2; heavy_fail "case 32: the cold HEAD on soak-hf/many-over failed"; }
+  wait_walk many-over '^False\|True\|'
+  sleep 11
+  kill "$SAMPLER32" 2>/dev/null || true
+  many_get soak-hf/many-over f0000001.txt c32-over \
+    && heavy_fail "case 32: a file of a 1 000 001-file commit was served once its walk ended"
+  grep -q "has more than 1000000 files; this instance serves at most 1000000 per commit" "$HEAVY_WORK/c32-over.out" \
+    || { tail -20 "$HEAVY_WORK/c32-over.out" >&2; heavy_fail "case 32: the client's error does not carry §4.5's refusal"; }
+  heavy_wire_re_after case32-over "HEAD /proxy/$MANY_REG/datasets/soak-hf/many-over/resolve/main/f0000001[.]txt -> 413" \
+    "case 32: the over-cap commit's HEAD was not 413"
+  rows="$(hf_sql "SELECT count(*) FROM hf_tree_entries WHERE registry = '$MANY_REG' AND repository LIKE '%soak-hf/many-over'")"
+  [[ "$rows" == 0 ]] || heavy_fail "case 32: $rows rows of the refused commit left in hf_tree_entries"
+  PEAK32="$(awk '{print $1}' "$HEAVY_WORK/mem32.samples" | sort -n | tail -1)"
+  RSS32="$(awk '{print $2}' "$HEAVY_WORK/mem32.samples" | sort -n | tail -1)"
+  heavy_log "case 32: allocated baseline $((BASE32 / MIB)) MiB, peak $((PEAK32 / MIB)) MiB over both walks; server RSS peak $((RSS32 / 1024)) MiB"
+  [[ "$PEAK32" -lt $((BASE32 + 64 * MIB)) ]] \
+    || heavy_fail "case 32: the allocated peak rose $(((PEAK32 - BASE32) / MIB)) MiB through the walks, over 64 MiB"
+  rm -rf "$HEAVY_WORK"/many-*
+  heavy_log "CASE-32-OK"
+fi
 # ══ The Xet read side (RFC 0058 phase 7) ═════════════════════════════════════
 #
 # `soak-hf/xet`'s `model.safetensors` (HEAVY_HF_XET_BYTES, 300 MiB by default,
 # case 23's size) is served by the mock's CAS as the Hub serves a Xet file:
 # `xet-read-token`, `v2/reconstructions` by block, xorb ranges on signed URLs
-# that expire after HEAVY_HF_URL_TTL_SECS. The registries lower
+# that expire after the Hub's hour (the mock's `--hf-xet-url-ttl-secs`; the
+# CDN's HEAVY_HF_URL_TTL_SECS would expire them inside one 16 GB block of
+# case 26). The registries lower
 # `xet_above_bytes` to 1 MB, so the file takes the path a 500 GB one takes. §6.8
 # runs cases 20–22 against the real Hub (`openai-community/gpt2`); here they run
 # against the mock, which is what lets the suite count every upstream request.
@@ -378,8 +547,9 @@ fi
 #   26. `hf_xet` in high-performance mode (`HF_XET_HIGH_PERFORMANCE=1`): the
 #       download completes, the longest wait of a final-block range is under
 #       120 s and the allocated peak stays under baseline + the transfer
-#       budget. §6.8's 20 GB is HEAVY_HF_XET_BYTES here (disk: the instance
-#       and the client each keep a copy).
+#       budget, on `soak-hf/xet-hp`, a file of its own: HEAVY_HF_XET_HP_BYTES,
+#       §6.8's 20 GB under CI (disk: the instance and the client each keep a
+#       copy, ~40 GB).
 #   24. A chunk of scheme 7 (`POST /_mock/hf-xet/fault/scheme7`): the range is
 #       refused at I1 (502), never stored, and the client fails.
 #   23. One payload byte flipped in the last xorb, lengths intact (fault
@@ -393,6 +563,7 @@ if want xet; then
   XBAD_REG="hf-xbad-$HEAVY_RUN"
   XMAL_REG="hf-xmal-$HEAVY_RUN"
   XHP_REG="hf-xhp-$HEAVY_RUN"
+  XHP_REPO="soak-hf/xet-hp"
   # xet_download <registry> <home> <out> [VAR=value...] — `hf_hub_download` of
   # the Xet file, telemetry left on (case 22), its own caches.
   xet_download() {
@@ -405,7 +576,7 @@ if want xet; then
       "$PY" -c 'import os, sys
 from huggingface_hub import hf_hub_download
 print("HF-PATH", os.path.realpath(hf_hub_download(sys.argv[1], sys.argv[2])))' \
-      "$XREPO" "$FILE" >"$out" 2>&1
+      "${XDL_REPO:-$XREPO}" "$FILE" >"$out" 2>&1
   }
   xet_stats() { curl -fsS "$HEAVY_HF_UPSTREAM/_mock/stats/xet"; }
   xet_fault() { curl -fsS -X POST -o /dev/null "$HEAVY_HF_UPSTREAM/_mock/hf-xet/fault/$1"; }
@@ -426,14 +597,14 @@ print(c.execute("SELECT count(*) FROM artifact_cache_meta WHERE registry = %s AN
     done
     heavy_fail "$1: batlehub_xet_held_requests is $(metric batlehub_xet_held_requests), not back to 0"
   }
-  check_xet_blob() {
-    local path="$1" who="$2" got
+  check_xet_blob() {  # <path> <who> [bytes oid] — case 26's file is not XOID's
+    local path="$1" who="$2" size="${3:-$XET_BYTES}" oid="${4:-$XOID}" got
     [[ -f "$path" ]] || heavy_fail "$who: no downloaded file at '$path'"
-    [[ "$(stat -c %s "$path")" == "$XET_BYTES" ]] \
-      || heavy_fail "$who: the file is $(stat -c %s "$path") bytes, the tree says $XET_BYTES"
+    [[ "$(stat -c %s "$path")" == "$size" ]] \
+      || heavy_fail "$who: the file is $(stat -c %s "$path") bytes, the tree says $size"
     got="$(sha256sum "$path" | cut -d' ' -f1)"
-    [[ "$got" == "$XOID" ]] || heavy_fail "$who: sha256 $got, lfs.oid $XOID"
-    heavy_log "$who: $XET_BYTES bytes, sha256 = lfs.oid"
+    [[ "$got" == "$oid" ]] || heavy_fail "$who: sha256 $got, lfs.oid $oid"
+    heavy_log "$who: $size bytes, sha256 = lfs.oid"
   }
   # cas_token <registry> <repo> <commit> — a CAS token of the instance, anonymous.
   cas_token() {
@@ -549,11 +720,16 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   ( while :; do metric batlehub_memory_allocated_bytes >>"$HEAVY_WORK/mem26.samples" 2>/dev/null || true; sleep 1; done ) &
   SAMPLER=$!
   HEAVY_EXTRA_PIDS+=("$SAMPLER")
-  xet_download "$XHP_REG" c26 "$HEAVY_WORK/c26.out" HF_XET_HIGH_PERFORMANCE=1 \
+  HPOID="$(curl -fsS "$HEAVY_BASE/proxy/$XHP_REG/api/models/$XHP_REPO/tree/main" \
+    | "$PY" -c 'import json, sys; print(next(e["lfs"]["oid"] for e in json.load(sys.stdin) if e["path"] == sys.argv[1]))' "$FILE")" \
+    || heavy_fail "case 26: the tree of $XHP_REPO did not name $FILE's lfs.oid"
+  t26=$EPOCHREALTIME
+  XDL_REPO="$XHP_REPO" xet_download "$XHP_REG" c26 "$HEAVY_WORK/c26.out" HF_XET_HIGH_PERFORMANCE=1 \
     || { tail -40 "$HEAVY_WORK/c26.out" >&2; heavy_fail "case 26: the high-performance download failed"; }
+  t26=$("$PY" -c "print(f'{$EPOCHREALTIME - $t26:.1f}')")
   sleep 11
   kill "$SAMPLER" 2>/dev/null || true
-  check_xet_blob "$(hf_path "$HEAVY_WORK/c26.out")" "case 26"
+  check_xet_blob "$(hf_path "$HEAVY_WORK/c26.out")" "case 26 (${t26}s)" "$XET_HP_BYTES" "$HPOID"
   rm -rf "$HEAVY_WORK/c26"
   # The final block's ranges carry `&file=`; the tap ends each line with its time.
   longest="$(awk -v mark="### case26" 'index($0, mark) == 1 { seen = 1; next }
@@ -562,7 +738,7 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     END { print max + 0 }' "$HEAVY_LOG")"
   held="$(heavy_wire_count_after case26 '/_xet/xorbs/.*&file=')"
   PEAK="$(sort -n "$HEAVY_WORK/mem26.samples" | tail -1)"
-  heavy_log "case 26: $held final-block range request(s), longest ${longest} ms; allocated baseline $((BASELINE / MIB)) MiB, peak $((PEAK / MIB)) MiB, budget $((BUDGET / MIB)) MiB"
+  heavy_log "case 26: $XET_HP_BYTES B in ${t26}s, $held final-block range request(s), longest ${longest} ms; allocated baseline $((BASELINE / MIB)) MiB, peak $((PEAK / MIB)) MiB, budget $((BUDGET / MIB)) MiB"
   [[ "$held" -gt 0 ]] || heavy_fail "case 26: no final-block range was asked (no &file= on the wire)"
   [[ "$longest" -lt 120000 ]] || heavy_fail "case 26: a final-block range waited ${longest} ms, over 120 s"
   [[ "$PEAK" -lt $((BASELINE + BUDGET)) ]] \
@@ -649,12 +825,13 @@ fi
 #   28. A publisher with no read on acme/tiny uploads the same safetensors to
 #       other/copy: the batch carries `actions`, verify before the upload is
 #       404, and the upload then commits.
-#   33. `upload_folder` of HEAVY_HF_C33_FILES regular files of 900 KB in one
-#       commit, straight to the server (the tap buffers a body whole): the
-#       commit lands and the allocated peak stays flat; a 2 MiB line is 413
-#       before the body is read. The default is 1 100 files, not §6.8's 5 000:
+#   33. `upload_folder` of HEAVY_HF_C33_FILES regular files of
+#       HEAVY_HF_C33_BYTES in one commit, straight to the server (the tap
+#       buffers a body whole): the commit lands and the allocated peak stays
+#       flat, the server's RSS sampled beside it; a 2 MiB line is 413 before
+#       the body is read. §6.8's 5 000 files, of 200 KB rather than 900 KB:
 #       §5.6 caps the regular files of one commit at 1 GiB decoded (q56), and
-#       5 000 × 900 KB is 4.6 GB.
+#       5 000 × 900 KB is 4.6 GB; 5 000 × 200 KB is 1.0 GB, 1.33 GB of NDJSON.
 if want local; then
   LOCAL_REG="hf-local-$HEAVY_RUN"
   LBASE="$HEAVY_TAP_BASE/proxy/$LOCAL_REG"
@@ -680,15 +857,6 @@ if want local; then
       HF_TOKEN="$token" HF_HOME="$home" HF_HUB_CACHE="$home/hub" XDG_CACHE_HOME="$home/xdg" \
       HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_VERBOSITY=debug HF_HUB_DOWNLOAD_TIMEOUT=60 \
       "$VENV/bin/hf" "$@" >"$HEAVY_WORK/$label.out" 2>&1
-  }
-  # hf_sql <sql> — rows of the run's database, `|`-separated.
-  hf_sql() {
-    "$PY" - "$1" <<'PY'
-import os, sys, psycopg
-with psycopg.connect(os.environ["DATABASE_URL"]) as c:
-    for row in c.execute(sys.argv[1]).fetchall():
-        print("|".join("" if v is None else str(v) for v in row))
-PY
   }
   commits_of() { hf_sql "SELECT count(*) FROM hf_commits WHERE registry = '$LOCAL_REG' AND repository = '$1'"; }
   head_of() {
@@ -864,12 +1032,13 @@ PY
   heavy_log "CASE-28-OK"
 
   # ── Case 33: a commit of many regular files ──
-  N33="${HEAVY_HF_C33_FILES:-1100}"
-  "$PY" - "$HEAVY_WORK/many" "$N33" <<'PY'
+  N33="${HEAVY_HF_C33_FILES:-5000}"
+  B33="${HEAVY_HF_C33_BYTES:-200000}"
+  "$PY" - "$HEAVY_WORK/many" "$N33" "$B33" <<'PY'
 import os, sys
-d, n = sys.argv[1], int(sys.argv[2])
+d, n, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 os.makedirs(d, exist_ok=True)
-block = os.urandom(900_000)
+block = os.urandom(size)
 for i in range(n):
     with open(f"{d}/f{i:05d}.txt", "wb") as f:
         f.write(i.to_bytes(4, "big") + block[4:])
@@ -877,7 +1046,10 @@ PY
   heavy_mark case33
   sleep 6
   BASE33="$(metric batlehub_memory_allocated_bytes)"
-  ( while :; do metric batlehub_memory_allocated_bytes >>"$HEAVY_WORK/mem33.samples" 2>/dev/null || true; sleep 1; done ) &
+  SRV33="$(server_pid)"
+  RSS33_0="$(rss_kib "$SRV33")"
+  : >"$HEAVY_WORK/mem33.samples"
+  ( while :; do echo "$(metric batlehub_memory_allocated_bytes 2>/dev/null) $(rss_kib "$SRV33")" >>"$HEAVY_WORK/mem33.samples"; sleep 1; done ) &
   SAMPLER33=$!
   HEAVY_EXTRA_PIDS+=("$SAMPLER33")
   t0=$EPOCHREALTIME
@@ -893,10 +1065,10 @@ PY
   n_files="$(HF_ENDPOINT="$HEAVY_BASE/proxy/$LOCAL_REG" HF_TOKEN="$T_PUB" HF_HUB_DISABLE_TELEMETRY=1 \
     "$PY" -c 'from huggingface_hub import HfApi; print(sum(1 for f in HfApi().list_repo_files("acme/many") if f.startswith("f")))')"
   [[ "$n_files" == "$N33" ]] || heavy_fail "case 33: the tree lists $n_files files, not $N33"
-  PEAK33="$(sort -n "$HEAVY_WORK/mem33.samples" | tail -1)"
-  srv="$(pgrep -P "$HEAVY_SERVER_PID" | head -1 || true)"
-  hwm="$(awk '/VmHWM/ {print $2 " " $3}' "/proc/$srv/status" 2>/dev/null || true)"
-  heavy_log "case 33: $N33 files in ${t33}s; allocated baseline $((BASE33 / MIB)) MiB, peak $((PEAK33 / MIB)) MiB; server VmHWM over the run: ${hwm:-unknown}"
+  PEAK33="$(awk '{print $1}' "$HEAVY_WORK/mem33.samples" | sort -n | tail -1)"
+  RSS33="$(awk '{print $2}' "$HEAVY_WORK/mem33.samples" | sort -n | tail -1)"
+  hwm="$(awk '/VmHWM/ {print $2}' "/proc/$SRV33/status")"
+  heavy_log "case 33: $N33 files of $B33 B in ${t33}s; allocated baseline $((BASE33 / MIB)) MiB, peak $((PEAK33 / MIB)) MiB; server RSS $((RSS33_0 / 1024)) MiB before, peak $((RSS33 / 1024)) MiB during, VmHWM over the run $((hwm / 1024)) MiB"
   [[ "$PEAK33" -lt $((BASE33 + 256 * MIB)) ]] \
     || heavy_fail "case 33: the allocated peak rose $(((PEAK33 - BASE33) / MIB)) MiB over the commit"
   # A 2 MiB line, then 200 MiB more: refused before the rest is read.
@@ -921,6 +1093,34 @@ PY
   [[ "${sent:-$total}" -lt "$total" ]] || heavy_fail "case 33: the whole body was read before the 413"
   [[ "$(commits_of acme/many)" == 2 ]] || heavy_fail "case 33: the refused commit wrote one"
   heavy_log "CASE-33-OK"
+
+  # ── Case 36: `hf repos delete`, then the name stays spent ──
+  make_model "$HEAVY_WORK/gone-model" 4096
+  hf_as c36up "$T_PUB" upload acme/gone "$HEAVY_WORK/gone-model" \
+    || { tail -40 "$HEAVY_WORK/c36up.out" >&2; heavy_fail "case 36: hf upload acme/gone failed"; }
+  heavy_mark case36
+  hf_as c36 "$T_PUB" repos delete acme/gone -y \
+    || { tail -40 "$HEAVY_WORK/c36.out" >&2; heavy_fail "case 36: hf repos delete acme/gone failed"; }
+  heavy_wire_re_after case36 "DELETE /proxy/$LOCAL_REG/api/repos/delete -> 200" \
+    "case 36: the delete was not answered 200"
+  [[ "$(commits_of acme/gone)" == 0 ]] || heavy_fail "case 36: acme/gone still has $(commits_of acme/gone) commits"
+  [[ "$(hf_sql "SELECT count(*) FROM local_packages WHERE registry = '$LOCAL_REG' AND name = 'acme/gone' AND deleted_at IS NOT NULL")" == 1 ]] \
+    || heavy_fail "case 36: no RFC 0016 tombstone for acme/gone"
+  heavy_mark case36-download
+  hf_as c36dl "$T_PUB" download acme/gone \
+    && heavy_fail "case 36: hf download of a deleted repository succeeded"
+  said "$HEAVY_WORK/c36dl.out" "Repository Not Found" "case 36: the client did not report RepositoryNotFoundError"
+  heavy_wire_re_after case36-download "GET /proxy/$LOCAL_REG/api/models/acme/gone[^ ]* -> 404" \
+    "case 36: the deleted repository's read was not 404"
+  heavy_mark case36-upload
+  hf_as c36up2 "$T_PUB" upload acme/gone "$HEAVY_WORK/gone-model" \
+    && heavy_fail "case 36: hf upload recreated a deleted name"
+  heavy_wire_re_after case36-upload "POST /proxy/$LOCAL_REG/api/repos/create -> 410" \
+    "case 36: create of a deleted name was not 410"
+  said "$HEAVY_WORK/c36up2.out" "never used again" "case 36: the client did not relay the spent-name refusal"
+  [[ "$(heavy_wire_count_after case36-upload "^POST /proxy/$LOCAL_REG/api/models/acme/gone/")" == 0 ]] \
+    || heavy_fail "case 36: hf upload went past create on a deleted name"
+  heavy_log "CASE-36-OK"
 fi
 
 # ══ Hybrid mode: who owns a name (RFC 0058 phase 6) ══════════════════════════
@@ -1018,6 +1218,44 @@ print("URL", HfApi(endpoint=sys.argv[1], token=sys.argv[2]).create_repo(sys.argv
   [[ "$(hub_stats 's["hub"]["whoami"]')" == 2 ]] \
     || heavy_fail "case 18: the good token's create asked whoami-v2 $(hub_stats 's["hub"]["whoami"]') times in all, not 2"
   heavy_log "CASE-18-OK"
+
+  # ── Case 37: a deleted hosted repository never falls through to the Hub ──
+  # hf_hyb <label> <token> <hf args…> — the `hf` CLI against the hybrid registry.
+  hf_hyb() {
+    local label="$1" token="$2" home="$HEAVY_WORK/home-$1"
+    shift 2
+    env -u HF_TOKEN HF_ENDPOINT="$HEAVY_TAP_BASE/proxy/$HYB_REG" HF_TOKEN="$token" HF_HOME="$home" \
+      HF_HUB_CACHE="$home/hub" XDG_CACHE_HOME="$home/xdg" HF_HUB_DISABLE_XET=1 \
+      HF_HUB_DISABLE_TELEMETRY=1 "$VENV/bin/hf" "$@" >"$HEAVY_WORK/$label.out" 2>&1
+  }
+  T_ADMIN="heavy-admin-token"
+  mock_reset
+  heavy_mark case37-hub-owned
+  hf_hyb c37h "$T_ADMIN" repos delete openai-community/never-created -y \
+    && heavy_fail "case 37: a name the Hub owns was deleted"
+  heavy_wire_re_after case37-hub-owned "DELETE /proxy/$HYB_REG/api/repos/delete -> 403" \
+    "case 37: deleting a Hub-owned name was not 403"
+  hold "$HEAVY_WORK/c37h.out" "the Hub's repository" "case 37: the client did not relay why"
+  heavy_mark case37
+  hf_hyb c37 "$T_ADMIN" repos delete openai-community/gpt2 -y \
+    || { tail -40 "$HEAVY_WORK/c37.out" >&2; heavy_fail "case 37: hf repos delete of the claimed name failed"; }
+  heavy_wire_re_after case37 "DELETE /proxy/$HYB_REG/api/repos/delete -> 200" \
+    "case 37: the delete was not answered 200"
+  heavy_mark case37-download
+  hf_hyb c37dl "$T_PUB" download openai-community/gpt2 \
+    && heavy_fail "case 37: the deleted name was downloaded (from the Hub?)"
+  hold "$HEAVY_WORK/c37dl.out" "Repository Not Found" "case 37: the client did not report RepositoryNotFoundError"
+  heavy_wire_re_after case37-download "GET /proxy/$HYB_REG/api/models/openai-community/gpt2[^ ]* -> 404" \
+    "case 37: the deleted name's read was not 404"
+  heavy_mark case37-create
+  hf_create c37c "$T_CLAIM" "$HYB_REG" openai-community/gpt2 \
+    && heavy_fail "case 37: the claim holder recreated a deleted name"
+  heavy_wire_re_after case37-create "POST /proxy/$HYB_REG/api/repos/create -> 410" \
+    "case 37: create of the deleted name was not 410"
+  hold "$HEAVY_WORK/c37c.out" "never used again" "case 37: the client did not relay the spent-name refusal"
+  [[ "$(hub_stats 's["hub"]["info"] + s["hub"]["other"]')" == "[]" ]] \
+    || heavy_fail "case 37: the mock Hub was asked about a deleted or Hub-owned name: $(mock_stats)"
+  heavy_log "CASE-37-OK"
 fi
 
 heavy_done HUGGINGFACE-HEAVY-OK

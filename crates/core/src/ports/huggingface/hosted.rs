@@ -196,6 +196,13 @@ pub struct HfSweepItem {
     pub referenced: bool,
 }
 
+/// The token row a deleted repository's object is released to the sweep
+/// under: no token hashes to it (a token's key is 64 hex), and a deleted name
+/// is never created again, so it is unique.
+pub fn released_token_hash(repository: &str, sha256: &str) -> String {
+    format!("deleted:{repository}:{sha256}")
+}
+
 /// The key an upload token is stored under: its SHA-256, hex.
 pub fn hash_upload_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
@@ -267,6 +274,7 @@ pub(super) struct MemHosted {
     objects: HashSet<(String, String, String)>,
     tokens: HashMap<String, MemToken>,
     publishers: HashMap<String, String>,
+    deleted: HashSet<RepoKey>,
 }
 
 fn rk(registry: &str, repo: &str) -> RepoKey {
@@ -308,7 +316,7 @@ impl MemHosted {
         initial: &HfCommitWrite,
     ) -> bool {
         let key = rk(registry, &repo.repository);
-        if self.repos.contains_key(&key) {
+        if self.repos.contains_key(&key) || self.deleted.contains(&key) {
             return false;
         }
         self.repos.insert(key, repo.clone());
@@ -322,6 +330,62 @@ impl MemHosted {
 
     pub(super) fn repository(&self, registry: &str, repo: &str) -> Option<HfRepository> {
         self.repos.get(&rk(registry, repo)).cloned()
+    }
+
+    pub(super) fn owns_name(&self, registry: &str, repo: &str) -> bool {
+        let key = rk(registry, repo);
+        self.repos.contains_key(&key) || self.deleted.contains(&key)
+    }
+
+    pub(super) fn delete_repository(
+        &mut self,
+        registry: &str,
+        repo: &str,
+    ) -> Option<Vec<HfUploadToken>> {
+        let key = rk(registry, repo);
+        self.repos.remove(&key)?;
+        self.deleted.insert(key);
+        let now = Utc::now();
+        let mine = |r: &str, p: &str| r == registry && p == repo;
+        self.commits.retain(|(r, p, _), _| !mine(r, p));
+        self.idempotency.retain(|(r, p, _), _| !mine(r, p));
+        self.refs.retain(|(r, p, _), _| !mine(r, p));
+        let objects: Vec<String> = self
+            .objects
+            .iter()
+            .filter(|(r, p, _)| mine(r, p))
+            .map(|(_, _, sha)| sha.clone())
+            .collect();
+        self.objects.retain(|(r, p, _)| !mine(r, p));
+        let open: Vec<String> = self
+            .tokens
+            .iter()
+            .filter(|(_, t)| {
+                mine(&t.token.registry, &t.token.repository) && t.completed_at.is_none()
+            })
+            .map(|(h, _)| h.clone())
+            .collect();
+        let open = open
+            .iter()
+            .filter_map(|h| self.tokens.remove(h))
+            .map(|t| t.view(now))
+            .collect();
+        for sha in objects {
+            let hash = released_token_hash(repo, &sha);
+            self.record_completed_upload(
+                registry,
+                &HfUploadIssue {
+                    token_hash: hash,
+                    repository: repo.to_owned(),
+                    oid: sha,
+                    size: 0,
+                    publisher: String::new(),
+                    staging_key: String::new(),
+                    reserved_bytes: 0,
+                },
+            );
+        }
+        Some(open)
     }
 
     pub(super) fn commit(

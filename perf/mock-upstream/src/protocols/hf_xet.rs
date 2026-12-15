@@ -13,7 +13,7 @@
 //! the instance does not check (it checks SHA-256 against `lfs.oid`, §14 q17).
 //!
 //! The upstream behaviour the relay has to survive: the CAS token and the
-//! xorb URLs expire after `--hf-url-ttl-secs` (`401` on the CAS, `403` on a
+//! xorb URLs expire after `--hf-xet-url-ttl-secs` (`401` on the CAS, `403` on a
 //! xorb), a xorb URL refuses a request without `Range` or one byte outside
 //! its signed range (`403`, as `us.aws.cdn.hf.co` does), and a block past the
 //! end is a `416`.
@@ -91,10 +91,11 @@ impl XetStats {
 }
 
 impl XetFile {
-    pub fn new(size: u64, sha256: String) -> Self {
+    /// `tag` keeps two files' hashes apart; `""` is `soak-hf/xet`'s.
+    pub fn new(size: u64, sha256: String, tag: &str) -> Self {
         let chunks = size.div_ceil(CHUNK);
         let xorbs: Vec<String> = (0..chunks.div_ceil(XORB_CHUNKS))
-            .map(|x| sha256_hex(format!("{SECRET} xorb {x}").as_bytes()))
+            .map(|x| sha256_hex(format!("{SECRET}{tag} xorb {x}").as_bytes()))
             .collect();
         let by_hash = xorbs
             .iter()
@@ -104,7 +105,7 @@ impl XetFile {
         XetFile {
             size,
             sha256,
-            file_hash: sha256_hex(format!("{SECRET} file {size}").as_bytes()),
+            file_hash: sha256_hex(format!("{SECRET}{tag} file {size}").as_bytes()),
             xorbs,
             by_hash,
             offsets: Mutex::new(HashMap::new()),
@@ -242,22 +243,27 @@ fn closed_range(req: &HttpRequest) -> Option<(u64, u64)> {
     (s <= e).then_some((s, e))
 }
 
-/// `GET /api/models/soak-hf/xet/xet-read-token/{sha}`: both forms the Hub
-/// sends, the headers Python reads and the body the Rust refresher reads.
-#[get("/api/models/soak-hf/xet/xet-read-token/{sha}")]
+/// `GET /api/models/soak-hf/{xet|xet-hp}/xet-read-token/{sha}`: both forms
+/// the Hub sends, the headers Python reads and the body the Rust refresher
+/// reads.
+#[get("/api/models/soak-hf/{name}/xet-read-token/{sha}")]
 async fn read_token(
     req: HttpRequest,
-    sha: web::Path<String>,
+    path: web::Path<(String, String)>,
     args: web::Data<Args>,
     big: web::Data<Big>,
 ) -> HttpResponse {
-    if *sha != super::huggingface::commit(super::huggingface::XET) {
+    let (name, sha) = path.into_inner();
+    let Some(f) = big
+        .xet_file(&name)
+        .filter(|_| sha == super::huggingface::commit(&name))
+    else {
         return HttpResponse::NotFound()
             .insert_header(("X-Error-Code", "RevisionNotFound"))
             .finish();
-    }
-    big.xet.stats.token.fetch_add(1, Ordering::SeqCst);
-    let exp = now() + args.hf_url_ttl_secs;
+    };
+    f.stats.token.fetch_add(1, Ordering::SeqCst);
+    let exp = now() + args.hf_xet_url_ttl_secs;
     let (cas_url, token) = (
         format!("http://{}/_soak-hf-cas", host(&req)),
         cas_token(exp),
@@ -277,14 +283,13 @@ async fn reconstruction(
     args: web::Data<Args>,
     big: web::Data<Big>,
 ) -> HttpResponse {
-    let f = &big.xet;
     if !cas_token_ok(&req) {
-        f.stats.unauthorized.fetch_add(1, Ordering::SeqCst);
+        big.xet.stats.unauthorized.fetch_add(1, Ordering::SeqCst);
         return HttpResponse::Unauthorized().finish();
     }
-    if *hash != f.file_hash {
+    let Some(f) = big.xet_files().find(|f| f.file_hash == *hash) else {
         return HttpResponse::NotFound().finish();
-    }
+    };
     let (s, e) = match req.headers().get("range") {
         None => (0, f.size.saturating_sub(1)),
         Some(_) => match closed_range(&req) {
@@ -298,7 +303,7 @@ async fn reconstruction(
     f.stats.reconstruction.fetch_add(1, Ordering::SeqCst);
     let e = e.min(f.size - 1);
     let (c0, c1) = (s / CHUNK, e / CHUNK);
-    let exp = now() + args.hf_url_ttl_secs;
+    let exp = now() + args.hf_xet_url_ttl_secs;
     let (mut terms, mut xorbs) = (Vec::new(), serde_json::Map::new());
     for x in c0 / XORB_CHUNKS..=c1 / XORB_CHUNKS {
         let all = f.xorb_chunks(x);
@@ -331,7 +336,10 @@ async fn reconstruction(
 /// `GET /_soak-hf-xorb/{hash}?r=…&expires=…&sig=…`, `Range` inside `r`.
 #[route("/_soak-hf-xorb/{hash}", method = "GET")]
 async fn xorb(req: HttpRequest, hash: web::Path<String>, big: web::Data<Big>) -> HttpResponse {
-    let f = &big.xet;
+    let f = big
+        .xet_files()
+        .find(|f| f.by_hash.contains_key(hash.as_str()))
+        .unwrap_or(&big.xet);
     let query = |key: &str| {
         req.query_string()
             .split('&')
@@ -436,7 +444,7 @@ mod tests {
         use clap::Parser;
         let base = ["mock", "--hf-big-bytes", "1000"];
         let args = Args::parse_from(base.iter().chain(extra));
-        let big = Big::new(args.hf_big_bytes, args.hf_xet_bytes);
+        let big = Big::new(args.hf_big_bytes, args.hf_xet_bytes, args.hf_xet_bytes);
         (web::Data::new(args), web::Data::new(big))
     }
 

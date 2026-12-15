@@ -31,8 +31,10 @@ pub const UNKNOWN_LIMIT_BYTES: u64 = 1024 * MIB;
 pub const MIN_PERMITS: u32 = 4;
 /// Requests queued for a permit at once; the next one is refused at once.
 pub const MAX_WAITERS: usize = 64;
-/// How long a request waits for a permit before it is refused.
-pub const ACQUIRE_WAIT: Duration = Duration::from_secs(5);
+/// How long a request waits for a permit before it is refused: long enough
+/// for a lone high-performance `hf_xet` to be queued, not refused, behind its
+/// own ranges (RFC 0058 §16.1, case 26).
+pub const ACQUIRE_WAIT: Duration = Duration::from_secs(30);
 /// A permit-holding transfer that has not moved [`PERMIT_BYTES`] within this
 /// is cut and returns its permit.
 pub const SLOW_PEER: Duration = Duration::from_secs(120);
@@ -68,7 +70,7 @@ pub fn retry_after_secs() -> u64 {
 
 /// What a permit is held for: each class has its own refusal counter, and
 /// uploads their own cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransferClass {
     Download,
     Xet,
@@ -91,10 +93,14 @@ struct State {
     uploads: u32,
     waiting: usize,
     by_identity: HashMap<String, u32>,
+    /// Who waits, by (identity, class), for fair admission.
+    queued: HashMap<(String, TransferClass), u32>,
 }
 
-/// The budget: a counter of permits under one lock, with a per-identity and
-/// a per-upload share and a bounded queue.
+/// The budget: a counter of permits under one lock and a bounded queue. The
+/// total is the hard cap; the per-identity and per-upload shares are
+/// work-conserving: a request over one takes a free permit only while no
+/// waiter within both of its own shares is queued.
 pub struct TransferBudget {
     total: u32,
     state: Mutex<State>,
@@ -119,6 +125,11 @@ impl TransferBudget {
         self.lock().held
     }
 
+    /// Requests queued for a permit right now.
+    pub fn waiting(&self) -> usize {
+        self.lock().waiting
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -138,11 +149,21 @@ impl TransferBudget {
             .set(s.waiting as f64);
     }
 
+    /// Within both its shares: the identity's quarter and, for an upload,
+    /// the uploads' half.
+    fn within_shares(&self, s: &State, class: TransferClass, identity: &str) -> bool {
+        s.by_identity.get(identity).copied().unwrap_or(0) < self.per_identity()
+            && (class != TransferClass::Upload || s.uploads < self.per_upload())
+    }
+
     fn try_take(&self, s: &mut State, class: TransferClass, identity: &str) -> bool {
-        let mine = s.by_identity.get(identity).copied().unwrap_or(0);
+        // A waiter over its shares never blocks anyone, itself included.
         let free = s.held < self.total
-            && mine < self.per_identity()
-            && (class != TransferClass::Upload || s.uploads < self.per_upload());
+            && (self.within_shares(s, class, identity)
+                || !s
+                    .queued
+                    .keys()
+                    .any(|(who, c)| self.within_shares(s, *c, who)));
         if free {
             s.held += 1;
             s.uploads += u32::from(class == TransferClass::Upload);
@@ -178,8 +199,15 @@ impl TransferBudget {
                 return Err(self.refuse(class, "too many requests already wait"));
             }
             s.waiting += 1;
+            *s.queued.entry((identity.to_owned(), class)).or_default() += 1;
             self.gauges(&s);
         }
+        // Leaves the queue on every way out, a dropped future included.
+        let _queued = Queued {
+            budget: self,
+            key: (identity.to_owned(), class),
+        };
+        let wait_start = tokio::time::Instant::now();
         let taken = loop {
             let freed = self.freed.notified();
             tokio::pin!(freed);
@@ -193,13 +221,11 @@ impl TransferBudget {
                 break self.try_take(&mut self.lock(), class, identity);
             }
         };
-        let mut s = self.lock();
-        s.waiting -= 1;
-        self.gauges(&s);
-        drop(s);
+        metrics::histogram!("batlehub_transfer_budget_wait_seconds", "class" => class.as_str())
+            .record(wait_start.elapsed().as_secs_f64());
         match taken {
             true => Ok(self.permit(class, identity)),
-            false => Err(self.refuse(class, "no permit freed within 5 s")),
+            false => Err(self.refuse(class, "no permit freed within 30 s")),
         }
     }
 
@@ -209,6 +235,29 @@ impl TransferBudget {
             class,
             identity: identity.to_owned(),
         }
+    }
+}
+
+/// A place in the queue; leaving it wakes the others, whose admission may
+/// have waited on it.
+struct Queued<'a> {
+    budget: &'a TransferBudget,
+    key: (String, TransferClass),
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        let mut s = self.budget.lock();
+        s.waiting = s.waiting.saturating_sub(1);
+        if let Some(n) = s.queued.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                s.queued.remove(&self.key);
+            }
+        }
+        self.budget.gauges(&s);
+        drop(s);
+        self.budget.freed.notify_waiters();
     }
 }
 
@@ -268,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_waiter_gets_a_freed_permit_and_is_otherwise_refused_after_5_s() {
+    async fn a_waiter_gets_a_freed_permit_and_is_otherwise_refused_after_the_wait() {
         let budget = TransferBudget::new(1);
         let held = budget.acquire(TransferClass::Download, "a").await.unwrap();
         let start = tokio::time::Instant::now();
@@ -279,29 +328,118 @@ mod tests {
         let b = Arc::clone(&budget);
         let waiter =
             tokio::spawn(async move { b.acquire(TransferClass::Download, "b").await.is_ok() });
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(ACQUIRE_WAIT - Duration::from_secs(1)).await;
         drop(held);
         assert!(waiter.await.unwrap(), "the freed permit went to the waiter");
         assert_eq!(budget.held(), 0);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn one_identity_holds_at_most_a_quarter_and_uploads_half() {
-        let budget = TransferBudget::new(8);
-        let mine: Vec<_> =
-            futures::future::join_all((0..2).map(|_| budget.acquire(TransferClass::Download, "a")))
-                .await;
-        assert!(mine.iter().all(Result::is_ok));
-        assert!(budget.acquire(TransferClass::Download, "a").await.is_err());
-        assert!(budget.acquire(TransferClass::Download, "b").await.is_ok());
+    fn wait_for(
+        budget: &Arc<TransferBudget>,
+        class: TransferClass,
+        who: &str,
+    ) -> tokio::task::JoinHandle<Result<TransferPermit, CoreError>> {
+        let (b, who) = (Arc::clone(budget), who.to_owned());
+        tokio::spawn(async move { b.acquire(class, &who).await })
+    }
 
+    async fn until(budget: &TransferBudget, f: impl Fn(&State) -> bool) {
+        while !f(&budget.lock()) {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lone_identity_takes_every_permit() {
+        let budget = TransferBudget::new(8);
+        let start = tokio::time::Instant::now();
+        let mut mine = Vec::new();
+        for _ in 0..8 {
+            mine.push(budget.acquire(TransferClass::Xet, "a").await.unwrap());
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO, "none of them waited");
+        assert!(budget.acquire(TransferClass::Xet, "a").await.is_err());
+
+        // Uploads too: their half binds only under contention.
+        let budget = TransferBudget::new(8);
+        let ups: Vec<_> = futures::future::join_all(
+            (0..8).map(|i| budget.acquire(TransferClass::Upload, if i < 4 { "u1" } else { "u2" })),
+        )
+        .await;
+        assert!(ups.iter().all(Result::is_ok));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn under_contention_each_identity_gets_its_share_before_the_one_over_it() {
+        // Share: a quarter of 8 is 2.
+        let budget = TransferBudget::new(8);
+        let mut a_held = Vec::new();
+        for _ in 0..8 {
+            a_held.push(budget.acquire(TransferClass::Download, "a").await.unwrap());
+        }
+        let a_wait: Vec<_> = (0..3)
+            .map(|_| wait_for(&budget, TransferClass::Download, "a"))
+            .collect();
+        until(&budget, |s| s.waiting == 3).await;
+        let b_wait: Vec<_> = (0..2)
+            .map(|_| wait_for(&budget, TransferClass::Download, "b"))
+            .collect();
+        until(&budget, |s| s.waiting == 5).await;
+
+        // `a` is over its share and `b` under it: both freed permits go to `b`.
+        for n in 1..=2 {
+            a_held.pop();
+            until(&budget, |s| s.by_identity.get("b") == Some(&n)).await;
+            assert_eq!(budget.lock().by_identity.get("a"), Some(&(8 - n)));
+        }
+        let mut b_held = Vec::new();
+        for w in b_wait {
+            b_held.push(w.await.unwrap().unwrap());
+        }
+        // `b` at its share, nobody under it waits: `a` is served again.
+        a_held.pop();
+        until(&budget, |s| s.by_identity.get("a") == Some(&6)).await;
+        assert_eq!(budget.held(), 8);
+        assert_eq!(budget.lock().waiting, 2);
+        drop(a_held);
+        for w in a_wait {
+            assert!(w.await.unwrap().is_ok());
+        }
+
+        // The uploads' half the same way: past it, a download waiter goes
+        // first.
         let budget = TransferBudget::new(8);
         let mut ups = Vec::new();
-        for who in ["u1", "u1", "u2", "u2"] {
-            ups.push(budget.acquire(TransferClass::Upload, who).await.unwrap());
+        for i in 0..8 {
+            ups.push(
+                budget
+                    .acquire(TransferClass::Upload, &format!("u{i}"))
+                    .await
+                    .unwrap(),
+            );
         }
-        assert!(budget.acquire(TransferClass::Upload, "u3").await.is_err());
-        assert!(budget.acquire(TransferClass::Download, "u3").await.is_ok());
+        let up = wait_for(&budget, TransferClass::Upload, "u8");
+        until(&budget, |s| s.waiting == 1).await;
+        let down = wait_for(&budget, TransferClass::Download, "d");
+        until(&budget, |s| s.waiting == 2).await;
+        ups.pop();
+        assert!(down.await.unwrap().is_ok());
+        assert!(!up.is_finished(), "the upload over the half waits");
+        ups.pop();
+        assert!(up.await.unwrap().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_waiter_frees_its_queue_slot() {
+        let budget = TransferBudget::new(1);
+        let _held = budget.acquire(TransferClass::Download, "a").await.unwrap();
+        let gone = wait_for(&budget, TransferClass::Xet, "b");
+        until(&budget, |s| s.waiting == 1).await;
+        gone.abort();
+        let _ = gone.await;
+        let s = budget.lock();
+        assert_eq!(s.waiting, 0);
+        assert!(s.queued.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

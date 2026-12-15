@@ -2566,6 +2566,14 @@ fn write_matrix() -> Vec<WriteRow> {
         .pkg(HF_REPO),
         WriteRow::new(
             "huggingface",
+            Verb::Delete,
+            "/proxy/reg/api/repos/delete",
+            hf_create_body,
+        )
+        .seeded()
+        .pkg(HF_REPO),
+        WriteRow::new(
+            "huggingface",
             Verb::Post,
             "/proxy/reg/api/models/acme/pkg/branch/dev",
             hf_empty_json,
@@ -2929,6 +2937,7 @@ const WRITE_ROUTE_INVENTORY: &[(&str, &str, WriteCoverage)] = &[
     ("PUT", "/proxy/{registry}/{package}", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/{repo}/git-upload-pack", WriteCoverage::NoWrite("git upload-pack (RFC 0056): a read over POST, as git's protocol has it; nothing is written by the request, and `git.rs` asserts its grants exactly as the GET's")),
     ("POST", "/proxy/{registry}/api/repos/create", WriteCoverage::Row),
+    ("DELETE", "/proxy/{registry}/api/repos/delete", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/api/validate-yaml", WriteCoverage::NoWrite("huggingface model-card check (RFC 0058 §16.5): parses the posted text's front matter and answers, reading and writing no repository; `local_huggingface_registry.rs` asserts its 200, 400 and the proxy-mode 405")),
     ("POST", "/proxy/{registry}/api/{rt}/{repo}/branch/{branch}", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/api/{rt}/{repo}/tag/{revision}", WriteCoverage::Row),

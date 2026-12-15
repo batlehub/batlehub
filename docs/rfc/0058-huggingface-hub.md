@@ -2626,10 +2626,57 @@ mockito test pins it. `huggingface_hub` 2.7.0 also calls
   git's default 256 MiB budget, because the 40 % cap binds first (§5.3 L5
   corrected).
 
+**The budget's shares are work-conserving, and a request waits 30 s
+(2026-12-15, after case 26 at 20 GB).** As built first, the quarter per
+identity and the half for uploads were fixed caps, and a request waited 5 s
+before its refusal: a lone `hf_xet` in high-performance mode, alone on the
+instance, was answered 1 652 `503`s while three quarters of the permits sat
+free, and gave up on a range when its retries ran out. Now the total is the
+only hard cap, so memory is bounded by the same §10.3 formula, and the
+shares bind only under contention: a request within both its shares takes
+any free permit; a request over one of them takes a free permit only while
+no queued request is within both of its own, so whoever is under its share
+is served first and a lone client takes every permit. A request waits up
+to `ACQUIRE_WAIT`, 30 s, in the same queue of at most 64, then is refused
+as before: `429` on a download, `503` on Xet and upload routes, with the
+jittered `Retry-After`. A waiting request holds nothing but its future, and
+leaves the queue when its client goes (a dropped future frees its place and
+wakes the others). New: `batlehub_transfer_budget_wait_seconds{class}`, a
+histogram of the time a request queued, beside §10.1's gauges and refusal
+counter. The 5 s, the quarter and the half of §5.3 L5, §10.2, §13 and §14
+q47 and q53 read accordingly.
+
 **Not built in phase 1, owed:** the `server` test that two actix workers
 share one budget (`run_actix_server` needs every server dependency, Postgres
 included); the `security.scan-buffer` warning reads the role from the file,
 not a `--roles` flag.
+
+**Validated by a real client (2026-12-15).** Cases 32 and 34 had no heavy
+case until then; both now run in `tests/heavy/huggingface.sh` with `hf`
+2.7.0 against the mock Hub.
+
+- **Case 32** (`many` part): `soak-hf/many`, a dataset commit of 1 000 000
+  files paged 1 000 at a time behind `Link` cursors, and `soak-hf/many-over`,
+  1 000 001. Eight `hf_hub_download`s started together on the cold commit:
+  every `HEAD` answered from `paths-info`, the slowest in 100 ms (the
+  client's limit is 10 s); the walk ran once (one first page, 1 000 pages)
+  and completed 67 s after the first `HEAD`; the allocated peak over both
+  walks was 151 MiB on a 149 MiB baseline (bound: 64 MiB above). The
+  over-cap commit's next `HEAD` answers `413` with §4.5's text and its rows
+  are gone. Two defects, both fixed: the cap was answered `403`
+  *"more than this instance indexes"*, a policy refusal for a size limit
+  (`a_commit_past_the_tree_cap_is_refused_413_with_the_cap` in
+  `crates/web/tests/huggingface.rs`); and under a `memory` `[cache]` — the
+  default — the tree index was the process's own map, so the first run held
+  the whole tree in memory, 322 MiB more allocated at a million entries.
+  The index is now always in Postgres (`server/src/stores.rs`); case 32 is
+  its regression test.
+- **Case 34** (`large` part): the mock's CDN answers `cache-control:
+  no-store` as the Hub's does (checked first, or the case proves nothing);
+  case 11's fill of the 1 GiB file is cached whole (`cached_bytes_total` +1
+  GiB), a second client is served it with no CDN request, and
+  `batlehub_no_store_refusals_total` never moves. Peak: case 11's, 157 MiB
+  on a 149 MiB baseline. CI runs it at 6 GiB.
 
 ### 16.2 Phase 2: the rest of policy
 
@@ -2737,17 +2784,56 @@ client that needs a listing fails while the Hub is down.
   (`forge_refs::resolve_ref_or_stale`); the RFC 0019 forges are unchanged. It
   triggers only on `CoreError::Registry` (transport, `5xx`, `429`) and needs
   `[registries.cache] serve_stale`. A Hub `401`/`403` now maps to
-  `AccessDenied` (it was `Registry`), so a refusal is never served stale. The
-  API documents are not cached, so with the Hub fully down they answer `502`
-  and only `resolve` survives. A ref never resolved answers `502` with
-  *upstream unreachable and nothing cached for <repo> at <rev>: <the
-  upstream error>*.
+  `AccessDenied` (it was `Registry`), so a refusal is never served stale. A
+  ref never resolved answers `502` with *upstream unreachable and nothing
+  cached for <repo> at <rev>: <the upstream error>*.
+- **API documents served stale (2026-12-15).** The first build fetched the
+  documents live, so with the Hub down `revision`, the info, `tree`,
+  `paths-info` and `refs` answered `502` and only `resolve` survived. They
+  are now kept in the metadata cache (`ProxyService::hf_document`) as the
+  Hub sent them, before any filter, keyed by the commit and what was asked
+  (path, `recursive`, `expand`, `limit`, cursor; the `paths-info` path
+  list), hashed into `hfdoc:<registry>:<repo>:<sha256>`; `refs`, which has
+  no commit, by the repository. Upstream is still asked first; on an outage
+  (`HfError::is_outage`: transport, `5xx`, `429`) under `serve_stale` the
+  copy answers, a branch's through `resolve_ref_or_stale`, flagged
+  `X-BatleHub-Ref-Stale`. `hf_filter` runs on every answer, so a policy
+  changed since the copy was made applies to it. A Hub `404` is kept too
+  (`transformers` lists `additional_chat_templates`, which most commits
+  lack, and expects the `404`). Each `tree` page is its own entry, and a
+  document above 4 MiB is answered and not kept (§14 q45). *Not synthesised
+  from the tree index*: `hf_tree_entries` holds files only, no directories,
+  `lastCommit` or the Hub's cursor order, and only once a walk completed;
+  serving `tree` from it would need two new listing queries and still
+  differ from the Hub's bytes. A legacy one-segment name (`gpt2`) still
+  needs the Hub to canonicalise it, so it is not served during an outage.
 - **Warming** runs as `Identity::system()`, so the grants apply to it. The
   `WarmCoordinator` per-repository claim is not used: the fill's lease
   deduplicates. A skipped file's reason is logged only, not reported. Warming
   lists the commit's tree from the Hub and does not feed the tree index
   (`shortcut:` in `hf_warm_tree`: the whole listing is held in memory). A
   failed file is reported as `repo/path` at the commit.
+- **Explorer, validated in a real browser (2026-12-15).**
+  `tests/heavy/hf_explorer.sh` (CI: `heavy-browser`) reads
+  `openai-community/gpt2`'s `config.json` through the instance at `main`
+  and at `e7da7f2`, builds the console with an empty API base, serves it
+  from `static_dir` and reads the package page in Chrome: two rows,
+  `607a30d` carrying `main (branch)` and `e7da7f2` none, both `mit · not
+  gated` and `1 file, 665 B cached`. Two defects first, both fixed. The
+  package's own link, `/packages/{reg}/openai-community%2Fgpt2`, answered
+  `400` when opened in a fresh tab: `actix_files` refuses a `%2F` before its
+  fallback is asked, so every namespaced package (npm `@scope%2Fname`
+  too) failed on paste or reload
+  (`a_deep_link_with_an_encoded_slash_serves_the_console`,
+  `crates/web/tests/spa_csp.rs`). And `main`'s commit was hidden behind
+  "show pre-releases": `607a30d7…` read as PEP 440 is "607 alpha 30"; a
+  full commit id is now never a pre-release
+  (`version_order::a_commit_id_is_never_a_prerelease`). The page then
+  opened on `e7da7f2`, not on `main`'s commit, because two SHAs sort as
+  strings; it now opens on the commit `main` resolves to, else the
+  newest-resolved branch's, else the newest-resolved ref's, read from the
+  refs this instance resolved and put first in the list (2026-12-15,
+  `the_explorer_opens_on_mains_commit`).
 - **Explorer.** `gated` is per commit (per row), not a package-level fact.
   The "(N GB shared)" figure is not built, and the warned marker on a branch
   is not shown. A file of unknown size counts `0`. The licence and the gated
@@ -2818,13 +2904,37 @@ nothing else, so the Setup Guide snippet sets the variable first.
   regular file; one sent over LFS is not read.
 - **The sweep** can race an upload completing the same object between its
   listing and its delete; a commit checks the object is still there.
-- **Case 33** runs 1 100 files of 900 KB, not 5 000: q56 caps regular files
-  at 1 GiB per commit, and `create_commit` holds the whole body in memory.
+- **Case 33** runs 5 000 files of 200 KB, not of 900 KB: q56 caps regular
+  files at 1 GiB per commit (5 000 × 900 KB is 4.6 GB), and `create_commit`
+  holds the whole body in memory. **Validated by a real client
+  (2026-12-15):** `hf upload` of the 5 000 files (1.33 GB of NDJSON in one
+  body) committed in 259 s; allocated peak 156 MiB on a 150 MiB baseline,
+  server RSS 257 MiB before and 286 MiB at its peak during the commit
+  (VmHWM 364 MiB over the whole `local` run); the 2 MiB line answered `413`
+  after 4.8 MB of a 207 MB body.
 - **`enforce_semver = true`** on a `huggingface` registry is refused at load.
 - **Gates.** `preupload` and `paths-info` are read rows of the write
   inventory and are not allowlist-governed; `tree/{rev}/{path}` has no
   matrix row (the seeded repository has no folder); `_upload` is
   token-scoped and has none.
+- **Deleting a repository (2026-12-15).** `DELETE api/repos/delete`
+  (`HfApi.delete_repo`, `hf repos delete`, body `{name, organization,
+  type}`) and the admin bulk delete of `<org>/<name>@*` run the one
+  `delete_version` of every kind: `releases:delete`, the namespace and
+  ownership checks, the audit row. A repository is deleted whole, so any
+  version but `*` is `400`. The RFC 0016 tombstone is written first, at
+  `main`'s head, as a `local_packages` row with no published row before it
+  (`record_tombstone`); then one transaction drops the repository row
+  (commits, refs and object rows by cascade; trees are content-addressed,
+  shared and kept), records the name in `hf_deleted_repositories`
+  (migration 088) and gives each object a completed upload row with no
+  publisher and no reservation, so the unreferenced sweep reclaims what no
+  other repository holds. Open upload tokens die, their staging deleted and
+  their reservation refunded; the quota committed files used is not. An
+  unknown or deleted name is `404 RepoNotFound`, which `missing_ok` reads.
+  `create` of a deleted name is `410`, not RFC 0016's `409`:
+  `create_repo(exist_ok=True)` reads a `409` as "exists" and its `url`.
+  Heavy case 36.
 
 ### 16.6 Phase 6: hybrid mode
 
@@ -2837,8 +2947,19 @@ name it has answers `200` through the proxied path, the client then goes
 on to `preupload`; the write refusal there (below) is what stops it, and
 it names the claim verb too. The suite drives this against the mock Hub,
 whose proxied `repo_info` of `openai-community/gpt2` is a `404`, so the
-client re-raised the claim refusal of `create`; the `preupload` arm has
-its in-process test but has not met the real Hub.
+client re-raised the claim refusal of `create`.
+
+**Validated by a real client against the real Hub (2026-12-15)**, in the
+closed-world `huggingface` phase (`hf-hyb`, no upstream token): `hf upload
+openai-community/gpt2` without the claim saw `create` `403`, `repo_info`
+`200` (the Hub's info, through the proxied side), `preupload` `403` naming
+`huggingface:repo:claim`, and no batch, part or commit request. `hf upload`
+of a name the Hub does not have, still without the claim: the Hub answers
+the anonymous info `401`, `whoami-v2` cannot vouch for an absent token, and
+`create` is `503` naming `whoami-v2` — fail-closed, nothing past it. The
+closed world has no Hub token, so the vouched-`401` creation is proven only
+against the mock (case 18). The claim holder then created the same name,
+committed, and `hf download` read it back `X-BatleHub-Origin: local`.
 
 **Where the build differs.**
 
@@ -2863,12 +2984,15 @@ its in-process test but has not met the real Hub.
   repository answers `409` before the Hub is asked.
 - **No upstream token** means a new name the Hub answers `401` for cannot
   be created without the claim; the `huggingface.anonymous-upstream`
-  warning says so on a hybrid registry. `hybrid` needs an explicit
-  `upstreams` entry, as every kind does in that mode (§4.1's default
-  applies to `proxy` only).
-- **A deleted repository.** Nothing deletes a hosted repository yet, so a
-  created name stays hosted for good; `create` still refuses a name with an
-  RFC 0016 tombstone.
+  warning says so on a hybrid registry. `upstreams` defaults to the Hub
+  in `hybrid` as in `proxy` (2026-12-15; at first `hybrid` needed it
+  written, as every other kind still does).
+- **A deleted repository (2026-12-15).** Deleted as on a `local` registry
+  (§16.5). The name stays this registry's: routing and the proxy path's
+  grant step read `owns_name` (a hosted or deleted repository), so a read
+  is `404` and the Hub is never asked; `create` is `410`, the claim
+  included. Deleting a name the Hub owns is `403` after the
+  `releases:delete` grant. Heavy case 37.
 - **`huggingface.publish-without-quota`** is raised for `local` and
   `hybrid` with no quota on the registry or any of its namespaces.
 
@@ -2928,7 +3052,47 @@ Sizes are scaled: §6.8 asks 548 MB from the real Hub for 20–22 and 20 GB
 for 26; the suite serves one 300 MiB Xet file from the mock
 (`HEAVY_HF_XET_BYTES`), because the mock is what lets every upstream
 request be counted and a runner keeps two copies of the file (the
-instance's ranges and the client's). Case 26 at 20 GB has not been run.
+instance's ranges and the client's). Case 26 at 20 GB (2026-12-15, a debug
+server, 51 permits): **fails**. After the URL fix below, `hf_xet` asked one
+16 GB block, the transfer budget answered 1 652 xorb requests `503`
+(*"retry shortly"*, RFC 0048-bis's refusal past 5 s or 64 waiters) beside
+2 967 served, and the client gave up on one range after its retries. At
+300 MiB the same client asks 75 ranges and passes. Whether one identity in
+high-performance mode should be queued rather than refused is a decision
+about the budget, owed; CI runs case 26 at 20 GB and will be red on it
+until then.
+
+**Validated by a real client against the real Hub (2026-12-15).** The
+closed-world `huggingface` phase reads
+`hf-internal-testing/tiny-random-gpt2`'s `model.safetensors` (453 864 B, a
+Xet file on huggingface.co) through `hf-xet`, a registry whose
+`xet_above_bytes` is 100 000, with `hf_xet` and telemetry left on: the
+wire shows `xet-read-token` `200`, one `_xet/v2/reconstructions` `200`, one
+`_xet/xorbs` range `206` and `POST /v1/telemetry` `204`, all on the
+instance; the closed world refused nothing; the file's SHA-256 is its
+`lfs.oid` (`8111d5af…`) and `batlehub_xet_file_pass_total{outcome="verified"}`
+moved by one. Not provoked against the Hub: its `403` on an expired xorb
+URL (its URLs outlive a test run). It was met against the mock, by
+accident: case 26's first 20 GB run signed xorb URLs for the CDN's
+shortened 60 s, the client asked one 16 GB block, and 217 xorb ranges found
+their upstream URL expired. The instance answered each `403` *"the upstream
+URL of this range expired; ask the reconstruction again"*, `hf_xet` asked
+the reconstruction again nine times and got fresh URLs each time, and still
+lost the race against 60 s. The mock now signs Xet URLs for the Hub's hour
+(`--hf-xet-url-ttl-secs`).
+
+**What case 26 at 20 GB found (2026-12-15).** The instance signed every
+xorb URL with its CAS token's expiry, 15 min; the Hub's token lives 900 s
+too, but its xorb URLs 3 599 s (both measured that day). A 16 GB block in
+high-performance mode outlived the token: the first range asked after it
+was refused `403` in 2 ms and `hf_xet` failed the download, where the Hub
+would have served it. A xorb URL now lives `XORB_URL_TTL` (50 min, the
+upstream URL's own keep) from its reconstruction, and redeeming it accepts
+the token's row up to that long past the token's expiry; the token itself
+still dies at 15 min for reconstructions, so a revoked grant still stops
+the next block (§14 q32), but a block already handed out runs to its end,
+as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
+(`crates/web/tests/huggingface_xet.rs`) is its regression test.
 
 **Where the build differs.**
 
@@ -2945,7 +3109,8 @@ instance's ranges and the client's). Case 26 at 20 GB has not been run.
   otherwise upstream is asked again, which refreshes the URLs (§14 q48,
   q59). An upstream `403` on a fill drops the URL record and answers the
   client `403`, so the client's own re-ask fetches a fresh one.
-- **The xorb URL** carries the CAS token and its expiry; the HMAC
+- **The xorb URL** carries the CAS token and its own expiry, 50 min from
+  the reconstruction (`XORB_URL_TTL`), not the token's 15; the HMAC
   (`bh-hf-xorb:v1`, per-registry subkey, previous secrets accepted) covers
   method, registry, token id, xorb, byte range, expiry and, on a final
   block, the file hash (`&file=`), which is what marks a request to hold.

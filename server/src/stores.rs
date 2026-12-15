@@ -41,21 +41,18 @@ pub(super) fn cache_is_shared(config: &AppConfig) -> bool {
     !matches!(config.cache.cache_type, CacheBackend::Memory)
 }
 
-/// The huggingface tree index (RFC 0058 §5.2): rows in Postgres every
-/// replica reads when `[cache]` is shared, else the process's own map, the
-/// fill lease's rule.
+/// The huggingface tree index (RFC 0058 §5.2, §14 q45): rows in Postgres,
+/// whatever `[cache]` is. The process's own map held every entry of a commit
+/// in memory — 322 MiB more for a 1 000 000-file dataset under a `memory`
+/// cache (heavy case 32) — and a commit's tree is immutable, so replicas
+/// sharing its rows is harmless.
 pub(super) fn huggingface_tree_index(
-    config: &AppConfig,
     repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
     replica: String,
 ) -> Arc<batlehub_core::services::protocols::huggingface::tree_index::TreeIndex> {
-    let store: Arc<dyn batlehub_core::ports::HuggingfaceRepoStore> = if cache_is_shared(config) {
-        Arc::new(batlehub_adapters::db::PgHuggingfaceRepoStore::new(
-            repo.pool(),
-        ))
-    } else {
-        Arc::new(batlehub_core::ports::InMemoryHuggingfaceRepoStore::default())
-    };
+    let store: Arc<dyn batlehub_core::ports::HuggingfaceRepoStore> = Arc::new(
+        batlehub_adapters::db::PgHuggingfaceRepoStore::new(repo.pool()),
+    );
     Arc::new(
         batlehub_core::services::protocols::huggingface::tree_index::TreeIndex::new(store, replica),
     )

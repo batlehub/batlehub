@@ -142,21 +142,69 @@ impl LocalRegistryService {
             .await?
             .first()
         {
-            return Err(CoreError::Conflict(ts.burned_coordinate_message()));
+            return Err(CoreError::Conflict(format!(
+                "'{name}' was deleted on {} in registry '{registry}'; a deleted repository's \
+                 name is never used again: create it under another name",
+                ts.deleted_at.format("%Y-%m-%d")
+            )));
         }
         self.hf_is_hosted(registry, name).await
     }
 
-    /// Whether `name` was created on `registry`: on a hybrid registry, the
-    /// side every read and write of the repository is answered from (§5.7).
-    /// A routing fact, told before any grant: each side runs its own.
+    /// Whether `name` was created on `registry`, deleted since or not: on a
+    /// hybrid registry, the side every read and write of the repository is
+    /// answered from (§5.7), so a deleted one answers `404` and never falls
+    /// through to the Hub. A routing fact, told before any grant: each side
+    /// runs its own.
     pub async fn hf_is_hosted(&self, registry: &str, name: &str) -> Result<bool, CoreError> {
-        Ok(self
-            .hf_store()
-            .await
-            .repository(registry, name)
+        self.hf_store().await.owns_name(registry, name).await
+    }
+
+    /// The Hugging Face half of [`Self::delete_version`], which has
+    /// authorized `releases:delete` and audits it: the RFC 0016 tombstone
+    /// first, at `main`'s head, then the repository's rows (the store releases
+    /// its content to the unreferenced sweep), then its open upload tokens'
+    /// staging and reservations. `false` when there is no such repository.
+    /// A repository is deleted whole, so `version` is `*` (or empty).
+    pub(super) async fn hf_delete_repository(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        identity: &Identity,
+    ) -> Result<bool, CoreError> {
+        if !matches!(version, "" | "*") {
+            return Err(CoreError::InvalidInput(format!(
+                "a Hugging Face repository is deleted whole, never one revision: \
+                 name the version '*' ({name}@*)"
+            )));
+        }
+        let store = self.hf_store().await;
+        if store.repository(registry, name).await?.is_none() {
+            return Ok(false);
+        }
+        let head = store
+            .resolve_ref(registry, name, "main")
             .await?
-            .is_some())
+            .map_or_else(|| "*".to_owned(), |r| r.commit);
+        self.backend
+            .record_tombstone(registry, name, &head, identity.user_id.as_deref())
+            .await?;
+        let Some(open) = store.delete_repository(registry, name).await? else {
+            return Ok(false);
+        };
+        for t in open {
+            if let Err(e) = self
+                .storage
+                .delete_segments(&t.staging_key, super::hf_part_count(t.size))
+                .await
+            {
+                tracing::warn!(registry, error = %e, "huggingface delete: staging not deleted");
+            }
+            self.hf_refund(registry, &t.publisher, t.reserved_bytes)
+                .await;
+        }
+        Ok(true)
     }
 
     /// Whether `identity` may create a name the Hub has

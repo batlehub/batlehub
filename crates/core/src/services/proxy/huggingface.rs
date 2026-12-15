@@ -164,7 +164,7 @@ impl ProxyService {
                 .then(|| hot.huggingface_hosted.clone())
         };
         if let Some(store) = hosted {
-            if store.repository(registry, name).await?.is_some() {
+            if store.owns_name(registry, name).await? {
                 return Err(CoreError::access_denied(format!(
                     "'{name}' was created on registry '{registry}', so the Hub's repository of \
                      that name is not served through it; ask for '{name}' by that name"
@@ -255,19 +255,27 @@ impl ProxyService {
     /// once `gated` and `private` admit the repository: judged on the
     /// metadata of its `main` (else first) branch or tag, read through the
     /// metadata cache and not the rule chain, which judges commits, not refs.
-    pub async fn hf_refs(&self, req: &ProxyRequest) -> Result<serde_json::Value, HfError> {
+    /// `true` when the Hub was down and the copy is the last one cached.
+    pub async fn hf_refs(&self, req: &ProxyRequest) -> Result<(serde_json::Value, bool), HfError> {
         let (registry, name) = (&req.package_id.registry, &req.package_id.name);
         let (client, policy) = self.hf_client(registry).await?;
-        let refs = hub_of(client.as_ref())?.refs(name).await?;
-        let head = refs
-            .branches
-            .iter()
-            .find(|r| r.name == "main")
-            .or_else(|| refs.branches.first())
-            .or_else(|| refs.tags.first());
-        if let Some(head) = head {
+        let hub = hub_of(client.as_ref())?;
+        let (mut packed, stale) = self
+            .hf_document(registry, name, "refs", async {
+                let refs = hub.refs(name).await?;
+                let head = refs
+                    .branches
+                    .iter()
+                    .find(|r| r.name == "main")
+                    .or_else(|| refs.branches.first())
+                    .or_else(|| refs.tags.first())
+                    .map(|r| r.target_commit.clone());
+                Ok(serde_json::json!({ "document": refs.document, "head": head }))
+            })
+            .await?;
+        if let Some(head) = packed["head"].as_str() {
             let mut at = req.clone();
-            at.package_id = PackageId::new(registry, name, &head.target_commit);
+            at.package_id = PackageId::new(registry, name, head);
             let prelude = self.request_prelude(&at).await?;
             let metadata = self
                 .resolve_metadata_uncaptured(
@@ -281,7 +289,101 @@ impl ProxyService {
                 .await?;
             visibility(&policy, name, &metadata.extra)?;
         }
-        Ok(refs.document)
+        Ok((packed["document"].take(), stale))
+    }
+
+    /// A Hub document of `name`, asked upstream by `fetch` and cached as
+    /// received, before any filter, under `asked` (which names the commit
+    /// where the document has one, so the copy never goes out of date). A
+    /// `404` is kept too: a directory a commit lacks, which `transformers`
+    /// asks for, lacks it for good. While the Hub cannot be asked
+    /// ([`HfError::is_outage`]) and the registry serves stale metadata, the
+    /// last answer kept instead, and `true` (RFC 0058 §4.2). The caller
+    /// filters every answer, cached or not, so a policy changed since applies
+    /// to the copy too.
+    pub async fn hf_document(
+        &self,
+        registry: &str,
+        name: &str,
+        asked: &str,
+        fetch: impl std::future::Future<Output = Result<serde_json::Value, HfError>>,
+    ) -> Result<(serde_json::Value, bool), HfError> {
+        use sha2::Digest;
+        // Hashed: a `paths-info` form names up to 1 000 paths.
+        let key = format!(
+            "hfdoc:{registry}:{name}:{}",
+            hex::encode(sha2::Sha256::digest(asked.as_bytes()))
+        );
+        let (ttl, serve_stale) = {
+            let hot = self.hot.read().await;
+            let p = hot.policies.get(registry);
+            (
+                p.and_then(|p| p.metadata_ttl),
+                p.is_some_and(|p| p.serve_stale_metadata),
+            )
+        };
+        let error = match fetch.await {
+            Ok(doc) => {
+                let mut kept = serde_json::json!({ "ok": doc });
+                self.hf_keep_document(&key, registry, name, &kept, ttl)
+                    .await;
+                return Ok((kept["ok"].take(), false));
+            }
+            Err(e) => e,
+        };
+        if let HfError::Upstream(r) = &error {
+            if r.status == 404 {
+                let kept = serde_json::json!({ "notFound": {
+                    "code": r.error_code, "message": r.error_message,
+                }});
+                self.hf_keep_document(&key, registry, name, &kept, ttl)
+                    .await;
+            }
+        }
+        if !(serve_stale && error.is_outage()) {
+            return Err(error);
+        }
+        let Ok(Some(mut held)) = self.cache.get_stale(&key).await else {
+            return Err(error);
+        };
+        tracing::warn!(registry, name, error = %error, "the Hub is unreachable; answering its document as last kept");
+        let held = &mut held.metadata.extra;
+        if let Some(gone) = held.get("notFound") {
+            let text = |k: &str| gone[k].as_str().map(str::to_owned);
+            return Err(HfError::Upstream(HfUpstreamRefusal {
+                status: 404,
+                error_code: text("code"),
+                error_message: text("message"),
+            }));
+        }
+        Ok((held["ok"].take(), true))
+    }
+
+    async fn hf_keep_document(
+        &self,
+        key: &str,
+        registry: &str,
+        name: &str,
+        doc: &serde_json::Value,
+        ttl: Option<std::time::Duration>,
+    ) {
+        // A page of `tree` is 1 000 entries, a few hundred KiB; a document
+        // larger than this is answered and not kept (§14 q45).
+        const KEPT_MAX: usize = 4 * 1024 * 1024;
+        if serde_json::to_vec(doc).map_or(usize::MAX, |b| b.len()) > KEPT_MAX {
+            return;
+        }
+        let entry = crate::ports::CacheEntry {
+            metadata: crate::entities::PackageMetadata::minimal(
+                PackageId::new(registry, name, "document"),
+                doc.clone(),
+            ),
+            cached_at: chrono::Utc::now(),
+            expires_at: None,
+        };
+        if let Err(e) = self.cache.set(key, entry, ttl).await {
+            tracing::warn!(key, error = %e, "caching a Hub document failed");
+        }
     }
 
     /// Whether the README `extra` links to stays unread: a repository
@@ -406,11 +508,15 @@ impl ProxyService {
                 error_code: Some("EntryNotFound".to_owned()),
                 error_message: Some(format!("{name} has no file '{path}' at {sha}")),
             })),
-            TreeLookup::TooLarge => Err(CoreError::access_denied(format!(
-                "{name} at {sha} has more than {} files, more than this instance indexes",
-                crate::services::protocols::huggingface::tree_index::MAX_ENTRIES
-            ))
-            .into()),
+            // §4.5: a size refusal, `413`, not a policy one.
+            TreeLookup::TooLarge => {
+                let max = crate::services::protocols::huggingface::tree_index::MAX_ENTRIES;
+                Err(CoreError::PayloadTooLarge(format!(
+                    "{name} at {sha} has more than {max} files; this instance serves at most \
+                     {max} per commit"
+                ))
+                .into())
+            }
         }
     }
 

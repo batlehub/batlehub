@@ -968,7 +968,7 @@ deny_missing_timestamp = false   # set true to block packages with no timestamp
 | `type` | string | yes | `"github"`, `"forgejo"`, `"gitlab"`, `"npm"`, `"cargo"`, `"nuget"`, `"openvsx"`, `"vscode-marketplace"`, `"goproxy"`, `"maven"`, `"terraform"`, `"rubygems"`, `"composer"`, `"pypi"`, `"conda"`, `"deb"`, `"rpm"`, `"pacman"`, `"jetbrains"`, `"jetbrains-marketplace"`, `"generic"`, `"nodedist"`, `"sdkman"`, `"rustup"`, `"apk"`, `"galaxy"`, `"nix"` |
 | `name` | string | yes | Unique identifier; used in proxy URL paths |
 | `mode` | string | no | `"proxy"` (default), `"local"`, or `"hybrid"`. Supported for `cargo`, `npm`, `nuget`, `openvsx`, `vscode-marketplace`, `jetbrains-marketplace`, `goproxy`, `maven`, `terraform`, `rubygems`, `composer`, `pypi`, `conda`, `deb`, `rpm`, `pacman`, `apk`, `galaxy`, and `nix`. See [registry modes](#registry-modes). |
-| `upstreams` | string[] | no | Upstream URLs tried in order on cache miss; 404 from one falls through to the next. Defaults to the registry's built-in URL. Required for `hybrid` mode. |
+| `upstreams` | string[] | no | Upstream URLs tried in order on cache miss; 404 from one falls through to the next. Defaults to the registry's built-in URL. Required for `hybrid` mode, except on a `huggingface` registry, which defaults to the Hub as in `proxy` mode. |
 | `index_url` | string | no | Cargo only: sparse crate index URL. Defaults to `https://index.crates.io`. Required for `hybrid` mode and self-hosted Gitea/Forgejo registries. |
 | `broker_url` | string | no | **sdkman only.** The download broker, the second host of the one protocol. Defaults to `https://broker.sdkman.io`; `upstreams` is the candidates API (`https://api.sdkman.io/2`). An absolute http(s) URL; rejected on any other type ([RFC 0010](/rfc/0010-toolchain-managers) §4.5). |
 | `metadata_url` | string | no | **godist only.** Go's release document, read for which releases and files exist and each file's `sha256`. Defaults to `https://go.dev/dl/?mode=json&include=all`; `upstreams` is the archive tree (`https://dl.google.com/go`). An absolute http(s) URL; rejected on any other type ([RFC 0048](/rfc/0048-mise-core-toolchains) §4.1). |
@@ -1003,7 +1003,7 @@ deny_missing_timestamp = false   # set true to block packages with no timestamp
 |------|-------------|
 | `proxy` | Default. BatleHub only forwards requests to upstream registries. Publishing is rejected. |
 | `local` | BatleHub is the authoritative registry. No upstream needed. Clients publish directly to BatleHub. |
-| `hybrid` | Local-first. Serves locally published packages directly; falls back to the configured upstream for anything not published locally. Requires `upstreams` (and `index_url` for Cargo). |
+| `hybrid` | Local-first. Serves locally published packages directly; falls back to the configured upstream for anything not published locally. Requires `upstreams` (and `index_url` for Cargo), except `huggingface`, whose default is the Hub. |
 
 Publishing requires at least the `user` role. The `published_by` field is set from the authenticated user's `user_id`.
 

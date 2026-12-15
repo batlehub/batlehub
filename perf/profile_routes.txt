@@ -223,6 +223,7 @@ GET /proxy/{registry}/api/{rt}/{repo}/tree/{rev}	profiled
 GET /proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}	skip: the soak mock's repositories have no directory to page
 GET /proxy/{registry}/api/{rt}/{repo}/xet-write-token/{rev}	skip: a refusal for every caller
 POST /proxy/{registry}/api/repos/create	skip: no publish arm yet (RFC 0058 phase 5)
+DELETE /proxy/{registry}/api/repos/delete	skip: destroys the repository, no publish arm yet
 POST /proxy/{registry}/api/validate-yaml	skip: no publish arm yet (RFC 0058 phase 5)
 POST /proxy/{registry}/api/{rt}/{repo}/branch/{branch}	skip: no publish arm yet (RFC 0058 phase 5)
 POST /proxy/{registry}/api/{rt}/{repo}/tag/{revision}	skip: no publish arm yet (RFC 0058 phase 5)

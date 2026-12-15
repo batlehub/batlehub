@@ -57,7 +57,9 @@ const HOLD_POLL: Duration = Duration::from_millis(250);
 /// How often a held request makes sure a pass runs (a dead replica's lease
 /// expires, and someone has to take it over).
 const HOLD_ENSURE: Duration = Duration::from_secs(15);
-/// Held requests per identity, and per file, on one replica.
+/// Held requests per identity, and per file, on one replica. The identity's
+/// share binds only while another identity holds here: a hold costs no
+/// memory, and a lone high-performance `hf_xet` holds more than 32 (case 26).
 const HOLDS_PER_IDENTITY: u32 = 32;
 const HOLDS_PER_FILE: u32 = 256;
 
@@ -129,7 +131,8 @@ impl XetLocal {
         let mut s = lock(&self.state);
         let mine = s.by_identity.get(identity).copied().unwrap_or(0);
         let theirs = s.by_file.get(&key).copied().unwrap_or(0);
-        if mine >= HOLDS_PER_IDENTITY || theirs >= HOLDS_PER_FILE {
+        let contended = s.by_identity.iter().any(|(who, n)| who != identity && *n > 0);
+        if (mine >= HOLDS_PER_IDENTITY && contended) || theirs >= HOLDS_PER_FILE {
             return Err(XetError::Core(CoreError::TransferBusy(
                 "too many requests already wait for this file's verification; retry shortly"
                     .to_owned(),
@@ -628,15 +631,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn holds_are_capped_per_identity_and_released_on_drop() {
+    fn holds_are_capped_per_identity_under_contention_and_released_on_drop() {
         let local = XetLocal::default();
-        let held: Vec<_> = (0..HOLDS_PER_IDENTITY)
-            .map(|_| local.hold("hf", "f", "alice").expect("under the cap"))
+        // Alone, alice holds past her share, up to the file's cap.
+        let held: Vec<_> = (0..HOLDS_PER_IDENTITY + 8)
+            .map(|_| local.hold("hf", "f", "alice").expect("alone"))
             .collect();
-        assert!(local.hold("hf", "f", "alice").is_err());
-        assert!(local.hold("hf", "f", "bob").is_ok());
-        drop(held);
+        let bob = local.hold("hf", "f", "bob").expect("bob is under his share");
+        assert!(local.hold("hf", "f", "alice").is_err(), "contended now");
+        drop(bob);
         assert!(local.hold("hf", "f", "alice").is_ok());
+        drop(held);
+        let all: Vec<_> = (0..HOLDS_PER_FILE)
+            .map(|_| local.hold("hf", "g", "alice").expect("under the file's cap"))
+            .collect();
+        assert!(local.hold("hf", "g", "alice").is_err());
+        assert!(local.hold("hf", "g", "bob").is_err(), "the file's cap binds everyone");
+        drop(all);
     }
 
     #[test]

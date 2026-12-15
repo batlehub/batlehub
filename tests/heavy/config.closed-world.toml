@@ -67,6 +67,18 @@ value = "cw-aw-denied-token"
 role = "user"
 user_id = "cw-aw-denied"
 
+# RFC 0058 phase 6, the `huggingface` phase's hybrid registry: a publisher
+# without huggingface:repo:claim, and the one caller holding it.
+[[auth.tokens]]
+value = "cw-hf-publisher-token"
+role = "user"
+user_id = "cw-hf-publisher"
+
+[[auth.tokens]]
+value = "cw-hf-claimer-token"
+role = "user"
+user_id = "cw-hf-claimer"
+
 [storage]
 type = "filesystem"
 path = "./tmp/heavy-closed-world-storage"
@@ -888,6 +900,46 @@ admin = ["*"]
 [[registries.rules]]
 kind = "package_allowlist"
 packages = ["openai-community/*"]
+
+# ── RFC 0058 phase 7: `hf-xet`, the Xet read side against the real Hub ────────
+#
+# `xet_above_bytes` lowered under `hf-internal-testing/tiny-random-gpt2`'s
+# `model.safetensors` (453 864 B, Xet-backed on the Hub), so a real `hf_xet`
+# reconstructs it from this instance — token, reconstruction, xorb ranges —
+# as it would a file above the 50 GB default. Lowered here only.
+[[registries]]
+type = "huggingface"
+name = "hf-xet-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.huggingface]
+xet_above_bytes = 100000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+# ── RFC 0058 phase 6: `hf-hyb`, hybrid over the real Hub ──────────────────────
+#
+# No `upstreams` (the Hub by default) and no upstream token: the Hub answers a
+# name it does not have `401`, and `whoami-v2` cannot vouch for an absent
+# token, so only the claim creates a new name here (§16.6).
+[[registries]]
+type = "huggingface"
+name = "hf-hyb-${HEAVY_RUN}"
+mode = "hybrid"
+max_artifact_size_bytes = 1000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[registries.grants]
+"user:cw-hf-claimer" = ["releases:read", "releases:list", "huggingface:repo:claim"]
 
 # ── RFC 0058 phase 4: `hf-stale`, cases 8 and 10 ──────────────────────────────
 #

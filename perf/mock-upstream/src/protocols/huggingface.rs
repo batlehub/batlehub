@@ -44,6 +44,9 @@ const PICKLE: &str = "pytorch_model.bin";
 const BIG: &str = "big";
 /// The repository whose `model.safetensors` is served over Xet (`hf_xet.rs`).
 pub(super) const XET: &str = "xet";
+/// Case 26's own Xet file (`--hf-xet-hp-bytes`), so §6.8's 20 GB is not
+/// every Xet case's size.
+const XET_HP: &str = "xet-hp";
 /// Signs the CDN URLs; a mock has nothing to protect, only a check to fail.
 const URL_SECRET: &str = "soak-hf-cdn";
 /// How many ranged CDN requests `/_mock/stats` remembers.
@@ -52,7 +55,7 @@ const CHUNK: u64 = 64 * 1024;
 
 /// A repository of this mock: one of the `model{n}` or [`BIG`].
 fn known(name: &str) -> bool {
-    name == BIG || name == XET || is_model(name)
+    name == BIG || name == XET || name == XET_HP || is_model(name)
 }
 
 /// `model{n}` for `n` below [`REPOS`].
@@ -85,7 +88,7 @@ fn weights(name: &str, args: &Args) -> Vec<u8> {
 }
 
 /// Git's id of a blob: SHA-1 over `blob <len>\0` and the bytes.
-fn git_blob_oid(bytes: &[u8]) -> String {
+pub(super) fn git_blob_oid(bytes: &[u8]) -> String {
     let mut h = Sha1::new(); // NOSONAR -- git's object id is SHA-1 by definition
     h.update(format!("blob {}\0", bytes.len()).as_bytes());
     h.update(bytes);
@@ -95,6 +98,21 @@ fn git_blob_oid(bytes: &[u8]) -> String {
 /// The two tree entries, in the Hub's `tree` / `paths-info` shape.
 fn entries(name: &str, args: &Args, big: &Big) -> Vec<serde_json::Value> {
     let config = config_bytes(name);
+    if name == XET_HP {
+        let x = &big.xet_hp;
+        return vec![
+            serde_json::json!({
+                "type": "file", "path": CONFIG, "size": config.len(),
+                "oid": git_blob_oid(&config),
+            }),
+            serde_json::json!({
+                "type": "file", "path": WEIGHTS, "size": x.size,
+                "oid": sha1_hex(WEIGHTS.as_bytes()),
+                "lfs": {"oid": x.sha256, "size": x.size, "pointerSize": 134},
+                "xetHash": x.file_hash,
+            }),
+        ];
+    }
     if name == XET {
         return vec![
             serde_json::json!({
@@ -256,8 +274,7 @@ async fn resolve(
     if !known(&name) || !at_commit(&name, &rev) {
         return not_found("RevisionNotFound");
     }
-    if name == XET && file == WEIGHTS {
-        let x = &big.xet;
+    if let Some(x) = big.xet_file(&name).filter(|_| file == WEIGHTS) {
         let sha = commit(&name);
         // The Hub's answer for a Xet file, its bytes over HTTP as well.
         return HttpResponse::Ok()
@@ -268,7 +285,7 @@ async fn resolve(
             .insert_header((
                 "Link",
                 format!(
-                    "<http://{}/api/models/{ORG}/{XET}/xet-read-token/{sha}>; rel=\"xet-auth\"",
+                    "<http://{}/api/models/{ORG}/{name}/xet-read-token/{sha}>; rel=\"xet-auth\"",
                     crate::support::host(&req)
                 ),
             ))
@@ -491,6 +508,8 @@ async fn mock_stats(big: web::Data<Big>) -> HttpResponse {
 async fn stats_reset(big: web::Data<Big>) -> HttpResponse {
     *big.stats() = Stats::default();
     big.xet.stats.reset();
+    big.xet_hp.stats.reset();
+    super::hf_many::reset();
     big.reset_fired.store(false, Ordering::SeqCst);
     HttpResponse::NoContent().finish()
 }
@@ -531,18 +550,40 @@ pub struct Big {
     stats: Mutex<Stats>,
     /// `soak-hf/xet`'s file, served over Xet.
     pub(super) xet: super::hf_xet::XetFile,
+    /// `soak-hf/xet-hp`'s, case 26's.
+    pub(super) xet_hp: super::hf_xet::XetFile,
 }
 
 impl Big {
-    /// Streams both files once through SHA-256, 1 MiB at a time.
-    pub fn new(size: u64, xet_size: u64) -> Self {
+    /// Streams every file once through SHA-256, 1 MiB at a time.
+    pub fn new(size: u64, xet_size: u64, xet_hp_size: u64) -> Self {
+        let xet_sha = fill_sha256(xet_size);
+        let hp_sha = if xet_hp_size == xet_size {
+            xet_sha.clone()
+        } else {
+            fill_sha256(xet_hp_size)
+        };
         Big {
             size,
             sha256: fill_sha256(size),
             reset_fired: AtomicBool::new(false),
             stats: Mutex::new(Stats::default()),
-            xet: super::hf_xet::XetFile::new(xet_size, fill_sha256(xet_size)),
+            xet: super::hf_xet::XetFile::new(xet_size, xet_sha, ""),
+            xet_hp: super::hf_xet::XetFile::new(xet_hp_size, hp_sha, "-hp"),
         }
+    }
+
+    /// The Xet file of repository `name`, if it has one.
+    pub(super) fn xet_file(&self, name: &str) -> Option<&super::hf_xet::XetFile> {
+        match name {
+            XET => Some(&self.xet),
+            XET_HP => Some(&self.xet_hp),
+            _ => None,
+        }
+    }
+
+    pub(super) fn xet_files(&self) -> impl Iterator<Item = &super::hf_xet::XetFile> {
+        [&self.xet, &self.xet_hp].into_iter()
     }
 
     fn etag(&self) -> String {
@@ -666,6 +707,7 @@ pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
         .service(mock_stats)
         .service(stats_reset);
     super::hf_xet::configure(cfg);
+    super::hf_many::configure(cfg);
 }
 
 #[cfg(test)]
@@ -693,7 +735,11 @@ mod tests {
     macro_rules! app {
         ($args:expr) => {{
             let args = $args;
-            let big = web::Data::new(Big::new(args.hf_big_bytes, args.hf_xet_bytes));
+            let big = web::Data::new(Big::new(
+                args.hf_big_bytes,
+                args.hf_xet_bytes,
+                args.hf_xet_bytes,
+            ));
             at::init_service(App::new().app_data(args).app_data(big).configure(configure)).await
         }};
     }

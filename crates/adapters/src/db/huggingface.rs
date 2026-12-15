@@ -387,6 +387,18 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         self.hosted_repository(registry, repository).await
     }
 
+    async fn owns_name(&self, registry: &str, repository: &str) -> Result<bool, CoreError> {
+        self.hosted_owns_name(registry, repository).await
+    }
+
+    async fn delete_repository(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<Option<Vec<HfUploadToken>>, CoreError> {
+        self.hosted_delete_repository(registry, repository).await
+    }
+
     async fn commit(
         &self,
         registry: &str,
@@ -598,12 +610,15 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
     async fn issue_cas_token(&self, token: &HfCasToken) -> Result<(), CoreError> {
         let identity = serde_json::to_string(&token.identity)
             .map_err(|e| CoreError::Database(format!("identity not serialisable: {e}")))?;
-        // Tokens live 15 minutes, so the expired ones are few: each issue
-        // clears them, and no sweep is needed.
-        sqlx::query("DELETE FROM hf_cas_tokens WHERE expires_at < NOW()")
-            .execute(&self.pool)
-            .await
-            .db_err()?;
+        // Tokens live 15 minutes and their xorb URLs 50 more, so the dead
+        // rows are few: each issue clears them, and no sweep is needed.
+        sqlx::query(
+            "DELETE FROM hf_cas_tokens WHERE expires_at < NOW() - make_interval(secs => $1)",
+        )
+        .bind(batlehub_core::ports::XORB_URL_TTL.as_secs_f64())
+        .execute(&self.pool)
+        .await
+        .db_err()?;
         sqlx::query(
             "INSERT INTO hf_cas_tokens
                  (token_hash, registry, repository, commit_sha, identity, expires_at)
@@ -621,12 +636,17 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         Ok(())
     }
 
-    async fn cas_token(&self, token_hash: &str) -> Result<Option<HfCasToken>, CoreError> {
+    async fn cas_token(
+        &self,
+        token_hash: &str,
+        grace: std::time::Duration,
+    ) -> Result<Option<HfCasToken>, CoreError> {
         let row = sqlx::query(
             "SELECT registry, repository, commit_sha, identity, expires_at FROM hf_cas_tokens
-             WHERE token_hash = $1 AND expires_at > NOW()",
+             WHERE token_hash = $1 AND expires_at > NOW() - make_interval(secs => $2)",
         )
         .bind(token_hash)
+        .bind(grace.as_secs_f64())
         .fetch_optional(&self.pool)
         .await
         .db_err()?;

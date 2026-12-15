@@ -104,6 +104,17 @@ pub enum HfError {
     Core(#[from] CoreError),
 }
 
+impl HfError {
+    /// The Hub could not be asked: transport, `5xx`, `429`. Only this is
+    /// served stale; a refusal or a `404` never is (RFC 0058 §4.2).
+    pub fn is_outage(&self) -> bool {
+        match self {
+            HfError::Core(e) => matches!(e, CoreError::Registry(_)),
+            HfError::Upstream(r) => r.status >= 500 || r.status == 429,
+        }
+    }
+}
+
 impl From<HfError> for CoreError {
     fn from(e: HfError) -> Self {
         match e {
@@ -452,6 +463,24 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         repository: &str,
     ) -> Result<Option<HfRepository>, CoreError>;
 
+    /// Whether `repository` is this registry's: created here, or created and
+    /// deleted (RFC 0016: a deleted repository's name stays spent). On a
+    /// hybrid registry such a name is never asked of the Hub (§5.7).
+    async fn owns_name(&self, registry: &str, repository: &str) -> Result<bool, CoreError>;
+
+    /// Delete the repository in one transaction: its commits, refs and
+    /// object rows go, each object it referenced gets a completed upload row
+    /// with no publisher and no reservation, so the unreferenced sweep drops
+    /// the content no other repository holds, and the name is recorded as
+    /// deleted, so [`Self::create_repository`] refuses it. Returns its open
+    /// upload tokens, deleted, for their staging and refund; `None` when
+    /// there was no such repository.
+    async fn delete_repository(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<Option<Vec<HfUploadToken>>, CoreError>;
+
     /// The commit transaction of §5.6 P3: with `branch`'s row locked, a used
     /// idempotency key answers `Replayed`; a head other than
     /// `expected_parent` answers `StaleParent`; otherwise the commit row, the
@@ -626,11 +655,18 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         xet_hash: &str,
     ) -> Result<Option<HfTreeEntry>, CoreError>;
 
-    /// Keep a CAS token, and forget the expired ones.
+    /// Keep a CAS token, and forget those expired more than
+    /// [`XORB_URL_TTL`](super::XORB_URL_TTL) ago.
     async fn issue_cas_token(&self, token: &HfCasToken) -> Result<(), CoreError>;
 
-    /// The token whose SHA-256 is `token_hash`, unless it expired.
-    async fn cas_token(&self, token_hash: &str) -> Result<Option<HfCasToken>, CoreError>;
+    /// The token whose SHA-256 is `token_hash`, unless it expired more than
+    /// `grace` ago (zero for the token itself, `XORB_URL_TTL` for a xorb URL
+    /// signed under it).
+    async fn cas_token(
+        &self,
+        token_hash: &str,
+        grace: std::time::Duration,
+    ) -> Result<Option<HfCasToken>, CoreError>;
 
     /// The file pass of `file_hash`, if one ever started.
     async fn file_pass(
@@ -939,6 +975,22 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         Ok(self.hosted.read().await.repository(registry, repository))
     }
 
+    async fn owns_name(&self, registry: &str, repository: &str) -> Result<bool, CoreError> {
+        Ok(self.hosted.read().await.owns_name(registry, repository))
+    }
+
+    async fn delete_repository(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<Option<Vec<HfUploadToken>>, CoreError> {
+        Ok(self
+            .hosted
+            .write()
+            .await
+            .delete_repository(registry, repository))
+    }
+
     async fn commit(
         &self,
         registry: &str,
@@ -1188,20 +1240,25 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
 
     async fn issue_cas_token(&self, token: &HfCasToken) -> Result<(), CoreError> {
         let mut cas = self.cas.write().await;
-        let now = Utc::now();
-        cas.retain(|_, t| t.expires_at > now);
+        let since =
+            Utc::now() - chrono::Duration::from_std(super::XORB_URL_TTL).unwrap_or_default();
+        cas.retain(|_, t| t.expires_at > since);
         cas.insert(token.token_hash.clone(), token.clone());
         Ok(())
     }
 
-    async fn cas_token(&self, token_hash: &str) -> Result<Option<HfCasToken>, CoreError> {
-        let now = Utc::now();
+    async fn cas_token(
+        &self,
+        token_hash: &str,
+        grace: std::time::Duration,
+    ) -> Result<Option<HfCasToken>, CoreError> {
+        let since = Utc::now() - chrono::Duration::from_std(grace).unwrap_or_default();
         Ok(self
             .cas
             .read()
             .await
             .get(token_hash)
-            .filter(|t| t.expires_at > now)
+            .filter(|t| t.expires_at > since)
             .cloned())
     }
 

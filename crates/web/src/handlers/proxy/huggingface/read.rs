@@ -341,11 +341,12 @@ async fn revision_document(
 ) -> Result<HttpResponse, Fail> {
     let repo = repo_name(rt, id)?;
     let commit = admitted_commit(svc, identity, registry, repo, rev, Action::ReleasesList).await?;
-    let doc = commit
-        .hub()?
-        .revision(&commit.name, commit.commit())
-        .await?
-        .document;
+    let hub = commit.hub()?;
+    let asked = format!("revision\n{}", commit.commit());
+    let fetch = async { Ok(hub.revision(&commit.name, commit.commit()).await?.document) };
+    let (doc, _) = svc
+        .hf_document(registry, &commit.name, &asked, fetch)
+        .await?;
     let base = registry_public_base(req, registry);
     let doc = svc
         .hf_filter(
@@ -498,9 +499,14 @@ async fn tree_page(
         cursor: params.cursor,
         limit: params.limit,
     };
-    let page = commit
-        .hub()?
-        .tree_page(&commit.name, commit.commit(), &query)
+    let hub = commit.hub()?;
+    let asked = format!("tree\n{}\n{query:?}", commit.commit());
+    let fetch = async {
+        let page = hub.tree_page(&commit.name, commit.commit(), &query).await?;
+        Ok(serde_json::json!({ "document": page.document, "next": page.next_cursor }))
+    };
+    let (mut page, _) = svc
+        .hf_document(registry, &commit.name, &asked, fetch)
         .await?;
     let base = registry_public_base(req, registry);
     let doc = svc
@@ -509,11 +515,11 @@ async fn tree_page(
             &commit.name,
             DocumentKind::HF_TREE,
             &base,
-            page.document,
+            page["document"].take(),
         )
         .await;
     let mut response = json_answer(Some(&commit), doc);
-    if let Some(cursor) = page.next_cursor {
+    if let Some(cursor) = page["next"].as_str() {
         let id = commit
             .name
             .strip_prefix("datasets/")
@@ -533,7 +539,7 @@ async fn tree_page(
         if let Some(limit) = query.limit {
             q.append_pair("limit", &limit.to_string());
         }
-        q.append_pair("cursor", &cursor);
+        q.append_pair("cursor", cursor);
         let link = format!("<{url}?{}>; rel=\"next\"", q.finish());
         response
             .headers_mut()
@@ -689,9 +695,14 @@ async fn paths_info_answer(
     let (paths, expand) = paths_info_form(payload).await?;
     let commit =
         admitted_commit(svc, identity, &registry, repo, &rev, Action::ReleasesList).await?;
-    let page = commit
-        .hub()?
-        .paths_info(&commit.name, commit.commit(), &paths, expand)
+    let hub = commit.hub()?;
+    let asked = format!("paths-info\n{}\n{expand}\n{paths:?}", commit.commit());
+    let fetch = async {
+        let page = hub.paths_info(&commit.name, commit.commit(), &paths, expand);
+        Ok(page.await?.document)
+    };
+    let (doc, _) = svc
+        .hf_document(&registry, &commit.name, &asked, fetch)
         .await?;
     let base = registry_public_base(req, &registry);
     let doc = svc
@@ -700,7 +711,7 @@ async fn paths_info_answer(
             &commit.name,
             DocumentKind::HF_PATHS_INFO,
             &base,
-            page.document,
+            doc,
         )
         .await;
     Ok(json_answer(Some(&commit), doc))
@@ -770,12 +781,19 @@ async fn refs_answer(
         PackageId::new(&registry, &name, "main"),
         Action::ReleasesList,
     );
-    let doc = svc.hf_refs(&req_at).await?;
+    let (doc, stale) = svc.hf_refs(&req_at).await?;
     let base = registry_public_base(req, &registry);
     let doc = svc
         .hf_filter(&registry, &name, DocumentKind::HF_REFS, &base, doc)
         .await;
-    Ok(json_answer(None, doc))
+    let mut response = json_answer(None, doc);
+    if stale {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-batlehub-ref-stale"),
+            HeaderValue::from_static("true"),
+        );
+    }
+    Ok(response)
 }
 
 /// A repository's branches, tags and pull requests, blocked commits removed.

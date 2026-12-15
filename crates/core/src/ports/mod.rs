@@ -59,7 +59,7 @@ pub use huggingface::{
     HfUploadToken, HfUpstreamRefusal, HubOf, HuggingfaceRepoStore, HuggingfaceUpstream,
     InMemoryHuggingfaceRepoStore, XetChunkRange, XetHttpRange, XetMultiRangeFetch,
     XetRangeDescriptor, XetReconstruction, XetTerm, CAS_TOKEN_TTL, MAX_XORB_BYTES,
-    UPLOAD_TOKEN_IDLE, UPLOAD_TOKEN_MAX_AGE,
+    UPLOAD_TOKEN_IDLE, UPLOAD_TOKEN_MAX_AGE, XORB_URL_TTL,
 };
 pub use notification::{NotificationPort, NotificationSink};
 pub use ops::{

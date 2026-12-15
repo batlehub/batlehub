@@ -201,9 +201,13 @@ impl PgHuggingfaceRepoStore {
         initial: &HfCommitWrite,
     ) -> Result<bool, CoreError> {
         let mut tx = self.pool().begin().await.db_err()?;
+        // A deleted name is never created again (RFC 0016).
         let created = sqlx::query(
             "INSERT INTO hf_repositories (registry, repository, repo_type, private, created_at)
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+             SELECT $1, $2, $3, $4, $5
+              WHERE NOT EXISTS (SELECT 1 FROM hf_deleted_repositories
+                                 WHERE registry = $1 AND repository = $2)
+             ON CONFLICT DO NOTHING",
         )
         .bind(registry)
         .bind(&repo.repository)
@@ -254,6 +258,90 @@ impl PgHuggingfaceRepoStore {
             })
         })
         .transpose()
+    }
+
+    pub(super) async fn hosted_owns_name(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<bool, CoreError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM hf_repositories
+                             WHERE registry = $1 AND repository = $2)
+                 OR EXISTS (SELECT 1 FROM hf_deleted_repositories
+                             WHERE registry = $1 AND repository = $2)",
+        )
+        .bind(registry)
+        .bind(repository)
+        .fetch_one(self.pool())
+        .await
+        .db_err()
+    }
+
+    pub(super) async fn hosted_delete_repository(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<Option<Vec<HfUploadToken>>, CoreError> {
+        let mut tx = self.pool().begin().await.db_err()?;
+        let found: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM hf_repositories WHERE registry = $1 AND repository = $2 FOR UPDATE",
+        )
+        .bind(registry)
+        .bind(repository)
+        .fetch_optional(&mut *tx)
+        .await
+        .db_err()?;
+        if found.is_none() {
+            return Ok(None);
+        }
+        // The token hash is `released_token_hash` (core), spelled in SQL.
+        sqlx::query(
+            "INSERT INTO hf_upload_tokens (token_hash, registry, repository, oid, size,
+                 publisher, staging_key, reserved_bytes, completed_at)
+             SELECT 'deleted:' || repository || ':' || sha256, registry, repository, sha256,
+                    0, '', '', 0, NOW()
+               FROM hf_repo_objects WHERE registry = $1 AND repository = $2
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(registry)
+        .bind(repository)
+        .execute(&mut *tx)
+        .await
+        .db_err()?;
+        let open = sqlx::query(concat!(
+            "DELETE FROM hf_upload_tokens
+              WHERE registry = $1 AND repository = $2 AND completed_at IS NULL
+             RETURNING ",
+            token_cols!()
+        ))
+        .bind(registry)
+        .bind(repository)
+        .fetch_all(&mut *tx)
+        .await
+        .db_err()?
+        .iter()
+        .map(token_of)
+        .collect::<Result<Vec<_>, _>>()?;
+        // Commits, refs and object rows go with it (ON DELETE CASCADE); trees
+        // are content-addressed and shared across the registry, and stay.
+        sqlx::query("DELETE FROM hf_repositories WHERE registry = $1 AND repository = $2")
+            .bind(registry)
+            .bind(repository)
+            .execute(&mut *tx)
+            .await
+            .db_err()?;
+        sqlx::query(
+            "INSERT INTO hf_deleted_repositories (registry, repository) VALUES ($1, $2)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(registry)
+        .bind(repository)
+        .execute(&mut *tx)
+        .await
+        .db_err()?;
+        tx.commit().await.db_err()?;
+        Ok(Some(open))
     }
 
     pub(super) async fn hosted_commit(

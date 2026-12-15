@@ -1,5 +1,5 @@
 # Server configuration for the heavy Hugging Face suite
-# (tests/heavy/huggingface.sh, RFC 0058 §6.8 cases 11–29, 33). See
+# (tests/heavy/huggingface.sh, RFC 0058 §6.8 cases 11–29, 32–34, 36, 37). See
 # tests/heavy/config.npm.toml for the env-var conventions; `${HEAVY_RUN}` keeps
 # each run's registries out of the last one's, and `${HEAVY_HF_UPSTREAM}` is
 # the mock Hub (perf/mock-upstream) the suite starts — its root, because a
@@ -101,6 +101,22 @@ max_artifact_size_bytes = ${HEAVY_HF_CAP_BYTES}
 
 [registries.cache]
 max_size_bytes = 50000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+# Case 32: the mock's two datasets of 1 000 000 and 1 000 001 files.
+[[registries]]
+type = "huggingface"
+name = "hf-many-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = 1000000
+
+[registries.huggingface]
+repo_types = ["dataset"]
 
 [registries.rbac]
 anonymous = ["releases:read", "releases:list"]

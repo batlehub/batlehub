@@ -220,6 +220,30 @@ async fn a_deep_link_serves_the_console_with_its_narrowed_policy() {
     assert!(!html.contains("badge.socket.dev"), "{html}");
 }
 
+/// A namespaced package's canonical link carries `%2F`; `actix_files` answered
+/// it `400` without asking the fallback, so a pasted or reloaded link to
+/// `@babel/core` or a Hugging Face `org/name` showed an error, not the console.
+#[actix_web::test]
+async fn a_deep_link_with_an_encoded_slash_serves_the_console() {
+    let (_dir, app) = app_with(svc_with_badge(false).await).await;
+    for uri in [
+        "/packages/npm/@babel%2Fcore",
+        "/packages/hf/openai-community%2fgpt2?version=main",
+    ] {
+        let html = body_of(&app, uri).await;
+        assert!(html.contains("<div id=\"app\">"), "{uri}: {html}");
+        assert!(!html.contains("badge.socket.dev"), "{uri}: {html}");
+    }
+    for uri in ["/api/v1/a%2Fb", "/%61pi/v1/a%2Fb", "/assets/a%2Fb.js"] {
+        let resp = call_service(&app, TestRequest::get().uri(uri).to_request()).await;
+        assert_eq!(resp.status(), 404, "GET {uri} was answered with a page");
+    }
+    let post = TestRequest::post()
+        .uri("/packages/npm/@babel%2Fcore")
+        .to_request();
+    assert_ne!(call_service(&app, post).await.status(), 200);
+}
+
 #[actix_web::test]
 async fn a_missing_asset_is_still_a_404() {
     let (_dir, app) = app_with(svc_with_badge(false).await).await;

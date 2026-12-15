@@ -168,6 +168,16 @@ pub fn monotonic_refusal<'a>(
 }
 
 pub fn is_prerelease(version: &str) -> bool {
+    // A commit id (a Hugging Face revision, a forge SHA) is no release train:
+    // read as PEP 440, `607a30d7…` was "607 alpha 30" and the Explorer hid the
+    // commit gpt2's `main` names behind "show pre-releases".
+    if matches!(version.len(), 40 | 64)
+        && version
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return false;
+    }
     // Composer dev-branch aliases are always pre-release.
     if version.starts_with("dev-") || version.ends_with("-dev") {
         return true;
@@ -270,6 +280,16 @@ mod tests {
     }
 
     /// Composer's dev-branch aliases are not semver in any reading.
+    #[test]
+    fn a_commit_id_is_never_a_prerelease() {
+        assert!(!is_prerelease("607a30d783dfa663caf39e06633721c8d4cfcd7e"));
+        assert!(!is_prerelease(
+            "1b2c3d4e5f60718293a4b5c6d7e8f9012345678901234567890abcdef1234567"
+        ));
+        // Not a full id: still read as PEP 440.
+        assert!(is_prerelease("607a30"));
+    }
+
     #[test]
     fn composer_dev_aliases_are_prereleases() {
         assert!(is_prerelease("dev-main"));

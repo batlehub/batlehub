@@ -11219,8 +11219,70 @@
           "409": {
             "description": "The repository exists; `url` names it, as `create_repo(exist_ok=True)` reads it"
           },
+          "410": {
+            "description": "The name was deleted here (RFC 0016) and is spent for good"
+          },
           "503": {
             "description": "Hybrid: the Hub cannot tell whether it has the name, and the caller holds no `huggingface:repo:claim`"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/repos/delete": {
+      "delete": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Delete a repository created here, whole (RFC 0016, RFC 0058 §5.7): the\nsame deletion as the admin bulk delete of `<name>@*`, so its name stays\nspent, a hybrid registry never asks the Hub for it, and its content is\nleft to the unreferenced sweep.",
+        "operationId": "hf_delete_repo",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HfDeleteRepo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Deleted; the name can never be created again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No organisation"
+          },
+          "403": {
+            "description": "No `releases:delete` on the name, not an owner of it, or (hybrid) a name the Hub owns"
+          },
+          "404": {
+            "description": "No such repository, or deleted already (`X-Error-Code: RepoNotFound`)"
+          },
+          "405": {
+            "description": "A proxy registry"
           }
         },
         "security": [
@@ -32487,6 +32549,28 @@
               "null"
             ],
             "description": "`public` or `private`."
+          }
+        }
+      },
+      "HfDeleteRepo": {
+        "type": "object",
+        "description": "`delete_repo`'s body (`hf_api.py`): `organization` is null when the\nclient was given a name with no `/`.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`model` (when absent) or `dataset`."
           }
         }
       },

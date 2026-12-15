@@ -74,6 +74,14 @@ pub struct XetReconstruction {
 /// How long a CAS token lives (RFC 0058 §5.4.2).
 pub const CAS_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+/// How long a xorb URL this instance hands out lives, from its
+/// reconstruction: the upstream URL it stands for is kept this long, under the
+/// Hub's hour. Not the CAS token's 15 min, as the Hub's own xorb URLs are not:
+/// a 16 GB block in high-performance mode can take longer than that to fetch
+/// (heavy case 26 at 20 GB), so the token's row is redeemable this long after
+/// it expires, through a URL signed under it only.
+pub const XORB_URL_TTL: std::time::Duration = std::time::Duration::from_secs(50 * 60);
+
 /// A CAS token as stored: its SHA-256, never the token, bound to the identity
 /// it was issued to, the registry and one `(repository, commit)` pair.
 #[derive(Debug, Clone)]

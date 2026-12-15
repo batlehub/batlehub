@@ -524,7 +524,12 @@ pub async fn explore_package_detail(
         selected_version,
         subject_version,
         subject_row,
-    } = sort_and_page(versions, &query, versions_per_page);
+    } = sort_and_page(
+        versions,
+        &query,
+        versions_per_page,
+        hub_opening_commit(&hot, kind, registry, name).await,
+    );
 
     let (versions, selected, scan_status_unavailable) = enrich_rows(
         versions,
@@ -804,6 +809,7 @@ fn sort_and_page(
     mut versions: Vec<ExploreVersionDto>,
     query: &PackageDetailQuery,
     versions_per_page: u64,
+    first: Option<String>,
 ) -> VersionPage {
     // Sort: stable versions first, then pre-release; within each group newest
     // first.
@@ -827,7 +833,35 @@ fn sort_and_page(
             .cmp(&b.is_prerelease)
             .then_with(|| super::newest_first(&a.version, &b.version))
     });
+    // Commits have no order: the one a ref names leads, so the page opens on it.
+    if let Some(i) = first.and_then(|f| versions.iter().position(|v| v.version == f)) {
+        versions[..=i].rotate_right(1);
+    }
     paginate_versions(versions, query, versions_per_page)
+}
+
+/// RFC 0058 §16.4: the commit a Hugging Face package page opens on — `main`'s,
+/// else the newest-resolved branch's, else the newest-resolved ref's.
+async fn hub_opening_commit(
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    kind: Option<RegistryKind>,
+    registry: &str,
+    name: &str,
+) -> Option<String> {
+    if kind != Some(RegistryKind::Huggingface) {
+        return None;
+    }
+    let store = hot.read().await.ref_resolutions.clone()?;
+    // Newest resolution first.
+    let refs = store.list_for_repo(registry, name).await.ok()?;
+    refs.iter()
+        .find(|(r, _)| r == "main")
+        .or_else(|| {
+            refs.iter()
+                .find(|(_, s)| s.kind == batlehub_core::entities::RefKind::Branch)
+        })
+        .or_else(|| refs.first())
+        .map(|(_, s)| s.sha.clone())
 }
 
 /// Fill the page's (and the subject row's) vulnerabilities, licence, badge and

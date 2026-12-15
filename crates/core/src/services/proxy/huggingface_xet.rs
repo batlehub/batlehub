@@ -28,7 +28,7 @@ use crate::ports::{
     fill_staging_key, hash_upload_token, is_xet_hash, new_secret_token, ArtifactMetaRecord,
     ByteStream, CacheEntry, FillError, HfCasToken, HfError, HfPassVerdict, HubOf, Phase,
     StoreOutcome, Taken, XetHttpRange, XetMultiRangeFetch, XetReconstruction, CAS_TOKEN_TTL,
-    FILL_SEGMENT_BYTES, MAX_XORB_BYTES,
+    FILL_SEGMENT_BYTES, MAX_XORB_BYTES, XORB_URL_TTL,
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
@@ -41,7 +41,7 @@ use super::{HfCommit, ProxyRequest, ProxyService};
 
 /// How long an upstream signed xorb URL is kept for the xorb route: under
 /// the hour the CDN signs it for.
-const UPSTREAM_URL_TTL: std::time::Duration = std::time::Duration::from_secs(50 * 60);
+const UPSTREAM_URL_TTL: std::time::Duration = XORB_URL_TTL;
 
 /// How long a `mismatch` verdict refuses its file before a read may run a
 /// new pass (each one a full upstream read of the file).
@@ -208,10 +208,15 @@ impl ProxyService {
         );
     }
 
-    async fn cas_row(&self, registry: &str, token: &str) -> Result<HfCasToken, XetError> {
+    async fn cas_row(
+        &self,
+        registry: &str,
+        token: &str,
+        grace: std::time::Duration,
+    ) -> Result<HfCasToken, XetError> {
         let store = self.hot.read().await.huggingface_hosted.clone();
         let row = store
-            .cas_token(&hash_upload_token(token))
+            .cas_token(&hash_upload_token(token), grace)
             .await
             .map_err(XetError::Core)?
             .ok_or_else(|| XetError::Unauthorized("unknown or expired CAS token".to_owned()))?;
@@ -234,7 +239,9 @@ impl ProxyService {
         range: Option<XetHttpRange>,
         (cas_base, net): (&str, (Option<String>, Option<String>)),
     ) -> Result<(XetReconstruction, u64), XetError> {
-        let row = self.cas_row(registry, token).await?;
+        let row = self
+            .cas_row(registry, token, std::time::Duration::ZERO)
+            .await?;
         if !is_xet_hash(file_hash) {
             return Err(XetError::Forbidden(format!(
                 "'{file_hash}' is not a Xet hash"
@@ -412,7 +419,8 @@ impl ProxyService {
         (cas_base, held_for): (&str, &str),
         doc: &mut XetReconstruction,
     ) {
-        let exp = row.expires_at.timestamp();
+        let exp =
+            (Utc::now() + chrono::Duration::from_std(XORB_URL_TTL).unwrap_or_default()).timestamp();
         let file = if held_for.is_empty() {
             String::new()
         } else {
@@ -481,11 +489,15 @@ impl ProxyService {
             ));
         }
         // Redemption loads the token too: a range is served only as a
-        // reconstruction of this registry, still in force, handed it out.
-        let row = self.cas_row(registry, token).await.map_err(|e| match e {
-            XetError::Unauthorized(m) => XetError::Forbidden(m),
-            e => e,
-        })?;
+        // reconstruction of this registry handed it out, under a token at
+        // most XORB_URL_TTL past its own expiry (the URL's `exp` bounds it).
+        let row = self
+            .cas_row(registry, token, XORB_URL_TTL)
+            .await
+            .map_err(|e| match e {
+                XetError::Unauthorized(m) => XetError::Forbidden(m),
+                e => e,
+            })?;
         let asked = asked.unwrap_or(signed);
         if asked.start < signed.start || asked.end > signed.end || asked.start > asked.end {
             return Err(XetError::Unsatisfiable);

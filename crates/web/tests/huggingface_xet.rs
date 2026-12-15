@@ -373,12 +373,16 @@ async fn the_read_token_is_in_headers_and_body_and_stored_hashed() {
 
     let store = svc.hot.read().await.huggingface_hosted.clone();
     let row = store
-        .cas_token(&hash_upload_token(&in_header))
+        .cas_token(&hash_upload_token(&in_header), std::time::Duration::ZERO)
         .await
         .unwrap()
         .expect("stored by its hash");
     assert_eq!((row.repository.as_str(), row.commit.as_str()), (REPO, SHA));
-    assert!(store.cas_token(&in_header).await.unwrap().is_none());
+    assert!(store
+        .cas_token(&in_header, std::time::Duration::ZERO)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[actix_web::test]
@@ -540,6 +544,46 @@ async fn a_forged_or_expired_xorb_url_is_403() {
             .status(),
         403
     );
+}
+
+/// A xorb URL outlives the CAS token it was signed under, as the Hub's do
+/// (its token 15 min, its xorb URLs an hour): heavy case 26 at 20 GB asked a
+/// 16 GB block whose ranges were still being fetched when the token expired,
+/// and every one left was refused `403`. The token itself is not extended.
+#[actix_web::test]
+async fn a_xorb_url_is_served_after_its_cas_token_expired() {
+    let mut server = hub().await;
+    cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let (app, svc) = app(&server, policy()).await;
+    let token = cas_token(&app, REPO, SHA).await;
+    let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;
+    assert_eq!(resp.status(), 200);
+    let doc: serde_json::Value = serde_json::from_slice(&read_body(resp).await).unwrap();
+    let url = local(doc["xorbs"][XORB][0]["url"].as_str().expect("url"));
+    let exp: i64 = url
+        .split('&')
+        .find_map(|p| p.strip_prefix("exp="))
+        .and_then(|e| e.parse().ok())
+        .expect("exp");
+    let now = chrono::Utc::now().timestamp();
+    assert!(exp >= now + 49 * 60, "the URL lives {} s", exp - now);
+
+    // The token expires.
+    let store = svc.hot.read().await.huggingface_hosted.clone();
+    let hash = hash_upload_token(&token);
+    let mut row = store
+        .cas_token(&hash, std::time::Duration::ZERO)
+        .await
+        .unwrap()
+        .expect("issued");
+    row.expires_at = chrono::Utc::now() - chrono::Duration::minutes(1);
+    store.issue_cas_token(&row).await.unwrap();
+
+    let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;
+    assert_eq!(resp.status(), 401, "the token itself is not extended");
+    let resp = call_service(&app, get(&url, None).to_request()).await;
+    assert_eq!(resp.status(), 206);
+    assert_eq!(read_body(resp).await.as_ref(), XORB_BYTES);
 }
 
 /// §6.4, §14 q33: no CAS token reaches a log line or a span field.

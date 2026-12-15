@@ -4672,7 +4672,7 @@ fn nix_signing_is_accepted_on_a_nix_registry_and_warns_in_proxy_mode() {
 #[test]
 fn a_nix_registry_that_hosts_without_a_key_is_warned_about() {
     // `hybrid` names its upstream explicitly: that is a generic rule — every
-    // kind's hybrid mode requires one, default or no default — and not
+    // kind's hybrid mode but huggingface's requires one, default or no default — and not
     // something about nix. RFC 0028 §1's example writes it out for this reason.
     for (mode, upstream) in [
         ("local", ""),

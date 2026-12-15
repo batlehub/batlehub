@@ -683,6 +683,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(hfx::hf_xet_telemetry_routed); // POST …/v1/telemetry (the same, on a registry host)
         cfg.service(hf::hf_whoami); // GET  …/api/whoami-v2
         cfg.service(hfw::hf_create_repo); // POST …/api/repos/create
+        cfg.service(hfw::hf_delete_repo); // DELETE …/api/repos/delete
         cfg.service(hfw::hf_validate_yaml); // POST …/api/validate-yaml
         cfg.service(hfw::hf_create_branch); // POST …/api/{rt}/{repo}/branch/{branch}
         cfg.service(hfw::hf_create_tag); // POST …/api/{rt}/{repo}/tag/{revision}

@@ -4693,7 +4693,7 @@ fn budgeted(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_huggingface_fill_waits_for_a_permit_and_is_refused_after_5_s() {
+async fn a_huggingface_fill_waits_for_a_permit_and_is_refused_after_the_wait() {
     use crate::services::transfer_budget::TransferClass;
     let (client, _tx) = GatedRegistry::new(None);
     let (svc, budget) = budgeted("huggingface", client.clone(), 1);
@@ -4708,7 +4708,10 @@ async fn a_huggingface_fill_waits_for_a_permit_and_is_refused_after_5_s() {
         "{:?}",
         refused.err()
     );
-    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    assert_eq!(
+        start.elapsed(),
+        crate::services::transfer_budget::ACQUIRE_WAIT
+    );
     assert_eq!(client.fetches(), 0, "refused before the upstream was asked");
     // Its own kind, so a reader of a lease row never takes it for a failure.
     let busy = crate::ports::FillError::from(&CoreError::TransferBusy("x".into()));

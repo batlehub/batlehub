@@ -353,6 +353,11 @@ pub fn embedded_migrator() -> Migrator {
             "huggingface file passes",
             "../migrations/087_huggingface_file_passes.sql"
         ),
+        mig!(
+            88,
+            "huggingface deleted repositories",
+            "../migrations/088_huggingface_deleted_repos.sql"
+        ),
     ])
 }
 

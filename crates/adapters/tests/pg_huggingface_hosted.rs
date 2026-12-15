@@ -357,9 +357,83 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
     assert!(s.expire_upload_tokens(R, 10).await.unwrap().is_empty());
 }
 
+/// RFC 0016 on the hosted side: a deleted repository's rows go, its name
+/// stays owned and cannot be created again, its open tokens are handed back,
+/// and its objects are released to the sweep, still referenced when another
+/// repository holds them. Registry `hfd`, so `behaviour`'s counts stand.
+async fn deletion(s: &dyn HuggingfaceRepoStore) {
+    const D: &str = "hfd";
+    let (shared, own) = ("cc".repeat(32), "dd".repeat(32));
+    let repo = |name: &str| HfRepository {
+        repository: name.to_owned(),
+        repo_type: "model".to_owned(),
+        private: false,
+        created_at: chrono::DateTime::from_timestamp(1_765_670_400, 0).unwrap(),
+    };
+    for (name, objects) in [
+        ("org/a", vec![shared.as_str(), own.as_str()]),
+        ("org/b", vec![shared.as_str()]),
+    ] {
+        let w = write(None, file_tree("f.bin", b"f", &shared), "initial", &objects);
+        assert!(s.create_repository(D, &repo(name), &w).await.unwrap());
+    }
+    let mut open = issue("t-open", &"ee".repeat(32), "alice");
+    open.repository = "org/a".to_owned();
+    assert!(s.issue_upload_tokens(D, &[open], 64).await.unwrap());
+
+    let handed = s
+        .delete_repository(D, "org/a")
+        .await
+        .unwrap()
+        .expect("deleted");
+    assert_eq!(handed.len(), 1);
+    assert_eq!(
+        (handed[0].token_hash.as_str(), handed[0].reserved_bytes),
+        ("t-open", 10)
+    );
+    assert!(s.repository(D, "org/a").await.unwrap().is_none());
+    assert!(s.list_refs(D, "org/a").await.unwrap().is_empty());
+    assert!(s.owns_name(D, "org/a").await.unwrap());
+    assert!(s.owns_name(D, "org/b").await.unwrap());
+    assert!(!s.owns_name(D, "org/c").await.unwrap());
+    assert!(s.delete_repository(D, "org/a").await.unwrap().is_none());
+    let again = write(None, file_tree("", b"", ""), "initial", &[]);
+    assert!(!s
+        .create_repository(D, &repo("org/a"), &again)
+        .await
+        .unwrap());
+    assert!(s.repository(D, "org/a").await.unwrap().is_none());
+    assert_eq!(s.holders(D, &shared, 10).await.unwrap(), ["org/b"]);
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut items: Vec<_> = s
+        .sweepable_uploads(D, Duration::ZERO, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| {
+            (
+                i.token.oid,
+                i.token.publisher,
+                i.token.reserved_bytes,
+                i.referenced,
+            )
+        })
+        .collect();
+    items.sort();
+    assert_eq!(
+        items,
+        [
+            (shared.clone(), String::new(), 0, true),
+            (own.clone(), String::new(), 0, false),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_in_memory_store_behaves() {
     behaviour(&InMemoryHuggingfaceRepoStore::default()).await;
+    deletion(&InMemoryHuggingfaceRepoStore::default()).await;
 }
 
 #[tokio::test]
@@ -382,6 +456,7 @@ async fn the_postgres_store_behaves_the_same_and_expires_tokens() {
     let pool = repo.pool();
     let s = PgHuggingfaceRepoStore::new(pool.clone());
     behaviour(&s).await;
+    deletion(&s).await;
 
     // Expiry is on the database's clock: age ty2 past the idle window.
     sqlx::query("UPDATE hf_upload_tokens SET last_part_at = NOW() - INTERVAL '7 hours'")

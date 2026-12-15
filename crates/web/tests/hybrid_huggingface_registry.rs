@@ -397,3 +397,75 @@ async fn a_write_into_a_hub_repository_is_refused_with_the_reason() {
         m.assert_async().await;
     }
 }
+
+fn delete_req(token: &str, id: &str) -> actix_http::Request {
+    let (org, name) = id.split_once('/').expect("org/name");
+    TestRequest::delete()
+        .uri(&format!("/proxy/{REG}/api/repos/delete"))
+        .insert_header(("Authorization", bearer(token)))
+        .set_json(serde_json::json!({"name": name, "organization": org, "type": "model"}))
+        .to_request()
+}
+
+/// RFC 0016 on a hybrid registry: a repository deleted here keeps its name,
+/// so neither a read nor a new creation reaches the Hub, which has the name.
+#[actix_web::test]
+async fn a_deleted_repository_never_falls_through_to_the_hub() {
+    let mut server = Server::new_async().await;
+    let none = never_asked(&mut server, HUB_REPO).await;
+    let info_asked = info(&mut server, HUB_REPO, 200).await.expect(0);
+    let App { app, proxy } = hybrid_app(&server, true).await;
+    assert_eq!(call_service(&app, create_req(HUB_REPO)).await.status(), 200);
+    assert_eq!(
+        call_service(&app, delete_req(ADMIN_TOKEN, HUB_REPO))
+            .await
+            .status(),
+        200
+    );
+    for uri in [
+        format!("/proxy/{REG}/api/models/{HUB_REPO}/revision/main"),
+        format!("/proxy/{REG}/api/models/{HUB_REPO}"),
+        format!("/proxy/{REG}/{HUB_REPO}/resolve/main/config.json"),
+    ] {
+        let resp = call_service(&app, get(&uri)).await;
+        assert_eq!(resp.status(), 404, "{uri}");
+        assert_eq!(header(&resp, "x-error-code"), Some("RepoNotFound"), "{uri}");
+    }
+    // The claim does not bring the name back: it is spent.
+    let (status, text) = status_and_text(call_service(&app, create_req(HUB_REPO)).await).await;
+    assert_eq!(status, 410, "{text}");
+    // Nor does any other way into the proxy path.
+    let user = Identity {
+        user_id: Some("user".to_owned()),
+        role: Role::User,
+        ..Identity::anonymous()
+    };
+    assert!(proxy
+        .hf_admit(REG, HUB_REPO, &user, Action::ReleasesRead)
+        .await
+        .is_err());
+    info_asked.assert_async().await;
+    for m in none {
+        m.assert_async().await;
+    }
+}
+
+/// A name the Hub owns is not this registry's to delete; a caller with no
+/// `releases:delete` is refused before learning which names are hosted.
+#[actix_web::test]
+async fn deleting_a_hub_repository_is_refused() {
+    let mut server = Server::new_async().await;
+    let none = never_asked(&mut server, HUB_REPO).await;
+    let App { app, .. } = hybrid_app(&server, false).await;
+    let (status, text) =
+        status_and_text(call_service(&app, delete_req(ADMIN_TOKEN, HUB_REPO)).await).await;
+    assert_eq!(status, 403, "{text}");
+    assert!(text.contains("it is the Hub's repository"), "{text}");
+    let (status, text) =
+        status_and_text(call_service(&app, delete_req(USER_TOKEN, HUB_REPO)).await).await;
+    assert_eq!(status, 403, "{text}");
+    assert!(!text.contains("the Hub's repository"), "{text}");
+    for m in none {
+        m.assert_async().await;
+    }
+}

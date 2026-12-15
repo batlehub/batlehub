@@ -934,12 +934,9 @@ async fn main() -> Result<()> {
         security_stores,
     } = stores::build_stores(&config, &repo).await?;
     // RFC 0058 §5.2: one tree-index walker per process, outside the actix
-    // factory, its rows shared by every replica when `[cache]` is.
-    forge_stores.huggingface_tree_index = Some(stores::huggingface_tree_index(
-        &config,
-        &repo,
-        replica.clone(),
-    ));
+    // factory, its rows in Postgres for every replica.
+    forge_stores.huggingface_tree_index =
+        Some(stores::huggingface_tree_index(&repo, replica.clone()));
     let rate_limit_configs: HashMap<_, _> = config
         .registries
         .iter()

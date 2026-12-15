@@ -334,6 +334,19 @@ mod tests {
     }
 
     #[test]
+    fn a_hybrid_registry_needs_no_upstream_and_another_kind_still_does() {
+        parse(&hf("mode = \"hybrid\""))
+            .expect("parses")
+            .validate()
+            .expect("a hybrid huggingface registry defaults to the Hub");
+        let err = refused("[[registries]]\nname = \"n\"\ntype = \"npm\"\nmode = \"hybrid\"\n");
+        assert!(
+            err.contains("hybrid mode requires at least one upstream"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn a_missing_size_limit_is_refused() {
         let err = refused("[[registries]]\nname = \"hf\"\ntype = \"huggingface\"\n");
         assert!(err.contains("needs 'max_artifact_size_bytes'"), "{err}");

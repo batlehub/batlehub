@@ -15,7 +15,7 @@ use batlehub_adapters::db::PgHuggingfaceRepoStore;
 use batlehub_core::entities::{Identity, Role};
 use batlehub_core::ports::{
     HfCasToken, HfFilePass, HfPassVerdict, HfTreeEntry, HuggingfaceRepoStore,
-    InMemoryHuggingfaceRepoStore,
+    InMemoryHuggingfaceRepoStore, XORB_URL_TTL,
 };
 
 const TTL: Duration = Duration::from_secs(60);
@@ -47,17 +47,30 @@ fn entry(path: &str, xet: Option<&str>) -> HfTreeEntry {
 }
 
 async fn behaviour(s: &dyn HuggingfaceRepoStore) {
-    s.issue_cas_token(&token("live", 900)).await.unwrap();
     s.issue_cas_token(&token("dead", -1)).await.unwrap();
-    let row = s.cas_token("live").await.unwrap().expect("live");
+    // Past XORB_URL_TTL: forgotten by the next issue.
+    s.issue_cas_token(&token("gone", -3001)).await.unwrap();
+    s.issue_cas_token(&token("live", 900)).await.unwrap();
+    let row = s
+        .cas_token("live", Duration::ZERO)
+        .await
+        .unwrap()
+        .expect("live");
     assert_eq!(row.registry, "hf");
     assert_eq!(row.repository, "org/model");
     assert_eq!(row.commit, "c".repeat(40));
     assert_eq!(row.identity.user_id.as_deref(), Some("alice"));
     assert_eq!(row.identity.groups, vec!["ml".to_owned()]);
     assert_eq!(row.identity.auth_provider.as_deref(), Some("oidc"));
-    assert!(s.cas_token("dead").await.unwrap().is_none());
-    assert!(s.cas_token("unknown").await.unwrap().is_none());
+    assert!(s.cas_token("dead", Duration::ZERO).await.unwrap().is_none());
+    // A xorb URL signed under it outlives the token (§5.4.2).
+    assert!(s.cas_token("dead", XORB_URL_TTL).await.unwrap().is_some());
+    assert!(s.cas_token("gone", XORB_URL_TTL).await.unwrap().is_none());
+    assert!(s
+        .cas_token("unknown", XORB_URL_TTL)
+        .await
+        .unwrap()
+        .is_none());
 
     // The tree index by Xet hash: only this commit's rows answer.
     let (x1, x2) = ("1".repeat(64), "2".repeat(64));
@@ -196,18 +209,23 @@ async fn the_postgres_store_behaves_the_same_and_clears_expired_tokens() {
     let s = PgHuggingfaceRepoStore::new(pool.clone());
     behaviour(&s).await;
 
-    // Only the hash is stored, and the next issue clears the expired row.
+    // Only the hash is stored; an issue cleared the row past XORB_URL_TTL
+    // and kept the one its xorb URLs still need.
     let stored: Vec<String> = sqlx::query_scalar("SELECT token_hash FROM hf_cas_tokens")
         .fetch_all(&pool)
         .await
         .unwrap();
     assert!(stored.contains(&"dead".to_owned()) && stored.contains(&"live".to_owned()));
+    assert!(
+        !stored.contains(&"gone".to_owned()),
+        "the row past its URLs is gone"
+    );
     s.issue_cas_token(&token("next", 900)).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hf_cas_tokens")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(n, 2, "the expired row is gone");
+    assert_eq!(n, 3, "dead, live, next");
 
     pool.close().await;
     common::drop_database(&name).await;

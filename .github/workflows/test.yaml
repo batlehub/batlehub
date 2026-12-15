@@ -779,7 +779,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/batlehub-heavy
-          key: heavy-browser-${{ hashFiles('tests/heavy/vsx_login.sh', 'tests/heavy/vsx_view.sh', 'tests/heavy/console_fetch.sh') }}
+          key: heavy-browser-${{ hashFiles('tests/heavy/vsx_login.sh', 'tests/heavy/vsx_view.sh', 'tests/heavy/console_fetch.sh', 'tests/heavy/hf_explorer.sh') }}
       - name: Start a headless browser
         uses: ./.github/actions/headless-chrome
       - name: Clean previous coverage data
@@ -795,6 +795,13 @@ jobs:
           CDP_URL: http://127.0.0.1:9222
       - name: console_fetch heavy suite
         run: bash tests/heavy/console_fetch.sh
+        env:
+          COVERAGE: "1"
+          CDP_URL: http://127.0.0.1:9222
+      # RFC 0058 phase 4: the Explorer's Hugging Face columns, against
+      # huggingface.co (two commits of openai-community/gpt2's config.json).
+      - name: hf_explorer heavy suite
+        run: bash tests/heavy/hf_explorer.sh
         env:
           COVERAGE: "1"
           CDP_URL: http://127.0.0.1:9222
@@ -1029,11 +1036,15 @@ jobs:
           # and .NET and Terraform for RFC 0040's kinds; pnpm, yarn 4,
           # micromamba, php + composer and ansible-core are installed by the suite.
           - suite: client_setup
-          # huggingface: RFC 0058 §6.8 cases 11–13 — huggingface_hub and hf_xet
-          # in a run-local virtualenv built with uv (installed below), against
-          # the mock Hub of perf/mock-upstream (built by the suite in release)
-          # serving a 6 GiB file: ~18 GiB of disk across the instance's
-          # storage and the clients' caches, each deleted once hashed.
+          # huggingface: RFC 0058 §6.8 cases 11–34, 36, 37 — huggingface_hub and
+          # hf_xet in a run-local virtualenv built with uv (installed below),
+          # against the mock Hub of perf/mock-upstream (built by the suite in
+          # release) at §6.8's sizes: a 6 GiB file (11–13, 34), a 1 000 000-file
+          # dataset (32), 5 000 files in one commit (33) and, with `CI` set,
+          # case 26's 20 GB Xet file. ~45 GB of disk at the peak (case 26: the
+          # instance's ranges and the client's copy, beside case 12's 6 GiB
+          # blob), more than / has free on the runner, so the step below moves
+          # TMPDIR — the run's whole work dir — to /mnt.
           - suite: huggingface
     services:
       postgres:
@@ -1207,6 +1218,16 @@ jobs:
           # build when they do not, so this step only reports which it will use.
           php --version || echo "no php on PATH — the suite will download a static build"
           composer --version || echo "no composer on PATH — the suite will download composer.phar"
+      - name: Put the huggingface suite's files on the larger disk
+        if: matrix.suite == 'huggingface'
+        run: |
+          df -h / /mnt
+          sudo mkdir -p /mnt/heavy-tmp
+          sudo chown "$(id -u):$(id -g)" /mnt/heavy-tmp
+          echo "TMPDIR=/mnt/heavy-tmp" >> "$GITHUB_ENV"
+          # Case 26 at 20 GB needs ~45 GB; refuse early rather than at 90 %.
+          avail=$(df --output=avail -B1G /mnt | tail -1)
+          [ "$avail" -ge 50 ] || { echo "only ${avail} GB free on /mnt; case 26 needs ~45 GB"; exit 1; }
       - name: Cache heavy client downloads
         # conda downloads micromamba; Composer may download a static PHP and
         # composer.phar; nvm downloads its own release tarball. The versions

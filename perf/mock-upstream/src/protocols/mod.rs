@@ -23,6 +23,7 @@ mod galaxy;
 mod godist;
 mod goproxy;
 mod helm;
+mod hf_many;
 mod hf_xet;
 pub mod huggingface;
 mod marketplaces;

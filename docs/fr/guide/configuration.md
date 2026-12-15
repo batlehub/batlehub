@@ -1184,7 +1184,7 @@ deny_missing_timestamp = false   # true pour refuser les paquets sans horodatage
 | `type` | chaîne | oui | `"github"`, `"forgejo"`, `"gitlab"`, `"npm"`, `"cargo"`, `"nuget"`, `"openvsx"`, `"vscode-marketplace"`, `"goproxy"`, `"maven"`, `"terraform"`, `"rubygems"`, `"composer"`, `"pypi"`, `"conda"`, `"deb"`, `"rpm"`, `"pacman"`, `"jetbrains"`, `"jetbrains-marketplace"`, `"generic"`, `"nodedist"`, `"sdkman"`, `"rustup"`, `"apk"`, `"galaxy"`, `"nix"` |
 | `name` | chaîne | oui | Identifiant unique ; employé dans les chemins d'URL du proxy |
 | `mode` | chaîne | non | `"proxy"` (défaut), `"local"` ou `"hybrid"`. Pris en charge par `cargo`, `npm`, `nuget`, `openvsx`, `vscode-marketplace`, `jetbrains-marketplace`, `goproxy`, `maven`, `terraform`, `rubygems`, `composer`, `pypi`, `conda`, `deb`, `rpm`, `pacman`, `apk`, `galaxy` et `nix`. Voir [les modes de registre](#registry-modes). |
-| `upstreams` | chaîne[] | non | Les URL amont essayées dans l'ordre en cas de défaut de cache ; un 404 de l'une passe à la suivante. Vaut par défaut l'URL intégrée du registre. Obligatoire en mode `hybrid`. |
+| `upstreams` | chaîne[] | non | Les URL amont essayées dans l'ordre en cas de défaut de cache ; un 404 de l'une passe à la suivante. Vaut par défaut l'URL intégrée du registre. Obligatoire en mode `hybrid`, sauf pour un registre `huggingface`, qui vaut le Hub par défaut comme en mode `proxy`. |
 | `index_url` | chaîne | non | Cargo uniquement : l'URL de l'index sparse. Vaut `https://index.crates.io` par défaut. Obligatoire en mode `hybrid` et pour les registres Gitea ou Forgejo auto-hébergés. |
 | `broker_url` | chaîne | non | **sdkman uniquement.** Le courtier de téléchargement, second hôte de l'unique protocole. Vaut `https://broker.sdkman.io` par défaut ; `upstreams` est l'API des candidats (`https://api.sdkman.io/2`). Une URL http(s) absolue ; rejetée sur tout autre type ([RFC 0010](/rfc/0010-toolchain-managers) §4.5). |
 | `metadata_url` | chaîne | non | **godist uniquement.** Le document de publication de Go, lu pour savoir quelles publications et quels fichiers existent, et le `sha256` de chacun. Vaut `https://go.dev/dl/?mode=json&include=all` par défaut ; `upstreams` est l'arborescence des archives (`https://dl.google.com/go`). Une URL http(s) absolue ; rejetée sur tout autre type ([RFC 0048](/rfc/0048-mise-core-toolchains) §4.1). |
@@ -1227,7 +1227,7 @@ publication.
 |------|-------------|
 | `proxy` | Le défaut. BatleHub se contente de transmettre les requêtes aux registres amont. La publication est refusée. |
 | `local` | BatleHub est le registre qui fait autorité. Aucun amont nécessaire. Les clients publient directement sur BatleHub. |
-| `hybrid` | Le local d'abord. Sert directement les paquets publiés localement ; se rabat sur l'amont configuré pour tout ce qui ne l'est pas. Exige `upstreams` (et `index_url` pour Cargo). |
+| `hybrid` | Le local d'abord. Sert directement les paquets publiés localement ; se rabat sur l'amont configuré pour tout ce qui ne l'est pas. Exige `upstreams` (et `index_url` pour Cargo), sauf `huggingface`, dont le défaut est le Hub. |
 
 Publier exige au moins le rôle `user`. Le champ `published_by` est renseigné
 depuis le `user_id` de l'utilisateur authentifié.
