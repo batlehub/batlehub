@@ -419,6 +419,10 @@ impl DocumentKind {
         Self::RELAYED,
         Self::LEGACY_INDEX,
         Self::CRATE_INFO,
+        Self::HF_REVISION,
+        Self::HF_TREE,
+        Self::HF_PATHS_INFO,
+        Self::HF_REFS,
     ];
 
     /// The cache-key and log discriminant.

@@ -13,7 +13,11 @@ use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
 use batlehub_core::error::CoreError;
-use batlehub_core::ports::{HfTreeEntry, HfTreeWalk, HuggingfaceRepoStore};
+use batlehub_core::ports::{
+    HfCasToken, HfCommit, HfCommitOutcome, HfCommitWrite, HfFilePass, HfGitEntry, HfHostedRef,
+    HfPassVerdict, HfRefKind, HfRepository, HfSweepItem, HfTreeEntry, HfTreeWalk, HfUploadIssue,
+    HfUploadLease, HfUploadToken, HuggingfaceRepoStore,
+};
 
 use super::DbResultExt;
 
@@ -24,6 +28,10 @@ pub struct PgHuggingfaceRepoStore {
 impl PgHuggingfaceRepoStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    pub(super) fn pool(&self) -> &PgPool {
+        &self.pool
     }
 }
 
@@ -361,4 +369,458 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         .db_err()?;
         Ok(u64::try_from(n).unwrap_or(0))
     }
+
+    async fn create_repository(
+        &self,
+        registry: &str,
+        repo: &HfRepository,
+        initial: &HfCommitWrite,
+    ) -> Result<bool, CoreError> {
+        self.hosted_create_repository(registry, repo, initial).await
+    }
+
+    async fn repository(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<Option<HfRepository>, CoreError> {
+        self.hosted_repository(registry, repository).await
+    }
+
+    async fn commit(
+        &self,
+        registry: &str,
+        repository: &str,
+        branch: &str,
+        expected_parent: &str,
+        write: &HfCommitWrite,
+    ) -> Result<HfCommitOutcome, CoreError> {
+        self.hosted_commit(registry, repository, branch, expected_parent, write)
+            .await
+    }
+
+    async fn get_commit(
+        &self,
+        registry: &str,
+        repository: &str,
+        sha: &str,
+    ) -> Result<Option<HfCommit>, CoreError> {
+        self.hosted_get_commit(registry, repository, sha).await
+    }
+
+    async fn get_tree(&self, registry: &str, sha: &str) -> Result<Vec<HfGitEntry>, CoreError> {
+        self.hosted_get_tree(registry, sha).await
+    }
+
+    async fn get_tree_entry(
+        &self,
+        registry: &str,
+        tree: &str,
+        name: &str,
+    ) -> Result<Option<HfGitEntry>, CoreError> {
+        self.hosted_get_tree_entry(registry, tree, name).await
+    }
+
+    async fn list_refs(
+        &self,
+        registry: &str,
+        repository: &str,
+    ) -> Result<Vec<HfHostedRef>, CoreError> {
+        self.hosted_list_refs(registry, repository).await
+    }
+
+    async fn create_ref(
+        &self,
+        registry: &str,
+        repository: &str,
+        kind: HfRefKind,
+        name: &str,
+        commit: &str,
+    ) -> Result<bool, CoreError> {
+        self.hosted_create_ref(registry, repository, kind, name, commit)
+            .await
+    }
+
+    async fn resolve_ref(
+        &self,
+        registry: &str,
+        repository: &str,
+        name: &str,
+    ) -> Result<Option<HfHostedRef>, CoreError> {
+        self.hosted_resolve_ref(registry, repository, name).await
+    }
+
+    async fn issue_upload_tokens(
+        &self,
+        registry: &str,
+        issues: &[HfUploadIssue],
+        max_open: u32,
+    ) -> Result<bool, CoreError> {
+        self.hosted_issue_upload_tokens(registry, issues, max_open)
+            .await
+    }
+
+    async fn record_completed_upload(
+        &self,
+        registry: &str,
+        issue: &HfUploadIssue,
+    ) -> Result<(), CoreError> {
+        self.hosted_record_completed_upload(registry, issue).await
+    }
+
+    async fn completed_upload(
+        &self,
+        registry: &str,
+        repository: &str,
+        publisher: &str,
+        oid: &str,
+    ) -> Result<Option<u64>, CoreError> {
+        self.hosted_completed_upload(registry, repository, publisher, oid)
+            .await
+    }
+
+    async fn open_upload_tokens(&self, publisher: &str) -> Result<u64, CoreError> {
+        self.hosted_open_upload_tokens(publisher).await
+    }
+
+    async fn upload_token(&self, token_hash: &str) -> Result<Option<HfUploadToken>, CoreError> {
+        self.hosted_upload_token(token_hash).await
+    }
+
+    async fn lease_upload(
+        &self,
+        token_hash: &str,
+        holder: &str,
+        ttl: Duration,
+    ) -> Result<HfUploadLease, CoreError> {
+        self.hosted_lease_upload(token_hash, holder, ttl).await
+    }
+
+    async fn record_part(
+        &self,
+        token_hash: &str,
+        holder: &str,
+        next_part: u32,
+        hash_state: Option<(&[u8], i16)>,
+    ) -> Result<bool, CoreError> {
+        self.hosted_record_part(token_hash, holder, next_part, hash_state)
+            .await
+    }
+
+    async fn complete_upload(&self, token_hash: &str, holder: &str) -> Result<bool, CoreError> {
+        self.hosted_complete_upload(token_hash, holder).await
+    }
+
+    async fn release_upload(&self, token_hash: &str, holder: &str) -> Result<(), CoreError> {
+        self.hosted_release_upload(token_hash, holder).await
+    }
+
+    async fn expire_upload_tokens(
+        &self,
+        registry: &str,
+        limit: u32,
+    ) -> Result<Vec<HfUploadToken>, CoreError> {
+        self.hosted_expire_upload_tokens(registry, limit).await
+    }
+
+    async fn sweepable_uploads(
+        &self,
+        registry: &str,
+        older_than: Duration,
+        limit: u32,
+    ) -> Result<Vec<HfSweepItem>, CoreError> {
+        self.hosted_sweepable_uploads(registry, older_than, limit)
+            .await
+    }
+
+    async fn delete_upload_token(&self, token_hash: &str) -> Result<(), CoreError> {
+        self.hosted_delete_upload_token(token_hash).await
+    }
+
+    async fn publisher_pseudonym(&self, principal: &str) -> Result<String, CoreError> {
+        self.hosted_publisher_pseudonym(principal).await
+    }
+
+    async fn erase_publisher(&self, principal: &str) -> Result<bool, CoreError> {
+        self.hosted_erase_publisher(principal).await
+    }
+
+    async fn held_in(
+        &self,
+        registry: &str,
+        sha256: &str,
+        repositories: &[String],
+    ) -> Result<bool, CoreError> {
+        self.hosted_held_in(registry, sha256, repositories).await
+    }
+
+    async fn holders(
+        &self,
+        registry: &str,
+        sha256: &str,
+        limit: u32,
+    ) -> Result<Vec<String>, CoreError> {
+        self.hosted_holders(registry, sha256, limit).await
+    }
+
+    async fn lookup_xet(
+        &self,
+        registry: &str,
+        repo: &str,
+        commit: &str,
+        xet_hash: &str,
+    ) -> Result<Option<HfTreeEntry>, CoreError> {
+        let row = sqlx::query(concat!(
+            "SELECT path, size, git_oid, lfs_oid, xet_hash FROM hf_tree_entries
+             WHERE ",
+            key!(),
+            " AND xet_hash = $4 LIMIT 1"
+        ))
+        .bind(registry)
+        .bind(repo)
+        .bind(commit)
+        .bind(xet_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .db_err()?;
+        row.map(|row| {
+            Ok(HfTreeEntry {
+                path: row.try_get("path").db_err()?,
+                size: u64::try_from(row.try_get::<i64, _>("size").db_err()?).unwrap_or(0),
+                git_oid: row.try_get("git_oid").db_err()?,
+                lfs_oid: row.try_get("lfs_oid").db_err()?,
+                xet_hash: row.try_get("xet_hash").db_err()?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn issue_cas_token(&self, token: &HfCasToken) -> Result<(), CoreError> {
+        let identity = serde_json::to_string(&token.identity)
+            .map_err(|e| CoreError::Database(format!("identity not serialisable: {e}")))?;
+        // Tokens live 15 minutes, so the expired ones are few: each issue
+        // clears them, and no sweep is needed.
+        sqlx::query("DELETE FROM hf_cas_tokens WHERE expires_at < NOW()")
+            .execute(&self.pool)
+            .await
+            .db_err()?;
+        sqlx::query(
+            "INSERT INTO hf_cas_tokens
+                 (token_hash, registry, repository, commit_sha, identity, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&token.token_hash)
+        .bind(&token.registry)
+        .bind(&token.repository)
+        .bind(&token.commit)
+        .bind(identity)
+        .bind(token.expires_at)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(())
+    }
+
+    async fn cas_token(&self, token_hash: &str) -> Result<Option<HfCasToken>, CoreError> {
+        let row = sqlx::query(
+            "SELECT registry, repository, commit_sha, identity, expires_at FROM hf_cas_tokens
+             WHERE token_hash = $1 AND expires_at > NOW()",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .db_err()?;
+        row.map(|row| {
+            let identity: String = row.try_get("identity").db_err()?;
+            Ok(HfCasToken {
+                token_hash: token_hash.to_owned(),
+                registry: row.try_get("registry").db_err()?,
+                repository: row.try_get("repository").db_err()?,
+                commit: row.try_get("commit_sha").db_err()?,
+                identity: serde_json::from_str(&identity)
+                    .map_err(|e| CoreError::Database(format!("stored identity: {e}")))?,
+                expires_at: row.try_get("expires_at").db_err()?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn file_pass(
+        &self,
+        registry: &str,
+        file_hash: &str,
+    ) -> Result<Option<HfFilePass>, CoreError> {
+        let row = sqlx::query(
+            "SELECT \"offset\", sha_state, state_version, verdict FROM hf_file_passes
+             WHERE registry = $1 AND file_hash = $2",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .db_err()?;
+        row.as_ref().map(pass_of).transpose()
+    }
+
+    async fn take_file_pass(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        ttl: Duration,
+    ) -> Result<Option<HfFilePass>, CoreError> {
+        let row = sqlx::query(
+            "INSERT INTO hf_file_passes AS p (registry, file_hash, holder, lease_until)
+             VALUES ($1, $2, $3, NOW() + make_interval(secs => $4))
+             ON CONFLICT (registry, file_hash) DO UPDATE
+                 SET holder = EXCLUDED.holder, lease_until = EXCLUDED.lease_until
+                 WHERE p.verdict IS NULL
+                   AND (p.holder IS NULL OR p.holder = EXCLUDED.holder
+                        OR p.lease_until IS NULL OR p.lease_until <= NOW())
+             RETURNING \"offset\", sha_state, state_version, verdict",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(holder)
+        .bind(ttl.as_secs_f64())
+        .fetch_optional(&self.pool)
+        .await
+        .db_err()?;
+        row.as_ref().map(pass_of).transpose()
+    }
+
+    async fn checkpoint_file_pass(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        ttl: Duration,
+        (offset, state, version): (u64, &[u8], i16),
+    ) -> Result<bool, CoreError> {
+        let done = sqlx::query(
+            "UPDATE hf_file_passes
+                SET \"offset\" = $4, sha_state = $5, state_version = $6,
+                    lease_until = NOW() + make_interval(secs => $7), updated_at = NOW()
+              WHERE registry = $1 AND file_hash = $2 AND holder = $3
+                AND lease_until > NOW() AND verdict IS NULL",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(holder)
+        .bind(to_i64(offset))
+        .bind(state)
+        .bind(version)
+        .bind(ttl.as_secs_f64())
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn finish_file_pass(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        verdict: HfPassVerdict,
+    ) -> Result<bool, CoreError> {
+        let done = sqlx::query(
+            "UPDATE hf_file_passes
+                SET verdict = $4, holder = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE registry = $1 AND file_hash = $2 AND holder = $3
+                AND lease_until > NOW() AND verdict IS NULL",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(holder)
+        .bind(verdict.as_str())
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn retry_mismatched_file_pass(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        after: Duration,
+    ) -> Result<bool, CoreError> {
+        let done = sqlx::query(
+            "DELETE FROM hf_file_passes
+              WHERE registry = $1 AND file_hash = $2 AND verdict = 'mismatch'
+                AND updated_at <= NOW() - make_interval(secs => $3)",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(after.as_secs_f64())
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn put_xet_terms(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        block: &str,
+        terms: &str,
+    ) -> Result<(), CoreError> {
+        sqlx::query(
+            "INSERT INTO hf_xet_terms (registry, file_hash, block, terms)
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(block)
+        .bind(terms)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(())
+    }
+
+    async fn xet_terms(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        block: &str,
+    ) -> Result<Option<String>, CoreError> {
+        sqlx::query_scalar(
+            "SELECT terms FROM hf_xet_terms WHERE registry = $1 AND file_hash = $2 AND block = $3",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(block)
+        .fetch_optional(&self.pool)
+        .await
+        .db_err()
+    }
+
+    async fn xet_terms_of(
+        &self,
+        registry: &str,
+        file_hash: &str,
+    ) -> Result<Vec<String>, CoreError> {
+        sqlx::query_scalar(
+            "SELECT terms FROM hf_xet_terms WHERE registry = $1 AND file_hash = $2 ORDER BY block",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()
+    }
+}
+
+fn pass_of(row: &sqlx::postgres::PgRow) -> Result<HfFilePass, CoreError> {
+    let state: Option<Vec<u8>> = row.try_get("sha_state").db_err()?;
+    let version: Option<i16> = row.try_get("state_version").db_err()?;
+    let verdict: Option<String> = row.try_get("verdict").db_err()?;
+    Ok(HfFilePass {
+        offset: u64::try_from(row.try_get::<i64, _>("offset").db_err()?).unwrap_or(0),
+        sha_state: state.zip(version),
+        verdict: verdict.as_deref().and_then(HfPassVerdict::parse),
+    })
 }

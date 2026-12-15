@@ -452,15 +452,6 @@ export const sidebar = {
       ],
     },
     {
-      text: "Ready to build",
-      items: [
-        {
-          text: "0058 — Hugging Face Hub",
-          link: "/rfc/0058-huggingface-hub",
-        },
-      ],
-    },
-    {
       text: "Settled",
       items: [
         {
@@ -674,6 +665,10 @@ export const sidebar = {
         {
           text: "0056 — Git smart HTTP proxy",
           link: "/rfc/0056-git-smart-http-mirrors",
+        },
+        {
+          text: "0058 — Hugging Face Hub",
+          link: "/rfc/0058-huggingface-hub",
         },
       ],
     },

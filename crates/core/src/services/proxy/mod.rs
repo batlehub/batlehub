@@ -1,7 +1,10 @@
 mod cache;
 mod discovery;
 mod huggingface;
-pub use huggingface::{HfCommit, HfWarning};
+pub use huggingface::{HfCommit, HfPresence, HfWarning};
+mod huggingface_xet;
+mod huggingface_xet_pass;
+pub use huggingface_xet::{XetError, XetToken};
 mod fill;
 pub use fill::{sweep_fills, FillCoordinator, FILL_SWEEP_LEADER_KEY};
 mod attestations;

@@ -452,7 +452,7 @@ impl UpstreamRequest {
 /// Whether `url`'s host is a private address, or a name that resolves to one:
 /// an upstream the operator placed inside the network. A name that does not
 /// resolve counts as public, the side that refuses more.
-async fn is_private_host(url: &reqwest::Url) -> bool {
+pub(crate) async fn is_private_host(url: &reqwest::Url) -> bool {
     if is_blocked_literal(url) {
         return true;
     }

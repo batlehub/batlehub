@@ -41,8 +41,11 @@
  * doing. The two spaces that were found the hard way carry their measurement
  * below; the rest are small enough to plateau within the warm-up.
  */
+import crypto from "k6/crypto";
 import encoding from "k6/encoding";
+import http from "k6/http";
 import {
+  ADMIN_TOKEN,
   APK_REGISTRY,
   BASE_URL,
   CAFFEINE_REGISTRY,
@@ -55,6 +58,7 @@ import {
   GALAXY_REGISTRY,
   HELM_REGISTRY,
   HUGGINGFACE_REGISTRY,
+  HUGGINGFACE_XET_REGISTRY,
   GEMS_REGISTRY,
   GENERIC_REGISTRY,
   GITHUB_REGISTRY,
@@ -111,6 +115,44 @@ const hfRange = (res, start, end) =>
   res.status === 206 &&
   res.headers["Content-Range"] === `bytes ${start}-${end}/${HF_BIG_BYTES}` &&
   res.headers["Content-Length"] === String(end - start + 1);
+
+/**
+ * The Xet read side (RFC 0058 §5.4.2) on `perf-hf-xet`, whose
+ * `xet_above_bytes` puts the mock's `soak-hf/xet` file (`--hf-xet-bytes`,
+ * 9 000 001 by default) on it. Each VU keeps one CAS token and the whole
+ * file's reconstruction for 10 minutes (the token lives 15): the arms below
+ * then ask what `hf_xet` asks, a reconstruction with that token and the
+ * xorb ranges it names, every one a fixed coordinate once the file is held.
+ */
+const XET_SHA = crypto.sha1("soak-hf/xet", "hex");
+const xetBase = () => p(`/proxy/${HUGGINGFACE_XET_REGISTRY}`);
+const xetTokenUrl = () => `${xetBase()}/api/models/soak-hf/xet/xet-read-token/${XET_SHA}`;
+const XET_REFRESH_MS = 10 * 60 * 1000;
+let xetState = null;
+/** This VU's CAS token, file hash and reconstruction, fetched again when old. */
+function xetSession() {
+  if (xetState && Date.now() - xetState.at < XET_REFRESH_MS) return xetState;
+  const token = http.get(xetTokenUrl(), { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+  const head = http.head(`${xetBase()}/soak-hf/xet/resolve/main/model.safetensors`, {
+    headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+  });
+  const access = token.status === 200 ? token.json("accessToken") : "";
+  const hash = head.headers["X-Xet-Hash"] || "";
+  const doc = http.get(`${xetBase()}/_xet/v2/reconstructions/${hash}`, {
+    headers: { Authorization: `Bearer ${access}` },
+  });
+  const urls =
+    doc.status === 200
+      ? Object.values(doc.json("xorbs")).flatMap((fetches) => fetches.map((f) => f.url))
+      : [];
+  xetState = { at: Date.now(), access, hash, urls };
+  return xetState;
+}
+/** The byte count a signed xorb URL of this instance names (`…/{s}-{e}?…`). */
+const xorbLength = (url) => {
+  const m = /\/xorbs\/[0-9a-f]{64}\/(\d+)-(\d+)\?/.exec(url);
+  return m ? Number(m[2]) - Number(m[1]) + 1 : -1;
+};
 
 /// A well-formed store hash for arm index `n`.
 ///
@@ -926,6 +968,61 @@ export const ARMS = [
       headers: { Range: `bytes=${HF_BIG_BYTES - ((n % 16) + 1) * 64 * 1024}-` },
     }),
     verify: (res, req) => hfRange(res, Number(req.headers.Range.slice(6, -1)), HF_BIG_BYTES - 1),
+  },
+
+  // Phase 7's Xet arms (§15 row 7): the token, a reconstruction, a xorb range.
+  {
+    op: "hf_xet_token",
+    kind: "huggingface",
+    registry: HUGGINGFACE_XET_REGISTRY,
+    weight: 1,
+    expect: [200],
+    doc: "xet-read-token: a CAS token of this instance, issued after the grants",
+    request: () => ({ url: xetTokenUrl() }),
+    verify: (res) =>
+      res.json("casUrl") === `${xetBase()}/_xet` &&
+      typeof res.json("accessToken") === "string" &&
+      res.headers["X-Xet-Access-Token"] === res.json("accessToken"),
+  },
+  {
+    op: "hf_xet_reconstruction",
+    kind: "huggingface",
+    registry: HUGGINGFACE_XET_REGISTRY,
+    weight: 1,
+    expect: [200],
+    doc: "v2/reconstructions: the whole file's terms, every xorb URL on this instance",
+    request: () => {
+      const s = xetSession();
+      return {
+        url: `${xetBase()}/_xet/v2/reconstructions/${s.hash}`,
+        headers: { Authorization: `Bearer ${s.access}` },
+      };
+    },
+    verify: (res) => {
+      const xorbs = Object.values(res.json("xorbs") || {}).flat();
+      return (
+        res.json("terms").length > 0 &&
+        xorbs.length > 0 &&
+        xorbs.every((f) => f.url.startsWith(`${xetBase()}/_xet/xorbs/`))
+      );
+    },
+  },
+  {
+    op: "hf_xet_xorb",
+    kind: "huggingface",
+    registry: HUGGINGFACE_XET_REGISTRY,
+    weight: 2,
+    expect: [206],
+    space: 64,
+    doc: "a xorb range on its signed URL, from the range cache once held",
+    request: (n) => {
+      const urls = xetSession().urls;
+      // No reconstruction: a URL that cannot be signed, refused 403 and caught.
+      return { url: urls.length ? urls[n % urls.length] : `${xetBase()}/_xet/xorbs/none/0-0` };
+    },
+    verify: (res, req) =>
+      res.headers["Content-Length"] === String(xorbLength(req.url)) &&
+      /^bytes \d+-\d+\/\*$/.test(res.headers["Content-Range"] || ""),
   },
 
   // ── Node.js distributions ─────────────────────────────────────────────────

@@ -869,7 +869,88 @@ fn matrix() -> Vec<Row> {
         .no_control(),
     ];
     rows.extend(devfile_rows());
+    rows.extend(huggingface_rows());
     rows
+}
+
+/// The hosted repository the huggingface rows read: `acme/pkg`, created on
+/// a `local` registry (RFC 0058 phase 5), holding its initial commit only.
+/// Its documents name the repository; the tree and the file do not, so those
+/// rows look for what they serve instead.
+fn huggingface_rows() -> Vec<Row> {
+    const HF: &str = "huggingface";
+    vec![
+        Row::new(HF, "/proxy/reg/api/models/acme/pkg").pkg(HF_REPO),
+        Row::new(HF, "/proxy/reg/api/models/acme/pkg/revision/main").pkg(HF_REPO),
+        Row::new(HF, "/proxy/reg/api/models/acme/pkg/tree/main")
+            .pkg(HF_REPO)
+            .token(".gitattributes"),
+        Row::new(HF, "/proxy/reg/api/models/acme/pkg/refs")
+            .pkg(HF_REPO)
+            .token("refs/heads/main"),
+        Row::new(HF, "/proxy/reg/acme/pkg/resolve/main/.gitattributes")
+            .pkg(HF_REPO)
+            .token("filter=lfs"),
+        Row::new(HF, "/proxy/reg/api/models/acme/pkg/paths-info/main")
+            .pkg(HF_REPO)
+            .token(".gitattributes")
+            .post(hf_paths_info_body),
+        Row::new(HF, "/proxy/reg/api/models/acme/pkg/preupload/main")
+            .pkg(HF_REPO)
+            .token("matrix.safetensors")
+            .post(hf_preupload_body),
+    ]
+}
+
+const HF_REPO: &str = "acme/pkg";
+
+fn hf_paths_info_body() -> (Vec<u8>, &'static str) {
+    (
+        b"paths=.gitattributes".to_vec(),
+        "application/x-www-form-urlencoded",
+    )
+}
+
+/// `_fetch_upload_modes`' body.
+fn hf_preupload_body() -> (Vec<u8>, &'static str) {
+    let body = json!({"files": [{"path": "matrix.safetensors", "sample": "", "size": 20}]});
+    (serde_json::to_vec(&body).expect("body"), "application/json")
+}
+
+/// Create `acme/pkg` on a huggingface registry, with the policy the kind
+/// reads per request; `publish_fixture` cannot, a hosted repository is not a
+/// package version.
+async fn hf_seed(parts: &LocalRegistryAppParts, name: &str) {
+    use batlehub_core::entities::{
+        FormatAction, HuggingfaceAccess, HuggingfacePolicy, HuggingfaceRepoType,
+    };
+    parts.proxy_svc.hot.write().await.huggingface.insert(
+        "reg".to_owned(),
+        HuggingfacePolicy {
+            repo_types: vec![HuggingfaceRepoType::Model],
+            gated: HuggingfaceAccess::Deny,
+            private: HuggingfaceAccess::Deny,
+            pickle: FormatAction::Deny,
+            remote_code: FormatAction::Deny,
+            xet_above_bytes: HuggingfacePolicy::HTTP_CEILING_BYTES,
+            path_allow: vec![],
+        },
+    );
+    if name.is_empty() {
+        return;
+    }
+    let admin = Identity {
+        user_id: Some("admin".to_owned()),
+        role: Role::Admin,
+        auth_provider: Some("static-token".to_owned()),
+        groups: vec![],
+    };
+    let created = parts
+        .local_svc
+        .hf_create_repo("reg", name, HuggingfaceRepoType::Model, false, &admin)
+        .await
+        .expect("matrix fixture must create the repository");
+    assert!(created);
 }
 
 /// The devfile rows, generated: two families of eight and seven routes that
@@ -989,6 +1070,9 @@ async fn vis_app_for(row: &Row) -> impl TestService {
 
 /// Publish the row's package into `parts`.
 async fn seed(parts: &LocalRegistryAppParts, row: &Row) {
+    if row.kind == "huggingface" {
+        return hf_seed(parts, row.name).await;
+    }
     publish_fixture(parts, row.name, row.version, (row.meta)(), row.signature).await;
 }
 
@@ -1328,13 +1412,17 @@ const ROUTE_INVENTORY: &[(&str, Coverage)] = &[
     ("/proxy/{registry}/{project}/-/raw/{git_ref}/{path}", Coverage::NoRow("package read, not yet exercised")),
     // ── huggingface (RFC 0058) ──────────────────────────────────────────────
     ("/proxy/{registry}/api/whoami-v2", Coverage::NoPackage("echoes the caller's own instance identity and the namespaces it may publish to, never a package (RFC 0058 §14 q41)")),
-    ("/proxy/{registry}/api/{rt}/{repo}", Coverage::NoRow("needs a Hub upstream: the kind is proxy-only until RFC 0058 phase 5, so this local matrix cannot seed a repository; `huggingface.rs` asserts the anonymous refusal and the granted `200` on it (`every_read_route_needs_a_grant`), the gated/private refusal (`gated_and_private_repositories_are_refused`), and `tests/heavy/authz.sh` `live:huggingface` drives it with `hf`")),
-    ("/proxy/{registry}/api/{rt}/{repo}/revision/{rev}", Coverage::NoRow("needs a Hub upstream: the kind is proxy-only until RFC 0058 phase 5, so this local matrix cannot seed a repository; `huggingface.rs` asserts the anonymous refusal and the granted `200` on it (`every_read_route_needs_a_grant`), the gated/private refusal (`gated_and_private_repositories_are_refused`), and `tests/heavy/authz.sh` `live:huggingface` drives it with `hf`")),
-    ("/proxy/{registry}/api/{rt}/{repo}/tree/{rev}", Coverage::NoRow("needs a Hub upstream: the kind is proxy-only until RFC 0058 phase 5, so this local matrix cannot seed a repository; `huggingface.rs` asserts the anonymous refusal and the granted `200` on it (`every_read_route_needs_a_grant`), the gated/private refusal (`gated_and_private_repositories_are_refused`), and `tests/heavy/authz.sh` `live:huggingface` drives it with `hf`")),
-    ("/proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}", Coverage::NoRow("needs a Hub upstream: the kind is proxy-only until RFC 0058 phase 5, so this local matrix cannot seed a repository; `huggingface.rs` asserts the anonymous refusal and the granted `200` on it (`every_read_route_needs_a_grant`), the gated/private refusal (`gated_and_private_repositories_are_refused`), and `tests/heavy/authz.sh` `live:huggingface` drives it with `hf`")),
-    ("/proxy/{registry}/api/{rt}/{repo}/refs", Coverage::NoRow("needs a Hub upstream: the kind is proxy-only until RFC 0058 phase 5, so this local matrix cannot seed a repository; `huggingface.rs` asserts the anonymous refusal and the granted `200` on it (`every_read_route_needs_a_grant`), the gated/private refusal (`gated_and_private_repositories_are_refused`), and `tests/heavy/authz.sh` `live:huggingface` drives it with `hf`")),
-    ("/proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}", Coverage::NoPackage("answers 404 to every caller in phase 1: no file is served over Xet until RFC 0058 phase 7, so it reads nothing")),
-    ("/proxy/{registry}/{repo}/resolve/{rev}/{path}", Coverage::NoRow("needs a Hub upstream: the kind is proxy-only until RFC 0058 phase 5, so this local matrix cannot seed a repository; `huggingface.rs` asserts the anonymous refusal and the granted `200` on it (`every_read_route_needs_a_grant`), the gated/private refusal (`gated_and_private_repositories_are_refused`), and `tests/heavy/authz.sh` `live:huggingface` drives it with `hf`")),
+    ("/proxy/{registry}/api/{rt}/{repo}", Coverage::Row),
+    ("/proxy/{registry}/api/{rt}/{repo}/revision/{rev}", Coverage::Row),
+    ("/proxy/{registry}/api/{rt}/{repo}/tree/{rev}", Coverage::Row),
+    ("/proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}", Coverage::NoRow("a folder listing: the matrix's hosted repository holds only its root `.gitattributes`, no folder to list; the same funnel as `tree/{rev}` (a `Row`), and `local_huggingface_registry.rs` reads a folder of a commit")),
+    ("/proxy/{registry}/api/{rt}/{repo}/xet-write-token/{rev}", Coverage::NoPackage("refused 403 (local) or 405 (proxy, hybrid) for every caller, nothing is read: Xet uploads are not accepted (RFC 0058 §5.6 P5)")),
+    ("/proxy/{registry}/api/{rt}/{repo}/refs", Coverage::Row),
+    ("/proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}", Coverage::NoRow("the matrix's huggingface registry is local, where every repository is hosted and this route answers 404; on a proxy it runs the funnel of `revision/{rev}` (a `Row`) with `releases:read`, which `huggingface_xet.rs` asserts (granted, anonymous refused)")),
+    ("/proxy/{registry}/_xet/v2/reconstructions/{file_hash}", Coverage::NoRow("token-scoped (RFC 0058 §5.4.2): the CAS token in `Authorization` is the authority, and the grants, the ref and the rule chain are re-run for the identity it was issued to; `huggingface_xet.rs` asserts the other repository's file, a filtered file, an unknown token and a revoked grant")),
+    ("/proxy/{registry}/_xet/v1/reconstructions/{file_hash}", Coverage::NoPackage("answers 404 to every caller, so `hf_xet` stays on v2; reads nothing")),
+    ("/proxy/{registry}/_xet/xorbs/{xorb}/{start}-{end}", Coverage::NoRow("token-scoped (RFC 0058 §14 q33, q59): the CAS token and this instance's signature in the query are the authority, no identity is read; `huggingface_xet.rs` asserts a forged and an expired signature")),
+    ("/proxy/{registry}/{repo}/resolve/{rev}/{path}", Coverage::Row),
     ("/proxy/{registry}/{repo}/info/refs", Coverage::NoRow("git advertisement (RFC 0056): needs a `[git]` facet and a mirror, which this fixture's registries do not carry; `git.rs` asserts the anonymous 401 challenge, the non-reader 403, the namespace grant that does not cover a repository (q16) and the positive control")),
     ("/proxy/{registry}/{project}/-/releases", Coverage::NoRow("package read, not yet exercised")),
     ("/proxy/{registry}/{project}/-/releases/{tag}", Coverage::NoRow("package read, not yet exercised")),
@@ -1772,7 +1860,11 @@ fn allowlist_leaves_alone(row: &Row) -> bool {
     if JUDGED_ANYWAY.contains(&row.uri) {
         return false;
     }
+    // A publish-side POST gated `releases:publish`, answering the caller's
+    // own paths: the allowlist filters reads, and no kind's publish reads it.
+    const PUBLISH_SIDE: &[&str] = &["/proxy/reg/api/models/acme/pkg/preupload/main"];
     WHOLE_ANYWAY.contains(&row.uri)
+        || PUBLISH_SIDE.contains(&row.uri)
         || matches!(row.expect_vis, Expect::NotChecked(m) if m == "whole-registry document; per-package visibility is not its gate")
 }
 
@@ -2460,7 +2552,92 @@ fn write_matrix() -> Vec<WriteRow> {
             vsix_publish_body,
         )
         .pkg("acme.ext"),
+        // ── huggingface (RFC 0058 phase 5) ──────────────────────────────────
+        // The probe reads the hosted store: the repository, its refs and the
+        // permitted caller's open upload tokens. The fixture is `local`, so
+        // the hybrid claim check (`huggingface:repo:claim`, §5.7) never runs
+        // here; it has its own tests in `hybrid_huggingface_registry.rs`.
+        WriteRow::new(
+            "huggingface",
+            Verb::Post,
+            "/proxy/reg/api/repos/create",
+            hf_create_body,
+        )
+        .pkg(HF_REPO),
+        WriteRow::new(
+            "huggingface",
+            Verb::Post,
+            "/proxy/reg/api/models/acme/pkg/branch/dev",
+            hf_empty_json,
+        )
+        .seeded()
+        .pkg(HF_REPO),
+        WriteRow::new(
+            "huggingface",
+            Verb::Post,
+            "/proxy/reg/api/models/acme/pkg/tag/main",
+            hf_tag_body,
+        )
+        .seeded()
+        .pkg(HF_REPO),
+        WriteRow::new(
+            "huggingface",
+            Verb::Post,
+            "/proxy/reg/acme/pkg.git/info/lfs/objects/batch",
+            hf_batch_body,
+        )
+        .seeded()
+        .pkg(HF_REPO),
+        WriteRow::new(
+            "huggingface",
+            Verb::Post,
+            "/proxy/reg/api/models/acme/pkg/commit/main",
+            hf_commit_body,
+        )
+        .seeded()
+        .pkg(HF_REPO),
     ]
+}
+
+fn hf_create_body() -> (Vec<u8>, &'static str) {
+    let body = json!({"name": "pkg", "organization": "acme", "type": "model"});
+    (serde_json::to_vec(&body).expect("body"), "application/json")
+}
+
+fn hf_empty_json() -> (Vec<u8>, &'static str) {
+    (b"{}".to_vec(), "application/json")
+}
+
+fn hf_tag_body() -> (Vec<u8>, &'static str) {
+    (br#"{"tag": "v1"}"#.to_vec(), "application/json")
+}
+
+/// `lfs.py:post_lfs_batch_info`'s body, one object.
+fn hf_batch_body() -> (Vec<u8>, &'static str) {
+    let oid = hex::encode(Sha256::digest(FIXTURE_BYTES));
+    let body = json!({
+        "operation": "upload",
+        "transfers": ["basic", "multipart"],
+        "objects": [{"oid": oid, "size": FIXTURE_BYTES.len()}],
+        "hash_algo": "sha256",
+        "ref": {"name": "main"},
+    });
+    (serde_json::to_vec(&body).expect("body"), "application/json")
+}
+
+/// A one-file commit, as `create_commit` streams it.
+fn hf_commit_body() -> (Vec<u8>, &'static str) {
+    use base64::Engine as _;
+    let content = base64::engine::general_purpose::STANDARD.encode(FIXTURE_BYTES);
+    let mut out = Vec::new();
+    for line in [
+        json!({"key": "header", "value": {"summary": "matrix", "description": ""}}),
+        json!({"key": "file", "value": {"content": content, "path": "a.txt", "encoding": "base64"}}),
+    ] {
+        out.extend(serde_json::to_vec(&line).expect("line"));
+        out.push(b'\n');
+    }
+    (out, "application/x-ndjson")
 }
 
 /// Build a local-mode registry denying anonymous everything, seeded per the row,
@@ -2495,7 +2672,11 @@ async fn write_app_for(row: &WriteRow) -> (impl TestService, StateProbe) {
         });
     }
 
-    if row.seed {
+    let mut hf = None;
+    if row.kind == "huggingface" {
+        hf_seed(&parts, if row.seed { row.name } else { "" }).await;
+        hf = Some(parts.proxy_svc.hot.read().await.huggingface_hosted.clone());
+    } else if row.seed {
         publish_fixture(&parts, row.name, row.version, (row.meta)(), None).await;
     }
     if let Some(principal) = row.seed_owner {
@@ -2527,6 +2708,7 @@ async fn write_app_for(row: &WriteRow) -> (impl TestService, StateProbe) {
     let probe = StateProbe {
         backend: parts.local_svc.backend.clone(),
         ownership,
+        hf,
     };
     let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
     (app, probe)
@@ -2543,6 +2725,8 @@ async fn write_app_for(row: &WriteRow) -> (impl TestService, StateProbe) {
 struct StateProbe {
     backend: Arc<dyn LocalRegistryBackend>,
     ownership: Option<Arc<dyn OwnershipPort>>,
+    /// A huggingface registry's hosted store, which no package version reflects.
+    hf: Option<Arc<dyn batlehub_core::ports::HuggingfaceRepoStore>>,
 }
 
 impl StateProbe {
@@ -2556,6 +2740,12 @@ impl StateProbe {
         if let Some(ownership) = &self.ownership {
             let owners = ownership.list_owners("reg", name).await.unwrap_or_default();
             out.push_str(&format!("{owners:?}"));
+        }
+        if let Some(hf) = &self.hf {
+            let repo = hf.repository("reg", name).await.ok().flatten();
+            let refs = hf.list_refs("reg", name).await.unwrap_or_default();
+            let open = hf.open_upload_tokens("user-1").await.unwrap_or_default();
+            out.push_str(&format!("{repo:?}{refs:?}{open}"));
         }
         out
     }
@@ -2738,7 +2928,20 @@ const WRITE_ROUTE_INVENTORY: &[(&str, &str, WriteCoverage)] = &[
     ("PUT", "/proxy/{registry}/nix/{hash}.narinfo", WriteCoverage::NoRow("the claiming half: it applies the coordinate gate, but only to a NAR this same publisher already parked, so it cannot be exercised alone. Covered by `local_nix_registry.rs`")),
     ("PUT", "/proxy/{registry}/{package}", WriteCoverage::Row),
     ("POST", "/proxy/{registry}/{repo}/git-upload-pack", WriteCoverage::NoWrite("git upload-pack (RFC 0056): a read over POST, as git's protocol has it; nothing is written by the request, and `git.rs` asserts its grants exactly as the GET's")),
-    ("POST", "/proxy/{registry}/api/{rt}/{repo}/paths-info/{rev}", WriteCoverage::NoWrite("huggingface `paths-info` (RFC 0058 §4.4): a read over POST, as the Hub has it, gated `releases:list` like `tree`; nothing is written, and `huggingface.rs` asserts its anonymous refusal, granted `200` and gated/private refusal")),
+    ("POST", "/proxy/{registry}/api/repos/create", WriteCoverage::Row),
+    ("POST", "/proxy/{registry}/api/validate-yaml", WriteCoverage::NoWrite("huggingface model-card check (RFC 0058 §16.5): parses the posted text's front matter and answers, reading and writing no repository; `local_huggingface_registry.rs` asserts its 200, 400 and the proxy-mode 405")),
+    ("POST", "/proxy/{registry}/api/{rt}/{repo}/branch/{branch}", WriteCoverage::Row),
+    ("POST", "/proxy/{registry}/api/{rt}/{repo}/tag/{revision}", WriteCoverage::Row),
+    ("POST", "/proxy/{registry}/api/{rt}/{repo}/preupload/{rev}", WriteCoverage::ReadRow),
+    ("POST", "/proxy/{registry}/{repo}.git/info/lfs/objects/batch", WriteCoverage::Row),
+    ("POST", "/proxy/{registry}/{repo}.git/info/lfs/objects/verify", WriteCoverage::NoWrite("huggingface LFS verify (RFC 0058 §4.4): a check over POST under `releases:publish`, nothing is written; `local_huggingface_registry.rs` asserts 404 before the upload and for an unreadable holder, 200 after it")),
+    ("POST", "/proxy/{registry}/api/{rt}/{repo}/commit/{rev}", WriteCoverage::Row),
+    ("POST", "/proxy/{registry}/v1/telemetry", WriteCoverage::NoWrite("write-shaped, writes nothing: `hf_xet`'s transfer telemetry as a registry host sends it, read to 64 KiB and dropped, forwarded nowhere (RFC 0058 §5.4.2 row 5); `huggingface_xet.rs` asserts the 204, the 413 and the 404 without a huggingface registry")),
+    ("PUT", "/proxy/{registry}/_upload/{part}", WriteCoverage::NoRow("huggingface upload part (RFC 0058 §5.6 P2): the upload token in the query is the only authority, no identity is read, so no grant row applies; `local_huggingface_registry.rs` asserts the missing/unknown token, Content-Length, order and post-completion refusals")),
+    ("POST", "/proxy/{registry}/_upload", WriteCoverage::NoRow("huggingface upload completion (RFC 0058 §5.6 P2): the upload token in the query is the only authority, no identity is read, so no grant row applies; `local_huggingface_registry.rs` asserts the parts check, the digest check and idempotence")),
+    ("POST", "/proxy/{registry}/api/{rt}/{repo}/super-squash/{branch}", WriteCoverage::NoWrite("huggingface super-squash: refused 405 for every caller, history is never rewritten here")),
+    ("DELETE", "/proxy/{registry}/api/{rt}/{repo}/{what}/{name}", WriteCoverage::NoWrite("huggingface branch/tag deletion: refused 405 for every caller, a ref is never deleted here")),
+    ("POST", "/proxy/{registry}/api/{rt}/{repo}/paths-info/{rev}", WriteCoverage::ReadRow),
     ("POST", "/proxy/{registry}/{repo}/git-receive-pack", WriteCoverage::NoWrite("git push: refused 403 unconditionally on a `[git]` registry, 404 elsewhere; this instance is a read-only mirror (RFC 0056 §4.2)")),
     ("PUT", "/proxy/{registry}/-/package/{package}/dist-tags/{tag}", WriteCoverage::NoWrite("declined unconditionally with 501: dist-tags are derived from the published version set here, so nothing is mutated for any caller. RFC 0015 §4.2 files the action itself under a future `npm:dist-tags:write`")),
     ("DELETE", "/proxy/{registry}/-/package/{package}/dist-tags/{tag}", WriteCoverage::NoWrite("declined unconditionally with 501, as the `add` half above")),

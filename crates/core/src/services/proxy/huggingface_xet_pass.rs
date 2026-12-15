@@ -1,0 +1,662 @@
+//! The file pass of the Xet read side (RFC 0058 §5.4.2, I2): the instance
+//! walks a file's reconstruction term by term, decompresses every chunk and
+//! hashes the reconstructed bytes with SHA-256; the ranges of the file's final
+//! block are answered only once that digest equals the tree's `lfs.oid`.
+//!
+//! - The pass is a lease in `hf_file_passes`, so one replica runs it per
+//!   file; its checkpoint (offset and the serialised SHA-256 state) is stored
+//!   every [`CHECKPOINT_BYTES`] or [`CHECKPOINT_EVERY`], and when it stops on
+//!   an error, so the next one resumes where it stopped.
+//! - It walks [`PASS_BLOCK`] at a time, from stored terms when every range of
+//!   the block is held, else from upstream, and fetches any range it lacks
+//!   itself (single-flight with the clients' fetches).
+//! - A mismatch purges every range the file's stored terms name and records
+//!   the verdict; held requests answer `502`.
+//! - §14 q40's residual stays: a read that ends before the final block, of a
+//!   file whose first pass has not ended, gets bytes that passed I1 only;
+//!   `batlehub_xet_unverified_partial_reads_total` counts them.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::StreamExt;
+use sha2::digest::common::hazmat::{SerializableState, SerializedState};
+use sha2::{Digest, Sha256};
+
+use crate::entities::Identity;
+use crate::error::CoreError;
+use crate::ports::{
+    HfCasToken, HfPassVerdict, HubOf, RegistryClient, XetHttpRange, XetReconstruction,
+};
+use crate::services::protocols::huggingface::chunk::RangeChecker;
+use crate::services::protocols::huggingface::tree_index::TreeLookup;
+
+use super::huggingface::hub_of;
+use super::huggingface_xet::{xorb_key, XetError};
+use super::ProxyService;
+
+/// How much of a file one upstream reconstruction of the pass covers.
+const PASS_BLOCK: u64 = 4 * 1024 * 1024 * 1024;
+/// The pass's lease, renewed at every checkpoint.
+const PASS_LEASE: Duration = Duration::from_secs(10 * 60);
+/// A checkpoint at least every this many bytes hashed…
+const CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
+/// …or this long, whichever comes first.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
+/// The format of the stored SHA-256 state: `sha2` 0.11's `SerializableState`
+/// of `Sha256`, as an upload's (RFC 0058 §5.6).
+const HASH_STATE_VERSION: i16 = 1;
+/// The identity the pass's own range fetches take transfer permits under.
+const PASS_IDENTITY: &str = "hf-xet-file-pass";
+/// A held request answers `503` after this, under `hf_xet`'s 300 s read
+/// timeout, and the client retries it.
+const HOLD_DEADLINE: Duration = Duration::from_secs(240);
+/// How often a held request reads the verdict.
+const HOLD_POLL: Duration = Duration::from_millis(250);
+/// How often a held request makes sure a pass runs (a dead replica's lease
+/// expires, and someone has to take it over).
+const HOLD_ENSURE: Duration = Duration::from_secs(15);
+/// Held requests per identity, and per file, on one replica.
+const HOLDS_PER_IDENTITY: u32 = 32;
+const HOLDS_PER_FILE: u32 = 256;
+
+/// The Xet state of one process: the passes it runs and the requests it
+/// holds. Counted per replica by guards released on drop (§14 q59).
+#[derive(Default)]
+pub(crate) struct XetLocal {
+    state: Arc<Mutex<LocalState>>,
+}
+
+#[derive(Default)]
+struct LocalState {
+    running: HashSet<(String, String)>,
+    by_file: HashMap<(String, String), u32>,
+    by_identity: HashMap<String, u32>,
+    by_registry: HashMap<String, u32>,
+}
+
+fn lock(m: &Mutex<LocalState>) -> std::sync::MutexGuard<'_, LocalState> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// One held request; its drop releases the counts.
+struct Hold {
+    state: Arc<Mutex<LocalState>>,
+    file: (String, String),
+    identity: String,
+}
+
+impl Hold {
+    fn gauge(s: &LocalState, registry: &str) {
+        let n = s.by_registry.get(registry).copied().unwrap_or(0);
+        metrics::gauge!("batlehub_xet_held_requests", "registry" => registry.to_owned())
+            .set(f64::from(n));
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut s = lock(&self.state);
+        if let Some(n) = s.by_file.get_mut(&self.file) {
+            *n = n.saturating_sub(1);
+        }
+        if let Some(n) = s.by_identity.get_mut(&self.identity) {
+            *n = n.saturating_sub(1);
+        }
+        if let Some(n) = s.by_registry.get_mut(&self.file.0) {
+            *n = n.saturating_sub(1);
+        }
+        Hold::gauge(&s, &self.file.0);
+    }
+}
+
+/// The running pass of this process for a file; its drop forgets it.
+struct Running {
+    state: Arc<Mutex<LocalState>>,
+    file: (String, String),
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&self.state).running.remove(&self.file);
+    }
+}
+
+impl XetLocal {
+    fn hold(&self, registry: &str, file: &str, identity: &str) -> Result<Hold, XetError> {
+        let key = (registry.to_owned(), file.to_owned());
+        let mut s = lock(&self.state);
+        let mine = s.by_identity.get(identity).copied().unwrap_or(0);
+        let theirs = s.by_file.get(&key).copied().unwrap_or(0);
+        if mine >= HOLDS_PER_IDENTITY || theirs >= HOLDS_PER_FILE {
+            return Err(XetError::Core(CoreError::TransferBusy(
+                "too many requests already wait for this file's verification; retry shortly"
+                    .to_owned(),
+            )));
+        }
+        *s.by_identity.entry(identity.to_owned()).or_default() += 1;
+        *s.by_file.entry(key.clone()).or_default() += 1;
+        *s.by_registry.entry(registry.to_owned()).or_default() += 1;
+        Hold::gauge(&s, registry);
+        Ok(Hold {
+            state: Arc::clone(&self.state),
+            file: key,
+            identity: identity.to_owned(),
+        })
+    }
+
+    /// `None` when this process already runs the pass of `file`.
+    fn start(&self, registry: &str, file: &str) -> Option<Running> {
+        let key = (registry.to_owned(), file.to_owned());
+        lock(&self.state)
+            .running
+            .insert(key.clone())
+            .then(|| Running {
+                state: Arc::clone(&self.state),
+                file: key,
+            })
+    }
+}
+
+/// What a pass needs to know about its file.
+pub(super) struct PassJob {
+    pub registry: String,
+    pub repository: String,
+    pub commit: String,
+    pub file: String,
+    pub size: u64,
+    pub lfs_oid: String,
+    pub client: Arc<dyn RegistryClient>,
+}
+
+/// `S-E` of a block, the key of its stored terms.
+pub(super) fn block_key(range: Option<XetHttpRange>) -> String {
+    range.map_or_else(|| "all".to_owned(), |r| format!("{}-{}", r.start, r.end))
+}
+
+fn load_state(stored: Option<&(Vec<u8>, i16)>) -> Result<Sha256, CoreError> {
+    let Some((bytes, version)) = stored else {
+        return Ok(Sha256::new());
+    };
+    let corrupt = || CoreError::Database("a file pass's hash state is unreadable".to_owned());
+    if *version != HASH_STATE_VERSION {
+        return Err(corrupt());
+    }
+    let state = SerializedState::<Sha256>::try_from(bytes.as_slice()).map_err(|_| corrupt())?;
+    Sha256::deserialize(&state).map_err(|_| corrupt())
+}
+
+pub(super) fn mismatch(file: &str) -> XetError {
+    XetError::Core(CoreError::IntegrityFailure(format!(
+        "the file with the Xet hash {file} does not hash to the SHA-256 its tree publishes; \
+         its cached ranges were purged"
+    )))
+}
+
+impl ProxyService {
+    /// The reconstruction of one block of `job`'s file: from the stored terms
+    /// when every range they name is held, else from upstream, whose terms
+    /// are stored and whose signed URLs are kept for the range fills.
+    pub(super) async fn hf_xet_doc(
+        &self,
+        registry: &str,
+        client: &dyn RegistryClient,
+        (repository, commit, file): (&str, &str, &str),
+        range: Option<XetHttpRange>,
+    ) -> Result<XetReconstruction, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let block = block_key(range);
+        let stored = store
+            .xet_terms(registry, file, &block)
+            .await
+            .map_err(XetError::Core)?
+            .and_then(|json| serde_json::from_str::<XetReconstruction>(&json).ok());
+        if let Some(doc) = stored {
+            if self.all_held(registry, &doc).await? {
+                return Ok(doc);
+            }
+        }
+        let doc = hub_of(client)?
+            .xet_reconstruction(repository, commit, file, range)
+            .await?
+            .ok_or(XetError::Unsatisfiable)?;
+        let mut bare = doc.clone();
+        for f in bare.xorbs.values_mut().flatten() {
+            f.url.clear();
+        }
+        let json = serde_json::to_string(&bare)
+            .map_err(|e| XetError::Core(CoreError::Cache(e.to_string())))?;
+        store
+            .put_xet_terms(registry, file, &block, &json)
+            .await
+            .map_err(XetError::Core)?;
+        self.remember_xorb_urls(registry, &doc).await?;
+        Ok(doc)
+    }
+
+    async fn all_held(&self, registry: &str, doc: &XetReconstruction) -> Result<bool, XetError> {
+        for (xorb, fetches) in &doc.xorbs {
+            for d in fetches.iter().flat_map(|f| &f.ranges) {
+                if !self
+                    .storage
+                    .exists(&xorb_key(registry, xorb, d.bytes))
+                    .await
+                    .map_err(XetError::Core)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The pass's job for `file` of the token's commit.
+    pub(super) async fn hf_xet_pass_job(
+        &self,
+        registry: &str,
+        (repository, commit): (&str, &str),
+        file: &str,
+    ) -> Result<PassJob, XetError> {
+        let (client, _) = self.hf_client(registry).await?;
+        let index = self.hot.read().await.huggingface_tree_index.clone();
+        let hub = HubOf(Arc::clone(&client));
+        let (found, _) = index
+            .lookup_xet(&hub, registry, repository, commit, file)
+            .await?;
+        let TreeLookup::Entry(entry) = found else {
+            return Err(XetError::Forbidden(format!(
+                "no file of {repository} at {commit} has the Xet hash {file}"
+            )));
+        };
+        let lfs_oid = entry.lfs_oid.ok_or_else(|| {
+            XetError::Forbidden(format!(
+                "{} has no lfs.oid to verify it against",
+                entry.path
+            ))
+        })?;
+        Ok(PassJob {
+            registry: registry.to_owned(),
+            repository: repository.to_owned(),
+            commit: commit.to_owned(),
+            file: file.to_owned(),
+            size: entry.size,
+            lfs_oid: lfs_oid.to_ascii_lowercase(),
+            client,
+        })
+    }
+
+    /// Start the pass of `job`'s file in the background, unless this process
+    /// already runs it; the lease decides between replicas.
+    pub(super) fn hf_xet_spawn_pass(&self, job: PassJob) {
+        let Some(running) = self.fills.xet().start(&job.registry, &job.file) else {
+            return;
+        };
+        let svc = self.clone();
+        let pass = async move {
+            let _running = running;
+            if let Err(e) = svc.hf_xet_run_pass(&job).await {
+                tracing::warn!(
+                    registry = job.registry,
+                    file = job.file,
+                    error = ?e,
+                    "xet: the file pass stopped; the next request resumes it"
+                );
+            }
+        };
+        tokio::spawn(pass);
+    }
+
+    /// Run the pass of `file` (of `repository` at `commit`) here, to its end
+    /// or its first error: the verdict, or `None` when another holder runs it
+    /// or it already ended.
+    pub async fn hf_xet_file_pass(
+        &self,
+        registry: &str,
+        (repository, commit): (&str, &str),
+        file: &str,
+    ) -> Result<Option<HfPassVerdict>, XetError> {
+        let job = self
+            .hf_xet_pass_job(registry, (repository, commit), file)
+            .await?;
+        self.hf_xet_run_pass(&job).await
+    }
+
+    async fn hf_xet_run_pass(&self, job: &PassJob) -> Result<Option<HfPassVerdict>, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let holder = self.fills.holder().to_owned();
+        let Some(cp) = store
+            .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE)
+            .await
+            .map_err(XetError::Core)?
+        else {
+            return Ok(None);
+        };
+        let mut sha = load_state(cp.sha_state.as_ref()).map_err(XetError::Core)?;
+        let mut offset = cp.offset;
+        let kept = match self.walk(job, &holder, &mut sha, &mut offset).await {
+            Ok(kept) => kept,
+            // A range upstream served malformed (I1), or a held one that no
+            // longer decodes: retrying cannot verify this file, so it fails
+            // like a digest mismatch and its held requests are answered.
+            Err(XetError::Core(CoreError::IntegrityFailure(why))) => {
+                tracing::warn!(
+                    registry = job.registry,
+                    repository = job.repository,
+                    file = job.file,
+                    why,
+                    "xet: a range of the file is malformed; its ranges are purged"
+                );
+                return self.end_pass(job, &holder, HfPassVerdict::Mismatch).await;
+            }
+            Err(e) => {
+                // Keep what was hashed and let the next request take over.
+                let state = sha.serialize().to_vec();
+                if let Err(c) = store
+                    .checkpoint_file_pass(
+                        &job.registry,
+                        &job.file,
+                        &holder,
+                        Duration::ZERO,
+                        (offset, &state, HASH_STATE_VERSION),
+                    )
+                    .await
+                {
+                    tracing::warn!(error = %c, "xet: a stopped pass's checkpoint was not stored");
+                }
+                return Err(e);
+            }
+        };
+        if !kept {
+            return Ok(None);
+        }
+        let computed = hex::encode(sha.finalize());
+        let verdict = if offset == job.size && computed == job.lfs_oid {
+            HfPassVerdict::Verified
+        } else {
+            HfPassVerdict::Mismatch
+        };
+        if verdict == HfPassVerdict::Mismatch {
+            tracing::warn!(
+                registry = job.registry,
+                repository = job.repository,
+                file = job.file,
+                expected = job.lfs_oid,
+                computed,
+                hashed = offset,
+                size = job.size,
+                "xet: the file does not hash to its lfs.oid; its ranges are purged"
+            );
+        }
+        self.end_pass(job, &holder, verdict).await
+    }
+
+    /// Record `verdict` under `holder`'s lease, purging the file's ranges
+    /// first on a mismatch.
+    async fn end_pass(
+        &self,
+        job: &PassJob,
+        holder: &str,
+        verdict: HfPassVerdict,
+    ) -> Result<Option<HfPassVerdict>, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        if verdict == HfPassVerdict::Mismatch {
+            self.purge_file(&job.registry, &job.file).await;
+        }
+        if !store
+            .finish_file_pass(&job.registry, &job.file, holder, verdict)
+            .await
+            .map_err(XetError::Core)?
+        {
+            return Ok(None);
+        }
+        metrics::counter!("batlehub_xet_file_pass_total",
+            "registry" => job.registry.clone(), "outcome" => verdict.as_str())
+        .increment(1);
+        tracing::info!(
+            registry = job.registry,
+            repository = job.repository,
+            file = job.file,
+            outcome = verdict.as_str(),
+            "xet: file pass ended"
+        );
+        Ok(Some(verdict))
+    }
+
+    /// Hash the file from `offset` to its end; `Ok(false)` when the lease
+    /// was lost to another holder.
+    async fn walk(
+        &self,
+        job: &PassJob,
+        holder: &str,
+        sha: &mut Sha256,
+        offset: &mut u64,
+    ) -> Result<bool, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let (mut since, mut at) = (0u64, tokio::time::Instant::now());
+        while *offset < job.size {
+            let end = offset.saturating_add(PASS_BLOCK).min(job.size) - 1;
+            let block = XetHttpRange {
+                start: *offset,
+                end,
+            };
+            let doc = self
+                .hf_xet_doc(
+                    &job.registry,
+                    job.client.as_ref(),
+                    (&job.repository, &job.commit, &job.file),
+                    Some(block),
+                )
+                .await?;
+            let before = *offset;
+            let mut skip = doc.offset_into_first_range;
+            for term in &doc.terms {
+                // Into a copy: a term that fails half-way must leave the
+                // checkpoint's state at the term's start.
+                let mut next = sha.clone();
+                let n = self
+                    .hash_term(&job.registry, &doc, term, &mut skip, &mut next)
+                    .await?;
+                *sha = next;
+                *offset += n;
+                since += n;
+                if since >= CHECKPOINT_BYTES || at.elapsed() >= CHECKPOINT_EVERY {
+                    let state = sha.serialize().to_vec();
+                    if !store
+                        .checkpoint_file_pass(
+                            &job.registry,
+                            &job.file,
+                            holder,
+                            PASS_LEASE,
+                            (*offset, &state, HASH_STATE_VERSION),
+                        )
+                        .await
+                        .map_err(XetError::Core)?
+                    {
+                        return Ok(false);
+                    }
+                    (since, at) = (0, tokio::time::Instant::now());
+                }
+            }
+            if *offset == before {
+                return Err(XetError::Core(CoreError::Registry(format!(
+                    "the reconstruction of {} at {} named no byte",
+                    job.file, block.start
+                ))));
+            }
+        }
+        Ok(true)
+    }
+
+    /// Hash one term's bytes, after the first `skip` of them; the number of
+    /// bytes hashed.
+    async fn hash_term(
+        &self,
+        registry: &str,
+        doc: &XetReconstruction,
+        term: &crate::ports::XetTerm,
+        skip: &mut u64,
+        sha: &mut Sha256,
+    ) -> Result<u64, XetError> {
+        let d = doc
+            .xorbs
+            .get(&term.hash)
+            .into_iter()
+            .flatten()
+            .flat_map(|f| &f.ranges)
+            .find(|d| d.chunks.start <= term.range.start && term.range.end <= d.chunks.end)
+            .ok_or_else(|| {
+                XetError::Core(CoreError::Registry(format!(
+                    "no range of xorb {} holds chunks {}..{}",
+                    term.hash, term.range.start, term.range.end
+                )))
+            })?;
+        let key = xorb_key(registry, &term.hash, d.bytes);
+        let mut stream = self
+            .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
+            .await?;
+        let first = (term.range.start - d.chunks.start) as usize;
+        let last = (term.range.end - d.chunks.start) as usize;
+        let mut checker = RangeChecker::default();
+        let mut hashed = 0u64;
+        let bad = |e: String| XetError::Core(CoreError::IntegrityFailure(e));
+        while let Some(piece) = stream.next().await {
+            let piece = piece.map_err(XetError::Core)?;
+            checker
+                .feed_each(&piece, |idx, chunk| {
+                    if (first..last).contains(&idx) {
+                        let from = (*skip).min(chunk.len() as u64) as usize;
+                        *skip -= from as u64;
+                        let rest = chunk.get(from..).unwrap_or_default();
+                        sha.update(rest);
+                        hashed += rest.len() as u64;
+                    }
+                })
+                .map_err(|e| bad(e.to_string()))?;
+        }
+        checker.finish().map_err(|e| bad(e.to_string()))?;
+        Ok(hashed)
+    }
+
+    /// Delete every range the stored terms of `file` name.
+    ///
+    /// shortcut: a range also named by another, verified file is purged too
+    /// and fetched again on its next read (same bytes, content-addressed);
+    /// keep a per-range verified mark if that refetch ever costs.
+    async fn purge_file(&self, registry: &str, file: &str) {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let docs = match store.xet_terms_of(registry, file).await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(registry, file, error = %e, "xet: the purge found no terms");
+                return;
+            }
+        };
+        let mut keys = HashSet::new();
+        for doc in docs
+            .iter()
+            .filter_map(|j| serde_json::from_str::<XetReconstruction>(j).ok())
+        {
+            for (xorb, fetches) in &doc.xorbs {
+                for d in fetches.iter().flat_map(|f| &f.ranges) {
+                    keys.insert(xorb_key(registry, xorb, d.bytes));
+                }
+            }
+        }
+        for key in keys {
+            if let Err(e) = self.storage.delete(&key).await {
+                tracing::warn!(key, error = %e, "xet: a range of a mismatched file was not purged");
+                continue;
+            }
+            if let Err(e) = self.artifact_meta.delete_artifact_meta(&key).await {
+                tracing::warn!(key, error = %e, "xet: a purged range's cache row was not deleted");
+            }
+        }
+    }
+
+    /// Hold a request for a range of `file`'s final block until the file's
+    /// pass ends: `Ok` once verified, `502` on a mismatch, `503` after
+    /// [`HOLD_DEADLINE`] or above the hold caps.
+    pub(super) async fn hf_xet_hold(
+        &self,
+        row: &HfCasToken,
+        file: &str,
+        who: &Identity,
+    ) -> Result<(), XetError> {
+        let registry = row.registry.as_str();
+        let who = who.user_id.as_deref().unwrap_or("anonymous");
+        let _hold = self.fills.xet().hold(registry, file, who)?;
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let start = tokio::time::Instant::now();
+        let mut ensure_at = start;
+        loop {
+            let verdict = store
+                .file_pass(registry, file)
+                .await
+                .map_err(XetError::Core)?
+                .and_then(|p| p.verdict);
+            match verdict {
+                Some(HfPassVerdict::Verified) => return Ok(()),
+                Some(HfPassVerdict::Mismatch) => return Err(mismatch(file)),
+                None => {}
+            }
+            let now = tokio::time::Instant::now();
+            if now >= ensure_at {
+                match self
+                    .hf_xet_pass_job(registry, (&row.repository, &row.commit), file)
+                    .await
+                {
+                    Ok(job) => self.hf_xet_spawn_pass(job),
+                    Err(e) => {
+                        tracing::warn!(registry, file, error = ?e, "xet: no pass to hold for")
+                    }
+                }
+                ensure_at = now + HOLD_ENSURE;
+            }
+            if now.duration_since(start) >= HOLD_DEADLINE {
+                return Err(XetError::Core(CoreError::TransferBusy(
+                    "this file is still being verified; retry shortly".to_owned(),
+                )));
+            }
+            tokio::time::sleep(HOLD_POLL).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holds_are_capped_per_identity_and_released_on_drop() {
+        let local = XetLocal::default();
+        let held: Vec<_> = (0..HOLDS_PER_IDENTITY)
+            .map(|_| local.hold("hf", "f", "alice").expect("under the cap"))
+            .collect();
+        assert!(local.hold("hf", "f", "alice").is_err());
+        assert!(local.hold("hf", "f", "bob").is_ok());
+        drop(held);
+        assert!(local.hold("hf", "f", "alice").is_ok());
+    }
+
+    #[test]
+    fn a_pass_runs_once_per_process_until_it_ends() {
+        let local = XetLocal::default();
+        let running = local.start("hf", "f").expect("first");
+        assert!(local.start("hf", "f").is_none());
+        assert!(local.start("hf", "g").is_some());
+        drop(running);
+        assert!(local.start("hf", "f").is_some());
+    }
+
+    #[test]
+    fn a_stored_state_resumes_the_digest() {
+        let mut a = Sha256::new();
+        a.update(b"hello ");
+        let stored = (a.serialize().to_vec(), HASH_STATE_VERSION);
+        let mut b = load_state(Some(&stored)).expect("loads");
+        b.update(b"world");
+        assert_eq!(b.finalize(), Sha256::digest(b"hello world"));
+        assert!(load_state(Some(&(stored.0, 2))).is_err());
+    }
+}

@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/high-availability.md
-sourceHash: ad544b988802d363
+sourceHash: 1b966ea3ba97524c
 ---
 
 # Haute disponibilité

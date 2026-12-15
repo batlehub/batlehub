@@ -88,6 +88,9 @@ pub struct FillCoordinator {
     /// The process's transfer budget (RFC 0058 §5.3 L5), which the fills of
     /// the kinds that take permits draw from.
     budget: Arc<TransferBudget>,
+    /// The Xet file passes this process runs and the requests it holds for
+    /// them (RFC 0058 §5.4.2 I2): counted per replica, never shared.
+    xet: super::huggingface_xet_pass::XetLocal,
 }
 
 impl Default for FillCoordinator {
@@ -113,6 +116,7 @@ impl FillCoordinator {
             leases,
             holder,
             budget: TransferBudget::new(permits_for(None, None)),
+            xet: super::huggingface_xet_pass::XetLocal::default(),
         }
     }
 
@@ -123,8 +127,21 @@ impl FillCoordinator {
         self
     }
 
-    pub(super) fn budget(&self) -> &Arc<TransferBudget> {
+    pub fn budget(&self) -> &Arc<TransferBudget> {
         &self.budget
+    }
+
+    /// The lease a xorb range's staging takes, as a fill's (RFC 0058 §5.4.2).
+    pub(super) fn leases(&self) -> &Arc<dyn FillLeases> {
+        &self.leases
+    }
+
+    pub(super) fn holder(&self) -> &str {
+        &self.holder
+    }
+
+    pub(super) fn xet(&self) -> &super::huggingface_xet_pass::XetLocal {
+        &self.xet
     }
 
     /// Whether a fill for `key` runs in this process: a request that would

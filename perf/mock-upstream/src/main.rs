@@ -102,6 +102,12 @@ struct Args {
     /// Cut every full-body answer, not only the first.
     #[arg(long)]
     hf_reset_every: bool,
+
+    /// Size in bytes of `soak-hf/xet/model.safetensors`, served over the
+    /// mock CAS (RFC 0058 §5.4.2, heavy cases 20–27). Hashed at startup like
+    /// `--hf-big-bytes`; xorbs are encoded per request, never held.
+    #[arg(long, default_value = "9000001")]
+    hf_xet_bytes: u64,
 }
 
 #[actix_web::main]
@@ -119,7 +125,10 @@ async fn main() -> std::io::Result<()> {
     // is that generating it is not what gets measured.
     let repodata = web::Data::new(protocols::conda::RepodataCache::default());
     let started = std::time::Instant::now();
-    let hf_big = web::Data::new(protocols::huggingface::Big::new(args.hf_big_bytes));
+    let hf_big = web::Data::new(protocols::huggingface::Big::new(
+        args.hf_big_bytes,
+        args.hf_xet_bytes,
+    ));
     println!(
         "hf big file: {} bytes, sha256 in {:.1}s",
         args.hf_big_bytes,

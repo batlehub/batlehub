@@ -50,6 +50,10 @@ zstd = "0.13"
 # the age gate — so the mock has to produce the real shape, not random bytes.
 flate2 = "1"
 tar = "0.4"
+# The mock CAS (`hf_xet.rs`) serialises xorb chunks in the real format: LZ4
+# frames, the encoder the instance's decoder (`lz4_flex` in batlehub-core)
+# is pinned against. Same version line as the workspace root.
+lz4_flex = "0.14.2"
 
 # Its own workspace, so the root's [patch.crates-io] does not reach it: the same
 # cookie shim (RUSTSEC-2026-0594, actix-web 4 still requires cookie ^0.16).

@@ -182,6 +182,48 @@ impl SbomService {
         self.store(sboms).await
     }
 
+    /// Record the licence a version declares outside any archive (a hosted
+    /// model card's `license:`, RFC 0058 §5.5), where `license_gate` and the
+    /// Explorer read a licence: a CycloneDX document with no dependencies.
+    pub async fn record_declared_license(
+        &self,
+        id: &crate::entities::PackageId,
+        (registry_type, artifact_key): (&str, &str),
+        license: &str,
+    ) -> Result<(), CoreError> {
+        let meta = PackageMetadata {
+            id: id.clone(),
+            published_at: Some(Utc::now()),
+            download_url: None,
+            checksum: None,
+            is_signed: None,
+            extra: serde_json::Value::Null,
+            cache_control: None,
+        };
+        let format = SbomFormat::CycloneDx;
+        self.repo
+            .upsert_sbom(ArtifactSbom {
+                id: Uuid::new_v4(),
+                artifact_key: artifact_key.to_owned(),
+                registry: id.registry.clone(),
+                package_name: id.name.clone(),
+                version: id.version.clone(),
+                spec_version: format.spec_version().to_owned(),
+                document: generate::generate_cyclonedx(
+                    &meta,
+                    artifact_key,
+                    &[],
+                    registry_type,
+                    Some(license),
+                ),
+                format,
+                source: SbomSource::Extracted,
+                created_at: Utc::now(),
+                license: Some(license.to_owned()),
+            })
+            .await
+    }
+
     /// Persist SBOMs built by [`Self::build_for_published`].
     pub async fn store(&self, sboms: Vec<ArtifactSbom>) -> Result<(), CoreError> {
         for sbom in sboms {

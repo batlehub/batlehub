@@ -8,10 +8,10 @@ use super::{AppConfig, RegistryConfig, RegistryMode};
 use crate::schema::registry::{HuggingfaceAccess, HuggingfaceConfig, HuggingfacePolicy};
 
 impl AppConfig {
-    /// The hard errors of RFC 0058 §4.3 that phase 1 can check. Not yet here:
-    /// the transfer-budget minimum (it needs the budget), and the
-    /// `[server.signed_urls]` key, which only the Xet routes of phase 7 read.
+    /// The hard errors of RFC 0058 §4.3; the transfer-budget minimum is in
+    /// `memory.rs`, beside the budget.
     pub(super) fn validate_registry_huggingface(
+        &self,
         registry: &RegistryConfig,
         kind: RegistryKind,
     ) -> Result<()> {
@@ -86,14 +86,14 @@ impl AppConfig {
                 HuggingfacePolicy::HUB_FILE_LIMIT_BYTES
             );
         }
-        // shortcut: RFC 0058 §15 phase 1 cap, lifted with the Xet read side in
-        // phase 7.
-        if max > hf.xet_above_bytes {
+        // The xorb URLs of §5.4.2 are signed with this key (§14 q59). A local
+        // registry serves no Xet (its files stop at xet_above_bytes), so only
+        // a registry that reads the Hub needs it.
+        if registry.mode != RegistryMode::Local && self.server.signed_urls.is_none() {
             bail!(
-                "registry '{name}': max_artifact_size_bytes = {max} is above xet_above_bytes = \
-                 {}: files above xet_above_bytes are served over Xet, which this release does \
-                 not serve yet, so set max_artifact_size_bytes at most to xet_above_bytes",
-                hf.xet_above_bytes
+                "registry '{name}': a huggingface registry that reads the Hub needs a \
+                 [server.signed_urls] secret: the Xet read side signs every xorb URL it hands \
+                 out with it"
             );
         }
         if registry
@@ -109,10 +109,7 @@ impl AppConfig {
         Ok(())
     }
 
-    /// The `huggingface.*` warnings of RFC 0058 §4.3 that phase 1 can raise.
-    /// `huggingface.xet-only-above-ceiling` cannot fire while validation caps
-    /// `max_artifact_size_bytes` at `xet_above_bytes`; `publish-without-quota`
-    /// comes with publishing (phase 5).
+    /// The `huggingface.*` warnings of RFC 0058 §4.3.
     pub(super) fn huggingface_warnings(&self, out: &mut Vec<ConfigWarning>) {
         for (index, reg) in self.registries.iter().enumerate() {
             if reg.registry_type != RegistryKind::Huggingface {
@@ -126,13 +123,51 @@ impl AppConfig {
                 .unwrap_or_else(HuggingfaceConfig::default);
             let reads_upstream = reg.mode != RegistryMode::Local;
             if reads_upstream && reg.upstream_auth.is_none() {
+                // The Hub answers an anonymous caller `401` for a name it does
+                // not have, which the claim check cannot read (§5.7).
+                let hybrid = if reg.mode == RegistryMode::Hybrid {
+                    "; and creating a repository here answers 503 unless the creator holds \
+                     huggingface:repo:claim, because the Hub's 401 cannot tell a free name \
+                     from a hidden one without a token whoami-v2 accepts"
+                } else {
+                    ""
+                };
                 out.push(ConfigWarning::new(
                     warnings::HUGGINGFACE_ANONYMOUS_UPSTREAM,
                     at("upstream_auth"),
                     format!(
                         "registry '{name}' reads the Hub anonymously: gated and private \
                          repositories answer 401, and the anonymous rate limit is shared with \
-                         everything else behind this site's address"
+                         everything else behind this site's address{hybrid}"
+                    ),
+                ));
+            }
+            if let Some(max) = reg
+                .max_artifact_size_bytes
+                .filter(|m| *m > hf.xet_above_bytes)
+            {
+                out.push(ConfigWarning::new(
+                    warnings::HUGGINGFACE_XET_ONLY_ABOVE_CEILING,
+                    at("max_artifact_size_bytes"),
+                    format!(
+                        "registry '{name}' admits files up to {max} bytes, above xet_above_bytes \
+                         = {}: those reach only clients with hf_xet (the default install); with \
+                         HF_HUB_DISABLE_XET=1 the client refuses them as too large for the \
+                         regular download method",
+                        hf.xet_above_bytes
+                    ),
+                ));
+            }
+            let publishes = reg.mode != RegistryMode::Proxy;
+            if publishes && reg.quota.is_none() && reg.namespaces.iter().all(|n| n.quota.is_none())
+            {
+                out.push(ConfigWarning::new(
+                    warnings::HUGGINGFACE_PUBLISH_WITHOUT_QUOTA,
+                    at("quota"),
+                    format!(
+                        "registry '{name}' takes publishes with no quota on it or any of its \
+                         namespaces: one upload_folder of a 70B checkpoint is 140 GB, and staged \
+                         bytes are bounded only by their 24 h lifetime"
                     ),
                 ));
             }
@@ -200,6 +235,9 @@ mod tests {
         [server]
         host = "127.0.0.1"
         port = 8080
+
+        [server.signed_urls]
+        secret = "0123456789abcdef0123456789abcdef"
     "#;
 
     fn parse(extra: &str) -> std::result::Result<AppConfig, String> {
@@ -318,22 +356,43 @@ mod tests {
         assert!(err.contains("the Hub's own per-file limit"), "{err}");
     }
 
+    /// RFC 0058 §15 row 7: the phase-1 cap is lifted, with the warning.
     #[test]
-    fn the_phase_one_cap_refuses_a_limit_above_xet_above_bytes() {
-        let err = refused(
+    fn a_limit_above_xet_above_bytes_is_admitted_and_warned() {
+        let xet_only =
+            |c: &[String]| c.contains(&warnings::HUGGINGFACE_XET_ONLY_ABOVE_CEILING.to_owned());
+        assert!(xet_only(&codes(&format!(
             "[[registries]]\nname = \"hf\"\ntype = \"huggingface\"\n\
-             max_artifact_size_bytes = 500_000_000_000\n",
+             max_artifact_size_bytes = 500_000_000_000\n{QUIET}"
+        ))));
+        assert!(xet_only(&codes(&hf(&format!(
+            "{QUIET}[registries.huggingface]\nxet_above_bytes = 1_000"
+        )))));
+        // At the threshold: nothing to say.
+        assert!(!xet_only(&codes(&hf(QUIET))));
+    }
+
+    /// §4.3, §14 q59: the xorb URLs are signed with `[server.signed_urls]`.
+    #[test]
+    fn a_registry_reading_the_hub_without_a_signing_key_is_refused() {
+        let toml = format!(
+            "[database]\ntype = \"postgresql\"\nurl = \"postgresql://localhost/test\"\n\
+             [storage]\ntype = \"filesystem\"\npath = \"/tmp/t\"\n\
+             [server]\nhost = \"127.0.0.1\"\nport = 8080\n{}",
+            hf("")
         );
-        assert!(err.contains("not serve yet"), "{err}");
-        let err = refused(&hf("[registries.huggingface]\nxet_above_bytes = 1_000"));
-        assert!(err.contains("above xet_above_bytes = 1000"), "{err}");
-        // At the threshold is admitted.
-        parse(&hf(
-            "[registries.huggingface]\nxet_above_bytes = 50_000_000_000",
-        ))
-        .expect("parses")
-        .validate()
-        .expect("valid");
+        let cfg = toml::from_str::<AppConfig>(&toml).expect("parses");
+        let err = cfg.validate().expect_err("refused").to_string();
+        assert!(err.contains("needs a [server.signed_urls] secret"), "{err}");
+        // A local registry serves no Xet and needs none.
+        let local = toml.replace(
+            "max_artifact_size_bytes",
+            "mode = \"local\"\nmax_artifact_size_bytes",
+        );
+        toml::from_str::<AppConfig>(&local)
+            .expect("parses")
+            .validate()
+            .expect("valid");
     }
 
     #[test]
@@ -437,5 +496,19 @@ mod tests {
         let c = codes(&hf("mode = \"local\""));
         assert!(!c.contains(&warnings::HUGGINGFACE_ANONYMOUS_UPSTREAM.to_owned()));
         assert!(!c.contains(&warnings::HUGGINGFACE_UNBOUNDED_CACHE.to_owned()));
+    }
+
+    #[test]
+    fn a_publishing_registry_without_a_quota_is_warned() {
+        let quota =
+            |c: &[String]| c.contains(&warnings::HUGGINGFACE_PUBLISH_WITHOUT_QUOTA.to_owned());
+        assert!(quota(&codes(&hf("mode = \"local\""))));
+        assert!(quota(&codes(&hf(&format!(
+            "mode = \"hybrid\"\nupstreams = [\"https://huggingface.co\"]\n{QUIET}"
+        )))));
+        assert!(!quota(&codes(&hf(QUIET))));
+        let ns_quota = "mode = \"local\"\n[[registries.namespaces]]\nmatch = \"acme\"\n\
+             [registries.namespaces.quota]\nmax_storage_bytes_per_user = 1";
+        assert!(!quota(&codes(&hf(ns_quota))));
     }
 }

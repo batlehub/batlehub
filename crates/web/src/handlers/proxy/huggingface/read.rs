@@ -1,8 +1,8 @@
 //! The read routes of RFC 0058 §4.4, in the order §5.2 fixes: the canonical
 //! name, the grant on it, the ref, the commit's metadata, the policy, the
 //! answer. Every other `/api/…` path, the search included, falls to the
-//! kind scope's `404`; the write routes are not registered in phase 1, so a
-//! `POST /api/repos/create` is that same `404`.
+//! kind scope's `404`. On a `hybrid` registry each route first asks
+//! [`hosted`] which side owns the repository (§5.7).
 //!
 //! A refusal is `403` with its reason in `X-Error-Message` and the usual JSON
 //! body, and never an `X-Error-Code`: the codes `huggingface_hub` knows would
@@ -27,8 +27,8 @@ use utoipa::ToSchema;
 use batlehub_core::{
     entities::{Action, HuggingfaceRepoType, PackageId},
     error::CoreError,
-    ports::{DocumentKind, HfError, HfTreeEntry, HfTreeQuery, HfUpstreamRefusal},
-    services::{ByteRange, HfCommit, HfWarning, ProxyRequest, ProxyService},
+    ports::{is_xet_hash, DocumentKind, HfError, HfTreeEntry, HfTreeQuery, HfUpstreamRefusal},
+    services::{ByteRange, HfCommit, HfWarning, LocalRegistryService, ProxyRequest, ProxyService},
 };
 
 use crate::error::AppError;
@@ -37,18 +37,19 @@ use crate::handlers::proxy::common::{
     forge_ref_headers, proxy_answer, proxy_stream, registry_public_base,
 };
 use crate::handlers::schemas::{ArtifactBytes, UpstreamDocument};
+use crate::RegistryModeMap;
 
 /// The most of a `paths-info` body read before it is parsed.
 const PATHS_INFO_BODY_MAX: usize = 1024 * 1024;
 /// The most paths one `paths-info` names (§6.4).
 const PATHS_INFO_MAX: usize = 1_000;
 /// The longest `tree` cursor forwarded (§6.4).
-const CURSOR_MAX: usize = 1024;
+pub(super) const CURSOR_MAX: usize = 1024;
 /// The longest message put in a header.
 const HEADER_TEXT_MAX: usize = 512;
 
 /// Why a route did not answer `200`.
-enum Fail {
+pub(super) enum Fail {
     App(AppError),
     /// Upstream's own refusal, whose code a not-found keeps.
     Hub(HfUpstreamRefusal),
@@ -76,7 +77,7 @@ impl From<HfError> for Fail {
 }
 
 /// A header value from free text: printable ASCII only, bounded.
-fn header_text(text: &str) -> HeaderValue {
+pub(super) fn header_text(text: &str) -> HeaderValue {
     let clean: String = text
         .chars()
         .map(|c| {
@@ -103,7 +104,7 @@ fn not_found_code(message: &str) -> Option<&'static str> {
 const X_ERROR_MESSAGE: HeaderName = HeaderName::from_static("x-error-message");
 const X_ERROR_CODE: HeaderName = HeaderName::from_static("x-error-code");
 
-fn fail_response(fail: Fail) -> HttpResponse {
+pub(super) fn fail_response(fail: Fail) -> HttpResponse {
     let (error, code) = match fail {
         Fail::App(e) => {
             let code = (e.status == StatusCode::NOT_FOUND)
@@ -144,7 +145,7 @@ fn fail_response(fail: Fail) -> HttpResponse {
 }
 
 /// Every route's answer: the success, or the failure in the Hub's shape.
-fn respond(result: Result<HttpResponse, Fail>) -> HttpResponse {
+pub(super) fn respond(result: Result<HttpResponse, Fail>) -> HttpResponse {
     result.unwrap_or_else(fail_response)
 }
 
@@ -181,7 +182,7 @@ fn valid_segment(seg: &str) -> bool {
 
 /// The repository a request names: its type, and the package name every rule
 /// and grant reads (`datasets/` kept on a dataset, §4.2).
-fn repo_name(rt: &str, id: &str) -> Result<(HuggingfaceRepoType, String), AppError> {
+pub(super) fn repo_name(rt: &str, id: &str) -> Result<(HuggingfaceRepoType, String), AppError> {
     let kind = match rt {
         "models" => HuggingfaceRepoType::Model,
         "datasets" => HuggingfaceRepoType::Dataset,
@@ -204,14 +205,49 @@ fn repo_name(rt: &str, id: &str) -> Result<(HuggingfaceRepoType, String), AppErr
 
 /// A revision or a file path as decoded once by the router: no traversal,
 /// and no `?` or `#` that would move the upstream URL (§7.3).
-fn validate_part(what: &str, value: &str) -> Result<(), AppError> {
+pub(super) fn validate_part(what: &str, value: &str) -> Result<(), AppError> {
     batlehub_core::services::validate_path_safe(what, value)?;
     batlehub_core::services::reject_url_delimiters("huggingface", "", value, None)?;
     Ok(())
 }
 
+/// Whether `rt`/`id` is answered from this instance's own repositories: on a
+/// `local` registry always (RFC 0058 §4.2), on a `hybrid` one when the
+/// repository was created here, and never a mix in one repository (§5.7). A
+/// name that does not parse goes to the proxy path, which refuses it.
+pub(super) async fn hosted(
+    modes: &RegistryModeMap,
+    local: &LocalRegistryService,
+    registry: &str,
+    (rt, id): (&str, &str),
+) -> bool {
+    use batlehub_config::schema::RegistryMode;
+    match modes.get(registry) {
+        RegistryMode::Local => true,
+        RegistryMode::Proxy => false,
+        RegistryMode::Hybrid => {
+            let Ok((_, name)) = repo_name(rt, id) else {
+                return false;
+            };
+            // A store that cannot answer sends the request to the hosted
+            // side, whose own read of it fails with the store's `503`:
+            // never to the Hub, which might serve a name created here.
+            local.hf_is_hosted(registry, &name).await.unwrap_or(true)
+        }
+    }
+}
+
+/// `datasets/org/name` or `org/name`, as `resolve` and the LFS routes spell
+/// a repository, split into the API's `(rt, id)`.
+fn split_repo(repo: &str) -> (&str, &str) {
+    match repo.strip_prefix("datasets/") {
+        Some(id) => ("datasets", id),
+        None => ("models", repo),
+    }
+}
+
 /// The registry serves this repository type.
-async fn require_type(
+pub(super) async fn require_type(
     svc: &ProxyService,
     registry: &str,
     kind: HuggingfaceRepoType,
@@ -406,21 +442,29 @@ pub async fn hf_revision(
     path: web::Path<(String, String, String, String)>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
     let (registry, rt, id, rev) = path.into_inner();
+    if hosted(&modes, &local, &registry, (&rt, &id)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        return respond(
+            super::hosted::revision(services, &identity, &req, &registry, &rt, &id, &rev).await,
+        );
+    }
     respond(revision_document(&svc, &identity, &req, &registry, &rt, &id, &rev).await)
 }
 
 /// `tree` query parameters, as `huggingface_hub` spells them (`True`).
 #[derive(Deserialize, Default)]
 pub struct TreeParams {
-    recursive: Option<String>,
+    pub(super) recursive: Option<String>,
     expand: Option<String>,
-    cursor: Option<String>,
-    limit: Option<u32>,
+    pub(super) cursor: Option<String>,
+    pub(super) limit: Option<u32>,
 }
 
-fn truthy(v: Option<&str>) -> bool {
+pub(super) fn truthy(v: Option<&str>) -> bool {
     v.is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
 }
 
@@ -527,9 +571,16 @@ pub async fn hf_tree(
     params: web::Query<TreeParams>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
     let (registry, rt, id, rev) = path.into_inner();
     let params = params.into_inner();
+    if hosted(&modes, &local, &registry, (&rt, &id)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        let at = (registry.as_str(), rt.as_str(), id.as_str(), rev.as_str());
+        return respond(super::hosted::tree(services, &identity, &req, at, None, params).await);
+    }
     respond(
         tree_page(
             &svc, &identity, &req, &registry, &rt, &id, &rev, None, params,
@@ -569,9 +620,17 @@ pub async fn hf_tree_path(
     params: web::Query<TreeParams>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
     let (registry, rt, id, rev, dir) = path.into_inner();
     let params = params.into_inner();
+    if hosted(&modes, &local, &registry, (&rt, &id)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        let at = (registry.as_str(), rt.as_str(), id.as_str(), rev.as_str());
+        let page = super::hosted::tree(services, &identity, &req, at, Some(&dir), params);
+        return respond(page.await);
+    }
     let result = tree_page(
         &svc,
         &identity,
@@ -674,8 +733,25 @@ pub async fn hf_paths_info(
     payload: web::Payload,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
-    respond(paths_info_answer(&svc, &identity, &req, path.into_inner(), payload).await)
+    let path = path.into_inner();
+    if hosted(&modes, &local, &path.0, (&path.1, &path.2)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        let result = async {
+            let (paths, _) = paths_info_form(payload).await?;
+            let at = (
+                path.0.as_str(),
+                path.1.as_str(),
+                path.2.as_str(),
+                path.3.as_str(),
+            );
+            super::hosted::paths_info(services, &identity, &req, at, paths).await
+        };
+        return respond(result.await);
+    }
+    respond(paths_info_answer(&svc, &identity, &req, path, payload).await)
 }
 
 async fn refs_answer(
@@ -725,13 +801,55 @@ pub async fn hf_refs(
     path: web::Path<(String, String, String)>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
-    respond(refs_answer(&svc, &identity, &req, path.into_inner()).await)
+    let (registry, rt, id) = path.into_inner();
+    if hosted(&modes, &local, &registry, (&rt, &id)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        let at = (registry.as_str(), rt.as_str(), id.as_str());
+        return respond(super::hosted::refs(services, &identity, &req, at).await);
+    }
+    respond(refs_answer(&svc, &identity, &req, (registry, rt, id)).await)
 }
 
-/// A Xet read token. No file of this phase is served over Xet: validation
-/// caps a file at `xet_above_bytes`, and every `xetHash` is stripped, so a
-/// client asks for none; one that does is told there is nothing (§15).
+/// The CAS token answer, as `hf_xet`'s refresher reads it
+/// (`hub_client/types.rs:9-15`); the same three values go in `X-Xet-*`.
+#[derive(Serialize, ToSchema)]
+pub struct HfXetToken {
+    #[serde(rename = "casUrl")]
+    pub cas_url: String,
+    #[serde(rename = "accessToken")]
+    pub access_token: String,
+    /// Expiry, seconds since the epoch.
+    pub exp: i64,
+}
+
+async fn xet_token_answer(
+    svc: &ProxyService,
+    identity: &AuthIdentity,
+    req: &HttpRequest,
+    (registry, rt, id, rev): (String, String, String, String),
+) -> Result<HttpResponse, Fail> {
+    let repo = repo_name(&rt, &id)?;
+    let commit =
+        admitted_commit(svc, identity, &registry, repo, &rev, Action::ReleasesRead).await?;
+    let issued = svc.hf_xet_issue(&commit, &identity.0).await?;
+    let body = HfXetToken {
+        cas_url: format!("{}/_xet", registry_public_base(req, &registry)),
+        access_token: issued.token,
+        exp: issued.expires_at.timestamp(),
+    };
+    Ok(HttpResponse::Ok()
+        .insert_header(("x-xet-cas-url", header_text(&body.cas_url)))
+        .insert_header(("x-xet-access-token", body.access_token.as_str()))
+        .insert_header(("x-xet-token-expiration", body.exp))
+        .json(body))
+}
+
+/// A CAS token for `rev` of a repository: what `hf_xet` reads files above
+/// `xet_above_bytes` with (§5.4.2 row 2). It opens nothing by itself: each
+/// reconstruction checks its file against the commit's filtered tree.
 #[utoipa::path(
     get,
     path = "/proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}",
@@ -742,14 +860,29 @@ pub async fn hf_refs(
         ("repo" = String, Path, description = "`org/name`"),
         ("rev" = String, Path, description = "Branch, tag or commit"),
     ),
-    responses((status = 404, description = "No file of this registry is served over Xet")),
+    responses(
+        (status = 200, description = "The CAS URL, a token for this commit, its expiry; also in `X-Xet-Cas-Url`, `X-Xet-Access-Token`, `X-Xet-Token-Expiration`", body = HfXetToken),
+        (status = 403, description = "Refused: grant, policy or ref rule"),
+        (status = 404, description = "No such repository or revision, or a repository hosted here, which has no Xet file"),
+    ),
     security(("bearer_token" = [])),
 )]
 #[get("/proxy/{registry}/api/{rt:models|datasets}/{repo:[^/]+(?:/[^/]+)?}/xet-read-token/{rev}")]
-pub async fn hf_xet_read_token() -> HttpResponse {
-    fail_response(Fail::App(AppError::not_found(
-        "this registry serves no file over Xet; every file is served over HTTP",
-    )))
+pub async fn hf_xet_read_token(
+    req: HttpRequest,
+    path: web::Path<(String, String, String, String)>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
+) -> HttpResponse {
+    let path = path.into_inner();
+    if hosted(&modes, &local, &path.0, (&path.1, &path.2)).await {
+        return fail_response(Fail::App(AppError::not_found(
+            "a repository hosted here has no file served over Xet",
+        )));
+    }
+    respond(xet_token_answer(&svc, &identity, &req, path).await)
 }
 
 /// A repository's `revision` document at `main` (the Hub's `model_info`
@@ -776,8 +909,16 @@ pub async fn hf_info(
     path: web::Path<(String, String, String)>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
     let (registry, rt, id) = path.into_inner();
+    if hosted(&modes, &local, &registry, (&rt, &id)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        return respond(
+            super::hosted::revision(services, &identity, &req, &registry, &rt, &id, "main").await,
+        );
+    }
     respond(revision_document(&svc, &identity, &req, &registry, &rt, &id, "main").await)
 }
 
@@ -807,7 +948,7 @@ fn file_headers(
 
 /// What a `Range` header asks of a file of `size` bytes (RFC 9110 §14).
 #[derive(Debug, PartialEq, Eq)]
-enum Asked {
+pub(super) enum Asked {
     /// No header, or one this kind does not serve: a multi-range, a suffix
     /// (`bytes=-N`), anything malformed. Answered as if absent.
     Whole,
@@ -816,7 +957,7 @@ enum Asked {
     Unsatisfiable,
 }
 
-fn asked_range(value: Option<&str>, size: u64) -> Asked {
+pub(super) fn asked_range(value: Option<&str>, size: u64) -> Asked {
     let Some(spec) = value.and_then(|v| v.trim().strip_prefix("bytes=")) else {
         return Asked::Whole;
     };
@@ -862,7 +1003,7 @@ fn partial(response: HttpResponse, range: ByteRange, size: u64) -> HttpResponse 
 async fn resolve_answer(
     svc: web::Data<Arc<ProxyService>>,
     identity: AuthIdentity,
-    (head, range): (bool, Option<String>),
+    (head, range, base): (bool, Option<String>, String),
     (registry, repo, rev, file): (String, String, String, String),
 ) -> Result<HttpResponse, Fail> {
     let repo = match repo.strip_prefix("datasets/") {
@@ -879,6 +1020,20 @@ async fn resolve_answer(
     if head {
         let mut response = HttpResponse::Ok().insert_header(accept_ranges).finish();
         file_headers(response.headers_mut(), &commit, &entry, &warnings);
+        // §5.4.2 row 1: only a file above `xet_above_bytes` is offered Xet.
+        let xet = entry.xet_hash.as_deref().filter(|h| is_xet_hash(h));
+        if let Some(hash) = xet {
+            if svc.hf_xet_serves(&registry, entry.size).await {
+                let (rt, id) = split_repo(&commit.name);
+                let link = format!(
+                    "<{base}/api/{rt}/{id}/xet-read-token/{}>; rel=\"xet-auth\"",
+                    commit.commit()
+                );
+                let headers = response.headers_mut();
+                headers.insert(HeaderName::from_static("x-xet-hash"), header_text(hash));
+                headers.insert(header::LINK, header_text(&link));
+            }
+        }
         return Ok(response);
     }
     let pkg = PackageId::new(&registry, &commit.name, commit.commit()).with_artifact(&file);
@@ -956,6 +1111,8 @@ pub async fn hf_resolve(
     path: web::Path<(String, String, String, String)>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local: web::Data<Arc<LocalRegistryService>>,
+    modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
     let head = req.method() == Method::HEAD;
     let range = req
@@ -963,7 +1120,22 @@ pub async fn hf_resolve(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    respond(resolve_answer(svc, identity, (head, range), path.into_inner()).await)
+    let path = path.into_inner();
+    if hosted(&modes, &local, &path.0, split_repo(&path.1)).await {
+        let services = (svc.as_ref().as_ref(), local.as_ref().as_ref());
+        let (registry, repo, rev, file) = path;
+        let result = async {
+            let repo = match repo.strip_prefix("datasets/") {
+                Some(id) => repo_name("datasets", id)?,
+                None => repo_name("models", &repo)?,
+            };
+            let at = (registry.as_str(), repo, rev.as_str(), file.as_str());
+            super::hosted::resolve(services, &identity, (head, range), at).await
+        };
+        return respond(result.await);
+    }
+    let base = registry_public_base(&req, &path.0);
+    respond(resolve_answer(svc, identity, (head, range, base), path).await)
 }
 
 #[cfg(test)]

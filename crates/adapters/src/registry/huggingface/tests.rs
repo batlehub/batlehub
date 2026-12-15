@@ -48,6 +48,7 @@ fn client(
             None,
             super::super::http_client::no_redirect_client_pair(&UpstreamHttpOptions::default())
                 .unwrap(),
+            super::xet::Xet::new(&UpstreamHttpOptions::default()).unwrap(),
         ),
         base,
     )
@@ -537,6 +538,7 @@ fn plain_client(base: &str) -> HuggingfaceRegistryClient {
         None,
         super::super::http_client::no_redirect_client_pair(&UpstreamHttpOptions::default())
             .unwrap(),
+        super::xet::Xet::new(&UpstreamHttpOptions::default()).unwrap(),
     )
 }
 

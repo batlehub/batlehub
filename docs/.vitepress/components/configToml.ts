@@ -858,6 +858,7 @@ export const ECOSYSTEM_VERBS: Record<string, RegistryType[]> = {
   "terraform:signing-keys:write": ["terraform"],
   "jetbrains:channel:assign": ["jetbrains", "jetbrains-marketplace"],
   "devfile:stack:claim": ["devfile"],
+  "huggingface:repo:claim": ["huggingface"],
 };
 
 /// Verbs in `csv` that this registry type does not define — the §4.2 rule 2

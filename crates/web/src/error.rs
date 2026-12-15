@@ -47,7 +47,7 @@ impl AppError {
     /// private funnel rather than eleven copies of the same three fields, so a
     /// field added to `AppError` is added in one place and cannot be forgotten
     /// on the eleventh.
-    fn with_status(status: StatusCode, msg: impl Into<String>) -> Self {
+    pub(crate) fn with_status(status: StatusCode, msg: impl Into<String>) -> Self {
         Self {
             status,
             message: msg.into(),

@@ -1137,6 +1137,8 @@ async fn main() -> Result<()> {
         package_repo: Some(repo.clone() as Arc<dyn batlehub_core::ports::PackageRepository>),
     });
 
+    stores::spawn_hf_sweep(Arc::clone(&local_svc), repo.pool());
+
     let warm_coordinator = stores::create_warm_coordinator(&config).await?;
     let warming_map = setup::build_warming_map(
         &config,

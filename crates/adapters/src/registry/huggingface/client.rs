@@ -17,7 +17,7 @@ use batlehub_core::{
     ports::{
         FetchedArtifact, ForgeCommit, ForgeRegistry, HfError, HfRef, HfRefs, HfRevision,
         HfTreePage, HfTreeQuery, HfUpstreamRefusal, HuggingfaceUpstream, RegistryClient,
-        ResolvedTarget,
+        ResolvedTarget, XetHttpRange, XetReconstruction,
     },
 };
 
@@ -31,7 +31,7 @@ const DOCUMENT_CAP: usize = 32 * 1024 * 1024;
 const BODY_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `stream`, ended with an error once no chunk arrives for `idle`.
-fn idle_cut(
+pub(super) fn idle_cut(
     stream: batlehub_core::ports::ByteStream,
     idle: std::time::Duration,
 ) -> batlehub_core::ports::ByteStream {
@@ -222,7 +222,7 @@ const ERROR_HEADER_MAX: usize = 512;
 pub struct HuggingfaceRegistryClient {
     http: UpstreamClient,
     /// The Hub's root, e.g. `https://huggingface.co` (no trailing slash).
-    base_url: String,
+    pub(super) base_url: String,
     basic_auth: Option<(String, String)>,
     /// The model card's read (`fetch_linked_readme`): the credential on the
     /// Hub's origin only, every redirect checked by hand.
@@ -230,7 +230,9 @@ pub struct HuggingfaceRegistryClient {
     /// The registry's name, the `registry` label of the resume metric.
     registry: Arc<str>,
     /// [`BODY_IDLE`], shorter in tests.
-    idle: std::time::Duration,
+    pub(super) idle: std::time::Duration,
+    /// The Xet read side's credential-free half (RFC 0058 §5.4.2).
+    pub(super) xet: super::xet::Xet,
 }
 
 /// A repository name split into the URL pieces the Hub uses.
@@ -279,7 +281,7 @@ pub(super) fn card_license(revision: &serde_json::Value) -> Option<String> {
 }
 
 /// Upstream's refusal, with the headers the client keys its errors on.
-fn refusal(resp: &reqwest::Response) -> HfError {
+pub(super) fn refusal(resp: &reqwest::Response) -> HfError {
     let header = |name: &str| {
         resp.headers()
             .get(name)
@@ -293,7 +295,7 @@ fn refusal(resp: &reqwest::Response) -> HfError {
     })
 }
 
-fn bad_document(what: &str, e: impl std::fmt::Display) -> HfError {
+pub(super) fn bad_document(what: &str, e: impl std::fmt::Display) -> HfError {
     HfError::Core(CoreError::Registry(format!(
         "the Hub's {what} is not the expected JSON: {e}"
     )))
@@ -340,6 +342,7 @@ impl HuggingfaceRegistryClient {
             http,
             opts.basic_auth.clone(),
             readme,
+            super::xet::Xet::new(opts)?,
         ))
     }
 
@@ -349,6 +352,7 @@ impl HuggingfaceRegistryClient {
         http: UpstreamClient,
         basic_auth: Option<(String, String)>,
         readme: (reqwest::Client, reqwest::Client),
+        xet: super::xet::Xet,
     ) -> Self {
         Self {
             http,
@@ -357,6 +361,7 @@ impl HuggingfaceRegistryClient {
             readme,
             registry: Arc::from(registry),
             idle: BODY_IDLE,
+            xet,
         }
     }
 
@@ -388,11 +393,16 @@ impl HuggingfaceRegistryClient {
         )
     }
 
-    fn get(&self, url: &str) -> UpstreamRequest {
+    /// [`Self::api_url`] for a repository name.
+    pub(super) fn api_url_of(&self, repo: &str, tail: &str) -> Result<String, CoreError> {
+        Ok(self.api_url(&repo_path(repo)?, tail))
+    }
+
+    pub(super) fn get(&self, url: &str) -> UpstreamRequest {
         self.http.basic_auth_get(&self.basic_auth, url)
     }
 
-    async fn send(&self, req: UpstreamRequest) -> Result<reqwest::Response, HfError> {
+    pub(super) async fn send(&self, req: UpstreamRequest) -> Result<reqwest::Response, HfError> {
         let resp = req.send().await.map_err(to_registry_error)?;
         if resp.status().is_success() {
             Ok(resp)
@@ -530,6 +540,36 @@ impl HuggingfaceUpstream for HuggingfaceRegistryClient {
             pull_requests: convert(view.pull_requests),
             document,
         })
+    }
+
+    async fn exists(&self, repo: &str) -> Result<(), HfError> {
+        let rp = repo_path(repo)?;
+        // The body (the model's whole info) is never read.
+        self.send(self.get(&self.api_url(&rp, ""))).await.map(drop)
+    }
+
+    async fn whoami(&self) -> Result<(), HfError> {
+        let url = format!("{}/api/whoami-v2", self.base_url);
+        self.send(self.get(&url)).await.map(drop)
+    }
+
+    async fn xet_reconstruction(
+        &self,
+        repo: &str,
+        commit: &str,
+        file_hash: &str,
+        range: Option<XetHttpRange>,
+    ) -> Result<Option<XetReconstruction>, HfError> {
+        self.xet_reconstruction_impl(repo, commit, file_hash, range)
+            .await
+    }
+
+    async fn xet_xorb_range(
+        &self,
+        url: &str,
+        range: XetHttpRange,
+    ) -> Result<batlehub_core::ports::ByteStream, HfError> {
+        self.xet_xorb_range_impl(url, range).await
     }
 }
 
@@ -763,6 +803,7 @@ mod readme_tests {
             },
             registry: Arc::from("hf"),
             idle: BODY_IDLE,
+            xet: super::super::xet::Xet::new(&UpstreamHttpOptions::default()).unwrap(),
         };
         let meta = client
             .resolve_metadata(&PackageId::new("hf", "a/card", sha))

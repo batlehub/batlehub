@@ -589,6 +589,14 @@ fn validate_versioning(
              The setting has nothing to order and can only mislead."
         );
     }
+    // A huggingface version is a 40-hex commit id, never semver (RFC 0058
+    // §16.5), so the setting would refuse every commit.
+    if versioning.enforce_semver && reg.registry_type == RegistryKind::Huggingface {
+        bail!(
+            "{node}: enforce_semver = true on a huggingface registry, whose versions are git \
+             commit ids. Every commit would be refused; pin releases with tags instead."
+        );
+    }
     Ok(())
 }
 
@@ -1082,6 +1090,20 @@ mod tests {
         );
         let err = refusal(&reg, "monotonic on a proxy registry should not build");
         assert!(err.contains("accepts no publishes"), "{err}");
+    }
+
+    /// A commit id is never semver: the setting would refuse every commit.
+    #[test]
+    fn enforce_semver_on_a_huggingface_registry_is_refused() {
+        let reg = registry(
+            r#"type = "huggingface"
+               name = "hf"
+               mode = "local"
+               [registries.versioning]
+               enforce_semver = true"#,
+        );
+        let err = refusal(&reg, "enforce_semver on huggingface should not build");
+        assert!(err.contains("commit ids"), "{err}");
     }
 
     /// The same setting on a local registry is the point of the feature.

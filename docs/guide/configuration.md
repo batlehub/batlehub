@@ -321,6 +321,11 @@ Absent means the feature is unavailable. It is *global* rather than per-registry
 because the key is a property of the instance; the switch that uses it is
 [`signed_downloads`](#registry-signed-downloads) on each registry.
 
+A `huggingface` registry in `proxy` or `hybrid` mode needs it whatever its
+`signed_downloads`: every Xet piece URL it hands `hf_xet` is signed with this
+key, so a configuration with such a registry and no `[server.signed_urls]` is
+refused at load.
+
 ```toml
 [server.signed_urls]
 secret           = "${BATLEHUB_URL_SIGNING_SECRET}"
@@ -1502,7 +1507,7 @@ export RUSTUP_DIST_SERVER=https://batlehub.example.com/proxy/rust-dist/generic
 
 **Artifact size:** mirrored archives are often large, so set `max_artifact_size_bytes` on the registry that mirrors toolchains or IDE-sized downloads, rather than raising `limits.max_artifact_size_bytes` (default 500 MiB) for every registry. A cold download is streamed to the client while it is cached, so its size no longer races the client's read timeout ([Caching](/guide/caching#cold-fill)).
 
-**`huggingface`** — proxies models and datasets from the Hugging Face Hub for `hf`, `huggingface_hub` and `transformers` (RFC 0058), proxy mode only. `max_artifact_size_bytes` is **mandatory** on this type: the 500 MiB default refuses the weights of almost every model. `[registries.huggingface]` decides what is served of the Hub; its keys (`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`) are described on the [Hugging Face Hub](/registries/huggingface#server-config) page.
+**`huggingface`** — proxies models and datasets from the Hugging Face Hub for `hf`, `huggingface_hub` and `transformers` (RFC 0058), in `proxy` mode, or in `local` mode, where it hosts repositories `hf upload` publishes and reaches no Hub ([Publishing](/registries/huggingface#publishing)), or in `hybrid` mode, where a repository created here is answered from here and every other name from the Hub, and creating a name the Hub has needs `huggingface:repo:claim` ([Hybrid](/registries/huggingface#hybrid-who-owns-a-name)). `max_artifact_size_bytes` is **mandatory** on this type: the 500 MiB default refuses the weights of almost every model. It goes up to 500 GB, the Hub's largest file: a value above `xet_above_bytes` (50 GB by default) admits files only a client with `hf_xet` can download, and the `huggingface.xet-only-above-ceiling` warning says so. In `proxy` and `hybrid` mode it also needs [`[server.signed_urls]`](#server-signed-urls), which signs the Xet URLs of files above `xet_above_bytes`; without it the configuration is refused at load. `[registries.huggingface]` decides what is served of the Hub; its keys (`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`) are described on the [Hugging Face Hub](/registries/huggingface#server-config) page.
 
 ```toml
 [[registries]]
@@ -1516,7 +1521,7 @@ repo_types = ["model", "dataset"]      # default ["model"]
 pickle = "deny"
 ```
 
-`[registries.refs]` applies to it as to a forge, and `warm_packages` takes `repo@rev` entries (a bare name is `@main`, a dataset is `datasets/org/name`).
+`[registries.refs]` applies to it as to a forge, and `warm_packages` takes `repo@rev` entries (a bare name is `@main`, a dataset is `datasets/org/name`). On a `local` registry, `max_artifact_size_bytes` also bounds a commit: its body may decode to at most ¾ of its length in regular files, and that bound is judged against the limit. `[registries.versioning] enforce_semver = true` is refused on this type at load, since its versions are commit ids and it would refuse every commit; pin releases with tags.
 
 ---
 

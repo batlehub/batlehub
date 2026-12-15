@@ -5,5 +5,6 @@ mod client;
 mod models;
 #[cfg(test)]
 mod tests;
+mod xet;
 
 pub use client::HuggingfaceRegistryClient;

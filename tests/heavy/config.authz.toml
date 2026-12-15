@@ -949,6 +949,29 @@ admin = ["*"]
 [registries.grants]
 "user:authz-reader" = ["releases:read", "releases:list", "source:read"]
 
+# RFC 0058 phase 5: a hosted Hugging Face registry, `hf` as the client. Reads
+# are the reader's grant alone; publishing is every user's (§10 rule 5) except
+# in `hfsealed`, which grants nothing and so withholds it.
+[[registries]]
+type = "huggingface"
+name = "authz-hf-${HEAVY_RUN}"
+mode = "local"
+max_artifact_size_bytes = 100000000
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"user:authz-reader" = ["releases:read", "releases:list", "source:read"]
+
+[[registries.namespaces]]
+match = "hfsealed"
+visibility = "public"
+
+[registries.namespaces.grants]
+
 # ── RFC 0051: package_allowlist ───────────────────────────────────────────────
 #
 # A local registry the `allowlist` target publishes into — one name listed, one

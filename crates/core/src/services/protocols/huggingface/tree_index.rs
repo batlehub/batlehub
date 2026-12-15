@@ -129,6 +129,41 @@ impl TreeIndex {
             .map_or(TreeLookup::Missing, TreeLookup::Entry))
     }
 
+    /// The file of `commit` whose Xet hash is `xet_hash`, walking the commit
+    /// first when no walk has settled it (§5.4.2: a reconstruction names a
+    /// hash, not a path, so only the whole tree can answer). `Missing` while
+    /// another walk still holds the commit, with `false`: the caller asks
+    /// again later.
+    pub async fn lookup_xet(
+        &self,
+        upstream: &dyn HuggingfaceUpstream,
+        registry: &str,
+        repo: &str,
+        commit: &str,
+        xet_hash: &str,
+    ) -> Result<(TreeLookup, bool), HfError> {
+        if let Some(entry) = self
+            .store
+            .lookup_xet(registry, repo, commit, xet_hash)
+            .await?
+        {
+            return Ok((TreeLookup::Entry(entry), true));
+        }
+        if !self.settled(registry, repo, commit).await? {
+            self.walk(upstream, registry, repo, commit).await?;
+        }
+        let state = self.store.state(registry, repo, commit).await?;
+        if state.as_ref().is_some_and(|s| s.refused) {
+            return Ok((TreeLookup::TooLarge, true));
+        }
+        let found = self
+            .store
+            .lookup_xet(registry, repo, commit, xet_hash)
+            .await?
+            .map_or(TreeLookup::Missing, TreeLookup::Entry);
+        Ok((found, state.is_some_and(|s| s.complete)))
+    }
+
     /// Whether `commit` needs no walk: complete, or refused for its size.
     pub async fn settled(&self, registry: &str, repo: &str, commit: &str) -> Result<bool, HfError> {
         Ok(self

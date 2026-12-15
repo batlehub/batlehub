@@ -1,0 +1,32 @@
+{
+ "offset_into_first_range": 0,
+ "terms": [
+  {
+   "hash": "b8cfb9c1f6d87757ddb987f60b3f039fa0462d47dedb9a789cf89491a155a55f",
+   "unpacked_length": 453864,
+   "range": {
+    "start": 13,
+    "end": 21
+   }
+  }
+ ],
+ "xorbs": {
+  "b8cfb9c1f6d87757ddb987f60b3f039fa0462d47dedb9a789cf89491a155a55f": [
+   {
+    "url": "https://us.aws.cdn.hf.co/xorbs/default/b8cfb9c1f6d87757ddb987f60b3f039fa0462d47dedb9a789cf89491a155a55f?<signature removed>",
+    "ranges": [
+     {
+      "chunks": {
+       "start": 13,
+       "end": 21
+      },
+      "bytes": {
+       "start": 486722,
+       "end": 904005
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

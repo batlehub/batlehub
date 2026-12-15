@@ -242,6 +242,9 @@ pub(super) struct ForgeStores {
     /// in-memory index, which only a fixture wants.
     pub huggingface_tree_index:
         Option<Arc<batlehub_core::services::protocols::huggingface::tree_index::TreeIndex>>,
+    /// RFC 0058 §5.6 — the hosted repositories of `local` registries.
+    /// `None` keeps them in memory, which only a fixture wants.
+    pub huggingface_hosted: Option<Arc<dyn batlehub_core::ports::HuggingfaceRepoStore>>,
 }
 
 /// The store RFC 0008 keeps in the database: what this instance was asked
@@ -816,6 +819,19 @@ fn build_hot_bundle(
             .huggingface_tree_index
             .clone()
             .unwrap_or_else(|| HotConfig::default().huggingface_tree_index),
+        huggingface_hosted: forge_stores
+            .huggingface_hosted
+            .clone()
+            .unwrap_or_else(|| HotConfig::default().huggingface_hosted),
+        huggingface_hybrid: cfg
+            .registries
+            .iter()
+            .filter(|r| {
+                r.registry_type == batlehub_core::entities::RegistryKind::Huggingface
+                    && r.mode == batlehub_config::schema::RegistryMode::Hybrid
+            })
+            .map(|r| r.name.clone())
+            .collect(),
         grant_repo: grant_repo.clone(),
         user_providers: cfg.user_id_providers(),
         static_token_principals: cfg.static_token_principals(),

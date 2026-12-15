@@ -157,7 +157,11 @@ async fn artifact(path: web::Path<String>, args: web::Data<Args>) -> HttpRespons
     let filename = path.into_inner();
     HttpResponse::Ok()
         .content_type("application/gzip")
-        .body(artifact_bytes(&filename, "galaxy", args.artifact_size_kb * 1024))
+        .body(artifact_bytes(
+            &filename,
+            "galaxy",
+            args.artifact_size_kb * 1024,
+        ))
 }
 
 pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {

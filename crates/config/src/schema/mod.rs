@@ -1713,7 +1713,11 @@ impl AppConfig {
     /// nothing. Neither is an error — both are legal, and both are almost
     /// always a migration that stopped halfway.
     fn signed_url_warnings(&self, out: &mut Vec<ConfigWarning>) {
-        let any_signed = self.registries.iter().any(|r| r.signed_downloads);
+        // A huggingface registry signs its xorb URLs with the key (RFC 0058 §5.4.2).
+        let any_signed = self.registries.iter().any(|r| {
+            r.signed_downloads
+                || r.registry_type == batlehub_core::entities::RegistryKind::Huggingface
+        });
 
         if self.server.signed_urls.is_some() && !any_signed {
             out.push(ConfigWarning::new(
@@ -3036,7 +3040,7 @@ impl AppConfig {
             Self::validate_registry_deny_components(registry, kind)?;
             Self::validate_registry_roles(registry, kind)?;
             self.validate_registry_caffeine(registry, kind)?;
-            Self::validate_registry_huggingface(registry, kind)?;
+            self.validate_registry_huggingface(registry, kind)?;
             Self::validate_registry_oci_entries(registry, kind)?;
             Self::validate_registry_hybrid_merge(registry, kind)?;
             Self::validate_registry_warm_platforms(registry, kind)?;

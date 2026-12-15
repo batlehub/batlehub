@@ -3036,7 +3036,7 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
       },
     ],
   },
-  // ── Hugging Face Hub (proxy-only in phase 1, RFC 0058) ─────────────────────
+  // ── Hugging Face Hub (proxy and local, RFC 0058) ──────────────────────────
   {
     id: "huggingface",
     group: "ai",
@@ -3085,11 +3085,35 @@ export const REGISTRY_TYPE_DEFS: RegistryTypeDef[] = [
         note: `<code>HF_TOKEN</code> is read from the environment, as in the shell tab.`,
       },
       {
+        key: "huggingface-publish",
+        label: "Publish a model (Local / Hybrid mode)",
+        lang: "bash",
+        showWhen: isPublishMode,
+        template: (ctx) =>
+          [
+            `export HF_HUB_DISABLE_XET=1   # first: this instance takes no Xet upload`,
+            `export HF_ENDPOINT="${ctx.registryUrl}"`,
+            `export HF_TOKEN="$(batlehub-cli auth token)"`,
+            ``,
+            `hf upload <org>/<name> ./my-model        # creates the repository if needed`,
+            `hf repos tag create <org>/<name> v1.0    # pin the tag, never the commit, across an air gap`,
+          ].join("\n"),
+        note:
+          `A repository needs an organisation (<code>org/name</code>). Pickle weights are refused at ` +
+          `preupload under <code>pickle = "deny"</code>, and a commit id is a git id authored by a ` +
+          `pseudonym of the publisher. In <code>hybrid</code> mode, creating a name the Hub also has ` +
+          `needs <code>huggingface:repo:claim</code>, since it replaces the Hub's repository for every ` +
+          `user of this registry.`,
+      },
+      {
         key: "huggingface-config",
         label: "Server config",
         lang: "toml",
         template: (ctx) =>
           [
+            `[server.signed_urls]                   # signs the Xet URLs of files above 50 GB`,
+            `secret = "\${SIGNED_URLS_SECRET}"       # at least 32 bytes`,
+            ``,
             `[[registries]]`,
             `name = "${ctx.registryName}"`,
             `type = "huggingface"`,

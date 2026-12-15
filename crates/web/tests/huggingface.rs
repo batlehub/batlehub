@@ -769,17 +769,16 @@ async fn whoami_lists_the_publishable_namespaces() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
-/// Every other `/api/…`, `xet-read-token`, and the write routes (not
-/// registered in phase 1, so `404` rather than `405`: no route of this kind
-/// answers `POST /api/repos/create`).
+/// Every other `/api/…` is `404` (`xet-read-token` is served since phase 7,
+/// `huggingface_xet.rs`); the write routes are
+/// `405` on a proxy registry (phase 5 registers them for `local`).
 #[actix_web::test]
-async fn unknown_api_paths_and_writes_are_404() {
+async fn unknown_api_paths_are_404_and_writes_405() {
     let server = hub().await;
     let app = app(&server).await;
     for uri in [
         format!("/proxy/{REG}/api/models"),
         format!("/proxy/{REG}/api/spaces/a/b"),
-        api(&format!("/xet-read-token/{SHA}")),
     ] {
         let status = call_service(&app, get(&uri, Some(USER_TOKEN)))
             .await
@@ -791,7 +790,13 @@ async fn unknown_api_paths_and_writes_are_404() {
         .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
         .set_json(serde_json::json!({"name": "x", "type": "model"}))
         .to_request();
-    assert_eq!(call_service(&app, req).await.status().as_u16(), 404);
+    assert_eq!(call_service(&app, req).await.status().as_u16(), 405);
+    let req = TestRequest::post()
+        .uri(&format!("/proxy/{REG}/api/validate-yaml"))
+        .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+        .set_json(serde_json::json!({"content": "# x\n"}))
+        .to_request();
+    assert_eq!(call_service(&app, req).await.status().as_u16(), 405);
 }
 
 #[actix_web::test]

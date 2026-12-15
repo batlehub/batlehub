@@ -721,6 +721,32 @@ mod span_tests {
         }
     }
 
+    /// RFC 0058 §14 q33: a huggingface upload part carries its token in the
+    /// query, and no span field may hold it.
+    #[test]
+    fn an_upload_token_never_reaches_the_span() {
+        let token = "f".repeat(64);
+        let fields = fields_for(&format!("/proxy/hf/_upload/3?token={token}"));
+        assert_eq!(value_of(&fields, "http.target"), "/proxy/hf/_upload/3");
+        for (name, value) in &fields {
+            assert!(!value.contains(&token), "field {name} leaked the token");
+        }
+    }
+
+    /// RFC 0058 §14 q33: the CAS token and signature of a xorb URL are
+    /// dropped with the query.
+    #[test]
+    fn a_cas_token_never_reaches_the_span() {
+        let token = "c".repeat(64);
+        let path = format!("/proxy/hf/_xet/xorbs/{}/0-9", "a".repeat(64));
+        let fields = fields_for(&format!("{path}?token={token}&exp=1&sig=s1g"));
+        assert_eq!(value_of(&fields, "http.target"), path);
+        for (name, value) in &fields {
+            assert!(!value.contains(&token), "field {name} leaked the token");
+            assert!(!value.contains("s1g"), "field {name} leaked the signature");
+        }
+    }
+
     /// A query that is not a credential is dropped too. That is the trade this
     /// makes, and it is deliberate: `http.route` carries the matched pattern,
     /// and no consumer wanted a query enough to justify logging credentials.

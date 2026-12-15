@@ -381,6 +381,10 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         )
     });
     kind_scope(cfg, &[K::Huggingface], &[huggingface_routes]);
+    // Outside the kind scope, which needs a `/proxy/{registry}`: `hf_xet`
+    // posts its telemetry at the host root (RFC 0058 §5.4.2 row 5); it
+    // answers 404 while no huggingface registry is configured.
+    cfg.service(handlers::proxy::huggingface::xet::hf_xet_telemetry);
     kind_scope(cfg, &[K::Devfile], &[devfile_routes]);
     kind_scope(cfg, &[K::Helm], &[helm_routes]);
     kind_scope(cfg, &[K::Caffeine], &[caffeine_routes]);
@@ -670,13 +674,33 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         // and the repository's info (`api/{rt}/{repo}`) last among them: a
         // legacy one-segment name makes `gpt2/refs` look like `org/name`.
         use handlers::proxy::huggingface::read as hf;
+        use handlers::proxy::huggingface::upload as hfu;
+        use handlers::proxy::huggingface::write as hfw;
+        use handlers::proxy::huggingface::xet as hfx;
+        cfg.service(hfx::hf_xet_reconstruction); // GET …/_xet/v2/reconstructions/{hash} (CAS token)
+        cfg.service(hfx::hf_xet_reconstruction_v1); // GET …/_xet/v1/reconstructions/{hash} (404)
+        cfg.service(hfx::hf_xet_xorb); // GET …/_xet/xorbs/{xorb}/{a}-{b}?token=… (the token, no identity)
+        cfg.service(hfx::hf_xet_telemetry_routed); // POST …/v1/telemetry (the same, on a registry host)
         cfg.service(hf::hf_whoami); // GET  …/api/whoami-v2
+        cfg.service(hfw::hf_create_repo); // POST …/api/repos/create
+        cfg.service(hfw::hf_validate_yaml); // POST …/api/validate-yaml
+        cfg.service(hfw::hf_create_branch); // POST …/api/{rt}/{repo}/branch/{branch}
+        cfg.service(hfw::hf_create_tag); // POST …/api/{rt}/{repo}/tag/{revision}
+        cfg.service(hfw::hf_delete_ref); // DELETE …/api/{rt}/{repo}/{branch|tag}/{name} (405)
+        cfg.service(hfw::hf_super_squash); // POST …/api/{rt}/{repo}/super-squash/{branch} (405)
+        cfg.service(hfw::hf_xet_write_token); // GET …/api/{rt}/{repo}/xet-write-token/{rev} (403)
+        cfg.service(hfu::hf_preupload); // POST …/api/{rt}/{repo}/preupload/{rev}
+        cfg.service(hfu::hf_lfs_batch); // POST …/{prefix}{repo}.git/info/lfs/objects/batch
+        cfg.service(hfu::hf_lfs_verify); // POST …/{prefix}{repo}.git/info/lfs/objects/verify
+        cfg.service(hfu::hf_upload_part); // PUT  …/_upload/{part}?token=… (the token, no identity)
+        cfg.service(hfu::hf_upload_complete); // POST …/_upload?token=… (the token, no identity)
+        cfg.service(handlers::proxy::huggingface::commit::hf_commit); // POST …/api/{rt}/{repo}/commit/{rev}
         cfg.service(hf::hf_revision); // GET  …/api/{rt}/{repo}/revision/{rev}
         cfg.service(hf::hf_tree_path); // GET  …/api/{rt}/{repo}/tree/{rev}/{path}
         cfg.service(hf::hf_tree); // GET  …/api/{rt}/{repo}/tree/{rev}
         cfg.service(hf::hf_paths_info); // POST …/api/{rt}/{repo}/paths-info/{rev}
         cfg.service(hf::hf_refs); // GET  …/api/{rt}/{repo}/refs
-        cfg.service(hf::hf_xet_read_token); // GET  …/api/{rt}/{repo}/xet-read-token/{rev} (404)
+        cfg.service(hf::hf_xet_read_token); // GET  …/api/{rt}/{repo}/xet-read-token/{rev}
         cfg.service(hf::hf_info); // GET  …/api/{rt}/{repo}
         cfg.service(hf::hf_resolve); // GET|HEAD …/{prefix}{repo}/resolve/{rev}/{path}
     }

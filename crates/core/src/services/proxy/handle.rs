@@ -13,7 +13,7 @@ use super::{ProxyRequest, ProxyResponse, ProxyService, RequestTiming, StreamedIn
 /// The largest artifact `registry` fills: its own limit, else the instance's
 /// (RFC 0048 §15 Q11), capped on S3 where a fill above 10 000 segments
 /// cannot be assembled (RFC 0058 §4.3).
-pub(super) fn artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
+pub(crate) fn artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
     let limit = hot
         .registry_artifact_limits
         .get(registry)

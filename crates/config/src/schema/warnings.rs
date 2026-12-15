@@ -528,6 +528,11 @@ pub const CAFFEINE_NO_SECURITY: &str = "caffeine.no-security";
 /// (RFC 0058 §4.3).
 pub const HUGGINGFACE_ANONYMOUS_UPSTREAM: &str = "huggingface.anonymous-upstream";
 
+/// `max_artifact_size_bytes` above `xet_above_bytes` on a `huggingface`
+/// registry: the files between them reach only clients with `hf_xet`
+/// (RFC 0058 §4.3).
+pub const HUGGINGFACE_XET_ONLY_ABOVE_CEILING: &str = "huggingface.xet-only-above-ceiling";
+
 /// A `huggingface` registry with neither `cache.max_size_bytes` nor
 /// `cache.idle_days`: the cache grows until the disk is full (RFC 0058 §4.3).
 pub const HUGGINGFACE_UNBOUNDED_CACHE: &str = "huggingface.unbounded-cache";
@@ -543,6 +548,11 @@ pub const HUGGINGFACE_PRIVATE_REDISTRIBUTION: &str = "huggingface.private-redist
 /// `gated = "allow"`: gated models redistributed under the token's terms
 /// (RFC 0058 §4.3, §7.2).
 pub const HUGGINGFACE_GATED_REDISTRIBUTION: &str = "huggingface.gated-redistribution";
+
+/// A `local` or `hybrid` `huggingface` registry with no quota on the registry
+/// or any of its namespaces: one `upload_folder` of a large checkpoint is
+/// hundreds of GB (RFC 0058 §4.3).
+pub const HUGGINGFACE_PUBLISH_WITHOUT_QUOTA: &str = "huggingface.publish-without-quota";
 
 /// A byte-reading scanner in a worker process whose `scan_max_bytes` ×
 /// `max_concurrent` is above a quarter of the memory limit (RFC 0058 §4.3).
@@ -646,10 +656,12 @@ pub const ALL: &[&str] = &[
     CAFFEINE_GIT_OPEN_WITH_IMPORTS,
     CAFFEINE_NO_SECURITY,
     HUGGINGFACE_ANONYMOUS_UPSTREAM,
+    HUGGINGFACE_XET_ONLY_ABOVE_CEILING,
     HUGGINGFACE_UNBOUNDED_CACHE,
     HUGGINGFACE_UNBOUNDED_WARM,
     HUGGINGFACE_PRIVATE_REDISTRIBUTION,
     HUGGINGFACE_GATED_REDISTRIBUTION,
+    HUGGINGFACE_PUBLISH_WITHOUT_QUOTA,
     SECURITY_SCAN_BUFFER,
     SERVER_MEMORY_LIMIT_UNKNOWN,
     STORAGE_S3_PART_CEILING,

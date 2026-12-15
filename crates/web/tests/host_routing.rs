@@ -968,3 +968,46 @@ async fn an_anonymous_caller_sees_the_public_url_of_registries_it_may_reach() {
     // The restricted registry is absent entirely, so its host is never disclosed.
     assert!(!body.to_string().contains("private.acme.io"));
 }
+
+/// RFC 0058 §5.4.2: on a host-routed `huggingface` registry, the bearer of a
+/// Xet route or of the telemetry post is a CAS token, which no provider sees:
+/// it is not marked a rejected credential (the IP ban's and the audit's
+/// signal), where the same bearer on another route of the registry is.
+#[actix_web::test]
+async fn a_host_routed_xet_route_does_not_reject_its_cas_token() {
+    use batlehub_web::middleware::auth::CredentialRejected;
+    let app = make_host_routed_app(HostRoutedSpec {
+        registries: &[("hf", "huggingface")],
+        by_host: &[("hf.acme.io", "hf")],
+        public: &[("hf", "https://hf.acme.io")],
+        ..Default::default()
+    })
+    .await;
+    let rejected = |resp: &actix_web::dev::ServiceResponse<_>| {
+        resp.response()
+            .extensions()
+            .get::<CredentialRejected>()
+            .is_some()
+    };
+    let request = |req: TestRequest| {
+        req.insert_header(("Host", "hf.acme.io"))
+            .insert_header(("Authorization", "Bearer a-cas-token"))
+            .to_request()
+    };
+    let hash = "a".repeat(64);
+    for path in [
+        format!("/_xet/v2/reconstructions/{hash}"),
+        format!("/_xet/xorbs/{hash}/0-9?token=t&exp=1&sig=s"),
+    ] {
+        let resp = call_service(&app, request(TestRequest::get().uri(&path))).await;
+        assert!(!rejected(&resp), "{path}");
+    }
+    let resp = call_service(&app, request(TestRequest::post().uri("/v1/telemetry"))).await;
+    assert!(!rejected(&resp), "telemetry");
+    let resp = call_service(
+        &app,
+        request(TestRequest::get().uri("/api/models/acme/model")),
+    )
+    .await;
+    assert!(rejected(&resp), "another route of the registry still is");
+}

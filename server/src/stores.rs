@@ -112,6 +112,57 @@ pub(super) fn spawn_fill_sweep(
     });
 }
 
+/// How often the elected replica sweeps hosted Hugging Face content.
+const HF_SWEEP_INTERVAL_SECS: u64 = 3600;
+
+/// RFC 0058 §5.6 P3: drop expired uploads and hosted content no commit
+/// references after a day, hourly, on the one replica holding the lock.
+///
+/// The lock is taken for one pass and given back, not held as
+/// `PgAdvisoryLeader` holds its own: a leader pins a pooled connection for
+/// the life of the process, and on a 5-connection pool this one more starved
+/// the commit transaction (`tests/heavy/huggingface.sh`, RFC 0058 §16.5).
+pub(super) fn spawn_hf_sweep(
+    local: Arc<batlehub_core::services::LocalRegistryService>,
+    pool: sqlx::PgPool,
+) {
+    let key = batlehub_core::services::HF_SWEEP_LEADER_KEY;
+    tokio::spawn(async move {
+        let mut ticker =
+            tokio::time::interval(std::time::Duration::from_secs(HF_SWEEP_INTERVAL_SECS));
+        loop {
+            ticker.tick().await;
+            let mut conn = match pool.acquire().await {
+                Ok(conn) => conn,
+                Err(e) => {
+                    tracing::warn!(error = %e, "huggingface sweep: no connection for the lock");
+                    continue;
+                }
+            };
+            let won = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
+                .bind(key)
+                .fetch_one(&mut *conn)
+                .await;
+            match won {
+                Ok(true) => {
+                    local.hf_sweep_all().await;
+                    if let Err(e) = sqlx::query("SELECT pg_advisory_unlock($1)")
+                        .bind(key)
+                        .execute(&mut *conn)
+                        .await
+                    {
+                        // The session's lock dies with the connection.
+                        tracing::warn!(error = %e, "huggingface sweep: unlock failed");
+                        drop(conn.detach());
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, "huggingface sweep: leader election failed"),
+            }
+        }
+    });
+}
+
 /// How far back `prune_expired` reaches on each sweep. Generously larger than
 /// any realistic rate-limit window so a stale row is never pruned mid-window.
 const RATE_LIMIT_PRUNE_RETENTION_SECS: u64 = 24 * 60 * 60;
@@ -609,6 +660,11 @@ pub(super) async fn build_stores(
         ),
         // Set by `main`, which knows the replica's name.
         huggingface_tree_index: None,
+        // Hosted commits are published data, not a cache: always the
+        // database, unlike the tree index above.
+        huggingface_hosted: Some(Arc::new(
+            batlehub_adapters::db::PgHuggingfaceRepoStore::new(repo.pool()),
+        )),
     };
     // RFC 0018 §6.3 — verdicts, the leased scan queue and worker heartbeats,
     // all in PostgreSQL: the one store every deployment has, and the only

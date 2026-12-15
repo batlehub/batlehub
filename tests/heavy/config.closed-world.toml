@@ -31,6 +31,12 @@ roles = ["proxy"]
 # or it advertises `http://` URLs inside documents Terraform fetched over TLS.
 trusted_proxies = ["127.0.0.1/32"]
 
+# RFC 0058 §4.3: a huggingface registry that reads the Hub signs its xorb
+# URLs with this key. A throwaway literal, as config.quarantine.toml's: the
+# server it configures lives for one run.
+[server.signed_urls]
+secret = "heavy-xet-url-signing-secret-not-a-real-key-0123456789"
+
 [database]
 type = "postgresql"
 url = "${DATABASE_URL}"

@@ -73,20 +73,23 @@ pub use hot_config::{
 };
 pub use integrity::{sha1_hex, verify as verify_checksum, ChecksumAlgo, IntegrityOutcome};
 pub use local_registry::{
-    artifact_storage_key, build_in_range, has_traversal_after_decoding, maven_artifact_storage_key,
-    nix_nar_storage_key, nix_narinfo_storage_key, reject_url_delimiters,
-    stores_files_under_version, terraform_provider_binary_storage_key,
+    artifact_storage_key, build_in_range, has_traversal_after_decoding, hf_content_key,
+    maven_artifact_storage_key, nix_nar_storage_key, nix_narinfo_storage_key,
+    reject_url_delimiters, stores_files_under_version, terraform_provider_binary_storage_key,
     terraform_provider_shasums_storage_key, validate_caffeine_coordinate, validate_coordinate,
     validate_package_name, validate_path_safe, validate_path_segment, validate_publish_coordinate,
-    validate_terraform_platform, CaffeineGitPolicy, CaffeineHold, CaffeinePack, CaffeineSearchHit,
-    CaffeineValidator, CaffeineVersion, JetbrainsPluginVersion, LocalRegistryService,
-    NixPublishRequest, OpenVsxExtensionVersion, PublishPolicyRequest, PublishRequest,
-    PypiFileUpload, PypiLocalFile, TerraformPlatform, TerraformShasumsFile, COMPOSER_DIST_SHA1,
-    SIGNATURE_SUFFIX, VERSION_SIBLING_SUFFIXES,
+    validate_ref_name, validate_terraform_platform, CaffeineGitPolicy, CaffeineHold, CaffeinePack,
+    CaffeineSearchHit, CaffeineValidator, CaffeineVersion, HfBatchAnswer, HfCommitError,
+    HfCommitHeader, HfCommitOp, HfCommitSession, HfHostedCommit, HfHostedEntry, HfPartPlan,
+    HfPartWrite, HfUploadMode, JetbrainsPluginVersion, LocalRegistryService, NixPublishRequest,
+    OpenVsxExtensionVersion, PublishPolicyRequest, PublishRequest, PypiFileUpload, PypiLocalFile,
+    TerraformPlatform, TerraformShasumsFile, COMPOSER_DIST_SHA1, HF_COMMIT_LINE_MAX,
+    HF_SWEEP_LEADER_KEY, HF_UNREFERENCED_AFTER, SIGNATURE_SUFFIX, VERSION_SIBLING_SUFFIXES,
 };
 pub use metrics::ProxyMetrics;
 pub use proxy::{
-    ByteRange, HfCommit, HfWarning, ProxyRequest, ProxyResponse, ProxyService, StreamedIndex,
+    ByteRange, HfCommit, HfPresence, HfWarning, ProxyRequest, ProxyResponse, ProxyService,
+    StreamedIndex, XetError, XetToken,
 };
 pub use pulls::pullers::{pullers_for, refused_for, Puller};
 pub use pulls::{pulls_for, Pull};

@@ -21,6 +21,12 @@
 host = "127.0.0.1"
 port = 8180
 
+# RFC 0058 §4.3: a huggingface registry that reads the Hub signs its xorb
+# URLs with this key. A throwaway literal, as config.quarantine.toml's: the
+# server it configures lives for one run.
+[server.signed_urls]
+secret = "heavy-xet-url-signing-secret-not-a-real-key-0123456789"
+
 [database]
 type = "postgresql"
 url = "${DATABASE_URL}"
@@ -389,6 +395,25 @@ type = "huggingface"
 name = "perf-hf"
 upstreams = ["${SOAK_UPSTREAM_URL}"]
 max_artifact_size_bytes = 104857600
+
+[registries.cache]
+max_size_bytes = 1073741824
+
+[registries.rbac]
+anonymous = []
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# The same Hub over Xet (RFC 0058 §5.4.2): `xet_above_bytes` under the mock's
+# `soak-hf/xet` file (9 000 001 bytes), so its reads take the Xet routes.
+[[registries]]
+type = "huggingface"
+name = "perf-hf-xet"
+upstreams = ["${SOAK_UPSTREAM_URL}"]
+max_artifact_size_bytes = 104857600
+
+[registries.huggingface]
+xet_above_bytes = 1000000
 
 [registries.cache]
 max_size_bytes = 1073741824

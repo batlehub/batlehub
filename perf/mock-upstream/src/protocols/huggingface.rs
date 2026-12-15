@@ -38,8 +38,12 @@ const ORG: &str = "soak-hf";
 const REPOS: usize = 4;
 const CONFIG: &str = "config.json";
 const WEIGHTS: &str = "model.safetensors";
+/// `soak-hf/xet`'s pickle, listed in its tree and never served.
+const PICKLE: &str = "pytorch_model.bin";
 /// The repository whose `model.safetensors` is the large, CDN-served file.
 const BIG: &str = "big";
+/// The repository whose `model.safetensors` is served over Xet (`hf_xet.rs`).
+pub(super) const XET: &str = "xet";
 /// Signs the CDN URLs; a mock has nothing to protect, only a check to fail.
 const URL_SECRET: &str = "soak-hf-cdn";
 /// How many ranged CDN requests `/_mock/stats` remembers.
@@ -48,7 +52,7 @@ const CHUNK: u64 = 64 * 1024;
 
 /// A repository of this mock: one of the `model{n}` or [`BIG`].
 fn known(name: &str) -> bool {
-    name == BIG || is_model(name)
+    name == BIG || name == XET || is_model(name)
 }
 
 /// `model{n}` for `n` below [`REPOS`].
@@ -59,7 +63,7 @@ fn is_model(name: &str) -> bool {
 }
 
 /// The one commit of a repository: a fixed 40-hex id.
-fn commit(name: &str) -> String {
+pub(super) fn commit(name: &str) -> String {
     sha1_hex(format!("{ORG}/{name}").as_bytes())
 }
 
@@ -91,6 +95,28 @@ fn git_blob_oid(bytes: &[u8]) -> String {
 /// The two tree entries, in the Hub's `tree` / `paths-info` shape.
 fn entries(name: &str, args: &Args, big: &Big) -> Vec<serde_json::Value> {
     let config = config_bytes(name);
+    if name == XET {
+        return vec![
+            serde_json::json!({
+                "type": "file", "path": CONFIG, "size": config.len(),
+                "oid": git_blob_oid(&config),
+            }),
+            serde_json::json!({
+                "type": "file", "path": WEIGHTS, "size": big.xet.size,
+                "oid": sha1_hex(WEIGHTS.as_bytes()),
+                "lfs": {"oid": big.xet.sha256, "size": big.xet.size, "pointerSize": 134},
+                "xetHash": big.xet.file_hash,
+            }),
+            // A pickle above any `xet_above_bytes` (heavy case 27): refused
+            // before the CAS, which does not know its hash.
+            serde_json::json!({
+                "type": "file", "path": PICKLE, "size": big.xet.size,
+                "oid": sha1_hex(PICKLE.as_bytes()),
+                "lfs": {"oid": sha256_hex(PICKLE.as_bytes()), "size": big.xet.size, "pointerSize": 134},
+                "xetHash": sha256_hex(b"soak-hf-xet pickle"),
+            }),
+        ];
+    }
     if name == BIG {
         return vec![
             serde_json::json!({
@@ -230,6 +256,25 @@ async fn resolve(
     if !known(&name) || !at_commit(&name, &rev) {
         return not_found("RevisionNotFound");
     }
+    if name == XET && file == WEIGHTS {
+        let x = &big.xet;
+        let sha = commit(&name);
+        // The Hub's answer for a Xet file, its bytes over HTTP as well.
+        return HttpResponse::Ok()
+            .insert_header(("X-Repo-Commit", sha.as_str()))
+            .insert_header(("X-Linked-Etag", format!("\"{}\"", x.sha256)))
+            .insert_header(("X-Linked-Size", x.size.to_string()))
+            .insert_header(("X-Xet-Hash", x.file_hash.as_str()))
+            .insert_header((
+                "Link",
+                format!(
+                    "<http://{}/api/models/{ORG}/{XET}/xet-read-token/{sha}>; rel=\"xet-auth\"",
+                    crate::support::host(&req)
+                ),
+            ))
+            .content_type("application/octet-stream")
+            .body(Stream::new(0, x.size, None));
+    }
     if name == BIG && file == WEIGHTS {
         let mut stats = big.stats();
         if req.method() == Method::HEAD {
@@ -357,6 +402,70 @@ fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
     (last >= first).then_some((first, Some(last)))
 }
 
+/// The one repository of the Hub's own the mock has besides `soak-hf/*`:
+/// a hybrid registry's claim check reads its info (RFC 0058 §6.8 case 18).
+const HUB_REPO: &str = "openai-community/gpt2";
+/// The operator token `whoami-v2` accepts; any other is revoked.
+const GOOD_TOKEN: &str = "hf_mock_good";
+
+/// `GET /api/models/{org}/{name}`, the info document (`model_info`), read by
+/// a hybrid registry's claim check for its status: `200` for a repository
+/// of this mock, else `401` with no code, as the Hub answers a missing one
+/// (RFC 0058 §5.1). Every name asked is recorded in `/_mock/stats`.
+#[route("/api/models/{org}/{name}", method = "GET", method = "HEAD")]
+async fn info(path: web::Path<(String, String)>, big: web::Data<Big>) -> HttpResponse {
+    let (org, name) = path.into_inner();
+    let id = format!("{org}/{name}");
+    big.stats().hub_info.push(id.clone());
+    if (org == ORG && known(&name)) || id == HUB_REPO {
+        return HttpResponse::Ok()
+            .json(serde_json::json!({"id": id, "sha": sha1_hex(id.as_bytes())}));
+    }
+    HttpResponse::Unauthorized()
+        .insert_header(("X-Error-Message", "Invalid username or password."))
+        .finish()
+}
+
+/// `GET /api/whoami-v2`: `200` for [`GOOD_TOKEN`], `401` for any other.
+#[get("/api/whoami-v2")]
+async fn whoami(req: HttpRequest, big: web::Data<Big>) -> HttpResponse {
+    big.stats().whoami += 1;
+    let good = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == format!("Bearer {GOOD_TOKEN}"));
+    if good {
+        HttpResponse::Ok().json(serde_json::json!({"type": "user", "name": "mock"}))
+    } else {
+        HttpResponse::Unauthorized()
+            .insert_header((
+                "X-Error-Message",
+                "Invalid credentials in Authorization header",
+            ))
+            .finish()
+    }
+}
+
+/// Anything else about [`HUB_REPO`]'s organisation: recorded and `404`, so a
+/// suite can tell that a claimed name was never asked upstream.
+#[route(
+    "/api/models/openai-community/{tail:.*}",
+    method = "GET",
+    method = "HEAD",
+    method = "POST"
+)]
+async fn hub_api_other(req: HttpRequest, big: web::Data<Big>) -> HttpResponse {
+    big.stats().hub_other.push(req.path().to_owned());
+    not_found("RepoNotFound")
+}
+
+#[route("/openai-community/{tail:.*}", method = "GET", method = "HEAD")]
+async fn hub_file_other(req: HttpRequest, big: web::Data<Big>) -> HttpResponse {
+    big.stats().hub_other.push(req.path().to_owned());
+    not_found("RepoNotFound")
+}
+
 /// `GET /_mock/stats`: what the CDN and `resolve` of the large file were asked.
 #[get("/_mock/stats")]
 async fn mock_stats(big: web::Data<Big>) -> HttpResponse {
@@ -373,6 +482,7 @@ async fn mock_stats(big: web::Data<Big>) -> HttpResponse {
             "forbidden": s.forbidden, "last_ranged": ranged,
         },
         "reset_fired": big.reset_fired.load(Ordering::SeqCst),
+        "hub": {"info": s.hub_info, "whoami": s.whoami, "other": s.hub_other},
     }))
 }
 
@@ -380,11 +490,12 @@ async fn mock_stats(big: web::Data<Big>) -> HttpResponse {
 #[post("/_mock/stats/reset")]
 async fn stats_reset(big: web::Data<Big>) -> HttpResponse {
     *big.stats() = Stats::default();
+    big.xet.stats.reset();
     big.reset_fired.store(false, Ordering::SeqCst);
     HttpResponse::NoContent().finish()
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -404,6 +515,11 @@ struct Stats {
     forbidden: u64,
     /// `(Range, If-Range)` of the last [`LAST_RANGED`] ranged requests.
     last_ranged: VecDeque<(Option<String>, Option<String>)>,
+    /// Every repository whose info document was asked, in order.
+    hub_info: Vec<String>,
+    whoami: u64,
+    /// Every other path asked under [`HUB_REPO`]'s organisation.
+    hub_other: Vec<String>,
 }
 
 /// The large file: its size and digest, and the counters of its CDN. Built
@@ -413,29 +529,19 @@ pub struct Big {
     sha256: String,
     reset_fired: AtomicBool,
     stats: Mutex<Stats>,
+    /// `soak-hf/xet`'s file, served over Xet.
+    pub(super) xet: super::hf_xet::XetFile,
 }
 
 impl Big {
-    /// Streams the whole file once through SHA-256, 1 MiB at a time.
-    pub fn new(size: u64) -> Self {
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 1 << 20];
-        let mut pos = 0;
-        while pos < size {
-            let n = (size - pos).min(buf.len() as u64) as usize;
-            fill(pos, &mut buf[..n]);
-            hasher.update(&buf[..n]);
-            pos += n as u64;
-        }
+    /// Streams both files once through SHA-256, 1 MiB at a time.
+    pub fn new(size: u64, xet_size: u64) -> Self {
         Big {
             size,
-            sha256: hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
+            sha256: fill_sha256(size),
             reset_fired: AtomicBool::new(false),
             stats: Mutex::new(Stats::default()),
+            xet: super::hf_xet::XetFile::new(xet_size, fill_sha256(xet_size)),
         }
     }
 
@@ -448,9 +554,27 @@ impl Big {
     }
 }
 
+/// The SHA-256 of the first `size` bytes [`fill`] generates.
+fn fill_sha256(size: u64) -> String {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut pos = 0;
+    while pos < size {
+        let n = (size - pos).min(buf.len() as u64) as usize;
+        fill(pos, &mut buf[..n]);
+        hasher.update(&buf[..n]);
+        pos += n as u64;
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The large file's bytes at `offset`: word `i` is splitmix64 of `i`, so any
 /// offset is generated directly — a `Range` from 3 GiB costs no 3 GiB walk.
-fn fill(offset: u64, buf: &mut [u8]) {
+pub(super) fn fill(offset: u64, buf: &mut [u8]) {
     let mut pos = offset;
     let mut out = buf;
     while !out.is_empty() {
@@ -535,8 +659,13 @@ pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
         .service(resolve)
         .service(lfs)
         .service(cdn)
+        .service(whoami)
+        .service(info)
+        .service(hub_api_other)
+        .service(hub_file_other)
         .service(mock_stats)
         .service(stats_reset);
+    super::hf_xet::configure(cfg);
 }
 
 #[cfg(test)]
@@ -564,7 +693,7 @@ mod tests {
     macro_rules! app {
         ($args:expr) => {{
             let args = $args;
-            let big = web::Data::new(Big::new(args.hf_big_bytes));
+            let big = web::Data::new(Big::new(args.hf_big_bytes, args.hf_xet_bytes));
             at::init_service(App::new().app_data(args).app_data(big).configure(configure)).await
         }};
     }
@@ -804,6 +933,40 @@ mod tests {
             .uri("/api/models/soak-hf/model9/revision/main")
             .to_request();
         assert_eq!(at::call_service(&app, req).await.status(), 404);
+    }
+
+    #[actix_web::test]
+    async fn the_claim_check_reads_info_and_whoami_and_other_asks_are_recorded() {
+        let app = app!(args());
+        let status = |uri: &str, auth: Option<&str>| {
+            let mut req = at::TestRequest::get().uri(uri);
+            if let Some(t) = auth {
+                req = req.insert_header(("authorization", format!("Bearer {t}")));
+            }
+            req.to_request()
+        };
+        let has = at::call_service(&app, status("/api/models/openai-community/gpt2", None)).await;
+        assert_eq!(has.status(), 200);
+        let free = at::call_service(&app, status("/api/models/acme/free", None)).await;
+        assert_eq!(free.status(), 401);
+        assert!(free.headers().get("x-error-code").is_none());
+        let good = status("/api/whoami-v2", Some(GOOD_TOKEN));
+        assert_eq!(at::call_service(&app, good).await.status(), 200);
+        let revoked = status("/api/whoami-v2", Some("hf_revoked"));
+        assert_eq!(at::call_service(&app, revoked).await.status(), 401);
+        let other = status("/api/models/openai-community/gpt2/revision/main", None);
+        assert_eq!(at::call_service(&app, other).await.status(), 404);
+        let stats: serde_json::Value =
+            at::call_and_read_body_json(&app, status("/_mock/stats", None)).await;
+        assert_eq!(
+            stats["hub"]["info"],
+            serde_json::json!([HUB_REPO, "acme/free"])
+        );
+        assert_eq!(stats["hub"]["whoami"], 2);
+        assert_eq!(
+            stats["hub"]["other"],
+            serde_json::json!(["/api/models/openai-community/gpt2/revision/main"])
+        );
     }
 
     #[test]

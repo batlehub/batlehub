@@ -338,6 +338,21 @@ pub fn embedded_migrator() -> Migrator {
             "huggingface tree index",
             "../migrations/084_huggingface_tree_index.sql"
         ),
+        mig!(
+            85,
+            "huggingface repos",
+            "../migrations/085_huggingface_repos.sql"
+        ),
+        mig!(
+            86,
+            "huggingface cas tokens",
+            "../migrations/086_huggingface_cas_tokens.sql"
+        ),
+        mig!(
+            87,
+            "huggingface file passes",
+            "../migrations/087_huggingface_file_passes.sql"
+        ),
     ])
 }
 

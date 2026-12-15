@@ -161,6 +161,7 @@ GALAXY_R="authz-galaxy-$HEAVY_RUN"
 HELM_R="authz-helm-$HEAVY_RUN"
 RUSTUP_R="authz-rustup-$HEAVY_RUN"
 CAFFEINE_R="authz-caffeine-$HEAVY_RUN"
+HF_R="authz-hf-$HEAVY_RUN"
 
 # The kinds a *client* target drives. Declared here rather than inferred,
 # because `authz_check_kinds_covered` has to see them from a target that drives
@@ -168,7 +169,7 @@ CAFFEINE_R="authz-caffeine-$HEAVY_RUN"
 # so no single run can observe the whole matrix. Add a client phase, add its
 # kind here.
 AUTHZ_CLIENT_KINDS=(npm pypi nuget composer conda openvsx rubygems terraform maven cargo
-                    galaxy helm caffeine)
+                    galaxy helm caffeine huggingface)
 declare -A AUTHZ_KIND_SEEN=()
 
 T_ADMIN="$ADMIN_TOKEN"
@@ -2347,6 +2348,93 @@ phase_helm() {
   verdict="$(authz_explain "$HELM_R" "$SUBJECT_DENIED" "$VERB_RELEASES_READ" "authzchart" "9.8.7")"
   [[ "$verdict" == "deny" ]] \
     || heavy_fail "helm: explain says '$verdict' for the caller the server just refused"
+  return 0
+}
+
+# ── RFC 0058 phase 5: a hosted Hugging Face repository ──────────────────────
+#
+# `hf upload` and `hf download`, the instance's token in HF_TOKEN, which the
+# client sends as `Bearer` on every request (the live:huggingface target's
+# note). Hermetic: the reader publishes acme/authz and downloads it back. The
+# reader's publish is allowed by §10 rule 5 (every `role:user` publishes on a
+# local registry) and refused in `hfsealed`, the sealed namespace — the only
+# way to withhold it; the denied user holds no read verb and is refused the
+# download as itself, which the transcript shows by its `Bearer`.
+phase_huggingface() {
+  heavy_need uv "uv (https://docs.astral.sh/uv/)"
+  live_hf_venv >"$HEAVY_WORK/hf-venv.log" 2>&1 \
+    || { cat "$HEAVY_WORK/hf-venv.log" >&2; heavy_fail "huggingface: installing huggingface_hub==$LIVE_HF_HUB failed"; }
+  local src="$HEAVY_WORK/hf-src" rc
+  mkdir -p "$src"
+  printf '{"model_type": "bert"}\n' >"$src/config.json"
+  head -c 2097152 /dev/urandom >"$src/model.safetensors"
+  AUTHZ_KIND_SEEN["huggingface"]=1
+
+  hf_authz() {  # <label> <token|-> <hf args…> → the client's exit status
+    local label="$1" token="$2" home="$HEAVY_WORK/hf-home-$1"
+    shift 2
+    local -a tok=()
+    [[ "$token" == "$T_ANON" ]] || tok=(HF_TOKEN="$token")
+    rm -rf "$home"
+    # No HF_HUB_DISABLE_IMPLICIT_TOKEN: it withholds HF_TOKEN from every call
+    # not given `token=` explicitly, so the reader would arrive anonymous.
+    env -u HF_TOKEN "${tok[@]}" HF_ENDPOINT="$HEAVY_TAP_BASE/proxy/$HF_R" HF_HOME="$home" \
+      HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_TELEMETRY=1 \
+      "$HEAVY_WORK/live-hf-venv/bin/hf" "$@" >"$HEAVY_WORK/hf-$label.out" 2>&1
+    return $?
+  }
+
+  heavy_mark "hf-publish"
+  hf_authz publish "$T_READER" upload acme/authz "$src" \
+    || { cat "$HEAVY_WORK/hf-publish.out" >&2; heavy_fail "releases:publish — huggingface, the reader: hf upload was refused"; }
+  heavy_wire_re_after "hf-publish" "POST /proxy/$HF_R/api/models/acme/authz/commit/main -> 200 .*Authorization: Bearer" \
+    "huggingface: the reader's commit did not reach this instance as the reader"
+  authz_note_verb "releases:publish"
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+
+  heavy_mark "hf-sealed"
+  rc=0
+  hf_authz sealed "$T_READER" upload hfsealed/authz "$src" || rc=$?
+  (( rc != 0 )) || heavy_fail "releases:publish — huggingface: the reader published into a sealed namespace"
+  heavy_wire_re_after "hf-sealed" "POST /proxy/$HF_R/api/repos/create $WIRE_403 .*Authorization: Bearer" \
+    "huggingface: the sealed create was not refused as the reader"
+  heavy_wire_count_after "hf-sealed" "/proxy/$HF_R/api/models/hfsealed/authz/commit/" | grep -qx 0 \
+    || heavy_fail "huggingface: a commit reached the sealed namespace"
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+
+  heavy_mark "hf-reader"
+  hf_authz reader "$T_READER" download acme/authz \
+    || { cat "$HEAVY_WORK/hf-reader.out" >&2; heavy_fail "releases:read — huggingface, the reader: hf download was refused"; }
+  cmp -s "$(tail -n 1 "$HEAVY_WORK/hf-reader.out" | sed 's/^ *path: *//')/model.safetensors" "$src/model.safetensors" \
+    || heavy_fail "huggingface: the reader downloaded other bytes than it published"
+  heavy_wire_re_after "hf-reader" "/proxy/$HF_R/acme/authz/resolve/[^ ]+/model[.]safetensors -> 200 .*Authorization: Bearer" \
+    "huggingface: the reader's download was not served by this instance"
+  authz_note_verb "$VERB_RELEASES_READ"
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+
+  heavy_mark "hf-denied"
+  rc=0
+  hf_authz denied "$T_DENIED" download acme/authz || rc=$?
+  (( rc != 0 )) || heavy_fail "releases:read — huggingface, holding no read verb: the repository was readable"
+  heavy_wire_re_after "hf-denied" "/proxy/$HF_R/api/models/acme/authz[^ ]* $WIRE_403 .*Authorization: Bearer" \
+    "huggingface: the denied caller was not refused as itself"
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+
+  heavy_mark "hf-anon"
+  rc=0
+  hf_authz anon "$T_ANON" download acme/authz || rc=$?
+  (( rc != 0 )) || heavy_fail "releases:read — huggingface, anonymous: the repository was readable"
+  heavy_wire_re_after "hf-anon" "/proxy/$HF_R/api/models/acme/authz[^ ]* -> 40[13]" \
+    "huggingface: the anonymous read was not refused"
+  AUTHZ_CHECKS=$((AUTHZ_CHECKS + 1))
+
+  local verdict
+  verdict="$(authz_explain "$HF_R" "user:authz-reader" "$VERB_RELEASES_READ" "acme/authz")"
+  [[ "$verdict" == "allow" ]] || heavy_fail "huggingface: explain says '$verdict' for the reader the server just served"
+  verdict="$(authz_explain "$HF_R" "$SUBJECT_DENIED" "$VERB_RELEASES_READ" "acme/authz")"
+  [[ "$verdict" == "deny" ]] || heavy_fail "huggingface: explain says '$verdict' for the caller the server just refused"
+  verdict="$(authz_explain "$HF_R" "user:authz-reader" "releases:publish" "hfsealed/authz")"
+  [[ "$verdict" == "deny" ]] || heavy_fail "huggingface: explain says '$verdict' for the sealed publish the server just refused"
   return 0
 }
 
@@ -5356,10 +5444,11 @@ case "$TARGET" in
   galaxy)    phase_galaxy;    heavy_done "AUTHZ-HEAVY-GALAXY-OK" ;;
   helm)      phase_helm;      heavy_done "AUTHZ-HEAVY-HELM-OK" ;;
   caffeine)  phase_caffeine;  heavy_done "AUTHZ-HEAVY-CAFFEINE-OK" ;;
+  huggingface) phase_huggingface; heavy_done "AUTHZ-HEAVY-HUGGINGFACE-OK" ;;
   allowlist) phase_allowlist; heavy_done "AUTHZ-HEAVY-ALLOWLIST-OK" ;;
   orgs)      phase_orgs;      heavy_done "AUTHZ-HEAVY-ORGS-OK" ;;
   *)
     heavy_fail "unknown target '$TARGET' — one of: matrix signing reads audit npm pypi nuget \
-composer conda openvsx rubygems terraform maven cargo galaxy helm caffeine allowlist orgs, or live:<kind> for one of: ${AUTHZ_LIVE_KINDS[*]}"
+composer conda openvsx rubygems terraform maven cargo galaxy helm caffeine huggingface allowlist orgs, or live:<kind> for one of: ${AUTHZ_LIVE_KINDS[*]}"
     ;;
 esac

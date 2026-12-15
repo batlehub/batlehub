@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/huggingface.md
-sourceHash: 0cd11437fad49c8f
+sourceHash: 204427a873c89ce9
 ---
 
 # Hugging Face Hub
@@ -13,9 +13,9 @@ Les modèles et les jeux de données de `huggingface.co` sont mandatés et mis e
 |---|---|
 | **Type de configuration** | `huggingface` |
 | **Amont par défaut** | `huggingface.co` (la racine du Hub, jamais un chemin en dessous) |
-| **Modes** | proxy seul (local et hybride arrivent avec la phase 5 de la RFC 0058) |
+| **Modes** | `proxy`, `local` et `hybrid` |
 | **Adressage** | un paquet par dépôt (`org/nom`, ou `datasets/org/nom` pour un jeu de données), une version par commit, un fichier par chemin de l'arbre du commit |
-| **Publication privée** | proxy seul |
+| **Publication privée** | `hf upload` vers un registre `local` ou `hybrid` (voir [Publication](#publication)) |
 | **Variable client** | `HF_ENDPOINT` |
 
 ## Configuration du proxy
@@ -63,6 +63,9 @@ model = AutoModel.from_pretrained("Qwen/Qwen3-8B", revision="<commit>")
 ## Configuration du serveur
 
 ```toml
+[server.signed_urls]                   # signs the Xet URLs of files above 50 GB
+secret = "${SIGNED_URLS_SECRET}"       # at least 32 bytes
+
 [[registries]]
 name = "<registry>"
 type = "huggingface"
@@ -76,6 +79,8 @@ max_size_bytes = 2000000000000
 gated = "deny"                         # the default; "allow" serves gated repositories
 pickle = "deny"                        # .bin, .pt, .ckpt…; prefer .safetensors
 ```
+
+Un registre qui lit le Hub (`proxy` ou `hybrid`) demande `[server.signed_urls]` : sans lui la configuration est refusée au chargement, parce que le côté lecture Xet décrit plus bas signe chaque URL qu'il remet avec cette clé.
 
 Dimensionnement : un fichier froid est transmis au client pendant sa mise en cache, dans un budget de transfert commun au processus, pris sur `[server] memory_limit_bytes` ; une limite trop basse pour donner quatre permis à ce budget est une erreur de configuration qui nomme le minimum, et 1 Gio suffit.
 
@@ -93,6 +98,87 @@ Dimensionnement : un fichier froid est transmis au client pendant sa mise en cac
 | `xet_above_bytes` | `50000000000` | au-delà, les fichiers sont servis par Xet ; au plus la valeur par défaut, taille au-delà de laquelle le client refuse HTTP |
 
 Le `package_allowlist` du registre accepte des préfixes `org/*`, et un nom historique (`gpt2`) est comparé sous le nom canonique qu'il prend (`openai-community/gpt2`). `path_allow` restreint les fichiers servis dans chaque dépôt. `[registries.refs] mutable_refs = "deny"` ne sert qu'un commit ou une étiquette. Une règle `license_gate` lit la licence que déclare la fiche du modèle (`license:` dans son en-tête) dès la première requête. Bloquer une version bloque un commit, ou une branche ou une étiquette par son nom : une étiquette bloquée disparaît de `list_repo_refs` et son téléchargement est refusé, tandis que son commit reste lisible par son SHA.
+
+## Publication
+
+Un registre `local` héberge ses propres dépôts, sans Hub derrière lui, et `hf upload` y publie ; un registre `hybrid` héberge ses propres dépôts devant un Hub mandaté (voir [Hybride : à qui appartient un nom](#hybride-a-qui-appartient-un-nom)).
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "models"
+mode = "local"
+```
+
+```sh
+export HF_HUB_DISABLE_XET=1   # first: this instance takes no Xet upload
+export HF_ENDPOINT=https://batlehub.example.com/proxy/models
+export HF_TOKEN=<le jeton de cette instance>
+
+hf upload <org>/<name> ./my-model        # creates the repository if needed
+hf repos tag create <org>/<name> v1.0    # pin the tag, never the commit, across an air gap
+```
+
+`HF_HUB_DISABLE_XET=1` vient en premier : avec `hf_xet` installé, ce que `huggingface_hub` fait par défaut, le client envoie les gros fichiers par Xet, que cette instance n'accepte pas, et l'envoi échoue sur `xet-write-token` avec `this registry does not accept Xet uploads; set HF_HUB_DISABLE_XET=1`. Sans Xet, le client emprunte le protocole LFS : les fichiers de plus de 1 Mio passent par le lot LFS, en parties de 8 Mio au-delà de 8 Mio, les autres dans le commit lui-même.
+
+`hf upload` crée le dépôt s'il n'existe pas (`create_repo` fait de même depuis Python), avec un commit initial qui contient le `.gitattributes` par défaut du Hub. Les branches et les étiquettes se créent depuis la CLI, ou avec `HfApi().create_branch` et `create_tag` :
+
+```sh
+hf repos branch create <org>/<name> dev
+hf repos tag create <org>/<name> v1.0 --revision main
+```
+
+Une étiquette ne bouge jamais, un nom est une branche ou une étiquette mais pas les deux, et rien ici ne supprime une branche, une étiquette ou un commit : l'historique est conservé, et `super_squash_history` comme les pull requests (`create_pr=True`) sont refusés.
+
+Publier demande `releases:publish` sur le nom, que tout utilisateur détient sur un registre `local` ou `hybrid` sauf si un espace de noms le retire. Ce qui est refusé, et où :
+
+| Refus | Où | Ce que le client affiche |
+|---|---|---|
+| pas d'organisation (`hf upload tiny-bert`) | `repos/create`, `400` | `name an organisation: hf upload <org>/<name>` |
+| un fichier pickle sous `pickle = "deny"` | `preupload`, `403`, avant l'envoi du moindre octet | le refus `PICKLE_WEIGHTS` |
+| le quota de stockage | le lot LFS ou le commit, `403` | `quota exceeded: …`, avec les octets qu'il réserverait |
+| Xet laissé actif | `xet-write-token`, `403` | `set HF_HUB_DISABLE_XET=1` |
+| un fichier que l'appelant n'a envoyé nulle part où il peut lire, nommé par son SHA-256 | le commit, `403` | `upload it first` |
+| un `.gitattributes` qui retire une ligne `filter=lfs` | le commit, `400` | les lignes qu'il doit garder |
+
+Un identifiant de commit est un identifiant de commit git, celui que `git` calcule pour le même arbre, le même `.gitattributes` et les mêmes pointeurs LFS : un dépôt se vérifie donc contre un clone. Son auteur et son committer sont un pseudonyme de l'éditeur (`hf-` suivi de 16 chiffres hexadécimaux), jamais le nom d'utilisateur, si bien que l'identifiant ne porte le nom de personne. Le même commit envoyé une seconde fois, comme le fait `upload_large_folder` après une réponse perdue, renvoie le commit déjà créé.
+
+### Hybride : à qui appartient un nom {#hybride-a-qui-appartient-un-nom}
+
+Un registre `hybrid` tranche dépôt par dépôt, une fois, à la création : un dépôt créé ici est servi d'ici, ses refs, ses arbres et ses fichiers, et le Hub n'est jamais interrogé à son sujet ; tout autre nom est mandaté depuis le Hub. Un dépôt n'est jamais un mélange des deux : un lecteur n'obtient jamais un `main` d'un côté et une étiquette de l'autre.
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "models"
+mode = "hybrid"
+upstreams = ["https://huggingface.co"]   # obligatoire en mode hybride
+max_artifact_size_bytes = 50000000000
+
+[registries.upstream_auth]               # nécessaire pour créer un nom que le Hub masque
+type = "bearer"
+token = "${HF_TOKEN}"
+
+[[registries.namespaces]]
+match = "meta-llama"
+[registries.namespaces.grants]
+"group:ml-platform" = ["huggingface:repo:claim"]
+```
+
+- **Créer un nom que le Hub possède demande `huggingface:repo:claim`** sur ce nom, en plus de `releases:publish` : le dépôt créé remplace celui du Hub pour chaque utilisateur du registre. Sans ce verbe, `create_repo` répond `403` avec `'<nom>' exists on the upstream of registry '<registre>'; creating it here replaces it for every user and needs huggingface:repo:claim`. Le texte est le même pour un dépôt que le Hub sert et pour un dépôt qu'il garde derrière un accès restreint : le refus n'apprend rien de plus sur le Hub.
+- **La vérification échoue fermée.** Quand le Hub ne peut pas être interrogé (indisponible, un `5xx`, un délai dépassé), la création répond `503` plutôt que de supposer le nom libre. Le Hub répond `401` pour un nom qu'il n'a pas, comme pour un jeton qu'il refuse : un `401` ne vaut « absent » que si `/api/whoami-v2` accepte le jeton du registre, réponse tenue pour vraie cinq minutes ; sinon c'est aussi un `503`. Un registre sans `upstream_auth` ne peut donc créer un nouveau nom que si le créateur détient la revendication. Le Hub n'est pas interrogé pour qui la détient.
+- **Écrire dans un dépôt qui appartient au Hub est refusé** : `preupload`, le lot LFS, un commit, une branche ou une étiquette sur un nom qui n'a pas été créé ici répond `403` en nommant le verbe de revendication. `hf upload` d'un nom que le Hub possède échoue là, ou dès `create_repo`.
+- **Un dépôt créé ne retombe jamais sur le Hub.** Une fois un nom créé ici, sa copie mandatée antérieure reste en stockage jusqu'à son éviction et n'est plus servie : ni par son nom, ni par un nom historique comme `gpt2`, ni par un préchauffage, ni dans l'Explorateur.
+
+Un modèle republié dans une zone isolée reçoit de nouveaux identifiants de commit : un code épinglé sur un commit du Hub y échoue avec `RevisionNotFound`. Étiquetez le commit hébergé et épinglez l'étiquette (`revision="v1.0"`), qui survit au passage : voir [Air gap](#air-gap).
+
+### Fichiers de plus de 50 Go : Xet
+
+`huggingface_hub` ne télécharge un fichier de plus de 50 Go que par `hf_xet`, qu'il installe par défaut. Pour un fichier au-delà de `xet_above_bytes`, cette instance est le stockage Xet du client : la réponse de `resolve` nomme le hash Xet du fichier, le client demande `xet-read-token` avec le jeton de l'utilisateur, puis récupère les morceaux du fichier sous `<base du registre>/_xet`, chacun récupéré une fois auprès du Hub et gardé en cache sous le registre. Montez `max_artifact_size_bytes` au-dessus de `xet_above_bytes`, jusqu'à 500000000000, pour les servir ; l'avertissement `huggingface.xet-only-above-ceiling` rappelle qu'un client avec `HF_HUB_DISABLE_XET=1` ne peut pas télécharger ces fichiers.
+
+`hf_xet` ne vérifie aucun hash de ce qu'il télécharge, l'instance le fait : le premier téléchargement d'un fichier lance une passe qui le reconstitue et le hache, et les derniers morceaux du fichier ne partent qu'une fois ce hash égal au SHA-256 que publie le dépôt. Un fichier qui ne correspond pas est purgé, le serveur journalise les deux SHA-256, et ses téléchargements répondent `502` pendant une minute ; le téléchargement suivant le récupère de nouveau auprès du Hub et le vérifie de nouveau. Une lecture d'une partie du fichier qui s'arrête avant sa fin, faite pendant cette première passe, reçoit des morceaux vérifiés dans leur structure mais pas encore contre le hash du fichier ; `batlehub_xet_unverified_partial_reads_total` compte ces lectures, et `batlehub_xet_file_pass_total{outcome}` les passes. `hf_xet` envoie sa télémétrie de transfert à `/v1/telemetry` à la racine de l'hôte ; elle reçoit `204` et n'est transmise nulle part.
+
+Chaque fichier lu par Xet compte pour un téléchargement dans le journal d'audit et dans le compteur de téléchargements du paquet, comme un `resolve`, quel que soit le nombre de morceaux. Les morceaux comptent dans `[registries.cache] max_size_bytes` et `idle_days` comme tout fichier en cache, et sont évincés de la même façon ; un morceau évincé pendant qu'un téléchargement en a besoin est récupéré de nouveau. Prévoyez le cache pour chaque gros fichier une fois : ses morceaux font sa taille.
 
 ## Ce qui est refusé, et comment le client le dit
 
@@ -136,4 +222,4 @@ Avec `[registries.security]`, le commit est l'unité pour laquelle un verdict es
 
 ## Air gap
 
-Un bundle ne transporte pas encore de registre `huggingface` : un export ou un import qui en nomme un le refuse nommément. Dans la zone isolée, publiez les modèles dans un registre `huggingface` local avec `hf upload` une fois la phase 5 de la RFC 0058 livrée. Un commit republié dans la zone isolée a son propre identifiant : un code épinglé sur un commit du Hub y échoue avec `RevisionNotFound`. Étiquetez le commit hébergé et épinglez des étiquettes de part et d'autre de l'isolement.
+Un bundle ne transporte pas encore de registre `huggingface` : un export ou un import qui en nomme un le refuse nommément. Dans la zone isolée, publiez les modèles dans un registre `huggingface` local avec `hf upload` ([Publication](#publication)). Un commit republié dans la zone isolée a son propre identifiant : un code épinglé sur un commit du Hub y échoue avec `RevisionNotFound`. Étiquetez le commit hébergé et épinglez des étiquettes de part et d'autre de l'isolement.

@@ -48,7 +48,11 @@ fn stacks() -> impl Iterator<Item = String> {
 }
 
 /// `GET /devfile/v2index[/…]` — every stack, every version, the first default.
-#[route("/devfile/v2index{rest:(/all|/stack|/sample)?}", method = "GET", method = "HEAD")]
+#[route(
+    "/devfile/v2index{rest:(/all|/stack|/sample)?}",
+    method = "GET",
+    method = "HEAD"
+)]
 async fn v2index(args: web::Data<Args>) -> HttpResponse {
     delay(args.delay_ms).await;
     let entries: Vec<_> = stacks()
@@ -75,7 +79,11 @@ async fn v2index(args: web::Data<Args>) -> HttpResponse {
 }
 
 /// `GET /devfile/index[/…]` — the legacy shape: one entry per stack, its default.
-#[route("/devfile/index{rest:(/all|/stack|/sample)?}", method = "GET", method = "HEAD")]
+#[route(
+    "/devfile/index{rest:(/all|/stack|/sample)?}",
+    method = "GET",
+    method = "HEAD"
+)]
 async fn index(args: web::Data<Args>) -> HttpResponse {
     delay(args.delay_ms).await;
     let entries: Vec<_> = stacks()
@@ -103,7 +111,10 @@ async fn manifest_route(path: web::Path<(String, String)>, args: web::Data<Args>
     let body = manifest(&stack, &tag);
     HttpResponse::Ok()
         .content_type("application/vnd.oci.image.manifest.v1+json")
-        .insert_header(("Docker-Content-Digest", format!("sha256:{}", sha256_hex(body.as_bytes()))))
+        .insert_header((
+            "Docker-Content-Digest",
+            format!("sha256:{}", sha256_hex(body.as_bytes())),
+        ))
         .body(body)
 }
 

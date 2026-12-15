@@ -426,6 +426,14 @@ pub struct HotConfig {
     /// across reloads, as the stores beside it are; the default is an
     /// in-memory index of its own, for fixtures.
     pub huggingface_tree_index: Arc<crate::services::protocols::huggingface::tree_index::TreeIndex>,
+    /// huggingface only: the hosted repositories of `local` registries (RFC
+    /// 0058 §5.6), in Postgres on a server whatever `[cache]` is, because a
+    /// published commit must outlive the process; the default is in memory,
+    /// for fixtures.
+    pub huggingface_hosted: Arc<dyn crate::ports::HuggingfaceRepoStore>,
+    /// huggingface only: the `hybrid` registries, whose proxy path refuses a
+    /// repository created here (RFC 0058 §5.7).
+    pub huggingface_hybrid: std::collections::HashSet<String>,
     /// Per-namespace rule chains, for the namespaces that override a gate
     /// (RFC 0015 §4.1).
     ///
@@ -767,6 +775,8 @@ impl Default for HotConfig {
                     "local",
                 ),
             ),
+            huggingface_hosted: Arc::new(crate::ports::InMemoryHuggingfaceRepoStore::default()),
+            huggingface_hybrid: std::collections::HashSet::new(),
             namespace_policies: HashMap::new(),
             grants: HashMap::new(),
             instance: None,

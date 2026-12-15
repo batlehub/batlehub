@@ -9,6 +9,19 @@ mod eco_devfile;
 mod eco_galaxy;
 mod eco_go;
 mod eco_helm;
+mod eco_huggingface;
+mod eco_huggingface_commit;
+mod eco_huggingface_upload;
+pub use eco_huggingface::{hf_content_key, validate_ref_name, HfHostedCommit, HfHostedEntry};
+pub use eco_huggingface_commit::{
+    hf_card_license, hf_card_yaml_error, HfCommitError, HfCommitHeader, HfCommitOp,
+    HfCommitSession, HF_COMMIT_LINE_MAX, HF_COMMIT_MAX_OPS, HF_COMMIT_REGULAR_MAX,
+    HF_SWEEP_LEADER_KEY, HF_UNREFERENCED_AFTER,
+};
+pub use eco_huggingface_upload::{
+    hf_part_count, hf_part_etag, HfBatchAnswer, HfPartPlan, HfPartWrite, HfUploadMode,
+    HF_BATCH_MAX, HF_MAX_OPEN_UPLOADS, HF_REGULAR_MAX_BYTES,
+};
 mod eco_jetbrains;
 mod eco_maven;
 mod eco_nix;

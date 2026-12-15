@@ -8,9 +8,9 @@ Proxy and cache models and datasets from `huggingface.co` for `hf`, `huggingface
 |---|---|
 | **Config type** | `huggingface` |
 | **Default upstream** | `huggingface.co` (the Hub root, never a path under it) |
-| **Modes** | proxy-only (local and hybrid arrive with RFC 0058 phase 5) |
+| **Modes** | `proxy`, `local` and `hybrid` |
 | **Addressing** | one package per repository (`org/name`, or `datasets/org/name` for a dataset), one version per commit, one file per path in the commit's tree |
-| **Private publish** | proxy-only |
+| **Private publish** | `hf upload` to a `local` or `hybrid` registry (see [Publishing](#publishing)) |
 | **Client switch** | `HF_ENDPOINT` |
 
 ## Proxy setup
@@ -58,6 +58,9 @@ model = AutoModel.from_pretrained("Qwen/Qwen3-8B", revision="<commit>")
 ## Server config
 
 ```toml
+[server.signed_urls]                   # signs the Xet URLs of files above 50 GB
+secret = "${SIGNED_URLS_SECRET}"       # at least 32 bytes
+
 [[registries]]
 name = "<registry>"
 type = "huggingface"
@@ -71,6 +74,8 @@ max_size_bytes = 2000000000000
 gated = "deny"                         # the default; "allow" serves gated repositories
 pickle = "deny"                        # .bin, .pt, .ckpt…; prefer .safetensors
 ```
+
+A registry that reads the Hub (`proxy` or `hybrid`) needs `[server.signed_urls]`: without it the configuration is refused at load, because the Xet read side below signs every URL it hands out with that key.
 
 Sizing: a cold file streams to the client while it is cached, through a process-wide transfer budget taken from `[server] memory_limit_bytes`; a limit too small to give that budget four permits is a config error that names the minimum, and 1 GiB is enough.
 
@@ -88,6 +93,87 @@ Sizing: a cold file streams to the client while it is cached, through a process-
 | `xet_above_bytes` | `50000000000` | files above this are served over Xet; at most the default, the size above which the client refuses HTTP |
 
 The registry's `package_allowlist` reads `org/*` prefixes, and a legacy name (`gpt2`) is matched as the name it canonicalises to (`openai-community/gpt2`). `path_allow` narrows the files served in every repository. `[registries.refs] mutable_refs = "deny"` serves only a commit or a tag. A `license_gate` rule reads the licence the model card declares (`license:` in its front matter) from the first request on. Blocking a version blocks a commit, or a branch or tag by its name: a blocked tag leaves `list_repo_refs` and is refused on download, while its commit still reads by SHA.
+
+## Publishing
+
+A `local` registry hosts repositories of its own, with no Hub behind it, and `hf upload` publishes to it; a `hybrid` registry hosts its own repositories over a proxied Hub (see [Hybrid: who owns a name](#hybrid-who-owns-a-name)).
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "models"
+mode = "local"
+```
+
+```sh
+export HF_HUB_DISABLE_XET=1   # first: this instance takes no Xet upload
+export HF_ENDPOINT=https://batlehub.example.com/proxy/models
+export HF_TOKEN=<this instance's token>
+
+hf upload <org>/<name> ./my-model        # creates the repository if needed
+hf repos tag create <org>/<name> v1.0    # pin the tag, never the commit, across an air gap
+```
+
+`HF_HUB_DISABLE_XET=1` comes first: with `hf_xet` installed, which `huggingface_hub` installs by default, the client uploads large files over Xet, which this instance does not accept, and the upload fails on `xet-write-token` with `this registry does not accept Xet uploads; set HF_HUB_DISABLE_XET=1`. Without Xet the client uses the LFS protocol: files above 1 MiB go through the LFS batch, in 8 MiB parts above 8 MiB, the rest inside the commit.
+
+`hf upload` creates the repository when it does not exist (`create_repo` does the same from Python), with an initial commit holding the Hub's default `.gitattributes`. Branches and tags are created from the CLI or with `HfApi().create_branch` and `create_tag`:
+
+```sh
+hf repos branch create <org>/<name> dev
+hf repos tag create <org>/<name> v1.0 --revision main
+```
+
+A tag never moves, a name is a branch or a tag but not both, and nothing here deletes a branch, a tag or a commit: history is kept, and `super_squash_history` and pull requests (`create_pr=True`) are refused.
+
+Publishing needs `releases:publish` on the name, which every user holds on a `local` or `hybrid` registry unless a namespace withholds it. What is refused, and where:
+
+| Refusal | Where | What the client prints |
+|---|---|---|
+| no organisation (`hf upload tiny-bert`) | `repos/create`, `400` | `name an organisation: hf upload <org>/<name>` |
+| a pickle file under `pickle = "deny"` | `preupload`, `403`, before any byte is sent | the `PICKLE_WEIGHTS` refusal |
+| the storage quota | the LFS batch or the commit, `403` | `quota exceeded: …`, with the bytes it would reserve |
+| Xet left on | `xet-write-token`, `403` | `set HF_HUB_DISABLE_XET=1` |
+| a file the caller uploaded nowhere it can read, named by its SHA-256 | the commit, `403` | `upload it first` |
+| a `.gitattributes` that drops a `filter=lfs` line | the commit, `400` | the lines it must keep |
+
+A commit id is a git commit id, the one `git` computes for the same tree, `.gitattributes` and LFS pointers, so a repository can be checked against a clone. Its author and committer are a pseudonym of the publisher (`hf-` and 16 hex digits), never the username, so the id does not carry a person's name. The same commit sent again, as `upload_large_folder` does after a lost answer, answers the commit it already made.
+
+### Hybrid: who owns a name
+
+A `hybrid` registry decides per repository, once, at creation: a repository created here is answered from here, its refs, trees and files, and the Hub is never asked about it; every other name is proxied from the Hub. One repository is never a mix of the two, so a reader never gets a `main` from one side and a tag from the other.
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "models"
+mode = "hybrid"
+upstreams = ["https://huggingface.co"]   # required in hybrid mode
+max_artifact_size_bytes = 50000000000
+
+[registries.upstream_auth]               # needed to create a name the Hub hides
+type = "bearer"
+token = "${HF_TOKEN}"
+
+[[registries.namespaces]]
+match = "meta-llama"
+[registries.namespaces.grants]
+"group:ml-platform" = ["huggingface:repo:claim"]
+```
+
+- **Creating a name the Hub has needs `huggingface:repo:claim`** on that name, beside `releases:publish`: the created repository replaces the Hub's for every user of the registry. Without it, `create_repo` answers `403` with `'<name>' exists on the upstream of registry '<registry>'; creating it here replaces it for every user and needs huggingface:repo:claim`. The text is the same for a repository the Hub serves and one it holds behind a gate, so the refusal tells nothing more about the Hub.
+- **The check fails closed.** When the Hub cannot be asked (down, a `5xx`, a timeout), the creation answers `503` rather than guessing the name is free. The Hub answers a name it does not have `401`, the same as a token it refuses, so a `401` counts as "absent" only while `/api/whoami-v2` accepts the registry's own token, an answer believed for five minutes; otherwise it is a `503` too. A registry with no `upstream_auth` therefore cannot create a new name unless the creator holds the claim. A claim holder is not checked against the Hub at all.
+- **Writing into a repository the Hub owns is refused**: `preupload`, the LFS batch, a commit, a branch or a tag on a name not created here answers `403` naming the claim verb. `hf upload` of a name the Hub has fails there, or at `create_repo`.
+- **A created repository never falls through.** Once a name is created here, its earlier proxied copy stays in storage until evicted and is not served, by name, by a legacy alias such as `gpt2`, by a warm or in the Explorer.
+
+A model republished inside an air gap gets new commit ids, so code pinned to a Hub commit fails there with `RevisionNotFound`. Tag the hosted commit and pin the tag (`revision="v1.0"`), which survives the move: see [Air gap](#air-gap).
+
+### Files above 50 GB: Xet
+
+`huggingface_hub` downloads a file above 50 GB only through `hf_xet`, which it installs by default. For a file above `xet_above_bytes` this instance is the client's Xet storage: the `resolve` answer names the file's Xet hash, the client asks `xet-read-token` with the user's token, and fetches the file's pieces from `<registry base>/_xet`, each piece fetched from the Hub once and kept in the cache under the registry. Raise `max_artifact_size_bytes` above `xet_above_bytes`, up to 500000000000, to serve them; the `huggingface.xet-only-above-ceiling` warning says that a client with `HF_HUB_DISABLE_XET=1` cannot download those files.
+
+`hf_xet` checks no hash of what it downloads, so the instance does: the first download of a file starts a pass that rebuilds the file and hashes it, and the last pieces of the file are sent only once that hash equals the SHA-256 the repository publishes. A file that does not match is purged, the server logs both SHA-256s, and its downloads answer `502` for a minute; the next download after that fetches it from the Hub again and checks it again. A read of part of a file that stops before its end, made while that first pass runs, gets pieces checked for their structure but not yet for the file's hash; `batlehub_xet_unverified_partial_reads_total` counts those reads, and `batlehub_xet_file_pass_total{outcome}` the passes. `hf_xet` posts transfer telemetry to `/v1/telemetry` at the host root; it is answered `204` and forwarded nowhere.
+
+Each file read through Xet is one download in the audit log and the package's download count, as a `resolve` is, however many pieces it takes. The pieces count toward `[registries.cache] max_size_bytes` and `idle_days` like any cached file, and are evicted the same way; one evicted while a download needs it is fetched again. Plan the cache for every large file once: the pieces of a file add up to its size.
 
 ## What is refused, and how the client says it
 
@@ -131,4 +217,4 @@ With `[registries.security]`, a commit is the unit a verdict is kept for: its fi
 
 ## Air gap
 
-A bundle does not carry a `huggingface` registry yet: an export or an import that names one refuses it by name. Inside the gap, publish the models to a local `huggingface` registry with `hf upload` once RFC 0058 phase 5 ships. A commit republished inside the gap has its own id, so code pinned to a Hub commit fails there with `RevisionNotFound`: tag the hosted commit and pin tags across the gap.
+A bundle does not carry a `huggingface` registry yet: an export or an import that names one refuses it by name. Inside the gap, publish the models to a local `huggingface` registry with `hf upload` ([Publishing](#publishing)). A commit republished inside the gap has its own id, so code pinned to a Hub commit fails there with `RevisionNotFound`: tag the hosted commit and pin tags across the gap.

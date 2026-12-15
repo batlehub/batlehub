@@ -1314,6 +1314,9 @@ jobs:
           # RFC 0055: caffeine packs, curl as the client until caffeine's
           # own exists. Hermetic: publishes its own pack and reads it back.
           - target: caffeine
+          # RFC 0058 phase 5: `hf upload` and `hf download` on a local
+          # huggingface registry. Hermetic: publishes and reads back its own.
+          - target: huggingface
           # RFC 0015-bis §6.P: organisations through npm, mvn and the CLI.
           # Hermetic: two local registries; Maven's plugins come from the
           # warm cache like the `maven` target's.
@@ -1378,7 +1381,7 @@ jobs:
           sudo unzip -o -q /tmp/terraform.zip -d /usr/local/bin
           terraform version
       - name: Install uv
-        if: matrix.target == 'galaxy' || matrix.target == 'audit'
+        if: matrix.target == 'galaxy' || matrix.target == 'audit' || matrix.target == 'huggingface'
         run: |
           curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/uv.tar.gz \
             "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"

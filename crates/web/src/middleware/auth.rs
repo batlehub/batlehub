@@ -253,6 +253,13 @@ where
         let audit = self.audit.clone();
 
         Box::pin(async move {
+            // RFC 0058 §5.4.2: the bearer of a Xet CAS route is a CAS token,
+            // which its handler checks; no provider sees it, and it is
+            // neither a rejected credential nor audited as one.
+            if crate::handlers::proxy::huggingface::xet::is_cas_path(req.path()) {
+                req.extensions_mut().insert(Identity::anonymous());
+                return Ok(service.call(req).await?.map_into_boxed_body());
+            }
             let raw = raw_auth_from_request(req.request());
             let mut identity = Identity::anonymous();
             let mut accepted = false;

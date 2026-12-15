@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: 551685742e0fc547
+sourceHash: 161cfdff0e1eaf3c
 ---
 
 # Référence de configuration
@@ -369,6 +369,11 @@ Absent, la fonctionnalité est indisponible. Elle est *globale* plutôt que
 propre à chaque registre, parce que la clé est une propriété de l'instance ;
 l'interrupteur qui s'en sert est
 [`signed_downloads`](#registry-signed-downloads), sur chaque registre.
+
+Un registre `huggingface` en mode `proxy` ou `hybrid` en a besoin quel que soit
+son `signed_downloads` : chaque URL de morceau Xet qu'il remet à `hf_xet` est
+signée avec cette clé, donc une configuration avec un tel registre et sans
+`[server.signed_urls]` est refusée au chargement.
 
 ```toml
 [server.signed_urls]
@@ -1919,9 +1924,19 @@ pendant sa mise en cache : sa taille ne fait plus la course avec le délai de
 lecture du client ([Cache](/fr/guide/caching#cold-fill)).
 
 **`huggingface`** — mandate les modèles et les jeux de données du Hub Hugging
-Face pour `hf`, `huggingface_hub` et `transformers` (RFC 0058), en mode proxy
-uniquement. `max_artifact_size_bytes` est **obligatoire** sur ce type : les
-500 Mio par défaut refusent les poids de presque tous les modèles.
+Face pour `hf`, `huggingface_hub` et `transformers` (RFC 0058), en mode `proxy`,
+ou en mode `local`, où il héberge les dépôts que publie `hf upload` sans joindre
+aucun Hub ([Publication](/fr/registries/huggingface#publication)), ou en mode `hybrid`,
+où un dépôt créé ici est servi d'ici et tout autre nom depuis le Hub, et où
+créer un nom que le Hub possède demande `huggingface:repo:claim`
+([Hybride](/fr/registries/huggingface#hybride-a-qui-appartient-un-nom)). `max_artifact_size_bytes` est **obligatoire** sur ce type : les
+500 Mio par défaut refusent les poids de presque tous les modèles. Il monte
+jusqu'à 500 Go, le plus gros fichier du Hub : une valeur au-delà de
+`xet_above_bytes` (50 Go par défaut) admet des fichiers que seul un client avec
+`hf_xet` peut télécharger, ce que dit l'avertissement
+`huggingface.xet-only-above-ceiling`. En mode `proxy` et `hybrid`, il demande
+aussi `[server.signed_urls]`, qui signe les URL Xet des fichiers au-delà de
+`xet_above_bytes` ; sans elle, la configuration est refusée au chargement.
 `[registries.huggingface]` décide de ce qui est servi du Hub ; ses clés
 (`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`)
 sont décrites sur la page [Hugging Face Hub](/fr/registries/huggingface#configuration-du-serveur).
@@ -1940,7 +1955,12 @@ pickle = "deny"
 
 `[registries.refs]` s'y applique comme à une forge, et `warm_packages` prend
 des entrées `depot@rev` (un nom seul vaut `@main`, un jeu de données s'écrit
-`datasets/org/nom`).
+`datasets/org/nom`). Sur un registre `local`, `max_artifact_size_bytes` borne
+aussi un commit : son corps peut se décoder en au plus ¾ de sa longueur en
+fichiers ordinaires, et c'est cette borne qui est comparée à la limite.
+`[registries.versioning] enforce_semver = true` est refusé sur ce type au
+chargement, car ses versions sont des identifiants de commit et il refuserait
+chaque commit ; épinglez les publications par des étiquettes.
 
 ---
 

@@ -79,6 +79,8 @@ pub mod housekeeping;
 #[cfg(feature = "db-postgres")]
 pub mod huggingface;
 #[cfg(feature = "db-postgres")]
+mod huggingface_hosted;
+#[cfg(feature = "db-postgres")]
 pub use huggingface::PgHuggingfaceRepoStore;
 pub mod release_import;
 

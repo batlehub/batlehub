@@ -49,7 +49,12 @@ async fn narinfo(path: web::Path<String>, args: web::Data<Args>) -> HttpResponse
     // The package and version the proxy will parse out of this, by Nix's rule:
     // `demo-1.0.0` is `demo` at `1.0.0`.
     let refs: Vec<String> = (0..5)
-        .map(|i| format!("{}{i}-dep{i}-1.0.0", &"0123456789abcdfghijklmnpqrsvwxyz"[..31]))
+        .map(|i| {
+            format!(
+                "{}{i}-dep{i}-1.0.0",
+                &"0123456789abcdfghijklmnpqrsvwxyz"[..31]
+            )
+        })
         .collect();
     // Exactly what `nar` answers for the `URL:` below — same name, same size,
     // and `artifact_bytes` is deterministic in both.

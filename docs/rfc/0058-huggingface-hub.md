@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted                                                      |
+| Status      | Implemented                                                   |
 | Short       | Hugging Face Hub                                              |
 | Settles     | How huggingface_hub and transformers pull models and datasets through BatleHub: a huggingface kind that answers HF_ENDPOINT, pins every read to a commit, keeps Xet and the CDN off the client's path, serves files up to the Hub's 500 GB limit (HTTP to 50 GB, the Xet read side above), and hosts a team's own models in local and hybrid mode |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -2534,7 +2534,9 @@ are left as accepted; these notes win where they disagree.
 | 2 | Built 2026-12-14; heavy case 7 in the closed-world `huggingface` phase |
 | 3 | Built 2026-12-14; `tests/heavy/huggingface.sh` cases 11–13 green at 1 GiB against the mock Hub |
 | 4 | Built 2026-12-14; closed-world `huggingface` green against `huggingface.co` with cases 8 and 10 added |
-| 5–7 | Not started |
+| 5 | Built 2026-12-15; `tests/heavy/huggingface.sh local` cases 14–17, 19, 28, 29 and 33 (1 100 files in 270 s, allocated peak 146 MiB on a 139 MiB baseline) green with `hf` 2.7.0, `authz.sh huggingface` green |
+| 6 | Built 2026-12-15; `tests/heavy/huggingface.sh hybrid` case 18 green with `hf` 2.7.0 against the mock Hub |
+| 7 | Built 2026-12-15; `tests/heavy/huggingface.sh xet` cases 20–27 green with `hf_xet` 1.8.2 against the mock Hub's CAS at 300 MiB; the Xet soak arms' pre-flight green |
 
 ### 16.1 Phase 1: the kind, the read side, the memory controls
 
@@ -2752,6 +2754,241 @@ client that needs a listing fails while the Hub is down.
   flag vanish once the commit's metadata leaves the cache. The detail view
   used to draw one row per file for a multi-file kind (Maven too); rows are
   now merged per version, counts summed and a block kept.
+
+### 16.5 Phase 5: local mode
+
+**What a real client found.** Four defects, each passed by the in-process
+suite and each found by `hf` 2.7.0 in `tests/heavy/huggingface.sh local`:
+
+- **`/api/validate-yaml`.** `hf upload` of a folder holding a `README.md`
+  POSTs the card to `/api/validate-yaml` before it uploads anything, and a
+  `404` there fails the upload. The route is added: it answers `200`
+  `{"errors":[],"warnings":[]}`, or `400` naming the YAML error of the front
+  matter, and `405` on a proxy registry.
+- **`409` without `url`.** `create_repo(exist_ok=True)`, which `hf upload`
+  calls every time, reads `url` from the `409` body as from a `200`; the
+  second upload into a repository failed with `KeyError: 'url'`. The `409`
+  now carries `url`.
+- **The registry's size limit.** The publish funnel read
+  `[limits] max_artifact_size_bytes` only, so a commit on a registry set to
+  2 GB met the 500 MiB instance default (case 33). It now reads the
+  registry's own limit first, as the proxy does; this applies to every
+  kind's local publish, as `max_artifact_size_bytes` was documented to.
+- **A sweep that held a connection.** The hourly sweep's advisory leader
+  pinned a pooled connection for the life of the process, and on the
+  heavy suite's 5-connection pool the commit transaction timed out. The
+  lock is now taken for one pass and released.
+
+Case 17 records that the client does not relay the instance's
+`HF_HUB_DISABLE_XET` instruction: with `hf_xet` installed it prints
+`HTTP status client error (403 Forbidden)` for `xet-write-token` and
+nothing else, so the Setup Guide snippet sets the variable first.
+
+**Where the build differs.**
+
+- **Tables.** `hf_repo_objects(registry, repository, sha256, size)` is
+  added (content a commit of a repository references; serves `batch`'s
+  held-in-a-readable-repository answer and the sweep). An upload token has
+  one lease for its parts and its completion, and `completed_at` rather
+  than a flag. `hf_publishers` is instance-wide.
+- **Parts.** A part's `ETag` is the first 32 hex of
+  SHA-256(`{token}:{part}`), not the part's SHA-256, so a re-sent part is
+  answered without reading it. The hash state is kept between parts; a
+  part above the next one is `409`, with no out-of-order read pass.
+- **Quota.** A batch is one reservation for its sum and also counts one
+  package. A commit reserves ¾ of its `Content-Length` (capped at 1 GiB of
+  regular files) and refunds what it did not use; `Content-Length` is
+  required (`411`), and the registry's size limit judges that bound.
+- **Commits.** A regular file is written straight to its content key under
+  a completed-upload row, which the commit converts and the sweep refunds.
+  The idempotency key is SHA-256 of the head, the message and the
+  canonical operations; a retry without `parentCommit` replays onto the
+  head's parent. `commitUrl` is the repository's base on this instance,
+  because `CommitInfo` parses it against `HF_ENDPOINT`. `create_tag` takes
+  the revision in the path and `{tag, message}` in the body; `message` is
+  not kept.
+- **An `lfsFile` never uploaded** is `403` *"upload it first"*, not `400`:
+  the same answer as content held only where the caller cannot read, so it
+  tells nothing of other repositories.
+- **`.gitattributes`.** A commit that replaces it must keep every filter
+  line of the current one, in order, and add only `filter=lfs` lines (else
+  `400`); the tree is not read. An equivalent rewrite of the patterns is
+  refused too.
+- **The model card.** The licence is read from a `README.md` sent as a
+  regular file; one sent over LFS is not read.
+- **The sweep** can race an upload completing the same object between its
+  listing and its delete; a commit checks the object is still there.
+- **Case 33** runs 1 100 files of 900 KB, not 5 000: q56 caps regular files
+  at 1 GiB per commit, and `create_commit` holds the whole body in memory.
+- **`enforce_semver = true`** on a `huggingface` registry is refused at load.
+- **Gates.** `preupload` and `paths-info` are read rows of the write
+  inventory and are not allowlist-governed; `tree/{rev}/{path}` has no
+  matrix row (the seeded repository has no folder); `_upload` is
+  token-scoped and has none.
+
+### 16.6 Phase 6: hybrid mode
+
+**What a real client found.** Case 18 passed on its first run, with one
+fact the in-process suite could not show, read from `hf_api.py` 2.7.0
+and seen on the wire: `create_repo(exist_ok=True)`, which `hf upload`
+calls every time, treats a `403` as "may already exist" and asks
+`repo_info` before giving up. Against the Hub, whose `repo_info` of a
+name it has answers `200` through the proxied path, the client then goes
+on to `preupload`; the write refusal there (below) is what stops it, and
+it names the claim verb too. The suite drives this against the mock Hub,
+whose proxied `repo_info` of `openai-community/gpt2` is a `404`, so the
+client re-raised the claim refusal of `create`; the `preupload` arm has
+its in-process test but has not met the real Hub.
+
+**Where the build differs.**
+
+- **Routing** reads the hosted store once per request on a `hybrid`
+  registry: a repository row is "created here", whatever the caller may
+  read; each side then runs its own grants. A store that cannot answer
+  routes to the hosted side (whose own read fails `503`), never to the Hub.
+- **Writes into a Hub repository** (`preupload`, the LFS batch, `verify`,
+  `commit`, branch, tag) are `403` with the reason, after the
+  `releases:publish` grant, so a caller with no grant learns nothing about
+  which names are hosted.
+- **The proxy path** refuses a hosted name on a hybrid registry in its
+  grant step (`hf_authorize`), so a legacy alias (`gpt2`), a warm or the
+  Explorer cannot reach the Hub's copy; `HotConfig::huggingface_hybrid`
+  names the hybrid registries, so a `proxy` registry pays no store read.
+- **The claim check** reads the info document (`model_info`), never
+  `revision`: `200`, `403` and `401 GatedRepo` are "present" (one refusal
+  text), `404` is "absent", a `401` without a code is "absent" only while
+  `whoami-v2` vouches for the token, cached five minutes in the metadata
+  cache store, anything else `503`. A claim holder is not checked against
+  the Hub at all, as RFC 0039's devfile claim; an existing hosted
+  repository answers `409` before the Hub is asked.
+- **No upstream token** means a new name the Hub answers `401` for cannot
+  be created without the claim; the `huggingface.anonymous-upstream`
+  warning says so on a hybrid registry. `hybrid` needs an explicit
+  `upstreams` entry, as every kind does in that mode (§4.1's default
+  applies to `proxy` only).
+- **A deleted repository.** Nothing deletes a hosted repository yet, so a
+  created name stays hosted for good; `create` still refuses a name with an
+  RFC 0016 tombstone.
+- **`huggingface.publish-without-quota`** is raised for `local` and
+  `hybrid` with no quota on the registry or any of its namespaces.
+
+### 16.7 Phase 7: the Xet read side
+
+**What a real client found.** `hf_xet` 1.8.2, driven by `huggingface_hub`
+2.7.0 in `tests/heavy/huggingface.sh xet`, found two defects the
+in-process suite passed, two in case 24 and one in case 23, and one
+contradiction in this RFC, in case 23:
+
+- **A malformed range held its file's readers for four minutes.** The
+  client asks the whole file as one block, so every range it fetches is a
+  final-block range and waits for the file pass (I2). A chunk of scheme 7
+  failed I1 inside the pass, which treated it as a transient error: it
+  checkpointed, stopped, and was started again every 15 s by the held
+  requests, each time failing the same way, until every hold answered
+  `503` at 240 s and the client retried into the same wait. An I1 failure
+  in the pass now ends it `mismatch`, purges the file's ranges and answers
+  the held requests `502` at once (`a_malformed_final_block_range_fails_the_pass_and_is_not_held`).
+- **A request that followed a failed fill was told the range was held.**
+  A request that found another holder's fill lease on its range waited for
+  the lease to end and then carried on whatever the end was, so it went on
+  to wait (I2) or to read a range nobody stored. It now returns the
+  leader's refusal.
+- **Ranges of a failed file outlived its purge.** `hf_xet` holds dozens of
+  final-block URLs at once and keeps retrying them; one fetched after the
+  pass purged the file was staged from upstream again, and when its hold
+  then ended on the per-identity cap rather than on the verdict, it stayed
+  in the cache (two ranges left in case 23). A final-block URL of a file
+  whose pass ended `mismatch` is now refused before any upstream fetch, and
+  a range staged meanwhile is deleted whatever ended its hold.
+- **A mismatch verdict cannot be both final and retried.** §5.4.2 says a
+  file that does not match is refused for good; case 23 says a download
+  after the upstream is fixed fetches the purged ranges again. The build
+  takes case 23's side with a bound: a `mismatch` verdict refuses the file
+  for `MISMATCH_RETRY` (60 s), after which the next reconstruction forgets
+  it and runs a new pass against upstream. A CDN that served one bad byte
+  is not the file's last word, and the cost of a persistently bad upstream
+  is one full read of the file per minute while clients keep asking: in
+  case 23 the client retried its `502`s for minutes, and one to three
+  passes ended `mismatch` depending on the run.
+
+What the run measured, on the wire and in the mock's counters:
+
+| Case | Evidence |
+| --- | --- |
+| 20 | `HEAD …/resolve/main/model.safetensors`, `xet-read-token`, `_xet/v2/reconstructions/{hash}` (`Range: bytes=0-314572799`, one block) and 75 `_xet/xorbs/…?token=…` `206`s through the tap; the mock's xorb host asked 75 ranges for the 75 the instance recorded, token and reconstruction twice (client and pass); `batlehub_xet_file_pass_total{outcome="verified"}` +1; `batlehub_xet_held_requests` back to 0; SHA-256 = `lfs.oid` |
+| 21 | second empty client cache: the mock's CAS and xorb host asked nothing |
+| 22 | one `POST /v1/telemetry` at the host root, `204` |
+| 25 | a xorb URL with another repository's CAS token `403`, the reconstruction with it `403`, no xorb fetched upstream |
+| 26 | `HF_XET_HIGH_PERFORMANCE=1`: 75 final-block ranges, the longest held 36.6 s; allocated peak 167 MiB on a 147 MiB baseline, budget 408 MiB |
+| 27 | `pytorch_model.bin`'s reconstruction `403` naming the pickle rule; the mock's CAS asked nothing |
+| 24 | the scheme-7 range `502`, never recorded; the pass ends `mismatch`; the client fails with `502 Bad Gateway` from the instance, not a malformed-data error of its own (the instance refuses first) |
+| 23 | the client fails on `502`s; the server logs the mismatch with `expected` and `computed`; no range left recorded; once fixed and 60 s on, a new download refetches and is verified |
+
+Sizes are scaled: §6.8 asks 548 MB from the real Hub for 20–22 and 20 GB
+for 26; the suite serves one 300 MiB Xet file from the mock
+(`HEAVY_HF_XET_BYTES`), because the mock is what lets every upstream
+request be counted and a runner keeps two copies of the file (the
+instance's ranges and the client's). Case 26 at 20 GB has not been run.
+
+**Where the build differs.**
+
+- **No BLAKE3.** Chunk, xorb and file hashes are not checked: the
+  instance checks the file's SHA-256 against `lfs.oid` (I2), as §8 and
+  §14 q17 allow until a mismatch is ever recorded. `lz4_flex` is 0.14.2,
+  `default-features = false` with `std`, `frame`, `safe-decode`,
+  `safe-encode` and `checked-decode` (no `unsafe` compiled; a malformed
+  block is an error, never a panic), one transitive crate (`twox-hash`).
+- **Upstream xorb URLs** are kept for 50 minutes in the metadata cache
+  store, keyed per registry, xorb and byte range, beside the terms of
+  `hf_xet_terms` (stored without URLs, insert-only). A reconstruction is
+  answered from the stored terms only when every range they name is held;
+  otherwise upstream is asked again, which refreshes the URLs (§14 q48,
+  q59). An upstream `403` on a fill drops the URL record and answers the
+  client `403`, so the client's own re-ask fetches a fresh one.
+- **The xorb URL** carries the CAS token and its expiry; the HMAC
+  (`bh-hf-xorb:v1`, per-registry subkey, previous secrets accepted) covers
+  method, registry, token id, xorb, byte range, expiry and, on a final
+  block, the file hash (`&file=`), which is what marks a request to hold.
+- **Holds** are 32 per identity and 256 per file on each replica, counted
+  by guards released on drop, polled every 250 ms; every 15 s a held
+  request makes sure a pass runs; `503` after 240 s.
+- **The pass** asks upstream in 4 GiB blocks, checkpoints every 256 MiB or
+  30 s and on any error (a term that fails half-way hashes into a copy, so
+  the checkpoint is always at a term boundary), and holds a 10-minute lease
+  named for the replica, so a restarted replica takes its own lease back at
+  once. Its verdict is keyed on (registry, Xet hash), not per repository.
+- **A mismatch purges** every range named by the file's stored terms,
+  including a range another, verified file shares; that range is fetched
+  again on its next read (a recorded `shortcut:`).
+- **`[server.signed_urls]` is required** of `proxy` and `hybrid` registries
+  only: a `local` one serves no Xet (§4.3 says any).
+- **Telemetry** is answered at the host root and under
+  `/proxy/{registry}/v1/telemetry` (a host-routed registry); the route is
+  always registered and answers `404` when no `huggingface` registry is
+  configured at request time. Its anonymous bucket is a process-wide
+  120 per minute per IP in the handler, since the route has no registry
+  whose rate limit could apply. `hf_xet` sends the CAS token on it, which
+  the auth middleware does not read.
+- **Eviction (L6).** Each stored xorb range has a cache row
+  (`artifact_cache_meta`) under the package `xet:{xorb}`, a name no
+  repository can carry, so the size cap, `idle_days` and the coherence
+  sweep count and remove ranges like any file, a cache hit touches its row,
+  and the Explorer's per-commit cached size never counts one. A range
+  evicted while a request or the pass needs it is staged again once.
+  `keep_latest_n` groups rows by package, so it keeps the newest N ranges
+  of each xorb.
+- **Audit (§7.6).** A file read through Xet is one allowed `download`
+  event (repository, commit and path), recorded when its first block
+  (`Range` from 0, or none) is reconstructed, once per CAS token and file:
+  a re-ask of that block under the same token records nothing.
+- **Soak.** `perf-hf-xet` (`xet_above_bytes` = 1 MB over the mock's
+  9 MB `soak-hf/xet`) carries three arms, `hf_xet_token`,
+  `hf_xet_reconstruction` and `hf_xet_xorb`, each with a `verify`, so the
+  load's `checks{declared:yes}` holds them; each VU keeps one CAS token
+  and the file's reconstruction for 10 minutes.
+- **Host-routed `_xet/`.** Host routing rewrites the URI before the auth
+  middleware, so the CAS token is never read as a credential there either
+  (`a_host_routed_xet_route_does_not_reject_its_cas_token`).
 
 ## 17. References and sources
 

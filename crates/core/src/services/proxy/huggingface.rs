@@ -22,6 +22,21 @@ use super::{ProxyRequest, ProxyService};
 /// One `(code, message)` warning an answer carries in `X-HF-Warning`.
 pub type HfWarning = (String, String);
 
+/// Whether the Hub has a repository name, as a hybrid registry's creation
+/// asks it (RFC 0058 §5.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HfPresence {
+    /// The Hub has it, or holds it behind a gate or a `403`.
+    Present,
+    /// A `404`, or a `401` while `whoami-v2` vouches for the token.
+    Absent,
+    /// The Hub could not be asked, or its `401` cannot be read: why.
+    Unknown(String),
+}
+
+/// How long `whoami-v2`'s good answer is believed (§14 q30).
+const WHOAMI_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// A commit of a Hub repository the caller may read: resolved, judged by the
 /// rule chain, `gated` and `private`.
 pub struct HfCommit {
@@ -35,7 +50,7 @@ pub struct HfCommit {
     pub policy: HuggingfacePolicy,
     /// The ref's warnings (`MUTABLE_REF`).
     pub warnings: Vec<HfWarning>,
-    client: Arc<dyn RegistryClient>,
+    pub(super) client: Arc<dyn RegistryClient>,
 }
 
 impl HfCommit {
@@ -49,7 +64,7 @@ impl HfCommit {
     }
 }
 
-fn hub_of(client: &dyn RegistryClient) -> Result<&dyn HuggingfaceUpstream, CoreError> {
+pub(super) fn hub_of(client: &dyn RegistryClient) -> Result<&dyn HuggingfaceUpstream, CoreError> {
     client.huggingface().ok_or_else(|| {
         CoreError::NotSupported("this registry's client does not speak the Hub".to_owned())
     })
@@ -79,7 +94,7 @@ fn visibility(
 }
 
 /// The path policy on one file: `path_allow`, `pickle`, `remote_code`.
-fn judge_path(commit: &HfCommit, path: &str) -> Result<Vec<HfWarning>, CoreError> {
+pub(super) fn judge_path(commit: &HfCommit, path: &str) -> Result<Vec<HfWarning>, CoreError> {
     match commit.policy.judge_path(path) {
         HfPathVerdict::Refuse(reason) => Err(CoreError::access_denied(reason)),
         HfPathVerdict::Serve(w) => Ok(w
@@ -93,7 +108,11 @@ impl ProxyService {
     /// The size limit on a file known from the tree before any byte: refused
     /// here rather than after the fill streamed it up to the limit (RFC 0058
     /// phase 3).
-    async fn within_limit(&self, commit: &HfCommit, entry: &HfTreeEntry) -> Result<(), CoreError> {
+    pub(super) async fn within_limit(
+        &self,
+        commit: &HfCommit,
+        entry: &HfTreeEntry,
+    ) -> Result<(), CoreError> {
         let registry = &commit.registry;
         let limit = super::handle::artifact_limit(&*self.hot.read().await, registry);
         if entry.size > limit {
@@ -105,7 +124,7 @@ impl ProxyService {
         Ok(())
     }
 
-    async fn hf_client(
+    pub(super) async fn hf_client(
         &self,
         registry: &str,
     ) -> Result<(Arc<dyn RegistryClient>, HuggingfacePolicy), CoreError> {
@@ -134,7 +153,83 @@ impl ProxyService {
     ) -> Result<(), CoreError> {
         let pkg = PackageId::new(registry, name, "*");
         crate::services::authz::authorize_grants_public(&self.hot, &pkg, identity, action).await?;
-        crate::services::authz::authorize_name(&self.hot, &pkg, identity, action).await
+        crate::services::authz::authorize_name(&self.hot, &pkg, identity, action).await?;
+        // RFC 0058 §5.7: a repository created on a hybrid registry never falls
+        // through to the Hub, whichever way it is reached (a legacy alias, a
+        // warm, the Explorer); its cached proxied copy is not served.
+        let hosted = {
+            let hot = self.hot.read().await;
+            hot.huggingface_hybrid
+                .contains(registry)
+                .then(|| hot.huggingface_hosted.clone())
+        };
+        if let Some(store) = hosted {
+            if store.repository(registry, name).await?.is_some() {
+                return Err(CoreError::access_denied(format!(
+                    "'{name}' was created on registry '{registry}', so the Hub's repository of \
+                     that name is not served through it; ask for '{name}' by that name"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the Hub has `name`, for a hybrid registry's creation (RFC
+    /// 0058 §5.7). Fails toward [`HfPresence::Unknown`]: a `401` counts as
+    /// absent only while `whoami-v2`, believed for five minutes, accepts the
+    /// registry's token, so an expired token cannot make every name look free.
+    pub async fn hf_upstream_presence(&self, registry: &str, name: &str) -> HfPresence {
+        let client = match self.hf_client(registry).await {
+            Ok((client, _)) => client,
+            Err(e) => return HfPresence::Unknown(e.to_string()),
+        };
+        let hub = match hub_of(client.as_ref()) {
+            Ok(hub) => hub,
+            Err(e) => return HfPresence::Unknown(e.to_string()),
+        };
+        match hub.exists(name).await {
+            Ok(()) => HfPresence::Present,
+            Err(HfError::Upstream(r)) if r.status == 404 => HfPresence::Absent,
+            Err(HfError::Upstream(r)) if r.status == 401 && !r.is_gated() => {
+                self.hf_token_vouched(registry, hub).await
+            }
+            Err(HfError::Upstream(r)) if r.is_gated() || r.status == 403 => HfPresence::Present,
+            Err(HfError::Upstream(r)) => {
+                HfPresence::Unknown(format!("the Hub answered {}", r.status))
+            }
+            Err(HfError::Core(e)) => HfPresence::Unknown(e.to_string()),
+        }
+    }
+
+    async fn hf_token_vouched(&self, registry: &str, hub: &dyn HuggingfaceUpstream) -> HfPresence {
+        let key = format!("hf-whoami:{registry}");
+        if let Ok(Some(entry)) = self.cache.get(&key).await {
+            if !entry.is_expired() {
+                return HfPresence::Absent;
+            }
+        }
+        match hub.whoami().await {
+            Ok(()) => {
+                let now = chrono::Utc::now();
+                let entry = crate::ports::CacheEntry {
+                    metadata: crate::entities::PackageMetadata::minimal(
+                        PackageId::new(registry, "whoami-v2", "*"),
+                        serde_json::Value::Null,
+                    ),
+                    cached_at: now,
+                    expires_at: chrono::Duration::from_std(WHOAMI_TTL).ok().map(|d| now + d),
+                };
+                if let Err(e) = self.cache.set(&key, entry, Some(WHOAMI_TTL)).await {
+                    tracing::warn!(registry, error = %e, "huggingface: whoami-v2 not cached");
+                }
+                HfPresence::Absent
+            }
+            Err(HfError::Upstream(r)) => HfPresence::Unknown(format!(
+                "the Hub answered 401, and whoami-v2 answered {} for the registry's token",
+                r.status
+            )),
+            Err(HfError::Core(e)) => HfPresence::Unknown(e.to_string()),
+        }
     }
 
     /// The canonical name of `name` (a legacy `gpt2` becomes

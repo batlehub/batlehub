@@ -40,15 +40,26 @@ transcript looks clean because nothing was observed (RFC 0009 §12.10).
 """
 
 import http.client
+import itertools
 import os
+import re
 import ssl
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG_PATH, LISTEN_PORT, BACKEND_PORT = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 TLS_CERT, TLS_KEY = (sys.argv[4], sys.argv[5]) if len(sys.argv) > 5 else (None, None)
+# `TAP_LOG_MS=1` ends each line with the request's wall time, `[1234ms]`.
+LOG_MS = bool(os.environ.get("TAP_LOG_MS"))
 LOG = open(LOG_PATH, "a", buffering=1)  # noqa: SIM115 — lives for the process
 REWRITE_FILE = os.environ.get("TAP_REWRITE_FILE")
+# Request bodies whose path matches TAP_SAVE_BODY_RE are written to
+# TAP_SAVE_BODY_DIR as 0001.body, 0002.body…, so a suite can replay one byte
+# for byte (huggingface.sh case 29 replays a commit).
+SAVE_DIR = os.environ.get("TAP_SAVE_BODY_DIR")
+SAVE_RE = re.compile(os.environ["TAP_SAVE_BODY_RE"]) if os.environ.get("TAP_SAVE_BODY_RE") else None
+SAVED = itertools.count(1)
 
 
 def rewrite_rules():
@@ -106,6 +117,8 @@ ANSWERED = (
     # neither is visible in the status: a repair is a `200` like any other.
     "X-BatleHub-Manifest",
     "X-BatleHub-Version",
+    # RFC 0058 §5.7: a hosted repository's answer, never the Hub's.
+    "X-BatleHub-Origin",
 )
 
 
@@ -139,12 +152,16 @@ class Tap(BaseHTTPRequestHandler):
         return b"".join(chunks)
 
     def _proxy(self):
+        started = time.monotonic()
         body = None
         length = self.headers.get("Content-Length")
         if length:
             body = self.rfile.read(int(length))
         elif "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             body = self._read_chunked()
+        if body is not None and SAVE_DIR and SAVE_RE and SAVE_RE.search(self.path):
+            with open(os.path.join(SAVE_DIR, f"{next(SAVED):04d}.body"), "wb") as f:
+                f.write(body)
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         if TLS_CERT:
@@ -203,6 +220,7 @@ class Tap(BaseHTTPRequestHandler):
                 f"{self.command} {self.path} -> {shown} ({copied}B)"
                 + (" | " + " ; ".join(asked) if asked else "")
                 + (" | " + " ; ".join(answered) if answered else "")
+                + (f" [{(time.monotonic() - started) * 1000:.0f}ms]" if LOG_MS else "")
                 + "\n"
             )
             conn.close()

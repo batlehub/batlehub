@@ -209,6 +209,11 @@ pub(super) fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec
         RegistryKind::Rubygems => resolve_urls(&reg.upstreams, "https://rubygems.org"),
         RegistryKind::Composer => resolve_urls(&reg.upstreams, "https://repo.packagist.org"),
         RegistryKind::Pypi => resolve_urls(&reg.upstreams, "https://pypi.org"),
+        // A local registry never asks the Hub (RFC 0058 §4.2): its client
+        // names no host, so nothing it is built for can reach one.
+        RegistryKind::Huggingface if reg.mode == batlehub_config::schema::RegistryMode::Local => {
+            vec!["https://example.invalid/huggingface".to_owned()]
+        }
         RegistryKind::Huggingface => resolve_urls(&reg.upstreams, "https://huggingface.co"),
         // A conda registry serves one channel (`{upstream}/{subdir}/…`); the bare
         // host is no channel and answers 404 for every subdir.
