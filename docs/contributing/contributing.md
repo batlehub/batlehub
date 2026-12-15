@@ -485,6 +485,8 @@ task audit
 task ui:audit
 ```
 
+The updates themselves: `task update` bumps every dependency within its range (Rust, `ui/`, `docs/`) and rebuilds the lockfiles; run the checks and `task audit` after it. The development toolchain is bumped apart, by `task mise:lock:update`.
+
 `task audit` suppresses advisories that have no actionable fix via `.cargo/audit.toml`. Add a new entry there (with a justification comment) when an advisory is known and accepted rather than silencing the whole tool. `task ui:audit` exits non-zero when high-severity vulnerabilities are found; use `pnpm audit --audit-level high` manually if you need to ignore lower-severity findings during development.
 
 ---

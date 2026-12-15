@@ -1,0 +1,11 @@
+version: "3"
+
+tasks:
+  update:
+    desc: "Bump every dependency within its range and rebuild the lockfiles: Rust, ui/ and docs/. The toolchain has its own task, mise:lock:update"
+    cmds:
+      # Dependabot's 7-day cooldown, in minutes. cargo has no equivalent: a crate
+      # published today can be taken, and postmortem judges it on the pull request.
+      - cargo update
+      - cd ui && pnpm update --config.minimumReleaseAge=10080
+      - cd docs && pnpm update --config.minimumReleaseAge=10080

@@ -13,6 +13,7 @@ includes:
   test: { taskfile: .tasks/test.yaml, flatten: true }
   coverage: { taskfile: .tasks/coverage.yaml, flatten: true }
   security: { taskfile: .tasks/security.yaml, flatten: true }
+  deps: { taskfile: .tasks/deps.yaml, flatten: true }
   ui: { taskfile: .tasks/ui.yaml, flatten: true }
   docs: { taskfile: .tasks/docs.yaml, flatten: true }
   helm: { taskfile: .tasks/helm.yaml, flatten: true }
