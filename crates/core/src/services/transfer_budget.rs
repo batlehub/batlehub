@@ -31,10 +31,14 @@ pub const UNKNOWN_LIMIT_BYTES: u64 = 1024 * MIB;
 pub const MIN_PERMITS: u32 = 4;
 /// Requests queued for a permit at once; the next one is refused at once.
 pub const MAX_WAITERS: usize = 64;
-/// How long a request waits for a permit before it is refused: long enough
-/// for a lone high-performance `hf_xet` to be queued, not refused, behind its
-/// own ranges (RFC 0058 §16.1, case 26).
-pub const ACQUIRE_WAIT: Duration = Duration::from_secs(30);
+/// How long a request waits for a permit before it is refused, per class.
+/// A download answers its `429` within `huggingface_hub`'s 10 s read timeout,
+/// or the client reads a timeout and not the refusal it would retry.
+pub const DOWNLOAD_WAIT: Duration = Duration::from_secs(8);
+/// Long enough for a lone high-performance `hf_xet` to be queued, not
+/// refused, behind its own ranges (RFC 0058 §16.1, case 26).
+pub const XET_WAIT: Duration = Duration::from_secs(30);
+pub const UPLOAD_WAIT: Duration = Duration::from_secs(30);
 /// A permit-holding transfer that has not moved [`PERMIT_BYTES`] within this
 /// is cut and returns its permit.
 pub const SLOW_PEER: Duration = Duration::from_secs(120);
@@ -83,6 +87,15 @@ impl TransferClass {
             Self::Download => "download",
             Self::Xet => "xet",
             Self::Upload => "upload",
+        }
+    }
+
+    /// How long a request of this class waits for a permit.
+    pub fn wait(self) -> Duration {
+        match self {
+            Self::Download => DOWNLOAD_WAIT,
+            Self::Xet => XET_WAIT,
+            Self::Upload => UPLOAD_WAIT,
         }
     }
 }
@@ -180,7 +193,8 @@ impl TransferBudget {
         ))
     }
 
-    /// One permit for `identity`, waiting at most [`ACQUIRE_WAIT`]; refused
+    /// One permit for `identity`, waiting at most its class's
+    /// [`TransferClass::wait`]; refused
     /// with [`CoreError::TransferBusy`] when the wait runs out or
     /// [`MAX_WAITERS`] already wait.
     pub async fn acquire(
@@ -188,7 +202,7 @@ impl TransferBudget {
         class: TransferClass,
         identity: &str,
     ) -> Result<TransferPermit, CoreError> {
-        let deadline = tokio::time::Instant::now() + ACQUIRE_WAIT;
+        let deadline = tokio::time::Instant::now() + class.wait();
         {
             let mut s = self.lock();
             if self.try_take(&mut s, class, identity) {
@@ -225,7 +239,10 @@ impl TransferBudget {
             .record(wait_start.elapsed().as_secs_f64());
         match taken {
             true => Ok(self.permit(class, identity)),
-            false => Err(self.refuse(class, "no permit freed within 30 s")),
+            false => Err(self.refuse(
+                class,
+                &format!("no permit freed within {} s", class.wait().as_secs()),
+            )),
         }
     }
 
@@ -323,12 +340,20 @@ mod tests {
         let start = tokio::time::Instant::now();
         let refused = budget.acquire(TransferClass::Download, "b").await;
         assert!(matches!(refused, Err(CoreError::TransferBusy(_))));
-        assert_eq!(start.elapsed(), ACQUIRE_WAIT);
+        // Under `huggingface_hub`'s 10 s read timeout, so the client reads
+        // the 429 it retries; Xet and uploads wait longer.
+        assert_eq!(start.elapsed(), DOWNLOAD_WAIT);
+        assert!(DOWNLOAD_WAIT < Duration::from_secs(10));
+        for class in [TransferClass::Xet, TransferClass::Upload] {
+            let start = tokio::time::Instant::now();
+            assert!(budget.acquire(class, "b").await.is_err());
+            assert_eq!(start.elapsed(), Duration::from_secs(30));
+        }
 
         let b = Arc::clone(&budget);
         let waiter =
             tokio::spawn(async move { b.acquire(TransferClass::Download, "b").await.is_ok() });
-        tokio::time::sleep(ACQUIRE_WAIT - Duration::from_secs(1)).await;
+        tokio::time::sleep(DOWNLOAD_WAIT - Duration::from_secs(1)).await;
         drop(held);
         assert!(waiter.await.unwrap(), "the freed permit went to the waiter");
         assert_eq!(budget.held(), 0);

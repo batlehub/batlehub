@@ -4710,7 +4710,7 @@ async fn a_huggingface_fill_waits_for_a_permit_and_is_refused_after_the_wait() {
     );
     assert_eq!(
         start.elapsed(),
-        crate::services::transfer_budget::ACQUIRE_WAIT
+        crate::services::transfer_budget::DOWNLOAD_WAIT
     );
     assert_eq!(client.fetches(), 0, "refused before the upstream was asked");
     // Its own kind, so a reader of a lease row never takes it for a failure.

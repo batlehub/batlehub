@@ -44,6 +44,7 @@
 import crypto from "k6/crypto";
 import encoding from "k6/encoding";
 import http from "k6/http";
+import { sleep } from "k6";
 import {
   ADMIN_TOKEN,
   APK_REGISTRY,
@@ -138,9 +139,16 @@ function xetSession() {
   });
   const access = token.status === 200 ? token.json("accessToken") : "";
   const hash = head.headers["X-Xet-Hash"] || "";
-  const doc = http.get(`${xetBase()}/_xet/v2/reconstructions/${hash}`, {
-    headers: { Authorization: `Bearer ${access}` },
-  });
+  // A cold commit answers 503 while its tree is indexed; retried, or the
+  // session would hold no URL for XET_REFRESH_MS.
+  let doc;
+  for (let i = 0; i < 20; i++) {
+    doc = http.get(`${xetBase()}/_xet/v2/reconstructions/${hash}`, {
+      headers: { Authorization: `Bearer ${access}` },
+    });
+    if (doc.status !== 503) break;
+    sleep(0.5);
+  }
   const urls =
     doc.status === 200
       ? Object.values(doc.json("xorbs")).flatMap((fetches) => fetches.map((f) => f.url))

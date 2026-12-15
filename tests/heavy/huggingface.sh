@@ -716,19 +716,30 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   BUDGET=$((PERMITS * 8 * MIB))
   sleep 6
   BASELINE="$(metric batlehub_memory_allocated_bytes)"
+  SRV26="$(server_pid)"
   : >"$HEAVY_WORK/mem26.samples"
-  ( while :; do metric batlehub_memory_allocated_bytes >>"$HEAVY_WORK/mem26.samples" 2>/dev/null || true; sleep 1; done ) &
+  ( while :; do echo "$(metric batlehub_memory_allocated_bytes 2>/dev/null) $(rss_kib "$SRV26")" >>"$HEAVY_WORK/mem26.samples"; sleep 1; done ) &
   SAMPLER=$!
   HEAVY_EXTRA_PIDS+=("$SAMPLER")
+  # report26 — the case's measures, logged whether the download passed or not.
+  report26() {
+    kill "$SAMPLER" 2>/dev/null || true
+    PEAK="$(awk '{print $1}' "$HEAVY_WORK/mem26.samples" | sort -n | tail -1)"
+    RSS26="$(awk '{print $2}' "$HEAVY_WORK/mem26.samples" | sort -n | tail -1)"
+    held="$(heavy_wire_count_after case26 '/_xet/xorbs/.*&file=')"
+    refused="$(heavy_wire_count_after case26 '/_xet/.* -> 503 ')"
+    heavy_log "case 26: $XET_HP_BYTES B in ${t26}s, $held final-block range request(s), $refused answered 503; allocated baseline $((BASELINE / MIB)) MiB, peak $((PEAK / MIB)) MiB, budget $((BUDGET / MIB)) MiB; server RSS peak $((RSS26 / 1024)) MiB; held now $(metric batlehub_xet_held_requests)"
+  }
   HPOID="$(curl -fsS "$HEAVY_BASE/proxy/$XHP_REG/api/models/$XHP_REPO/tree/main" \
     | "$PY" -c 'import json, sys; print(next(e["lfs"]["oid"] for e in json.load(sys.stdin) if e["path"] == sys.argv[1]))' "$FILE")" \
     || heavy_fail "case 26: the tree of $XHP_REPO did not name $FILE's lfs.oid"
   t26=$EPOCHREALTIME
   XDL_REPO="$XHP_REPO" xet_download "$XHP_REG" c26 "$HEAVY_WORK/c26.out" HF_XET_HIGH_PERFORMANCE=1 \
-    || { tail -40 "$HEAVY_WORK/c26.out" >&2; heavy_fail "case 26: the high-performance download failed"; }
+    || { t26=$("$PY" -c "print(f'{$EPOCHREALTIME - $t26:.1f}')"); sleep 11; report26
+      tail -40 "$HEAVY_WORK/c26.out" >&2; heavy_fail "case 26: the high-performance download failed"; }
   t26=$("$PY" -c "print(f'{$EPOCHREALTIME - $t26:.1f}')")
   sleep 11
-  kill "$SAMPLER" 2>/dev/null || true
+  report26
   check_xet_blob "$(hf_path "$HEAVY_WORK/c26.out")" "case 26 (${t26}s)" "$XET_HP_BYTES" "$HPOID"
   rm -rf "$HEAVY_WORK/c26"
   # The final block's ranges carry `&file=`; the tap ends each line with its time.
@@ -736,9 +747,7 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     seen && /\/_xet\/xorbs\// && /&file=/ && match($0, /\[[0-9]+ms\]$/) {
       ms = substr($0, RSTART + 1, RLENGTH - 4) + 0; if (ms > max) max = ms }
     END { print max + 0 }' "$HEAVY_LOG")"
-  held="$(heavy_wire_count_after case26 '/_xet/xorbs/.*&file=')"
-  PEAK="$(sort -n "$HEAVY_WORK/mem26.samples" | tail -1)"
-  heavy_log "case 26: $XET_HP_BYTES B in ${t26}s, $held final-block range request(s), longest ${longest} ms; allocated baseline $((BASELINE / MIB)) MiB, peak $((PEAK / MIB)) MiB, budget $((BUDGET / MIB)) MiB"
+  heavy_log "case 26: longest final-block wait ${longest} ms"
   [[ "$held" -gt 0 ]] || heavy_fail "case 26: no final-block range was asked (no &file= on the wire)"
   [[ "$longest" -lt 120000 ]] || heavy_fail "case 26: a final-block range waited ${longest} ms, over 120 s"
   [[ "$PEAK" -lt $((BASELINE + BUDGET)) ]] \

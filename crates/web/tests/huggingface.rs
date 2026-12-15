@@ -824,7 +824,7 @@ async fn a_full_budget_is_429_with_retry_after() {
         .acquire(TransferClass::Download, "someone else")
         .await
         .unwrap();
-    // A full queue refuses at once, rather than after the 30 s wait.
+    // A full queue refuses at once, rather than after the download's wait.
     for i in 0..MAX_WAITERS {
         let b = Arc::clone(&budget);
         actix_web::rt::spawn(async move {
@@ -844,6 +844,32 @@ async fn a_full_budget_is_429_with_retry_after() {
     .await;
     assert_eq!(resp.status().as_u16(), 429);
     assert!(resp.headers().get("retry-after").is_some());
+}
+
+/// A download waits `DOWNLOAD_WAIT` for a permit, then is answered `429`
+/// before `huggingface_hub`'s 10 s read timeout would read it as a reset.
+#[actix_web::test]
+async fn a_download_is_refused_429_within_the_client_read_timeout() {
+    use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass, DOWNLOAD_WAIT};
+    let server = hub().await;
+    let budget = TransferBudget::new(1);
+    let _held = budget
+        .acquire(TransferClass::Download, "someone else")
+        .await
+        .unwrap();
+    let fills =
+        batlehub_core::services::proxy::FillCoordinator::default().with_budget(Arc::clone(&budget));
+    let app = app_with_parts(&server, policy(), |svc| svc.fills = Arc::new(fills)).await;
+    let started = std::time::Instant::now();
+    let resp = call_service(
+        &app,
+        get(&resolve(SHA, "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 429);
+    let waited = started.elapsed();
+    assert!(waited >= DOWNLOAD_WAIT, "{waited:?}");
+    assert!(waited < std::time::Duration::from_secs(10), "{waited:?}");
 }
 
 /// A byte scanner that counts its scans: what a `yara` or `guarddog` is to

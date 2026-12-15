@@ -3060,7 +3060,18 @@ server, 51 permits): **fails**. After the URL fix below, `hf_xet` asked one
 300 MiB the same client asks 75 ranges and passes. Whether one identity in
 high-performance mode should be queued rather than refused is a decision
 about the budget, owed; CI runs case 26 at 20 GB and will be red on it
-until then.
+until then. *Decided the same day* (§16.1: work-conserving shares, a 30 s
+wait). Rerun with it (debug server, 1 534 s): it still fails, now on the
+I2 hold cap and not on the budget. Every one of the 331 `503`s was a
+final-block range (`&file=`), and none of the ~4 350 other ranges was
+refused; most answered in under 1 s after staging, which is the
+32-per-identity hold cap, and eight after ~30 s. Lifting that cap for a lone
+identity (a second run, 1 667 s, reverted) moved the failure to the
+database: every held request reads its verdict every 250 ms, and ~124 of
+them on the suite's 5-connection pool logged 16 074 slow acquires before
+`hf_xet` failed on a connection error. What is owed is one verdict read per
+file per replica shared by its holds; only then can the hold cap follow the
+budget's rule.
 
 **Validated by a real client against the real Hub (2026-12-15).** The
 closed-world `huggingface` phase reads

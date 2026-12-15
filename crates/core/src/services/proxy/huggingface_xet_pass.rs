@@ -52,16 +52,20 @@ const PASS_IDENTITY: &str = "hf-xet-file-pass";
 /// A held request answers `503` after this, under `hf_xet`'s 300 s read
 /// timeout, and the client retries it.
 const HOLD_DEADLINE: Duration = Duration::from_secs(240);
-/// How often a held request reads the verdict.
+/// How often the verdict of a held file is read, once for all its holds on
+/// one replica.
 const HOLD_POLL: Duration = Duration::from_millis(250);
-/// How often a held request makes sure a pass runs (a dead replica's lease
-/// expires, and someone has to take it over).
+/// How often the holds of a file make sure a pass runs (a dead replica's
+/// lease expires, and someone has to take it over).
 const HOLD_ENSURE: Duration = Duration::from_secs(15);
 /// Held requests per identity, and per file, on one replica. The identity's
-/// share binds only while another identity holds here: a hold costs no
-/// memory, and a lone high-performance `hf_xet` holds more than 32 (case 26).
+/// share binds only while another identity holds here: a hold costs no body
+/// byte and no permit, and a lone high-performance `hf_xet` holds more than
+/// 32 (case 26). The file's cap binds always.
 const HOLDS_PER_IDENTITY: u32 = 32;
 const HOLDS_PER_FILE: u32 = 256;
+/// Files with held requests on one replica, each with its verdict watch.
+const HELD_FILES: usize = 1024;
 
 /// The Xet state of one process: the passes it runs and the requests it
 /// holds. Counted per replica by guards released on drop (§14 q59).
@@ -73,9 +77,45 @@ pub(crate) struct XetLocal {
 #[derive(Default)]
 struct LocalState {
     running: HashSet<(String, String)>,
-    by_file: HashMap<(String, String), u32>,
+    /// Holds per file, and the one verdict watch they share; the entry goes
+    /// with the file's last hold.
+    by_file: HashMap<(String, String), (u32, Arc<VerdictWatch>)>,
     by_identity: HashMap<String, u32>,
     by_registry: HashMap<String, u32>,
+}
+
+/// The verdict of one file as this replica's holds of it know it: a cache of
+/// the `hf_file_passes` row (§14 q48), read once per [`HOLD_POLL`] by
+/// whichever hold is due, and set directly by a pass that ends here.
+struct VerdictWatch {
+    verdict: tokio::sync::watch::Sender<Option<HfPassVerdict>>,
+    /// When the verdict is next read, and when a pass is next ensured.
+    due: Mutex<(tokio::time::Instant, tokio::time::Instant)>,
+}
+
+impl VerdictWatch {
+    fn new() -> Self {
+        let now = tokio::time::Instant::now();
+        Self {
+            verdict: tokio::sync::watch::channel(None).0,
+            due: Mutex::new((now, now)),
+        }
+    }
+
+    /// Whether the caller reads the verdict, and ensures a pass, now; each
+    /// is granted to one caller per interval.
+    fn due(&self, now: tokio::time::Instant) -> (bool, bool) {
+        let mut d = self.due.lock().unwrap_or_else(|p| p.into_inner());
+        let poll = now >= d.0;
+        if poll {
+            d.0 = now + HOLD_POLL;
+        }
+        let ensure = now >= d.1;
+        if ensure {
+            d.1 = now + HOLD_ENSURE;
+        }
+        (poll, ensure)
+    }
 }
 
 fn lock(m: &Mutex<LocalState>) -> std::sync::MutexGuard<'_, LocalState> {
@@ -87,6 +127,7 @@ struct Hold {
     state: Arc<Mutex<LocalState>>,
     file: (String, String),
     identity: String,
+    watch: Arc<VerdictWatch>,
 }
 
 impl Hold {
@@ -97,14 +138,63 @@ impl Hold {
     }
 }
 
+impl Hold {
+    /// Wait for the file's verdict: `poll` reads it and `ensure` makes sure
+    /// a pass runs, each called by one hold of the file per interval on this
+    /// replica, whatever the number of holds; [`XetLocal::publish`] wakes
+    /// them all at once.
+    async fn wait<P, E>(
+        &self,
+        mut poll: impl FnMut() -> P,
+        mut ensure: impl FnMut() -> E,
+    ) -> Result<HfPassVerdict, XetError>
+    where
+        P: std::future::Future<Output = Result<Option<HfPassVerdict>, XetError>>,
+        E: std::future::Future<Output = ()>,
+    {
+        let mut rx = self.watch.verdict.subscribe();
+        let deadline = tokio::time::Instant::now() + HOLD_DEADLINE;
+        loop {
+            if let Some(v) = *rx.borrow_and_update() {
+                return Ok(v);
+            }
+            let now = tokio::time::Instant::now();
+            let (poll_due, ensure_due) = self.watch.due(now);
+            if poll_due {
+                if let Some(v) = poll().await? {
+                    self.watch.verdict.send_replace(Some(v));
+                    return Ok(v);
+                }
+            }
+            if ensure_due {
+                ensure().await;
+            }
+            if now >= deadline {
+                return Err(XetError::Core(CoreError::TransferBusy(
+                    "this file is still being verified; retry shortly".to_owned(),
+                )));
+            }
+            // Woken by a verdict, or due to check whether it is this hold's
+            // turn to read it.
+            let _ = tokio::time::timeout(HOLD_POLL, rx.changed()).await;
+        }
+    }
+}
+
 impl Drop for Hold {
     fn drop(&mut self) {
         let mut s = lock(&self.state);
-        if let Some(n) = s.by_file.get_mut(&self.file) {
+        if let Some((n, _)) = s.by_file.get_mut(&self.file) {
             *n = n.saturating_sub(1);
+            if *n == 0 {
+                s.by_file.remove(&self.file);
+            }
         }
         if let Some(n) = s.by_identity.get_mut(&self.identity) {
             *n = n.saturating_sub(1);
+            if *n == 0 {
+                s.by_identity.remove(&self.identity);
+            }
         }
         if let Some(n) = s.by_registry.get_mut(&self.file.0) {
             *n = n.saturating_sub(1);
@@ -130,23 +220,39 @@ impl XetLocal {
         let key = (registry.to_owned(), file.to_owned());
         let mut s = lock(&self.state);
         let mine = s.by_identity.get(identity).copied().unwrap_or(0);
-        let theirs = s.by_file.get(&key).copied().unwrap_or(0);
-        let contended = s.by_identity.iter().any(|(who, n)| who != identity && *n > 0);
-        if (mine >= HOLDS_PER_IDENTITY && contended) || theirs >= HOLDS_PER_FILE {
+        let theirs = s.by_file.get(&key).map_or(0, |(n, _)| *n);
+        let contended = s.by_identity.keys().any(|who| who != identity);
+        let new_file = theirs == 0 && s.by_file.len() >= HELD_FILES;
+        if (mine >= HOLDS_PER_IDENTITY && contended) || theirs >= HOLDS_PER_FILE || new_file {
             return Err(XetError::Core(CoreError::TransferBusy(
                 "too many requests already wait for this file's verification; retry shortly"
                     .to_owned(),
             )));
         }
         *s.by_identity.entry(identity.to_owned()).or_default() += 1;
-        *s.by_file.entry(key.clone()).or_default() += 1;
+        let (n, watch) = s
+            .by_file
+            .entry(key.clone())
+            .or_insert_with(|| (0, Arc::new(VerdictWatch::new())));
+        *n += 1;
+        let watch = Arc::clone(watch);
         *s.by_registry.entry(registry.to_owned()).or_default() += 1;
         Hold::gauge(&s, registry);
         Ok(Hold {
             state: Arc::clone(&self.state),
             file: key,
             identity: identity.to_owned(),
+            watch,
         })
+    }
+
+    /// Hand a verdict reached here to the file's holds on this replica, with
+    /// no database read.
+    fn publish(&self, registry: &str, file: &str, verdict: HfPassVerdict) {
+        let s = lock(&self.state);
+        if let Some((_, watch)) = s.by_file.get(&(registry.to_owned(), file.to_owned())) {
+            watch.verdict.send_replace(Some(verdict));
+        }
     }
 
     /// `None` when this process already runs the pass of `file`.
@@ -413,6 +519,7 @@ impl ProxyService {
         {
             return Ok(None);
         }
+        self.fills.xet().publish(&job.registry, &job.file, verdict);
         metrics::counter!("batlehub_xet_file_pass_total",
             "registry" => job.registry.clone(), "outcome" => verdict.as_str())
         .increment(1);
@@ -588,40 +695,28 @@ impl ProxyService {
     ) -> Result<(), XetError> {
         let registry = row.registry.as_str();
         let who = who.user_id.as_deref().unwrap_or("anonymous");
-        let _hold = self.fills.xet().hold(registry, file, who)?;
+        let hold = self.fills.xet().hold(registry, file, who)?;
         let store = self.hot.read().await.huggingface_hosted.clone();
-        let start = tokio::time::Instant::now();
-        let mut ensure_at = start;
-        loop {
-            let verdict = store
+        let store = &store;
+        let poll = move || async move {
+            Ok(store
                 .file_pass(registry, file)
                 .await
                 .map_err(XetError::Core)?
-                .and_then(|p| p.verdict);
-            match verdict {
-                Some(HfPassVerdict::Verified) => return Ok(()),
-                Some(HfPassVerdict::Mismatch) => return Err(mismatch(file)),
-                None => {}
+                .and_then(|p| p.verdict))
+        };
+        let ensure = move || async move {
+            match self
+                .hf_xet_pass_job(registry, (&row.repository, &row.commit), file)
+                .await
+            {
+                Ok(job) => self.hf_xet_spawn_pass(job),
+                Err(e) => tracing::warn!(registry, file, error = ?e, "xet: no pass to hold for"),
             }
-            let now = tokio::time::Instant::now();
-            if now >= ensure_at {
-                match self
-                    .hf_xet_pass_job(registry, (&row.repository, &row.commit), file)
-                    .await
-                {
-                    Ok(job) => self.hf_xet_spawn_pass(job),
-                    Err(e) => {
-                        tracing::warn!(registry, file, error = ?e, "xet: no pass to hold for")
-                    }
-                }
-                ensure_at = now + HOLD_ENSURE;
-            }
-            if now.duration_since(start) >= HOLD_DEADLINE {
-                return Err(XetError::Core(CoreError::TransferBusy(
-                    "this file is still being verified; retry shortly".to_owned(),
-                )));
-            }
-            tokio::time::sleep(HOLD_POLL).await;
+        };
+        match hold.wait(poll, ensure).await? {
+            HfPassVerdict::Verified => Ok(()),
+            HfPassVerdict::Mismatch => Err(mismatch(file)),
         }
     }
 }
@@ -637,17 +732,116 @@ mod tests {
         let held: Vec<_> = (0..HOLDS_PER_IDENTITY + 8)
             .map(|_| local.hold("hf", "f", "alice").expect("alone"))
             .collect();
-        let bob = local.hold("hf", "f", "bob").expect("bob is under his share");
+        let bob = local
+            .hold("hf", "f", "bob")
+            .expect("bob is under his share");
         assert!(local.hold("hf", "f", "alice").is_err(), "contended now");
         drop(bob);
         assert!(local.hold("hf", "f", "alice").is_ok());
         drop(held);
         let all: Vec<_> = (0..HOLDS_PER_FILE)
-            .map(|_| local.hold("hf", "g", "alice").expect("under the file's cap"))
+            .map(|_| {
+                local
+                    .hold("hf", "g", "alice")
+                    .expect("under the file's cap")
+            })
             .collect();
         assert!(local.hold("hf", "g", "alice").is_err());
-        assert!(local.hold("hf", "g", "bob").is_err(), "the file's cap binds everyone");
+        assert!(
+            local.hold("hf", "g", "bob").is_err(),
+            "the file's cap binds everyone"
+        );
         drop(all);
+        let s = lock(&local.state);
+        assert!(
+            s.by_file.is_empty() && s.by_identity.is_empty(),
+            "entries leave with their last hold"
+        );
+    }
+
+    #[test]
+    fn held_files_are_bounded() {
+        let local = XetLocal::default();
+        let held: Vec<_> = (0..HELD_FILES)
+            .map(|i| {
+                local
+                    .hold("hf", &i.to_string(), "a")
+                    .expect("under the bound")
+            })
+            .collect();
+        assert!(local.hold("hf", "new", "a").is_err());
+        assert!(local.hold("hf", "0", "a").is_ok(), "a held file takes more");
+        drop(held);
+        assert!(local.hold("hf", "new", "a").is_ok());
+    }
+
+    /// `n` holds of one file waiting with a poll that counts its calls and
+    /// answers `None` until `after` calls.
+    fn waiters(
+        local: &XetLocal,
+        n: usize,
+        polls: &Arc<std::sync::atomic::AtomicUsize>,
+        after: usize,
+    ) -> Vec<tokio::task::JoinHandle<Result<HfPassVerdict, XetError>>> {
+        use std::sync::atomic::Ordering;
+        (0..n)
+            .map(|i| {
+                let hold = local
+                    .hold("hf", "f", &format!("id{}", i % 2))
+                    .expect("held");
+                let polls = Arc::clone(polls);
+                tokio::spawn(async move {
+                    hold.wait(
+                        || {
+                            let k = polls.fetch_add(1, Ordering::SeqCst) + 1;
+                            async move { Ok((k > after).then_some(HfPassVerdict::Verified)) }
+                        },
+                        || async {},
+                    )
+                    .await
+                })
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_holds_of_a_file_read_its_verdict_once_per_interval() {
+        use std::sync::atomic::Ordering;
+        let local = XetLocal::default();
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let start = tokio::time::Instant::now();
+        let all = waiters(&local, 30, &polls, 4);
+        for h in all {
+            assert_eq!(h.await.expect("joined").ok(), Some(HfPassVerdict::Verified));
+        }
+        // Read at 0, 250, 500, 750 ms with no verdict, then found at 1 s:
+        // five reads for thirty holds, not thirty a tick.
+        assert_eq!(polls.load(Ordering::SeqCst), 5);
+        assert_eq!(start.elapsed(), HOLD_POLL * 4);
+        assert!(
+            lock(&local.state).by_file.is_empty(),
+            "the watch left with its holds"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_verdict_reached_here_wakes_every_hold_with_no_read() {
+        use std::sync::atomic::Ordering;
+        let local = XetLocal::default();
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let all = waiters(&local, 30, &polls, usize::MAX);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let before = polls.load(Ordering::SeqCst);
+        assert_eq!(before, 1, "the first hold read the verdict once");
+        local.publish("hf", "f", HfPassVerdict::Mismatch);
+        for h in all {
+            assert_eq!(h.await.expect("joined").ok(), Some(HfPassVerdict::Mismatch));
+        }
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            before,
+            "no read after the publish"
+        );
     }
 
     #[test]
