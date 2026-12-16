@@ -194,6 +194,125 @@
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
       "impact_statement": "The server image runs on distroless base-nossl-debian12, which ships no setuid or setgid program and no shell, and the server runs as the unprivileged user 65532. The advisory needs an AT_SECURE (setuid) program to receive an attacker-chosen OUTPUT_CHARSET, and there is none in the image to exec."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97044",
+        "description": "Go: Unicode hostname to ASCII conversion with no size limit"
+      },
+      "timestamp": "2026-12-16T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub-worker",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" },
+            { "@id": "pkg:golang/golang.org/x/net@v0.62.0" }
+          ]
+        },
+        {
+          "@id": "pkg:oci/batlehub-worker-guarddog",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" },
+            { "@id": "pkg:golang/golang.org/x/net@v0.62.0" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "The worker images ship the Trivy v0.77.0 binary, the latest release, built with Go 1.27.4 and x/net v0.62.0; the fixes (Go 1.27.5, x/net v0.64.0) are on Trivy's main but in no release. Bump TRIVY_VERSION in Containerfile.worker to the first release built with them."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97047",
+        "description": "Go: unbounded HTTP trailers from a malicious backend"
+      },
+      "timestamp": "2026-12-16T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub-worker",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" },
+            { "@id": "pkg:golang/golang.org/x/net@v0.62.0" }
+          ]
+        },
+        {
+          "@id": "pkg:oci/batlehub-worker-guarddog",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" },
+            { "@id": "pkg:golang/golang.org/x/net@v0.62.0" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "The worker images ship the Trivy v0.77.0 binary, the latest release, built with Go 1.27.4 and x/net v0.62.0; the fixes (Go 1.27.5, x/net v0.64.0) are on Trivy's main but in no release. Bump TRIVY_VERSION in Containerfile.worker to the first release built with them."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97048",
+        "description": "Go: crafted Content-Type or Content-Disposition header"
+      },
+      "timestamp": "2026-12-16T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub-worker",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        },
+        {
+          "@id": "pkg:oci/batlehub-worker-guarddog",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "The worker images ship the Trivy v0.77.0 binary, the latest release, built with Go 1.27.4 and x/net v0.62.0; the fixes (Go 1.27.5, x/net v0.64.0) are on Trivy's main but in no release. Bump TRIVY_VERSION in Containerfile.worker to the first release built with them."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97049",
+        "description": "Go: small Content-Disposition field or file name"
+      },
+      "timestamp": "2026-12-16T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub-worker",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        },
+        {
+          "@id": "pkg:oci/batlehub-worker-guarddog",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "The worker images ship the Trivy v0.77.0 binary, the latest release, built with Go 1.27.4 and x/net v0.62.0; the fixes (Go 1.27.5, x/net v0.64.0) are on Trivy's main but in no release. Bump TRIVY_VERSION in Containerfile.worker to the first release built with them."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-97053",
+        "description": "Go: an HTTPS proxy could observe content"
+      },
+      "timestamp": "2026-12-16T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub-worker",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        },
+        {
+          "@id": "pkg:oci/batlehub-worker-guarddog",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "The worker images ship the Trivy v0.77.0 binary, the latest release, built with Go 1.27.4 and x/net v0.62.0; the fixes (Go 1.27.5, x/net v0.64.0) are on Trivy's main but in no release. Bump TRIVY_VERSION in Containerfile.worker to the first release built with them."
     }
   ]
 }

@@ -358,6 +358,10 @@ export const sidebar = {
           text: "TD-0009 — Fill resume after takeover",
           link: "/techdebt/0009-fill-resume-after-takeover",
         },
+        {
+          text: "TD-0010 — Xet pass bound by one core",
+          link: "/techdebt/0010-xet-pass-bound-by-one-core",
+        },
       ],
     },
   ],

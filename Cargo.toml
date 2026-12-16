@@ -55,6 +55,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The Xet file pass hashes and decompresses every byte of a model file; at
+# opt-level 0 SHA-256 runs at 23 MB/s, which the heavy suites (dev build under
+# llvm-cov) measure instead of the release rate (TD-0010).
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.lz4_flex]
+opt-level = 3
+
 [workspace.metadata.llvm-cov]
 # Exclude server startup wiring from coverage — it's integration-tested separately.
 exclude = ["server/src/main.rs"]
