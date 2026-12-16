@@ -27,8 +27,8 @@ use crate::error::CoreError;
 use crate::ports::{
     fill_staging_key, hash_upload_token, is_xet_hash, new_secret_token, ArtifactMetaRecord,
     ByteStream, CacheEntry, FillError, HfCasToken, HfError, HfPassVerdict, HubOf, Phase,
-    StoreOutcome, Taken, XetHttpRange, XetMultiRangeFetch, XetReconstruction, CAS_TOKEN_TTL,
-    FILL_SEGMENT_BYTES, MAX_XORB_BYTES, XORB_URL_TTL,
+    StoreOutcome, Taken, XetChunkRange, XetHttpRange, XetMultiRangeFetch, XetReconstruction,
+    XetTerm, CAS_TOKEN_TTL, FILL_SEGMENT_BYTES, MAX_XORB_BYTES, XORB_URL_TTL,
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
@@ -410,8 +410,11 @@ impl ProxyService {
     }
 
     /// Every xorb range of `doc` as one URL of this instance, signed for the
-    /// token, and for the file whose pass it waits for (`held_for`, empty
-    /// outside a final block).
+    /// token, and, when it holds a chunk of the file's last term, for the file
+    /// whose pass it waits for (`held_for`, empty outside a final block). The
+    /// client cannot finish without that term, so holding it alone is I2; a
+    /// block of `hf_xet`'s high-performance mode is up to 16 GB, and holding
+    /// all of it made its first ranges wait for the pass to hash it (case 26).
     fn rewrite_xorbs(
         registry: &str,
         (row, token): (&HfCasToken, &str),
@@ -421,15 +424,21 @@ impl ProxyService {
     ) {
         let exp =
             (Utc::now() + chrono::Duration::from_std(XORB_URL_TTL).unwrap_or_default()).timestamp();
-        let file = if held_for.is_empty() {
-            String::new()
-        } else {
-            format!("&file={held_for}")
-        };
+        let last = doc.terms.last().cloned();
         for (xorb, fetches) in doc.xorbs.iter_mut() {
             let mut ours = Vec::new();
             for fetch in fetches.drain(..) {
                 for d in fetch.ranges {
+                    let held_for = if holds_last_term(last.as_ref(), xorb, d.chunks) {
+                        held_for
+                    } else {
+                        ""
+                    };
+                    let file = if held_for.is_empty() {
+                        String::new()
+                    } else {
+                        format!("&file={held_for}")
+                    };
                     let sig = signer.sign_xorb(&XorbUrl {
                         registry,
                         token_id: &row.token_hash,
@@ -824,5 +833,52 @@ impl ProxyService {
             content_hash: hex::encode(sha.finalize()),
             size: total,
         })
+    }
+}
+
+/// Whether a range of `xorb` holding `chunks` carries part of the file's last
+/// term; with no term at all, every range is held.
+fn holds_last_term(last: Option<&XetTerm>, xorb: &str, chunks: XetChunkRange) -> bool {
+    last.is_none_or(|t| t.hash == xorb && chunks.start < t.range.end && t.range.start < chunks.end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn term(hash: &str, start: u32, end: u32) -> XetTerm {
+        XetTerm {
+            hash: hash.to_owned(),
+            unpacked_length: 1,
+            range: XetChunkRange { start, end },
+        }
+    }
+
+    #[test]
+    fn only_the_ranges_of_the_last_term_are_held() {
+        let last = term("b", 10, 20);
+        let r = |start, end| XetChunkRange { start, end };
+        assert!(holds_last_term(Some(&last), "b", r(10, 20)));
+        assert!(
+            holds_last_term(Some(&last), "b", r(0, 11)),
+            "overlaps its first chunk"
+        );
+        assert!(
+            holds_last_term(Some(&last), "b", r(19, 40)),
+            "overlaps its last chunk"
+        );
+        assert!(
+            !holds_last_term(Some(&last), "b", r(0, 10)),
+            "ends where it starts"
+        );
+        assert!(!holds_last_term(Some(&last), "b", r(20, 30)));
+        assert!(
+            !holds_last_term(Some(&last), "a", r(10, 20)),
+            "another xorb"
+        );
+        assert!(
+            holds_last_term(None, "a", r(0, 1)),
+            "no term: everything held"
+        );
     }
 }

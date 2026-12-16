@@ -1187,10 +1187,11 @@ the user's disk silently.** Two invariants make up for it:
 - **I2, per file.** The first request for a Xet-served file starts a **file
   pass**: the instance walks the reconstruction term by term, decompresses
   each chunk (LZ4 frame; byte-grouping-4 is a fixed regrouping) and hashes
-  the reconstructed stream with SHA-256. The ranges of the file's **last
-  reconstruction block** are answered only once that digest equals the
+  the reconstructed stream with SHA-256. The ranges that hold a chunk of
+  the file's **last term**, in the reconstruction block that reaches the
+  end of the file, are answered only once that digest equals the
   `lfs.oid` the tree published. **Because the client cannot finish a file
-  without its last block, and the last block waits for the digest, no client
+  without its last term, and the last term waits for the digest, no client
   completes a 500 GB file whose bytes do not hash to the published SHA-256**,
   the same guarantee the HTTP fill gives by withholding its last segment. On a
   mismatch every range of the file not also verified for another file is
@@ -1201,11 +1202,11 @@ the user's disk silently.** Two invariants make up for it:
   answers `503` after 240 s, under the client's 300 s, which `hf_xet`
   retries.
 
-The wait for the last block is the time the file pass needs to reach the end
+The wait for the last term is the time the file pass needs to reach the end
 behind the client. Both are bound by the same upstream fetches, so the gap
-is the pass's decompression and hashing of the last block, not of the file;
+is the pass's lag behind the client, not its hashing of the last block;
 that it stays under the client's 300 s read timeout (`client.rs:63`) is a
-claim, measured by case 23 of §6.8 on a multi-GiB file with `hf_xet`'s
+claim, measured by case 26 of §6.8 on a multi-GiB file with `hf_xet`'s
 high-performance mode on. The pass keeps its checkpoint (offset and the
 serialised SHA-256 state) and its verdict in a table (§6.3): a restart
 resumes it where it stopped, and requests held on any replica poll the
@@ -3165,6 +3166,15 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
 - **Host-routed `_xet/`.** Host routing rewrites the URI before the auth
   middleware, so the CAS token is never read as a credential there either
   (`a_host_routed_xet_route_does_not_reject_its_cas_token`).
+- **I2 holds the last term, not the last block** (case 26 in CI,
+  2026-12-16). Every range of the block reaching the end of the file was
+  held. In high-performance mode that block is up to 16 GB, so its first
+  ranges waited for the pass to hash nearly all of it: the 20 GB download
+  completed in 605 s, but one final-block range waited 250 s, the 240 s
+  deadline and a retry, against the 120 s bound. The client cannot finish
+  without the last term either, so only the ranges holding one of its
+  chunks are held now; the rest of the block is §14 q40's residual, like
+  any earlier block (`only_the_last_term_of_a_final_block_is_held`).
 
 ## 17. References and sources
 

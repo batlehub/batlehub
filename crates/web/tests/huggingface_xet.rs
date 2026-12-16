@@ -728,6 +728,49 @@ fn split_doc(server: &ServerGuard, terms: &[(u64, u64, u32, u32, u64)]) -> Strin
 }
 
 #[actix_web::test]
+async fn only_the_last_term_of_a_final_block_is_held() {
+    let mut server = hub().await;
+    let ((a0, a1), (b0, b1), first_len) = split_fixture();
+    let whole = split_doc(
+        &server,
+        &[
+            (a0, a1, 13, 17, first_len),
+            (b0, b1, 17, 21, SIZE - first_len),
+        ],
+    );
+    server
+        .mock(
+            "GET",
+            format!("/cas/v2/reconstructions/{SPLIT_FILE}").as_str(),
+        )
+        .with_body(whole)
+        .create_async()
+        .await;
+    let (app, _svc) = app(&server, policy()).await;
+    let token = cas_token(&app, SPLIT, SPLIT_SHA).await;
+    let range = format!("bytes=0-{}", SIZE - 1);
+    let resp = call_service(&app, reconstruction(SPLIT_FILE, &token, &range)).await;
+    assert_eq!(resp.status(), 200);
+    let doc: serde_json::Value = serde_json::from_slice(&read_body(resp).await).unwrap();
+    let urls: Vec<_> = doc["xorbs"][XORB]
+        .as_array()
+        .expect("fetches")
+        .iter()
+        .map(|f| f["url"].as_str().expect("url").to_owned())
+        .collect();
+    assert_eq!(urls.len(), 2, "{urls:?}");
+    assert!(
+        urls[0].contains(&format!("/{a0}-{a1}?")) && !urls[0].contains("&file="),
+        "{urls:?}"
+    );
+    assert!(
+        urls[1].contains(&format!("/{b0}-{b1}?"))
+            && urls[1].contains(&format!("&file={SPLIT_FILE}&sig=")),
+        "{urls:?}"
+    );
+}
+
+#[actix_web::test]
 async fn an_interrupted_pass_resumes_from_its_checkpoint() {
     let mut server = hub().await;
     let ((a0, a1), (b0, b1), first_len) = split_fixture();
