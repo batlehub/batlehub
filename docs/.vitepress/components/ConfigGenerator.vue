@@ -1461,6 +1461,7 @@ const composerAuthSnippet = `{
                 <option value="rustup">Rust toolchain (rustup)</option>
                 <option value="devfile">Devfile registry (Che, odo)</option>
                 <option value="helm">Helm chart repository</option>
+                <option value="huggingface">Hugging Face Hub</option>
                 <option value="caffeine">Caffeine packs</option>
                 <option value="generic">Generic (raw file mirror)</option>
               </select>
