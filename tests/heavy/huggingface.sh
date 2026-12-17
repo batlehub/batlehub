@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Heavy Hugging Face Hub suite (RFC 0058 §6.8): large files through a proxy
-# registry (cases 11–13), the Xet read side (cases 20–27), publishing to a `local` one (cases 14–17, 19, 28,
+# registry (cases 11–13), the Xet read side (cases 20–27 and 35), publishing to a `local` one (cases 14–17, 19, 28,
 # 29, 33; their text is in the `local` half below), and who owns a name on a
 # `hybrid` one (case 18, in the `hybrid` half); deleting a hosted repository
 # (case 36 local, case 37 hybrid).
@@ -561,15 +561,24 @@ fi
 #       refused at I1 (502), never stored, and the client fails.
 #   23. One payload byte flipped in the last xorb, lengths intact (fault
 #       `flip`): every chunk decodes, the client does not finish, the server
-#       logs the mismatch with both SHA-256s, the pass ends `mismatch`; once
-#       the mock is fixed and the verdict is MISMATCH_RETRY (60 s) old, a new
-#       download refetches the purged ranges and is verified.
+#       logs that the file does not hash to its Xet hash, with the hash it
+#       computed, the pass ends `mismatch`; once the mock is fixed and the
+#       verdict is MISMATCH_RETRY (60 s) old, a new download refetches the
+#       purged ranges and is verified.
+#   35. `soak-hf/xet-badoid`: the same Xet file under a wrong `lfs.oid` (an
+#       uploader's bad digest). The download completes, released by the Xet
+#       hash; then the SHA-256 audit behind it fails the file:
+#       `batlehub_xet_file_pass_total{outcome="sha256_mismatch"}` moves by
+#       1, the server logs it with both digests, the file's ranges are gone,
+#       and the file's reconstruction answers 502 until MISMATCH_RETRY
+#       (§14 q60).
 if want xet; then
   XREPO="soak-hf/xet"
   XET_REG="hf-xet-$HEAVY_RUN"
   XBAD_REG="hf-xbad-$HEAVY_RUN"
   XMAL_REG="hf-xmal-$HEAVY_RUN"
   XHP_REG="hf-xhp-$HEAVY_RUN"
+  XOID_REG="hf-xoid-$HEAVY_RUN"
   XHP_REPO="soak-hf/xet-hp"
   # xet_download <registry> <home> <out> [VAR=value...] — `hf_hub_download` of
   # the Xet file, telemetry left on (case 22), its own caches.
@@ -788,7 +797,7 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   v0="$(metric batlehub_xet_file_pass_total "registry=\"$XBAD_REG\"" 'outcome="verified"')"
   xet_fault flip
   xet_download "$XBAD_REG" c23 "$HEAVY_WORK/c23.out" \
-    && { xet_fault none; heavy_fail "case 23: a file that does not hash to its lfs.oid downloaded"; }
+    && { xet_fault none; heavy_fail "case 23: a file that does not hash to its Xet hash downloaded"; }
   xet_fault none
   t_mismatch=$EPOCHREALTIME
   heavy_client_said "$HEAVY_WORK/c23.out" 'error|fail|502' 8
@@ -799,8 +808,8 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   heavy_log "case 23: $passes pass(es) ended mismatch while the client retried"
   [[ "$passes" -ge 1 ]] || heavy_fail "case 23: batlehub_xet_file_pass_total{outcome=\"mismatch\"} did not move"
   sed 's/\x1b\[[0-9;]*m//g' "$HEAVY_WORK/server.log" \
-    | grep "does not hash to its lfs.oid" | grep -E "expected=\"?$XOID" | grep -qE 'computed="?[0-9a-f]{64}' \
-    || heavy_fail "case 23: the server did not log the mismatch with the expected and computed SHA-256"
+    | grep "does not hash to its Xet hash" | grep -E "file=\"?$XHASH" | grep -qE 'computed="?[0-9a-f]{64}' \
+    || heavy_fail "case 23: the server did not log the mismatch with the Xet hash it computed"
   heavy_wire_re_after case23 "GET /proxy/$XBAD_REG/_xet/[^ ]+ -> 502" \
     "case 23: no 502 to the client on the mismatched file"
   [[ "$(stored_ranges "$XBAD_REG")" == 0 ]] || heavy_fail "case 23: $(stored_ranges "$XBAD_REG") ranges left after the purge"
@@ -818,6 +827,44 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     || heavy_fail "case 23: the second pass did not end verified"
   held_zero "case 23, fixed"
   heavy_log "CASE-23-OK"
+
+  # ── Case 35 ──
+  heavy_mark case35
+  mock_reset
+  BAD_REPO="soak-hf/xet-badoid"
+  BAD_OID="$(curl -fsS "$HEAVY_BASE/proxy/$XOID_REG/api/models/$BAD_REPO/tree/main" \
+    | "$PY" -c 'import json, sys; print(next(e["lfs"]["oid"] for e in json.load(sys.stdin) if e["path"] == sys.argv[1]))' "$FILE")" \
+    || heavy_fail "case 35: the tree of $BAD_REPO did not name $FILE's lfs.oid"
+  [[ "$BAD_OID" != "$XOID" ]] || heavy_fail "case 35: the mock names the file's real SHA-256; the case proves nothing"
+  s0="$(metric batlehub_xet_file_pass_total "registry=\"$XOID_REG\"" 'outcome="sha256_mismatch"')"
+  XDL_REPO="$BAD_REPO" xet_download "$XOID_REG" c35 "$HEAVY_WORK/c35.out" \
+    || { tail -40 "$HEAVY_WORK/c35.out" >&2; heavy_fail "case 35: the download was not released by the Xet hash"; }
+  # The bytes are the Xet file's; only the tree's digest is wrong.
+  check_xet_blob "$(hf_path "$HEAVY_WORK/c35.out")" "case 35"
+  rm -rf "$HEAVY_WORK/c35"
+  # The audit runs behind the release: wait for its verdict.
+  for _ in $(seq 1 120); do
+    [[ $(( $(metric batlehub_xet_file_pass_total "registry=\"$XOID_REG\"" 'outcome="sha256_mismatch"') - s0 )) -ge 1 ]] && break
+    sleep 1
+  done
+  [[ $(( $(metric batlehub_xet_file_pass_total "registry=\"$XOID_REG\"" 'outcome="sha256_mismatch"') - s0 )) == 1 ]] \
+    || heavy_fail "case 35: batlehub_xet_file_pass_total{outcome=\"sha256_mismatch\"} did not move by 1"
+  sed 's/\x1b\[[0-9;]*m//g' "$HEAVY_WORK/server.log" \
+    | grep "hashes to its Xet hash but not to its lfs.oid" | grep -E "expected=\"?$BAD_OID" \
+    | grep -qE "computed=\"?$XOID" \
+    || heavy_fail "case 35: the server did not log the audit's mismatch with both SHA-256s"
+  [[ "$(stored_ranges "$XOID_REG")" == 0 ]] || heavy_fail "case 35: $(stored_ranges "$XOID_REG") ranges left after the audit's purge"
+  # Inside MISMATCH_RETRY (60 s) the instance refuses the file. Past it a
+  # read runs a new pass, which the Xet hash releases again, so a client
+  # retrying its 502s for minutes is not the observation: ask once.
+  heavy_mark case35-again
+  BAD_SHA="$(commit_of "$XOID_REG" "$BAD_REPO")"
+  tok="$(cas_token "$XOID_REG" "$BAD_REPO" "$BAD_SHA")" || heavy_fail "case 35: no CAS token for $BAD_REPO"
+  code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $tok" -H 'Range: bytes=0-1023' \
+    "$HEAVY_TAP_BASE/proxy/$XOID_REG/_xet/v2/reconstructions/$XHASH")"
+  [[ "$code" == 502 ]] || heavy_fail "case 35: the failed file's reconstruction answered $code, not 502"
+  held_zero "case 35"
+  heavy_log "CASE-35-OK"
   heavy_log "XET-CASES-OK"
 fi
 

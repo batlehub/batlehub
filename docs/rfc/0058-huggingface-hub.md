@@ -2017,14 +2017,20 @@ Local and hybrid, same client, `HF_HUB_DISABLE_XET=1` for publishing:
     `lfs.oid` is not the SHA-256 of its bytes (an uploader's wrong
     digest): the download completes, released by the Xet hash; then
     `batlehub_xet_file_pass_total{outcome="sha256_mismatch"}` moves by 1,
-    the file's ranges are gone from storage, and a second download from an
-    empty client cache fails with the instance's refusal (§14 q60).
-36. In `tests/heavy/hf_explorer.sh` (Chrome, `heavy-browser`), during case
-    26's download on the mock: the version row of `soak-hf/xet-hp` shows
-    `verifying` with a progress that grows between two reads, the
-    catalogue row shows the same badge, the `integrity` tab lists the
-    file; after the download, the row shows `auditing` then `verified`,
-    and case 35's file shows `sha256 mismatch` in the tab (§14 q61).
+    the server logs both digests, the file's ranges are gone from storage,
+    and its reconstruction answers the instance's `502` until
+    `MISMATCH_RETRY` (§14 q60).
+
+Cases 36 and 37, deleting a hosted repository, were added with phase 5
+(§16.5) and live in `tests/heavy/huggingface.sh`.
+
+38. In `tests/heavy/hf_explorer.sh` (Chrome, `heavy-browser`), against the
+    mock: one whole-file reconstruction of `soak-hf/xet` (4 GiB) starts its
+    file pass; while it runs, the commit's row shows `verifying` with a
+    progress that grows between two reloads, the catalogue row shows a
+    badge, and the `integrity` tab lists the file; the row then shows
+    `verified`, and case 35's file, read on a registry of its own, shows
+    `sha256 mismatch` in the tab (§14 q61).
 
 The four proofs every kind owes, beside this one:
 
@@ -2611,7 +2617,7 @@ None.
 | 5 | `local` mode: its migration, repository creation with its `.gitattributes` commit, preupload, the LFS batch (dedup only across readable repositories, staged bytes in the quota, the `xet_above_bytes` refusal), upload tokens in the query with their sliding expiry and per-token staging, promotion at completion, the commit through `enforce_publish_policy` as one idempotent transaction, the unreferenced-content sweep, git-compatible commit ids with the per-publisher pseudonym, branches and tags, the hosted read side, the upload hardening of q56 (leases, re-sent parts, token cap, header-first gate); heavy cases 14–17, 19, 28, 29 and 33, the `authz.sh` hermetic phase. **Useful alone**: an air-gapped estate can host models with no Hub at all. |
 | 6 | `hybrid` mode: per-repository ownership, the claim verb, failing closed on an unreachable Hub and on a `401` the `whoami-v2` check does not vouch for; heavy case 18. |
 | 7 | The Xet read side for files above `xet_above_bytes`: CAS tokens (`hf_cas_tokens`), the reconstruction relay with the filtered-tree and rule-chain check, xorb ranges under `artifact:` with their staging, I1 and the staging permits of the transfer budget, the signed xorb URLs, `hf_xet_terms`, the file pass with its persisted checkpoint and I2, the telemetry route, `lz4_flex` and the chunk decoder in core, the fuzz target, the mock CAS, the Xet soak arm; the phase 1 cap lifted; heavy cases 20–27. **Useful alone** on top of phase 1: files of 50 to 500 GB, which phase 1 cannot serve. |
-| 8 | I2 on the Xet hash (§14 q60, TD-0010): `blake3` in core, the Merkle fold checked against xet-core's test vectors, the parallel pass and its checkpoint, the SHA-256 audit behind it with `outcome="sha256_mismatch"`; the integrity badge, its catalogue twin and the `integrity` tab (§14 q61), with their API fields in `openapi.json`, the generated client and `en.json`/`fr.json`; heavy cases 23 and 26 again, 35, and 36. **Useful alone** on top of phase 7: lifts the one-core ceiling of the file pass. |
+| 8 | I2 on the Xet hash (§14 q60, TD-0010): `blake3` in core, the Merkle fold checked against xet-core's test vectors, the parallel pass and its checkpoint, the SHA-256 audit behind it with `outcome="sha256_mismatch"`; the integrity badge, its catalogue twin and the `integrity` tab (§14 q61), with their API fields in `openapi.json`, the generated client and `en.json`/`fr.json`; heavy cases 23 and 26 again, 35, and 38 (36 and 37 went to deleting a repository, §16.5). **Useful alone** on top of phase 7: lifts the one-core ceiling of the file pass. |
 
 Every phase leaves the tree green: the kind gates are satisfied from
 phase 1, and a security control lands in the phase of the surface it

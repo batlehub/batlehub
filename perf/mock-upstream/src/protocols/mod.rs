@@ -40,6 +40,7 @@ mod rubygems;
 mod rustup;
 mod sdkman;
 mod terraform;
+mod xet_hash;
 
 /// Mount every protocol. One call site, so a module that is written and not
 /// wired is a compile error rather than a route that 404s under load.

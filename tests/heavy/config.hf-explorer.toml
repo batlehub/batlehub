@@ -47,3 +47,37 @@ max_artifact_size_bytes = 10000000
 anonymous = ["releases:read", "releases:list", "source:read"]
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
+
+# Case 38 (§14 q61): the mock Hub's `soak-hf/xet` read over Xet, its file pass
+# watched from the console; `xet_above_bytes` lowered so its file is a Xet one.
+[[registries]]
+type = "huggingface"
+name = "hfx-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+xet_above_bytes = 1000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# Case 38: case 35's file, the right Xet hash under a wrong lfs.oid, whose
+# audit failure the integrity tab lists.
+[[registries]]
+type = "huggingface"
+name = "hfxo-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+xet_above_bytes = 1000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

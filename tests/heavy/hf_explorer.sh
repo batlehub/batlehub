@@ -11,8 +11,19 @@
 # `1 file, <size> cached`. The page and the API are one origin, served by the
 # same process from `static_dir`, as deployed.
 #
-# Ports: 8240 (server), 8241 (tap). Needs the network for huggingface.co.
-# Environment knobs: DATABASE_URL (required), CDP_URL (default:
+# Case 38 (§14 q61) then watches a Xet file's integrity check from the same
+# console: the mock Hub of `perf/mock-upstream` serves `soak-hf/xet` (a file
+# of HEAVY_HF_EXPLORER_XET_BYTES, 4 GiB, so the pass checkpoints its progress
+# 16 times) and one reconstruction asked by `curl` starts its file pass. While
+# it runs, the commit's row shows `verifying` with a progress that grows
+# between two reloads, the catalogue row the same badge, and the integrity
+# tab lists the file; the row then shows `verified`. `soak-hf/xet-badoid`
+# (case 35's file: the right Xet hash, a wrong lfs.oid) is read on a registry
+# of its own, and the tab lists it `sha256_mismatch` once its audit ends.
+#
+# Ports: 8240 (server), 8241 (tap), 8242 (the mock Hub). Needs the network for
+# huggingface.co.
+# Environment knobs: DATABASE_URL (required), HEAVY_HF_EXPLORER_XET_BYTES, CDP_URL (default:
 # http://127.0.0.1:9222 if it answers), CHROME_BIN, HEAVY_HF_EXPLORER_SHOTS
 # (where the screenshot goes; default the run's work dir), COVERAGE.
 
@@ -54,6 +65,28 @@ heavy_log "Building the console with an empty API base (same origin as the API)"
 ( cd "$REPO/ui" && pnpm run generate && VITE_API_BASE_URL="" pnpm run build ) >"$HEAVY_WORK/ui-build.log" 2>&1 \
   || { tail -30 "$HEAVY_WORK/ui-build.log" >&2; heavy_fail "the console did not build"; }
 export PROXY_CACHE__SERVER__STATIC_DIR="$REPO/ui/dist"
+
+# ── The mock Hub (case 38), before the server reads its URL ─────────────────
+MOCK_PORT=8242
+XET_BYTES="${HEAVY_HF_EXPLORER_XET_BYTES:-4294967296}"
+export HEAVY_HF_UPSTREAM="http://127.0.0.1:$MOCK_PORT"
+heavy_log "Building the mock Hub (perf/mock-upstream, release)"
+cargo build --release --manifest-path "$REPO/perf/mock-upstream/Cargo.toml" >"$HEAVY_WORK/mock-build.log" 2>&1 \
+  || { cat "$HEAVY_WORK/mock-build.log" >&2; heavy_fail "the mock upstream did not build"; }
+! curl -s -o /dev/null "$HEAVY_HF_UPSTREAM/health" \
+  || heavy_fail "port $MOCK_PORT already answers: a mock from an earlier run is still up"
+"$REPO/perf/mock-upstream/target/release/mock-upstream" --port "$MOCK_PORT" \
+  --hf-big-bytes 1048576 --hf-xet-bytes "$XET_BYTES" --hf-xet-hp-bytes 1048576 \
+  >"$HEAVY_WORK/mock.log" 2>&1 &
+MOCK_PID=$!
+HEAVY_EXTRA_PIDS+=("$MOCK_PID")
+# It hashes the file before it binds.
+for i in $(seq 1 600); do
+  curl -sf -o /dev/null "$HEAVY_HF_UPSTREAM/health" && break
+  kill -0 "$MOCK_PID" 2>/dev/null || { cat "$HEAVY_WORK/mock.log" >&2; heavy_fail "the mock exited"; }
+  sleep 1
+  [[ "$i" == 600 ]] && heavy_fail "the mock did not answer /health within 10 minutes"
+done
 
 heavy_start_server tests/heavy/config.hf-explorer.toml
 heavy_start_tap
@@ -100,5 +133,57 @@ then
 fi
 [[ -s "$SHOTS/hf-explorer.png" ]] || heavy_fail "no screenshot at $SHOTS/hf-explorer.png"
 heavy_log "screenshot: $SHOTS/hf-explorer.png"
+
+# ── Case 38: the integrity check, watched from the console ──────────────────
+XREG="hfx-$HEAVY_RUN"
+OREG="hfxo-$HEAVY_RUN"
+XREPO="soak-hf/xet"
+OREPO="soak-hf/xet-badoid"
+# start_pass <registry> <repo> — the commit's row, then the file's pass,
+# started by one whole-file reconstruction: no client needed to run it.
+start_pass() {
+  local reg="$1" repo="$2" sha tok hash
+  sha="$(curl -fsS "$HEAVY_TAP_BASE/proxy/$reg/api/models/$repo/revision/main" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')" \
+    || heavy_fail "case 38: the instance did not resolve $repo's main"
+  curl -fsS -o /dev/null "$HEAVY_TAP_BASE/proxy/$reg/$repo/resolve/$sha/config.json" \
+    || heavy_fail "case 38: $repo's config.json was not served"
+  hash="$(curl -fsS "$HEAVY_HF_UPSTREAM/api/models/$repo/tree/main" \
+    | python3 -c 'import json, sys; print(next(e["xetHash"] for e in json.load(sys.stdin) if e["path"] == "model.safetensors"))')"
+  tok="$(curl -fsS "$HEAVY_TAP_BASE/proxy/$reg/api/models/$repo/xet-read-token/$sha" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["accessToken"])')" \
+    || heavy_fail "case 38: no CAS token for $repo"
+  curl -fsS -o /dev/null -H "Authorization: Bearer $tok" \
+    "$HEAVY_TAP_BASE/proxy/$reg/_xet/v2/reconstructions/$hash" \
+    || heavy_fail "case 38: $repo's reconstruction was refused"
+}
+heavy_mark case38
+start_pass "$OREG" "$OREPO"
+start_pass "$XREG" "$XREPO"
+node tests/heavy/hf_integrity.mjs --base "$HEAVY_TAP_BASE" --registry "$XREG" --name "$XREPO" \
+  --bad "$OREPO" --token "$ADMIN_TOKEN" --shots "$SHOTS" "${BROWSER_ARGS[@]}" \
+  >"$HEAVY_WORK/integrity.jsonl" 2>"$HEAVY_WORK/integrity.err" \
+  || { cat "$HEAVY_WORK/integrity.jsonl" "$HEAVY_WORK/integrity.err" >&2; heavy_fail "case 38: the integrity driver failed"; }
+if ! python3 - "$HEAVY_WORK/integrity.jsonl" "$OREPO" <<'PY'
+import json, re, sys
+doc = json.loads(open(sys.argv[1]).read().splitlines()[-1])
+bad = sys.argv[2]
+seen = doc["versions"]
+verifying = [v for v in seen if v["state"] == "verifying"]
+assert verifying, ("the row never showed verifying", seen)
+pct = [int(re.search(r"(\d+) %", v["text"]).group(1)) for v in verifying]
+assert pct == sorted(pct) and pct[-1] > pct[0], ("a progress that grows between two reads", pct)
+assert seen[-1]["state"] == "verified", ("the row ends verified", seen[-1])
+assert doc["catalogue"] and doc["catalogue"]["state"] in ("verifying", "auditing"), ("the catalogue row's badge", doc["catalogue"])
+running = doc["tabRunning"] or []
+assert any("soak-hf/xet · model.safetensors" in r["text"] and r["state"] in ("verifying", "auditing") for r in running), ("the tab lists the running file", running)
+assert any(bad in r["text"] and r["state"] == "sha256_mismatch" for r in doc["tabEnd"]), ("the tab lists the audit failure", doc["tabEnd"])
+assert not doc["errors"], doc["errors"]
+print("CASE-38-OK", json.dumps({"progress": pct, "states": [v["state"] for v in seen]}))
+PY
+then
+  curl -sS -H "Authorization: Bearer $ADMIN_TOKEN" "$HEAVY_TAP_BASE/api/v1/admin/integrity" >&2
+  heavy_fail "case 38: the console did not show the integrity check as the instance ran it"
+fi
 
 heavy_done HF-EXPLORER-HEAVY-OK

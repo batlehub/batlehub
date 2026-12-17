@@ -47,6 +47,9 @@ pub(super) const XET: &str = "xet";
 /// Case 26's own Xet file (`--hf-xet-hp-bytes`), so §6.8's 20 GB is not
 /// every Xet case's size.
 const XET_HP: &str = "xet-hp";
+/// `soak-hf/xet`'s file under a wrong `lfs.oid`, an uploader's bad digest:
+/// the Xet hash releases it and the SHA-256 audit fails it (heavy case 35).
+const XET_BAD_OID: &str = "xet-badoid";
 /// Signs the CDN URLs; a mock has nothing to protect, only a check to fail.
 const URL_SECRET: &str = "soak-hf-cdn";
 /// How many ranged CDN requests `/_mock/stats` remembers.
@@ -55,7 +58,7 @@ const CHUNK: u64 = 64 * 1024;
 
 /// A repository of this mock: one of the `model{n}` or [`BIG`].
 fn known(name: &str) -> bool {
-    name == BIG || name == XET || name == XET_HP || is_model(name)
+    name == BIG || name == XET || name == XET_HP || name == XET_BAD_OID || is_model(name)
 }
 
 /// `model{n}` for `n` below [`REPOS`].
@@ -110,6 +113,20 @@ fn entries(name: &str, args: &Args, big: &Big) -> Vec<serde_json::Value> {
                 "oid": sha1_hex(WEIGHTS.as_bytes()),
                 "lfs": {"oid": x.sha256, "size": x.size, "pointerSize": 134},
                 "xetHash": x.file_hash,
+            }),
+        ];
+    }
+    if name == XET_BAD_OID {
+        return vec![
+            serde_json::json!({
+                "type": "file", "path": CONFIG, "size": config.len(),
+                "oid": git_blob_oid(&config),
+            }),
+            serde_json::json!({
+                "type": "file", "path": WEIGHTS, "size": big.xet.size,
+                "oid": sha1_hex(WEIGHTS.as_bytes()),
+                "lfs": {"oid": sha256_hex(b"soak-hf-xet a wrong digest"), "size": big.xet.size, "pointerSize": 134},
+                "xetHash": big.xet.file_hash,
             }),
         ];
     }
@@ -576,7 +593,7 @@ impl Big {
     /// The Xet file of repository `name`, if it has one.
     pub(super) fn xet_file(&self, name: &str) -> Option<&super::hf_xet::XetFile> {
         match name {
-            XET => Some(&self.xet),
+            XET | XET_BAD_OID => Some(&self.xet),
             XET_HP => Some(&self.xet_hp),
             _ => None,
         }

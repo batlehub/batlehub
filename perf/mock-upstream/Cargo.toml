@@ -54,6 +54,9 @@ tar = "0.4"
 # frames, the encoder the instance's decoder (`lz4_flex` in batlehub-core)
 # is pinned against. Same version line as the workspace root.
 lz4_flex = "0.14.2"
+# The real `xetHash` of the mock's Xet files (`xet_hash.rs`): the instance
+# verifies a file against it. Same version line as the workspace root.
+blake3 = "1"
 
 # Its own workspace, so the root's [patch.crates-io] does not reach it: the same
 # cookie shim (RUSTSEC-2026-0594, actix-web 4 still requires cookie ^0.16).

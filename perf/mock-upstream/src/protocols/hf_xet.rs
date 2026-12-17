@@ -105,7 +105,7 @@ impl XetFile {
         XetFile {
             size,
             sha256,
-            file_hash: sha256_hex(format!("{SECRET}{tag} file {size}").as_bytes()),
+            file_hash: xet_hash_of(size),
             xorbs,
             by_hash,
             offsets: Mutex::new(HashMap::new()),
@@ -116,11 +116,7 @@ impl XetFile {
 
     /// The bytes of chunk `c` of the file.
     fn chunk_data(&self, c: u64) -> Vec<u8> {
-        let start = c * CHUNK;
-        let end = (start + CHUNK).min(self.size);
-        let mut buf = vec![0u8; (end - start) as usize];
-        fill(start, &mut buf);
-        buf
+        chunk_bytes(self.size, c)
     }
 
     /// Chunks of xorb `x`, as file chunk indices.
@@ -184,6 +180,43 @@ impl XetFile {
             _ => {}
         }
     }
+}
+
+/// The bytes of chunk `c` of a file of `size` bytes.
+fn chunk_bytes(size: u64, c: u64) -> Vec<u8> {
+    let start = c * CHUNK;
+    let end = (start + CHUNK).min(size);
+    let mut buf = vec![0u8; (end - start) as usize];
+    fill(start, &mut buf);
+    buf
+}
+
+/// The real `xetHash` of a file of `size` bytes, its chunks hashed on every
+/// core: the instance verifies the file against it (RFC 0058 §14 q60).
+fn xet_hash_of(size: u64) -> String {
+    let chunks = size.div_ceil(CHUNK);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+    let per = chunks.div_ceil(cores).max(1);
+    let leaves = std::thread::scope(|s| {
+        let parts: Vec<_> = (0..chunks)
+            .step_by(per as usize)
+            .map(|first| {
+                s.spawn(move || {
+                    (first..(first + per).min(chunks))
+                        .map(|c| {
+                            let data = chunk_bytes(size, c);
+                            (super::xet_hash::chunk_hash(&data), data.len() as u64)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|p| p.join().expect("a chunk-hash thread"))
+            .collect()
+    });
+    super::xet_hash::file_hash(leaves)
 }
 
 /// One chunk in the xorb chunk format, its scheme chosen by its index.

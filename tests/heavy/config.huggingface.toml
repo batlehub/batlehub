@@ -129,7 +129,7 @@ admin = ["*"]
 # The Xet read side (cases 20–27): `xet_above_bytes` lowered to 1 MB so the
 # mock's `soak-hf/xet` file (HEAVY_HF_XET_BYTES) takes the path a 500 GB file
 # takes; one registry per case that must start with nothing cached or
-# verified (23, 24, 26), since ranges and verdicts are kept per registry.
+# verified (23, 24, 26, 35), since ranges and verdicts are kept per registry.
 # 20, 21, 22, 25, 27; `pickle = "deny"` is case 27's.
 [[registries]]
 type = "huggingface"
@@ -150,10 +150,29 @@ anonymous = ["releases:read", "releases:list"]
 user = ["releases:read", "releases:list"]
 admin = ["*"]
 
-# 23: a file that does not hash to its lfs.oid.
+# 23: a file that does not hash to its Xet hash.
 [[registries]]
 type = "huggingface"
 name = "hf-xbad-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["${HEAVY_HF_UPSTREAM}"]
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+xet_above_bytes = 1000000
+
+[registries.cache]
+max_size_bytes = 50000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+# 35: the right Xet hash under a wrong lfs.oid (`soak-hf/xet-badoid`).
+[[registries]]
+type = "huggingface"
+name = "hf-xoid-${HEAVY_RUN}"
 mode = "proxy"
 upstreams = ["${HEAVY_HF_UPSTREAM}"]
 max_artifact_size_bytes = 50000000000
