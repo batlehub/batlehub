@@ -355,6 +355,7 @@ impl ProxyService {
                 repository: commit.name.clone(),
                 commit: row.commit.clone(),
                 file: file_hash.to_owned(),
+                path: entry.path.clone(),
                 size: entry.size,
                 lfs_oid: lfs_oid.to_ascii_lowercase(),
                 client: std::sync::Arc::clone(&commit.client),

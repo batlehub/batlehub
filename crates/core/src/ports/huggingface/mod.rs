@@ -684,7 +684,25 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         file_hash: &str,
         holder: &str,
         ttl: Duration,
+        origin: &HfPassOrigin,
     ) -> Result<Option<HfFilePass>, CoreError>;
+
+    /// The passes of the Xet files of `repositories`' indexed commits, one
+    /// row per (commit, file), the origin naming that commit and path.
+    async fn commit_integrity(
+        &self,
+        registry: &str,
+        repositories: &[String],
+    ) -> Result<Vec<HfIntegrityRow>, CoreError>;
+
+    /// The passes of `registries` still open, and those failed less than
+    /// `failed_within` ago, most recently updated first, at most `limit`.
+    async fn integrity_passes(
+        &self,
+        registries: &[String],
+        failed_within: Duration,
+        limit: u32,
+    ) -> Result<Vec<HfIntegrityRow>, CoreError>;
 
     /// Store the checkpoint (`offset`, `state`) and renew the lease for
     /// `ttl` (zero releases it); `false` when the lease is not `holder`'s.
@@ -793,8 +811,26 @@ pub struct InMemoryHuggingfaceRepoStore {
 #[derive(Debug, Default)]
 struct MemPass {
     pass: HfFilePass,
+    origin: HfPassOrigin,
     lease: Option<(String, DateTime<Utc>)>,
     finished_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+}
+
+impl MemPass {
+    fn row(
+        &self,
+        (registry, file_hash): &(String, String),
+        origin: HfPassOrigin,
+    ) -> HfIntegrityRow {
+        HfIntegrityRow {
+            registry: registry.clone(),
+            file_hash: file_hash.clone(),
+            origin,
+            pass: self.pass.clone(),
+            updated_at: self.updated_at.unwrap_or_default(),
+        }
+    }
 }
 
 impl MemPass {
@@ -1303,6 +1339,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         file_hash: &str,
         holder: &str,
         ttl: Duration,
+        origin: &HfPassOrigin,
     ) -> Result<Option<HfFilePass>, CoreError> {
         let now = Utc::now();
         let mut passes = self.passes.write().await;
@@ -1317,7 +1354,65 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
             return Ok(None);
         }
         p.lease = Some((holder.to_owned(), until(ttl)));
+        p.origin = origin.clone();
+        p.updated_at = Some(now);
         Ok(Some(p.pass.clone()))
+    }
+
+    async fn commit_integrity(
+        &self,
+        registry: &str,
+        repositories: &[String],
+    ) -> Result<Vec<HfIntegrityRow>, CoreError> {
+        let commits = self.commits.read().await;
+        let passes = self.passes.read().await;
+        let mut rows = Vec::new();
+        for ((reg, repo, commit), c) in commits.iter() {
+            if reg != registry || !repositories.contains(repo) {
+                continue;
+            }
+            for e in c.rows.values() {
+                let Some(hash) = e.xet_hash.clone() else {
+                    continue;
+                };
+                let key = (reg.clone(), hash);
+                if let Some(p) = passes.get(&key) {
+                    let origin = HfPassOrigin {
+                        repository: repo.clone(),
+                        commit: commit.clone(),
+                        path: e.path.clone(),
+                        size: e.size,
+                    };
+                    rows.push(p.row(&key, origin));
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    async fn integrity_passes(
+        &self,
+        registries: &[String],
+        failed_within: Duration,
+        limit: u32,
+    ) -> Result<Vec<HfIntegrityRow>, CoreError> {
+        let since = Utc::now() - chrono::Duration::from_std(failed_within).unwrap_or_default();
+        let mut rows: Vec<HfIntegrityRow> = self
+            .passes
+            .read()
+            .await
+            .iter()
+            .filter(|((reg, _), p)| {
+                registries.contains(reg)
+                    && (p.pass.open()
+                        || (p.pass.verdict == Some(HfPassVerdict::Mismatch)
+                            && p.finished_at.is_some_and(|t| t > since)))
+            })
+            .map(|(k, p)| p.row(k, p.origin.clone()))
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+        rows.truncate(limit as usize);
+        Ok(rows)
     }
 
     async fn checkpoint_file_pass(
@@ -1339,6 +1434,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         p.pass.offset = offset;
         p.pass.sha_state = Some((state.to_vec(), version));
         p.lease = Some((holder.to_owned(), until(ttl)));
+        p.updated_at = Some(now);
         Ok(true)
     }
 
@@ -1361,6 +1457,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         p.pass.audit_offset = offset;
         p.pass.audit_state = Some((state.to_vec(), version));
         p.lease = Some((holder.to_owned(), until(ttl)));
+        p.updated_at = Some(now);
         Ok(true)
     }
 
@@ -1385,6 +1482,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         }
         p.lease = None;
         p.finished_at = Some(now);
+        p.updated_at = Some(now);
         Ok(true)
     }
 
@@ -1406,6 +1504,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         p.pass.verdict = Some(verdict);
         p.lease = None;
         p.finished_at = Some(now);
+        p.updated_at = Some(now);
         Ok(true)
     }
 

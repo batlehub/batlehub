@@ -434,7 +434,14 @@
     "tabsLabel": "Vues des analyses",
     "trigger": "Déclencheur",
     "verdict": "Verdict",
-    "worker": "Worker"
+    "worker": "Worker",
+    "integrityTab": "Intégrité ({n})",
+    "integrityIntro": "Fichiers Xet de Hugging Face : chacun est vérifié par son hash Xet avant que ses derniers octets soient servis, puis audité contre son SHA-256. Vérifications en cours et échecs des 7 derniers jours.",
+    "integrityEmpty": "Aucune vérification d’intégrité en cours ni en échec cette semaine.",
+    "integrityFile": "Fichier",
+    "integrityCommit": "Commit",
+    "integrityRate": "Débit",
+    "integrityPerSecond": "{size}/s"
   },
   "adminNotifications": {
     "configuredChannels": "Canaux configurés",
@@ -1436,6 +1443,14 @@
     "notScannedHelp": "Aucune analyse n'a encore porté sur cette version",
     "asLastRecorded": "tel que dernièrement enregistré",
     "unavailable": "L'état d'analyse n'a pas pu être lu ; la liste est par ailleurs à jour."
+  },
+  "integrityBadge": {
+    "verifying": "vérification {progress} %",
+    "auditing": "vérifié · audit SHA-256 {progress} %",
+    "verified": "vérifié",
+    "xetHashMismatch": "hash Xet incorrect",
+    "sha256Mismatch": "SHA-256 incorrect",
+    "file": "Fichier : {file}"
   },
   "adminRegistry": {
     "back": "Registres",

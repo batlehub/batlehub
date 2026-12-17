@@ -701,6 +701,36 @@ async fn a_file_that_does_not_hash_to_its_oid_is_purged_by_the_audit() {
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
     assert!(!svc.storage.exists(&key).await.unwrap(), "ranges purged");
 
+    // The integrity tab lists the failure (§14 q61), to an operator only.
+    let resp = call_service(
+        &app,
+        get("/api/v1/admin/integrity", Some(ADMIN_TOKEN)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let tab: serde_json::Value = serde_json::from_slice(&read_body(resp).await).unwrap();
+    let row = &tab["items"][0];
+    assert_eq!(row["state"], "sha256_mismatch", "{tab}");
+    assert_eq!(
+        (
+            row["repository"].as_str(),
+            row["commit"].as_str(),
+            row["file"].as_str()
+        ),
+        (
+            Some(TAMPERED),
+            Some(TAMPERED_SHA),
+            Some("model.safetensors")
+        ),
+        "{tab}"
+    );
+    let resp = call_service(
+        &app,
+        get("/api/v1/admin/integrity", Some(USER_TOKEN)).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 403);
+
     // Heavy case 23: ranges staged after the purge outlived it.
     let token = cas_token(&app, TAMPERED, TAMPERED_SHA).await;
     let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;

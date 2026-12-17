@@ -3316,3 +3316,12 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   RFC 0055 (one gate for every entrance), RFC 0019 (refs, raw policy), RFC 0048 and 0048-bis (the fill), RFC 0047
   (`path_allow` globs), RFC 0051 (allowlist), RFC 0018 (quarantine),
   RFC 0008-bis (listings across the gap), RFC 0056 (git, and why not).
+- **Phase 8, the integrity display (§14 q61).** The `integrity` object of
+  a version entry is `hub.integrity`, beside the commit's other Hugging Face
+  columns, rather than a field of every kind's version row. The tab's rows
+  carry `hashed_bytes` and `size`, not a rate: the console derives the rate
+  from two reads 5 s apart, so the server keeps no timing per stage. A pass
+  keeps the repository, commit, path and size of the latest read that took
+  it (migration 090), which the tab lists; a commit's badge reads its own
+  files through the tree index instead, so a Xet file shared by two
+  commits shows on both.

@@ -434,7 +434,14 @@
     "tabsLabel": "Scan views",
     "trigger": "Trigger",
     "verdict": "Verdict",
-    "worker": "Worker"
+    "worker": "Worker",
+    "integrityTab": "Integrity ({n})",
+    "integrityIntro": "Hugging Face Xet files: each is verified by its Xet hash before its last bytes are served, then audited against its SHA-256. Checks still running, and failures of the last 7 days.",
+    "integrityEmpty": "No integrity check running or failed this week.",
+    "integrityFile": "File",
+    "integrityCommit": "Commit",
+    "integrityRate": "Rate",
+    "integrityPerSecond": "{size}/s"
   },
   "adminNotifications": {
     "configuredChannels": "Configured Channels",
@@ -1436,6 +1443,14 @@
     "notScannedHelp": "No scan has run for this version yet",
     "asLastRecorded": "as last recorded",
     "unavailable": "Scan status could not be read; the list is otherwise current."
+  },
+  "integrityBadge": {
+    "verifying": "verifying {progress} %",
+    "auditing": "verified · auditing SHA-256 {progress} %",
+    "verified": "verified",
+    "xetHashMismatch": "Xet hash mismatch",
+    "sha256Mismatch": "SHA-256 mismatch",
+    "file": "File: {file}"
   },
   "adminRegistry": {
     "back": "Registries",

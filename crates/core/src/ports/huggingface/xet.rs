@@ -144,6 +144,70 @@ impl HfFilePass {
             Some(HfPassVerdict::Mismatch) => false,
         }
     }
+
+    /// Where the console places the pass (§14 q61).
+    pub fn integrity(&self) -> HfIntegrityState {
+        use HfPassVerdict::{Mismatch, Verified};
+        match (self.verdict, self.audit_verdict) {
+            (Some(Mismatch), Some(Mismatch)) => HfIntegrityState::Sha256Mismatch,
+            (Some(Mismatch), _) => HfIntegrityState::XetHashMismatch,
+            (None, _) => HfIntegrityState::Verifying,
+            (Some(Verified), None) => HfIntegrityState::Auditing,
+            (Some(Verified), Some(_)) => HfIntegrityState::Verified,
+        }
+    }
+
+    /// The bytes the running stage has hashed (as of its last checkpoint).
+    pub fn progress(&self) -> u64 {
+        match self.integrity() {
+            HfIntegrityState::Verifying => self.offset,
+            HfIntegrityState::Auditing => self.audit_offset,
+            _ => 0,
+        }
+    }
+}
+
+/// A file pass as the console shows it, ordered so the smallest is the one
+/// a commit's badge shows: a failure first, then the least advanced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HfIntegrityState {
+    XetHashMismatch,
+    Sha256Mismatch,
+    Verifying,
+    Auditing,
+    Verified,
+}
+
+impl HfIntegrityState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::XetHashMismatch => "xet_hash_mismatch",
+            Self::Sha256Mismatch => "sha256_mismatch",
+            Self::Verifying => "verifying",
+            Self::Auditing => "auditing",
+            Self::Verified => "verified",
+        }
+    }
+}
+
+/// The file a pass was asked for, kept on its row for the console's list
+/// (§14 q61); the same Xet file in another commit keeps the latest asker.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HfPassOrigin {
+    pub repository: String,
+    pub commit: String,
+    pub path: String,
+    pub size: u64,
+}
+
+/// One file pass, with the file it was read for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfIntegrityRow {
+    pub registry: String,
+    pub file_hash: String,
+    pub origin: HfPassOrigin,
+    pub pass: HfFilePass,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// 64 lowercase hex: every Xet hash this instance keys a storage object or a

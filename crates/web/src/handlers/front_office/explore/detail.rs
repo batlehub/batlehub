@@ -404,6 +404,10 @@ pub struct HubCommitDto {
     pub cached_files: u64,
     /// Their total size in bytes, files of unknown size counted as zero.
     pub cached_bytes: u64,
+    /// The integrity check of the commit's Xet files (§14 q61); absent when
+    /// none was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<super::integrity::IntegrityDto>,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -1728,6 +1732,8 @@ async fn hub_columns<'a>(
         *files += 1;
         *bytes = bytes.saturating_add(artifact.size_bytes.unwrap_or(0));
     }
+    let checks = super::integrity::rows(&proxy_svc.hot, registry, &[name.to_owned()]).await;
+    let mut integrity = super::integrity::badges_by(&checks, |r| r.origin.commit.clone());
     for row in rows {
         if row.source == "upstream" {
             continue;
@@ -1747,6 +1753,7 @@ async fn hub_columns<'a>(
             gated: field("gated").and_then(|g| g.as_bool()),
             cached_files,
             cached_bytes,
+            integrity: integrity.remove(&row.version),
         });
     }
 }

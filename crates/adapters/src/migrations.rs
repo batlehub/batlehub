@@ -363,6 +363,11 @@ pub fn embedded_migrator() -> Migrator {
             "huggingface file audit",
             "../migrations/089_huggingface_file_audit.sql"
         ),
+        mig!(
+            90,
+            "huggingface pass origin",
+            "../migrations/090_huggingface_pass_origin.sql"
+        ),
     ])
 }
 

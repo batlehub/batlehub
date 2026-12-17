@@ -179,6 +179,11 @@ pub struct ExploreEntryDto {
     /// `quarantine:read` alike, so the two cannot be told apart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan_status: Option<crate::handlers::security::ScanStatusDto>,
+    /// A `huggingface` repository's integrity badge (RFC 0058 §14 q61): its
+    /// least advanced Xet file, present while a check runs or after one
+    /// failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<super::integrity::IntegrityDto>,
 }
 
 /// Explore available packages (one entry per unique package name).
@@ -377,6 +382,7 @@ pub async fn explore_packages(
             .map(|e| to_dto(e, &resolution, &identity, now, "name", None))
             .collect();
         let scan_status_unavailable = attach_scan_status(&hot, &identity, &mut items).await;
+        attach_integrity(&hot, &mut items).await;
 
         return Ok(web::Json(ExplorePackageListResponse {
             total: total as usize,
@@ -424,6 +430,7 @@ pub async fn explore_packages(
     let end = (start + per_page as usize).min(total);
     let mut items = merged[start..end].to_vec();
     let scan_status_unavailable = attach_scan_status(&hot, &identity, &mut items).await;
+    attach_integrity(&hot, &mut items).await;
 
     Ok(web::Json(ExplorePackageListResponse {
         total,
@@ -436,6 +443,33 @@ pub async fn explore_packages(
         searched_in: scope.as_str().to_owned(),
         truncated,
     }))
+}
+
+/// The integrity badge of each `huggingface` row, one read per registry on
+/// the page; a repository whose every check passed shows none.
+async fn attach_integrity(
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    items: &mut [ExploreEntryDto],
+) {
+    let mut by_registry: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    for e in items.iter() {
+        by_registry
+            .entry(&e.registry)
+            .or_default()
+            .push(e.name.clone());
+    }
+    let mut badges = std::collections::HashMap::new();
+    for (registry, names) in by_registry {
+        let rows = super::integrity::rows(hot, registry, &names).await;
+        badges.extend(super::integrity::badges_by(&rows, |r| {
+            (r.registry.clone(), r.origin.repository.clone())
+        }));
+    }
+    for e in items {
+        e.integrity = badges
+            .remove(&(e.registry.clone(), e.name.clone()))
+            .filter(|b| b.state != super::integrity::IntegrityStateDto::Verified);
+    }
 }
 
 /// Each row's `scan_status`, for its most recently cached version, in one
@@ -754,5 +788,6 @@ fn to_dto(
         matched_in: matched_in.to_owned(),
         snippet,
         scan_status: None,
+        integrity: None,
     }
 }

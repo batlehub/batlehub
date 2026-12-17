@@ -1316,6 +1316,118 @@ pub async fn list_scans(
     }))
 }
 
+// ── the integrity tab (RFC 0058 §14 q61) ─────────────────────────────────────
+
+/// The most rows the integrity tab carries.
+const INTEGRITY_MAX_ROWS: u32 = 200;
+
+/// How long a failed check stays on the integrity tab.
+const INTEGRITY_FAILED_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct IntegrityListQuery {
+    /// Only this registry. A filter, not a scope: one the caller may not
+    /// read answers an empty list.
+    pub registry: Option<String>,
+}
+
+/// One Xet file's integrity check.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IntegrityPassRow {
+    pub registry: String,
+    pub repository: String,
+    /// The file's path, as the latest read that took the pass asked it.
+    pub file: String,
+    pub commit: String,
+    pub state: crate::handlers::front_office::explore::integrity::IntegrityStateDto,
+    /// Bytes the running stage has hashed, as of its last checkpoint; 0
+    /// once the check has ended. The tab derives a rate from two reads.
+    pub hashed_bytes: u64,
+    pub size: u64,
+    /// The last checkpoint, or the verdict's time.
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The integrity tab: every check still running, then every failure of the
+/// last 7 days, most recently updated first, at most 200.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IntegrityPassList {
+    pub items: Vec<IntegrityPassRow>,
+}
+
+/// The integrity checks of Hugging Face Xet files (RFC 0058 §4.5). The
+/// permission of `/admin/scans`: `quarantine:read` at the instance tier, then
+/// only registries where the caller holds it, each row re-checked at its
+/// namespace.
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/integrity",
+    tag = "security",
+    params(IntegrityListQuery),
+    responses(
+        (status = 200, description = "The running and recently failed checks", body = IntegrityPassList),
+        (status = 403, description = "`quarantine:read` at the instance tier required"),
+    ),
+    security(("bearer_token" = [])),
+)]
+#[get("/api/v1/admin/integrity")]
+pub async fn list_integrity(
+    query: web::Query<IntegrityListQuery>,
+    identity: AuthIdentity,
+    svc: web::Data<Arc<ProxyService>>,
+) -> Result<HttpResponse, AppError> {
+    crate::handlers::back_office::require_verb(&identity, Action::QuarantineRead, None, &svc.hot)
+        .await?;
+    let (mut registries, store) = {
+        let hot = svc.hot.read().await;
+        let mut r: Vec<String> = hot.huggingface.keys().cloned().collect();
+        r.sort();
+        (r, hot.huggingface_hosted.clone())
+    };
+    if let Some(only) = &query.registry {
+        registries.retain(|r| r == only);
+    }
+    let mut readable = Vec::new();
+    for r in registries {
+        if authz::authorize_control(&svc.hot, Some(&r), &identity.0, Action::QuarantineRead)
+            .await
+            .is_ok()
+        {
+            readable.push(r);
+        }
+    }
+    if readable.is_empty() {
+        return Ok(HttpResponse::Ok().json(IntegrityPassList { items: Vec::new() }));
+    }
+    let rows = store
+        .integrity_passes(&readable, INTEGRITY_FAILED_FOR, INTEGRITY_MAX_ROWS)
+        .await
+        .map_err(AppError::from)?;
+    let coords: Vec<PackageId> = rows
+        .iter()
+        .map(|r| PackageId::new(&r.registry, &r.origin.repository, &r.origin.commit))
+        .collect();
+    let holds =
+        authz::config_tier_holds(&svc.hot, &identity.0, &coords, &[Action::QuarantineRead]).await;
+    let items = rows
+        .into_iter()
+        .zip(holds)
+        .filter(|(_, h)| h.first().copied().unwrap_or(false))
+        .map(|(r, _)| IntegrityPassRow {
+            state: r.pass.integrity().into(),
+            hashed_bytes: r.pass.progress(),
+            size: r.origin.size,
+            updated_at: r.updated_at,
+            registry: r.registry,
+            repository: r.origin.repository,
+            file: r.origin.path,
+            commit: r.origin.commit,
+        })
+        .collect();
+    Ok(HttpResponse::Ok().json(IntegrityPassList { items }))
+}
+
 // ── the Findings page (RFC 0044 phase 3) ─────────────────────────────────────
 
 /// The longest `reference` prefix `/admin/findings` takes (§4.3).

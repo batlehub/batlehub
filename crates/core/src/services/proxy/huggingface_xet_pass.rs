@@ -34,7 +34,8 @@ use sha2::{Digest, Sha256};
 use crate::entities::Identity;
 use crate::error::CoreError;
 use crate::ports::{
-    HfCasToken, HfFilePass, HfPassVerdict, HubOf, RegistryClient, XetHttpRange, XetReconstruction,
+    HfCasToken, HfFilePass, HfPassOrigin, HfPassVerdict, HubOf, RegistryClient, XetHttpRange,
+    XetReconstruction,
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
@@ -288,9 +289,21 @@ pub(super) struct PassJob {
     pub repository: String,
     pub commit: String,
     pub file: String,
+    pub path: String,
     pub size: u64,
     pub lfs_oid: String,
     pub client: Arc<dyn RegistryClient>,
+}
+
+impl PassJob {
+    fn origin(&self) -> HfPassOrigin {
+        HfPassOrigin {
+            repository: self.repository.clone(),
+            commit: self.commit.clone(),
+            path: self.path.clone(),
+            size: self.size,
+        }
+    }
 }
 
 /// `S-E` of a block, the key of its stored terms.
@@ -456,6 +469,7 @@ impl ProxyService {
             repository: repository.to_owned(),
             commit: commit.to_owned(),
             file: file.to_owned(),
+            path: entry.path,
             size: entry.size,
             lfs_oid: lfs_oid.to_ascii_lowercase(),
             client,
@@ -502,7 +516,7 @@ impl ProxyService {
         let store = self.hot.read().await.huggingface_hosted.clone();
         let holder = self.fills.holder().to_owned();
         let Some(mut cp) = store
-            .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE)
+            .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE, &job.origin())
             .await
             .map_err(XetError::Core)?
         else {
@@ -516,7 +530,7 @@ impl ProxyService {
             // The audit follows under a lease of its own: another replica
             // may take it if this one stops.
             let Some(again) = store
-                .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE)
+                .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE, &job.origin())
                 .await
                 .map_err(XetError::Core)?
             else {

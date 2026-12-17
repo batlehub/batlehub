@@ -13,6 +13,7 @@ import { formatBytes, formatCount, formatDay } from "@/lib/format";
 import UpstreamNotice from "@/components/package/UpstreamNotice.vue";
 import { Badge } from "@/components/ui/badge";
 import { Resolution } from "@/components/ui/resolution";
+import IntegrityBadge from "@/components/package/IntegrityBadge.vue";
 import ScanBadge from "@/components/package/ScanBadge.vue";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
@@ -242,6 +243,9 @@ function gatedLabel(hub: HubCommitDto): string {
                   :unavailable="scanUnavailable === true"
                   in-list
                 />
+              </div>
+              <div v-if="ver.hub?.integrity" class="mt-1">
+                <IntegrityBadge :integrity="ver.hub.integrity" />
               </div>
             </TableCell>
             <TableCell class="pl-0 pr-3 py-3 align-baseline font-mono text-sm">

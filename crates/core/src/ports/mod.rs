@@ -54,12 +54,12 @@ pub use governance::{
 pub use huggingface::{
     hash_upload_token, is_xet_hash, new_pseudonym, new_secret_token, HfCasToken, HfCommit,
     HfCommitOutcome, HfCommitWrite, HfError, HfFilePass, HfGitEntry, HfGitFile, HfGitTree,
-    HfHeldObject, HfHostedRef, HfPassVerdict, HfRef, HfRefKind, HfRefs, HfRepository, HfRevision,
-    HfSweepItem, HfTreeEntry, HfTreePage, HfTreeQuery, HfTreeWalk, HfUploadIssue, HfUploadLease,
-    HfUploadToken, HfUpstreamRefusal, HubOf, HuggingfaceRepoStore, HuggingfaceUpstream,
-    InMemoryHuggingfaceRepoStore, XetChunkRange, XetHttpRange, XetMultiRangeFetch,
-    XetRangeDescriptor, XetReconstruction, XetTerm, CAS_TOKEN_TTL, MAX_XORB_BYTES,
-    UPLOAD_TOKEN_IDLE, UPLOAD_TOKEN_MAX_AGE, XORB_URL_TTL,
+    HfHeldObject, HfHostedRef, HfIntegrityRow, HfIntegrityState, HfPassOrigin, HfPassVerdict,
+    HfRef, HfRefKind, HfRefs, HfRepository, HfRevision, HfSweepItem, HfTreeEntry, HfTreePage,
+    HfTreeQuery, HfTreeWalk, HfUploadIssue, HfUploadLease, HfUploadToken, HfUpstreamRefusal, HubOf,
+    HuggingfaceRepoStore, HuggingfaceUpstream, InMemoryHuggingfaceRepoStore, XetChunkRange,
+    XetHttpRange, XetMultiRangeFetch, XetRangeDescriptor, XetReconstruction, XetTerm,
+    CAS_TOKEN_TTL, MAX_XORB_BYTES, UPLOAD_TOKEN_IDLE, UPLOAD_TOKEN_MAX_AGE, XORB_URL_TTL,
 };
 pub use notification::{NotificationPort, NotificationSink};
 pub use ops::{

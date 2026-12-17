@@ -15,8 +15,8 @@ use sqlx::{PgPool, Row};
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{
     HfCasToken, HfCommit, HfCommitOutcome, HfCommitWrite, HfFilePass, HfGitEntry, HfHostedRef,
-    HfPassVerdict, HfRefKind, HfRepository, HfSweepItem, HfTreeEntry, HfTreeWalk, HfUploadIssue,
-    HfUploadLease, HfUploadToken, HuggingfaceRepoStore,
+    HfIntegrityRow, HfPassOrigin, HfPassVerdict, HfRefKind, HfRepository, HfSweepItem, HfTreeEntry,
+    HfTreeWalk, HfUploadIssue, HfUploadLease, HfUploadToken, HuggingfaceRepoStore,
 };
 
 use super::DbResultExt;
@@ -689,12 +689,17 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         file_hash: &str,
         holder: &str,
         ttl: Duration,
+        origin: &HfPassOrigin,
     ) -> Result<Option<HfFilePass>, CoreError> {
         let row = sqlx::query(
-            "INSERT INTO hf_file_passes AS p (registry, file_hash, holder, lease_until)
-             VALUES ($1, $2, $3, NOW() + make_interval(secs => $4))
+            "INSERT INTO hf_file_passes AS p
+                    (registry, file_hash, holder, lease_until,
+                     repository, commit_sha, path, size)
+             VALUES ($1, $2, $3, NOW() + make_interval(secs => $4), $5, $6, $7, $8)
              ON CONFLICT (registry, file_hash) DO UPDATE
-                 SET holder = EXCLUDED.holder, lease_until = EXCLUDED.lease_until
+                 SET holder = EXCLUDED.holder, lease_until = EXCLUDED.lease_until,
+                     repository = EXCLUDED.repository, commit_sha = EXCLUDED.commit_sha,
+                     path = EXCLUDED.path, size = EXCLUDED.size, updated_at = NOW()
                  WHERE (p.verdict IS NULL
                         OR (p.verdict = 'verified' AND p.audit_verdict IS NULL))
                    AND (p.holder IS NULL OR p.holder = EXCLUDED.holder
@@ -706,10 +711,67 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         .bind(file_hash)
         .bind(holder)
         .bind(ttl.as_secs_f64())
+        .bind(&origin.repository)
+        .bind(&origin.commit)
+        .bind(&origin.path)
+        .bind(i64::try_from(origin.size).unwrap_or(i64::MAX))
         .fetch_optional(&self.pool)
         .await
         .db_err()?;
         row.as_ref().map(pass_of).transpose()
+    }
+
+    async fn commit_integrity(
+        &self,
+        registry: &str,
+        repositories: &[String],
+    ) -> Result<Vec<HfIntegrityRow>, CoreError> {
+        let rows = sqlx::query(
+            "SELECT p.file_hash, p.\"offset\", p.verdict, p.audit_offset, p.audit_verdict,
+                    p.updated_at, e.repository, e.commit_sha, e.path, e.size
+               FROM hf_tree_entries e
+               JOIN hf_file_passes p
+                 ON p.registry = e.registry AND p.file_hash = e.xet_hash
+              WHERE e.registry = $1 AND e.repository = ANY($2)",
+        )
+        .bind(registry)
+        .bind(repositories)
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        rows.iter().map(|r| integrity_row_of(registry, r)).collect()
+    }
+
+    async fn integrity_passes(
+        &self,
+        registries: &[String],
+        failed_within: Duration,
+        limit: u32,
+    ) -> Result<Vec<HfIntegrityRow>, CoreError> {
+        let rows = sqlx::query(
+            "SELECT registry, file_hash, \"offset\", verdict, audit_offset, audit_verdict,
+                    updated_at, repository, commit_sha, path, size
+               FROM hf_file_passes
+              WHERE registry = ANY($1)
+                AND (verdict IS NULL
+                     OR (verdict = 'verified' AND audit_verdict IS NULL)
+                     OR (verdict = 'mismatch'
+                         AND updated_at > NOW() - make_interval(secs => $2)))
+              ORDER BY updated_at DESC
+              LIMIT $3",
+        )
+        .bind(registries)
+        .bind(failed_within.as_secs_f64())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        rows.iter()
+            .map(|r| {
+                let registry: String = r.try_get("registry").db_err()?;
+                integrity_row_of(&registry, r)
+            })
+            .collect()
     }
 
     async fn checkpoint_file_pass(
@@ -888,6 +950,44 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         .await
         .db_err()
     }
+}
+
+/// A row of the console's integrity reads: the verdicts and offsets, not the
+/// checkpoints; a column older than migration 090 reads empty.
+fn integrity_row_of(
+    registry: &str,
+    row: &sqlx::postgres::PgRow,
+) -> Result<HfIntegrityRow, CoreError> {
+    let verdict = |c: &str| -> Result<Option<HfPassVerdict>, CoreError> {
+        let v: Option<String> = row.try_get(c).db_err()?;
+        Ok(v.as_deref().and_then(HfPassVerdict::parse))
+    };
+    let unsigned = |c: &str| -> Result<u64, CoreError> {
+        let v: Option<i64> = row.try_get(c).db_err()?;
+        Ok(v.and_then(|v| u64::try_from(v).ok()).unwrap_or(0))
+    };
+    let text = |c: &str| -> Result<String, CoreError> {
+        let v: Option<String> = row.try_get(c).db_err()?;
+        Ok(v.unwrap_or_default())
+    };
+    Ok(HfIntegrityRow {
+        registry: registry.to_owned(),
+        file_hash: row.try_get("file_hash").db_err()?,
+        origin: HfPassOrigin {
+            repository: text("repository")?,
+            commit: text("commit_sha")?,
+            path: text("path")?,
+            size: unsigned("size")?,
+        },
+        pass: HfFilePass {
+            offset: unsigned("offset")?,
+            verdict: verdict("verdict")?,
+            audit_offset: unsigned("audit_offset")?,
+            audit_verdict: verdict("audit_verdict")?,
+            ..HfFilePass::default()
+        },
+        updated_at: row.try_get("updated_at").db_err()?,
+    })
 }
 
 fn pass_of(row: &sqlx::postgres::PgRow) -> Result<HfFilePass, CoreError> {

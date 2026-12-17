@@ -14,8 +14,8 @@ use batlehub_adapters::db::packages::{PgPackageRepository, PoolOptions};
 use batlehub_adapters::db::PgHuggingfaceRepoStore;
 use batlehub_core::entities::{Identity, Role};
 use batlehub_core::ports::{
-    HfCasToken, HfFilePass, HfPassVerdict, HfTreeEntry, HuggingfaceRepoStore,
-    InMemoryHuggingfaceRepoStore, XORB_URL_TTL,
+    HfCasToken, HfFilePass, HfIntegrityState, HfPassOrigin, HfPassVerdict, HfTreeEntry,
+    HuggingfaceRepoStore, InMemoryHuggingfaceRepoStore, XORB_URL_TTL,
 };
 
 const TTL: Duration = Duration::from_secs(60);
@@ -102,6 +102,74 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
         .is_none());
 
     passes(s, &x1).await;
+    integrity(s, &x1).await;
+}
+
+/// The console's reads of the passes (§14 q61): by the commits whose tree
+/// names the file, and as a list of the open and the recently failed.
+async fn integrity(s: &dyn HuggingfaceRepoStore, failed: &str) {
+    let hf = ["hf".to_owned()];
+    let by_commit = s
+        .commit_integrity("hf", &["org/model".to_owned()])
+        .await
+        .unwrap();
+    let seen: Vec<_> = by_commit
+        .iter()
+        .map(|r| {
+            (
+                r.origin.commit.as_str(),
+                r.origin.path.as_str(),
+                r.origin.size,
+            )
+        })
+        .collect();
+    assert_eq!(seen, [("c1", "a.bin", 6)]);
+    assert_eq!(
+        by_commit[0].pass.integrity(),
+        HfIntegrityState::Sha256Mismatch
+    );
+    assert!(s
+        .commit_integrity("hf", &["org/other".to_owned()])
+        .await
+        .unwrap()
+        .is_empty());
+    let listed = s
+        .integrity_passes(&hf, Duration::from_secs(3600), 10)
+        .await
+        .unwrap();
+    let files: Vec<_> = listed.iter().map(|r| r.file_hash.as_str()).collect();
+    assert_eq!(files, [failed]);
+    assert!(s
+        .integrity_passes(&hf, Duration::ZERO, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // An open pass is listed whatever its age, with the file it was read for.
+    let open = "3".repeat(64);
+    let origin = HfPassOrigin {
+        repository: "org/model".to_owned(),
+        commit: "c9".to_owned(),
+        path: "w.bin".to_owned(),
+        size: 9,
+    };
+    s.take_file_pass("hf", &open, "z", TTL, &origin)
+        .await
+        .unwrap()
+        .expect("taken");
+    assert!(s
+        .checkpoint_file_pass("hf", &open, "z", TTL, (4, b"fold", 2))
+        .await
+        .unwrap());
+    let listed = s.integrity_passes(&hf, Duration::ZERO, 10).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].origin, origin);
+    assert_eq!(listed[0].pass.integrity(), HfIntegrityState::Verifying);
+    assert_eq!(listed[0].pass.progress(), 4);
+    assert!(s
+        .integrity_passes(&["hg".to_owned()], Duration::from_secs(3600), 10)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 /// The SHA-256 audit behind a verified Xet hash (§14 q60): the pass is taken
@@ -115,7 +183,10 @@ async fn audit(s: &dyn HuggingfaceRepoStore, file: &str) {
         .finish_file_pass("hf", file, "c", HfPassVerdict::Verified)
         .await
         .unwrap());
-    let taken = s.take_file_pass("hf", file, "d", TTL).await.unwrap();
+    let taken = s
+        .take_file_pass("hf", file, "d", TTL, &HfPassOrigin::default())
+        .await
+        .unwrap();
     assert_eq!(
         taken.map(|p| p.verdict),
         Some(Some(HfPassVerdict::Verified))
@@ -129,7 +200,7 @@ async fn audit(s: &dyn HuggingfaceRepoStore, file: &str) {
         .await
         .unwrap());
     let resumed = s
-        .take_file_pass("hf", file, "e", TTL)
+        .take_file_pass("hf", file, "e", TTL, &HfPassOrigin::default())
         .await
         .unwrap()
         .expect("open");
@@ -151,7 +222,7 @@ async fn audit(s: &dyn HuggingfaceRepoStore, file: &str) {
         (Some(HfPassVerdict::Mismatch), Some(HfPassVerdict::Mismatch))
     );
     assert!(s
-        .take_file_pass("hf", file, "f", TTL)
+        .take_file_pass("hf", file, "f", TTL, &HfPassOrigin::default())
         .await
         .unwrap()
         .is_none());
@@ -162,10 +233,13 @@ async fn audit(s: &dyn HuggingfaceRepoStore, file: &str) {
 /// ends it for good. Then the terms, insert-only.
 async fn passes(s: &dyn HuggingfaceRepoStore, file: &str) {
     assert!(s.file_pass("hf", file).await.unwrap().is_none());
-    let fresh = s.take_file_pass("hf", file, "a", TTL).await.unwrap();
+    let fresh = s
+        .take_file_pass("hf", file, "a", TTL, &HfPassOrigin::default())
+        .await
+        .unwrap();
     assert_eq!(fresh, Some(HfFilePass::default()));
     assert!(s
-        .take_file_pass("hf", file, "b", TTL)
+        .take_file_pass("hf", file, "b", TTL, &HfPassOrigin::default())
         .await
         .unwrap()
         .is_none());
@@ -177,7 +251,10 @@ async fn passes(s: &dyn HuggingfaceRepoStore, file: &str) {
         .checkpoint_file_pass("hf", file, "a", Duration::ZERO, (7, b"state", 1))
         .await
         .unwrap());
-    let resumed = s.take_file_pass("hf", file, "b", TTL).await.unwrap();
+    let resumed = s
+        .take_file_pass("hf", file, "b", TTL, &HfPassOrigin::default())
+        .await
+        .unwrap();
     assert_eq!(
         resumed,
         Some(HfFilePass {
@@ -198,7 +275,7 @@ async fn passes(s: &dyn HuggingfaceRepoStore, file: &str) {
     let ended = s.file_pass("hf", file).await.unwrap().expect("row");
     assert_eq!(ended.verdict, Some(HfPassVerdict::Mismatch));
     assert!(s
-        .take_file_pass("hf", file, "c", TTL)
+        .take_file_pass("hf", file, "c", TTL, &HfPassOrigin::default())
         .await
         .unwrap()
         .is_none());
@@ -214,7 +291,7 @@ async fn passes(s: &dyn HuggingfaceRepoStore, file: &str) {
         .unwrap());
     assert!(s.file_pass("hf", file).await.unwrap().is_none());
     assert!(s
-        .take_file_pass("hf", file, "c", TTL)
+        .take_file_pass("hf", file, "c", TTL, &HfPassOrigin::default())
         .await
         .unwrap()
         .is_some());

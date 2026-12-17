@@ -452,6 +452,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(crate::handlers::security::verdict_summary); // GET  /api/v1/admin/verdicts/summary
     cfg.service(crate::handlers::security::list_verdicts); // GET  /api/v1/admin/verdicts
     cfg.service(crate::handlers::security::list_scans); // GET  /api/v1/admin/scans
+    cfg.service(crate::handlers::security::list_integrity); // GET  /api/v1/admin/integrity
     cfg.service(crate::handlers::security::list_findings); // GET  /api/v1/admin/findings
     cfg.service(crate::handlers::security::bulk_rescan); // POST /api/v1/admin/verdicts/rescan
     cfg.service(crate::handlers::security::backfill_verdicts); // POST /api/v1/admin/verdicts/backfill

@@ -1929,6 +1929,46 @@
         ]
       }
     },
+    "/api/v1/admin/integrity": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "The integrity checks of Hugging Face Xet files (RFC 0058 §4.5). The\npermission of `/admin/scans`: `quarantine:read` at the instance tier, then\nonly registries where the caller holds it, each row re-checked at its\nnamespace.",
+        "operationId": "list_integrity",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "query",
+            "description": "Only this registry. A filter, not a scope: one the caller may not\nread answers an empty list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The running and recently failed checks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrityPassList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`quarantine:read` at the instance tier required"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/ip-blocks": {
       "get": {
         "tags": [
@@ -30655,6 +30695,17 @@
             "type": "boolean",
             "description": "An owner has yanked at least one locally published version.\n\nPreviously reported inside `has_blocked`, which conflated an operator's\nrefusal with an owner's withdrawal."
           },
+          "integrity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntegrityDto",
+                "description": "A `huggingface` repository's integrity badge (RFC 0058 §14 q61): its\nleast advanced Xet file, present while a check runs or after one\nfailed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "last_accessed": {
             "type": [
               "string",
@@ -32801,6 +32852,17 @@
               "null"
             ],
             "description": "The repository was gated on the Hub when this commit was read; null\nwhen its metadata is no longer in the cache."
+          },
+          "integrity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntegrityDto",
+                "description": "The integrity check of the commit's Xet files (§14 q61); absent when\nnone was read."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -33058,6 +33120,106 @@
             "minimum": 0
           }
         }
+      },
+      "IntegrityDto": {
+        "type": "object",
+        "description": "The badge of a commit or a repository: its least advanced Xet file, a\nfailure first.",
+        "required": [
+          "state",
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The file's path in its repository."
+          },
+          "progress": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Percent of the running stage hashed, as of its last checkpoint;\nabsent once the check has ended.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/IntegrityStateDto"
+          }
+        }
+      },
+      "IntegrityPassList": {
+        "type": "object",
+        "description": "The integrity tab: every check still running, then every failure of the\nlast 7 days, most recently updated first, at most 200.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IntegrityPassRow"
+            }
+          }
+        }
+      },
+      "IntegrityPassRow": {
+        "type": "object",
+        "description": "One Xet file's integrity check.",
+        "required": [
+          "registry",
+          "repository",
+          "file",
+          "commit",
+          "state",
+          "hashed_bytes",
+          "size",
+          "updated_at"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "The file's path, as the latest read that took the pass asked it."
+          },
+          "hashed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes the running stage has hashed, as of its last checkpoint; 0\nonce the check has ended. The tab derives a rate from two reads.",
+            "minimum": 0
+          },
+          "registry": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/IntegrityStateDto"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The last checkpoint, or the verdict's time."
+          }
+        }
+      },
+      "IntegrityStateDto": {
+        "type": "string",
+        "description": "Where a file's integrity check is, in the order a file goes through it,\nthe two failures apart.",
+        "enum": [
+          "verifying",
+          "auditing",
+          "verified",
+          "xet_hash_mismatch",
+          "sha256_mismatch"
+        ]
       },
       "InvalidateRequest": {
         "type": "object",

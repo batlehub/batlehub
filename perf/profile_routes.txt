@@ -122,6 +122,7 @@ POST /api/v1/admin/registries/{registry}/undeprecate	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/unlist	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/warm	skip: no arm yet
 GET /api/v1/admin/scans	skip: no arm yet
+GET /api/v1/admin/integrity	skip: no arm yet
 GET /api/v1/admin/security/coverage	skip: a config read and the overview's cached sources
 GET /api/v1/admin/security/coverage/{registry}	skip: one row of the coverage list
 GET /api/v1/admin/security/overview	profiled

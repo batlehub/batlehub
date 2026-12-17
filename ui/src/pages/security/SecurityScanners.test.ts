@@ -1,17 +1,25 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { listScansMock, listVerdictsMock, rescanVerdictMock, listRegistriesMock, replaceMock } =
-  vi.hoisted(() => ({
-    listScansMock: vi.fn(),
-    listVerdictsMock: vi.fn(),
-    rescanVerdictMock: vi.fn(),
-    listRegistriesMock: vi.fn(),
-    replaceMock: vi.fn(),
-  }));
+const {
+  listScansMock,
+  listIntegrityMock,
+  listVerdictsMock,
+  rescanVerdictMock,
+  listRegistriesMock,
+  replaceMock,
+} = vi.hoisted(() => ({
+  listScansMock: vi.fn(),
+  listIntegrityMock: vi.fn(),
+  listVerdictsMock: vi.fn(),
+  rescanVerdictMock: vi.fn(),
+  listRegistriesMock: vi.fn(),
+  replaceMock: vi.fn(),
+}));
 
 vi.mock("@/client/sdk.gen", () => ({
   listScans: listScansMock,
+  listIntegrity: listIntegrityMock,
   listVerdicts: listVerdictsMock,
   rescanVerdict: rescanVerdictMock,
   listRegistries: listRegistriesMock,
@@ -79,6 +87,8 @@ const selectById = (w: Awaited<ReturnType<typeof mountPage>>, id: string) =>
 
 beforeEach(() => {
   listScansMock.mockReset();
+  listIntegrityMock.mockReset();
+  listIntegrityMock.mockResolvedValue({ data: { items: [] } });
   listVerdictsMock.mockReset();
   rescanVerdictMock.mockReset();
   replaceMock.mockReset();
@@ -231,6 +241,43 @@ describe("SecurityScanners", () => {
   });
 
   /** RFC 0050 §6.6: the verdicts tab left for Security › Holds. */
+  it("lists Xet integrity checks with their progress and a rate from two reads", async () => {
+    vi.useFakeTimers();
+    serve([]);
+    const check = (hashed_bytes: number, over: Record<string, unknown> = {}) => ({
+      registry: "hf",
+      repository: "Qwen/Qwen3-8B",
+      file: "model-00002.safetensors",
+      commit: "9c1f0a2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      state: "verifying",
+      hashed_bytes,
+      size: 1000 * 1024 * 1024,
+      updated_at: "2026-12-16T14:07:00Z",
+      ...over,
+    });
+    const failed = check(0, {
+      repository: "acme/broken",
+      file: "weights.safetensors",
+      state: "sha256_mismatch",
+    });
+    listIntegrityMock.mockResolvedValue({ data: { items: [check(380 * 1024 * 1024), failed] } });
+    const w = await mountPage({ tab: "integrity" });
+    expect(w.text()).toContain("Integrity (2)");
+    let rows = w.findAll('[data-testid="integrity-row"]');
+    expect(rows[0]!.text()).toContain("hf/Qwen/Qwen3-8B · model-00002.safetensors");
+    expect(rows[0]!.text()).toContain("9c1f0a2");
+    expect(rows[0]!.text()).toContain("verifying 38 %");
+    expect(rows[0]!.text()).toContain("—");
+    expect(rows[1]!.find('[data-testid="integrity-badge"]').attributes("data-state")).toBe(
+      "sha256_mismatch",
+    );
+    // A running check keeps the page polling, and the second read gives a rate.
+    listIntegrityMock.mockResolvedValue({ data: { items: [check(430 * 1024 * 1024), failed] } });
+    await vi.advanceTimersByTimeAsync(5_000);
+    rows = w.findAll('[data-testid="integrity-row"]');
+    expect(rows[0]!.text()).toContain("10.0 MiB/s");
+  });
+
   it("has no verdicts tab any more", async () => {
     serve([]);
     const w = await mountPage({ tab: "verdicts" });
