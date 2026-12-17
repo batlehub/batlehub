@@ -49,12 +49,12 @@ pub fn from_hex(s: &str) -> Option<XetHash> {
     if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    let mut h = [0; 32];
+    let mut h = Vec::with_capacity(32);
     for i in 0..4 {
         let w = u64::from_str_radix(s.get(i * 16..i * 16 + 16)?, 16).ok()?;
-        h[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+        h.extend_from_slice(&w.to_le_bytes());
     }
-    Some(h)
+    h.try_into().ok()
 }
 
 fn ends_group(h: &XetHash) -> bool {

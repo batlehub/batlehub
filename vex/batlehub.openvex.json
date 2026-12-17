@@ -293,6 +293,29 @@
     },
     {
       "vulnerability": {
+        "name": "CVE-2026-97050",
+        "description": "Go: errors reported with the ReportErrorsWithLegacySemantics(true) option"
+      },
+      "timestamp": "2026-12-17T00:00:00Z",
+      "products": [
+        {
+          "@id": "pkg:oci/batlehub-worker",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        },
+        {
+          "@id": "pkg:oci/batlehub-worker-guarddog",
+          "subcomponents": [
+            { "@id": "pkg:golang/stdlib@v1.27.4" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "The worker images ship the Trivy v0.77.0 binary, the latest release, built with Go 1.27.4 and x/net v0.62.0; the fixes (Go 1.27.5, x/net v0.64.0) are on Trivy's main but in no release. Bump TRIVY_VERSION in Containerfile.worker to the first release built with them."
+    },
+    {
+      "vulnerability": {
         "name": "CVE-2026-97053",
         "description": "Go: an HTTPS proxy could observe content"
       },

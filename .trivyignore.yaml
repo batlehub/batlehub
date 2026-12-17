@@ -61,6 +61,11 @@ vulnerabilities:
       - "usr/local/bin/trivy"
     expired_at: 2027-01-08
     statement: Go bug in the Trivy CLI binary (small Content-Disposition field or file name); no Trivy release built with the fix yet.
+  - id: CVE-2026-97050
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (the ReportErrorsWithLegacySemantics(true) option); no Trivy release built with the fix yet.
   - id: CVE-2026-97053
     paths:
       - "usr/local/bin/trivy"
