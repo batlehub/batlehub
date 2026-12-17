@@ -64,6 +64,9 @@ opt-level = 3
 [profile.dev.package.lz4_flex]
 opt-level = 3
 
+[profile.dev.package.blake3]
+opt-level = 3
+
 [workspace.metadata.llvm-cov]
 # Exclude server startup wiring from coverage — it's integration-tested separately.
 exclude = ["server/src/main.rs"]
@@ -191,6 +194,9 @@ sha2 = "0.11"
 # matches `sha2 = "0.11"` (both on `digest 0.11`), and it keeps the signed-URL
 # primitive inside the `rsa`-free constraint `deny.toml` enforces.
 hmac = "0.13"
+# The Xet file hash (RFC 0058 §5.4.2 I2): keyed BLAKE3 over chunks and Merkle
+# nodes, the hash the Hub names a Xet file by.
+blake3 = "1"
 hex = "0.4"
 form_urlencoded = "1"
 # Parses the `[stats]` monitoring links at load (RFC 0044 §4.3); 2.5.8 was

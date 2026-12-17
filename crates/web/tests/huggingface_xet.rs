@@ -34,7 +34,9 @@ const TAMPERED: &str = "acme/tampered";
 const TAMPERED_SHA: &str = "1111111111111111111111111111111111111111";
 const SPLIT: &str = "acme/split";
 const SPLIT_SHA: &str = "2222222222222222222222222222222222222222";
-const SPLIT_FILE: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+/// The same bytes as `FILE`, reconstructed from two terms: the same Xet hash,
+/// whose upstream answers come from each test (`hub_repos`).
+const SPLIT_FILE: &str = FILE;
 const RANGE: &str = "486722-904005";
 const DOC: &str = include_str!(
     "../../core/src/services/protocols/huggingface/testdata/tiny-random-gpt2.model.safetensors.reconstruction.json"
@@ -136,6 +138,13 @@ async fn hub_repo_with(
 }
 
 async fn hub() -> ServerGuard {
+    let mut server = hub_repos().await;
+    reconstructions(&mut server).await;
+    server
+}
+
+/// The repositories and their read tokens, with no reconstruction of `FILE`.
+async fn hub_repos() -> ServerGuard {
     let mut server = Server::new_async().await;
     let files = [("model.safetensors", FILE), ("pytorch_model.bin", PICKLE)];
     hub_repo(&mut server, REPO, SHA, &files).await;
@@ -183,6 +192,10 @@ async fn hub() -> ServerGuard {
             .create_async()
             .await;
     }
+    server
+}
+
+async fn reconstructions(server: &mut ServerGuard) {
     let doc = DOC.replace(
         &format!("https://us.aws.cdn.hf.co/xorbs/default/{XORB}?<signature removed>"),
         &format!(
@@ -202,7 +215,6 @@ async fn hub() -> ServerGuard {
         .with_status(416)
         .create_async()
         .await;
-    server
 }
 
 async fn cdn(server: &mut ServerGuard, body: Vec<u8>, hits: usize) -> mockito::Mock {
@@ -631,6 +643,8 @@ async fn a_whole_file_read_waits_for_the_pass_and_the_verdict_is_recorded() {
         .unwrap()
         .expect("a pass ran");
     assert_eq!(pass.verdict, Some(HfPassVerdict::Verified));
+    let pass = audited(&svc, FILE).await;
+    assert_eq!(pass.audit_verdict, Some(HfPassVerdict::Verified));
 
     let token = cas_token(&app, REPO, SHA).await;
     let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-453863")).await;
@@ -648,8 +662,25 @@ async fn a_whole_file_read_waits_for_the_pass_and_the_verdict_is_recorded() {
     cdn.assert_async().await;
 }
 
+/// The pass of `file` once its SHA-256 audit ended (§14 q60).
+async fn audited(svc: &ProxyService, file: &str) -> batlehub_core::ports::HfFilePass {
+    let store = svc.hot.read().await.huggingface_hosted.clone();
+    for _ in 0..200 {
+        if let Some(p) = store.file_pass(REG, file).await.unwrap() {
+            if p.audit_verdict.is_some() {
+                return p;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the audit of {file} did not end");
+}
+
+/// Heavy case 35: the right Xet hash under a wrong `lfs.oid`. The Xet hash
+/// releases the last term; the audit behind it fails the file for every
+/// later read.
 #[actix_web::test]
-async fn a_file_that_does_not_hash_to_its_oid_is_refused_and_purged() {
+async fn a_file_that_does_not_hash_to_its_oid_is_purged_by_the_audit() {
     let mut server = hub().await;
     let cdn = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
     let (app, svc) = app(&server, policy()).await;
@@ -662,15 +693,11 @@ async fn a_file_that_does_not_hash_to_its_oid_is_refused_and_purged() {
         403
     );
 
-    let resp = call_service(&app, get(&url, None).to_request()).await;
-    assert_eq!(resp.status(), 502, "the final block is refused");
-    let store = svc.hot.read().await.huggingface_hosted.clone();
-    let pass = store
-        .file_pass(REG, FILE)
-        .await
-        .unwrap()
-        .expect("a pass ran");
-    assert_eq!(pass.verdict, Some(HfPassVerdict::Mismatch));
+    let pass = audited(&svc, FILE).await;
+    assert_eq!(
+        (pass.verdict, pass.audit_verdict),
+        (Some(HfPassVerdict::Mismatch), Some(HfPassVerdict::Mismatch))
+    );
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
     assert!(!svc.storage.exists(&key).await.unwrap(), "ranges purged");
 
@@ -681,6 +708,48 @@ async fn a_file_that_does_not_hash_to_its_oid_is_refused_and_purged() {
     let resp = call_service(&app, get(&url, None).to_request()).await;
     assert_eq!(resp.status(), 502);
     assert!(!svc.storage.exists(&key).await.unwrap());
+    cdn.assert_async().await;
+}
+
+/// Heavy case 23 at the unit level: bytes that do not hash to the Xet hash
+/// the tree names fail the pass itself, and no audit runs.
+#[actix_web::test]
+async fn a_file_that_does_not_hash_to_its_xet_hash_fails_the_pass() {
+    let mut server = hub().await;
+    let doc = DOC.replace(
+        &format!("https://us.aws.cdn.hf.co/xorbs/default/{XORB}?<signature removed>"),
+        &format!(
+            "{}/cdn/{XORB}?X-Amz-Signature=upstream-secret",
+            server.url()
+        ),
+    );
+    server
+        .mock(
+            "GET",
+            format!("/cas/v2/reconstructions/{OTHER_FILE}").as_str(),
+        )
+        .with_body(doc)
+        .create_async()
+        .await;
+    let cdn = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let (_app, svc) = app(&server, policy()).await;
+    let verdict = svc
+        .hf_xet_file_pass(REG, (OTHER, OTHER_SHA), OTHER_FILE)
+        .await
+        .expect("the pass ends");
+    assert_eq!(verdict, Some(HfPassVerdict::Mismatch));
+    let store = svc.hot.read().await.huggingface_hosted.clone();
+    let pass = store
+        .file_pass(REG, OTHER_FILE)
+        .await
+        .unwrap()
+        .expect("row");
+    assert_eq!(
+        (pass.verdict, pass.audit_verdict),
+        (Some(HfPassVerdict::Mismatch), None)
+    );
+    let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
+    assert!(!svc.storage.exists(&key).await.unwrap(), "ranges purged");
     cdn.assert_async().await;
 }
 
@@ -729,7 +798,7 @@ fn split_doc(server: &ServerGuard, terms: &[(u64, u64, u32, u32, u64)]) -> Strin
 
 #[actix_web::test]
 async fn only_the_last_term_of_a_final_block_is_held() {
-    let mut server = hub().await;
+    let mut server = hub_repos().await;
     let ((a0, a1), (b0, b1), first_len) = split_fixture();
     let whole = split_doc(
         &server,
@@ -772,7 +841,7 @@ async fn only_the_last_term_of_a_final_block_is_held() {
 
 #[actix_web::test]
 async fn an_interrupted_pass_resumes_from_its_checkpoint() {
-    let mut server = hub().await;
+    let mut server = hub_repos().await;
     let ((a0, a1), (b0, b1), first_len) = split_fixture();
     let cut = (a1 - a0 + 1) as usize;
     let second_len = SIZE - first_len;

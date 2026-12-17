@@ -26,8 +26,8 @@ use crate::entities::{AccessEvent, Action, Identity, PackageId};
 use crate::error::CoreError;
 use crate::ports::{
     fill_staging_key, hash_upload_token, is_xet_hash, new_secret_token, ArtifactMetaRecord,
-    ByteStream, CacheEntry, FillError, HfCasToken, HfError, HfPassVerdict, HubOf, Phase,
-    StoreOutcome, Taken, XetChunkRange, XetHttpRange, XetMultiRangeFetch, XetReconstruction,
+    ByteStream, CacheEntry, FillError, HfCasToken, HfError, HfFilePass, HfPassVerdict, HubOf,
+    Phase, StoreOutcome, Taken, XetChunkRange, XetHttpRange, XetMultiRangeFetch, XetReconstruction,
     XetTerm, CAS_TOKEN_TTL, FILL_SEGMENT_BYTES, MAX_XORB_BYTES, XORB_URL_TTL,
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
@@ -307,11 +307,13 @@ impl ProxyService {
             ))
         })?;
         let store = self.hot.read().await.huggingface_hosted.clone();
-        let mut verdict = store
+        let pass = store
             .file_pass(registry, file_hash)
             .await
-            .map_err(XetError::Core)?
-            .and_then(|p| p.verdict);
+            .map_err(XetError::Core)?;
+        let mut verdict = pass.as_ref().and_then(|p| p.verdict);
+        // The SHA-256 audit behind a verified Xet hash (§14 q60) still runs.
+        let mut open = pass.as_ref().is_none_or(HfFilePass::open);
         // A mismatch is refused, then retried once it is MISMATCH_RETRY old:
         // a CDN that served a bad byte once is not the file's final word.
         if verdict == Some(HfPassVerdict::Mismatch)
@@ -320,7 +322,7 @@ impl ProxyService {
                 .await
                 .map_err(XetError::Core)?
         {
-            verdict = None;
+            (verdict, open) = (None, true);
         }
         if verdict == Some(HfPassVerdict::Mismatch) {
             return Err(mismatch(file_hash));
@@ -346,6 +348,8 @@ impl ProxyService {
                     "registry" => registry.to_owned())
                 .increment(1);
             }
+        }
+        if open {
             self.hf_xet_spawn_pass(PassJob {
                 registry: registry.to_owned(),
                 repository: commit.name.clone(),

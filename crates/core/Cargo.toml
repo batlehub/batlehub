@@ -47,6 +47,7 @@ ammonia.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 hmac.workspace = true
+blake3.workspace = true
 # The RubyGems compact index identifies each `/info/{gem}` document by the MD5
 # of its bytes, and Bundler compares that against what it fetched. Not a
 # security use — a wire format that names the algorithm.

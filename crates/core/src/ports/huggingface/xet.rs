@@ -121,14 +121,29 @@ impl HfPassVerdict {
     }
 }
 
-/// A file pass as stored (`hf_file_passes`): its checkpoint — the bytes
-/// hashed so far and the SHA-256 state after them, with the state's format
-/// version — and its verdict once it ended.
+/// A file pass as stored (`hf_file_passes`): the Xet hash's checkpoint — the
+/// bytes folded so far and the fold's state, with its format version — and
+/// verdict, then the SHA-256 audit's, which runs once the first is
+/// `Verified` (§14 q60).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HfFilePass {
     pub offset: u64,
     pub sha_state: Option<(Vec<u8>, i16)>,
     pub verdict: Option<HfPassVerdict>,
+    pub audit_offset: u64,
+    pub audit_state: Option<(Vec<u8>, i16)>,
+    pub audit_verdict: Option<HfPassVerdict>,
+}
+
+impl HfFilePass {
+    /// Whether a pass still has work: the Xet hash, or the audit behind it.
+    pub fn open(&self) -> bool {
+        match self.verdict {
+            None => true,
+            Some(HfPassVerdict::Verified) => self.audit_verdict.is_none(),
+            Some(HfPassVerdict::Mismatch) => false,
+        }
+    }
 }
 
 /// 64 lowercase hex: every Xet hash this instance keys a storage object or a

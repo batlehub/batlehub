@@ -4,3 +4,4 @@ pub mod chunk;
 pub mod git;
 pub mod tree_build;
 pub mod tree_index;
+pub mod xet_hash;

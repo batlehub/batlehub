@@ -1,23 +1,30 @@
 //! The file pass of the Xet read side (RFC 0058 §5.4.2, I2): the instance
-//! walks a file's reconstruction term by term, decompresses every chunk and
-//! hashes the reconstructed bytes with SHA-256; the ranges of the file's final
-//! block are answered only once that digest equals the tree's `lfs.oid`.
+//! walks a file's reconstruction, decompresses every chunk and computes the
+//! file's Xet hash, its chunks hashed on every core and folded in order; the
+//! ranges of the file's last term are answered only once that hash equals
+//! the file's own name. Behind it, a second walk audits the reconstructed
+//! bytes' SHA-256 against the tree's `lfs.oid`, holding nothing (§14 q60).
 //!
 //! - The pass is a lease in `hf_file_passes`, so one replica runs it per
-//!   file; its checkpoint (offset and the serialised SHA-256 state) is stored
-//!   every [`CHECKPOINT_BYTES`] or [`CHECKPOINT_EVERY`], and when it stops on
-//!   an error, so the next one resumes where it stopped.
+//!   file; its checkpoint (offset and the fold's state, then the audit's
+//!   offset and SHA-256 state) is stored every [`CHECKPOINT_BYTES`] or
+//!   [`CHECKPOINT_EVERY`], and when it stops on an error, so the next one
+//!   resumes where it stopped.
 //! - It walks [`PASS_BLOCK`] at a time, from stored terms when every range of
 //!   the block is held, else from upstream, and fetches any range it lacks
 //!   itself (single-flight with the clients' fetches).
-//! - A mismatch purges every range the file's stored terms name and records
-//!   the verdict; held requests answer `502`.
+//! - A mismatch of either hash purges every range the file's stored terms
+//!   name and records the verdict; held requests answer `502`.
 //! - §14 q40's residual stays: a read that ends before the final block, of a
 //!   file whose first pass has not ended, gets bytes that passed I1 only;
 //!   `batlehub_xet_unverified_partial_reads_total` counts them.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::num::NonZero;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -27,10 +34,11 @@ use sha2::{Digest, Sha256};
 use crate::entities::Identity;
 use crate::error::CoreError;
 use crate::ports::{
-    HfCasToken, HfPassVerdict, HubOf, RegistryClient, XetHttpRange, XetReconstruction,
+    HfCasToken, HfFilePass, HfPassVerdict, HubOf, RegistryClient, XetHttpRange, XetReconstruction,
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
+use crate::services::protocols::huggingface::xet_hash::{self, XetFold, XetHash};
 
 use super::huggingface::hub_of;
 use super::huggingface_xet::{xorb_key, XetError};
@@ -44,9 +52,12 @@ const PASS_LEASE: Duration = Duration::from_secs(10 * 60);
 const CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
 /// …or this long, whichever comes first.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
-/// The format of the stored SHA-256 state: `sha2` 0.11's `SerializableState`
-/// of `Sha256`, as an upload's (RFC 0058 §5.6).
+/// The format of the audit's stored SHA-256 state: `sha2` 0.11's
+/// `SerializableState` of `Sha256`, as an upload's (RFC 0058 §5.6).
 const HASH_STATE_VERSION: i16 = 1;
+/// The format of the stored fold: [`XetFold::to_bytes`]. A pass checkpointed
+/// as version 1 (a SHA-256 state, before §14 q60) starts again from 0.
+const FOLD_STATE_VERSION: i16 = 2;
 /// The identity the pass's own range fetches take transfer permits under.
 const PASS_IDENTITY: &str = "hf-xet-file-pass";
 /// A held request answers `503` after this, under `hf_xet`'s 300 s read
@@ -299,11 +310,64 @@ fn load_state(stored: Option<&(Vec<u8>, i16)>) -> Result<Sha256, CoreError> {
     Sha256::deserialize(&state).map_err(|_| corrupt())
 }
 
+fn load_fold(stored: Option<&(Vec<u8>, i16)>, offset: u64) -> Result<(XetFold, u64), CoreError> {
+    match stored {
+        Some((bytes, FOLD_STATE_VERSION)) => XetFold::from_bytes(bytes)
+            .map(|f| (f, offset))
+            .ok_or_else(|| {
+                CoreError::Database("a file pass's fold state is unreadable".to_owned())
+            }),
+        _ => Ok((XetFold::default(), 0)),
+    }
+}
+
 pub(super) fn mismatch(file: &str) -> XetError {
     XetError::Core(CoreError::IntegrityFailure(format!(
-        "the file with the Xet hash {file} does not hash to the SHA-256 its tree publishes; \
-         its cached ranges were purged"
+        "the file with the Xet hash {file} does not hash to it, or not to the SHA-256 its \
+         tree publishes; its cached ranges were purged"
     )))
+}
+
+/// A spawned task aborted when its handle is dropped: a pass that stops on
+/// one term's error stops fetching the others.
+struct Aborting<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Future for Aborting<T> {
+    type Output = Result<T, tokio::task::JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+impl<T> Drop for Aborting<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The range of `doc` that holds `term`'s chunks, and the term's chunks'
+/// indices in it.
+fn term_range<'d>(
+    doc: &'d XetReconstruction,
+    term: &crate::ports::XetTerm,
+) -> Result<(&'d crate::ports::XetRangeDescriptor, usize, usize), XetError> {
+    let d = doc
+        .xorbs
+        .get(&term.hash)
+        .into_iter()
+        .flatten()
+        .flat_map(|f| &f.ranges)
+        .find(|d| d.chunks.start <= term.range.start && term.range.end <= d.chunks.end)
+        .ok_or_else(|| {
+            XetError::Core(CoreError::Registry(format!(
+                "no range of xorb {} holds chunks {}..{}",
+                term.hash, term.range.start, term.range.end
+            )))
+        })?;
+    let first = (term.range.start - d.chunks.start) as usize;
+    let last = (term.range.end - d.chunks.start) as usize;
+    Ok((d, first, last))
 }
 
 impl ProxyService {
@@ -437,20 +501,48 @@ impl ProxyService {
     async fn hf_xet_run_pass(&self, job: &PassJob) -> Result<Option<HfPassVerdict>, XetError> {
         let store = self.hot.read().await.huggingface_hosted.clone();
         let holder = self.fills.holder().to_owned();
-        let Some(cp) = store
+        let Some(mut cp) = store
             .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE)
             .await
             .map_err(XetError::Core)?
         else {
             return Ok(None);
         };
-        let mut sha = load_state(cp.sha_state.as_ref()).map_err(XetError::Core)?;
-        let mut offset = cp.offset;
-        let kept = match self.walk(job, &holder, &mut sha, &mut offset).await {
+        if cp.verdict.is_none() {
+            let verdict = self.xet_stage(job, &holder, &cp).await?;
+            if verdict != Some(HfPassVerdict::Verified) {
+                return Ok(verdict);
+            }
+            // The audit follows under a lease of its own: another replica
+            // may take it if this one stops.
+            let Some(again) = store
+                .take_file_pass(&job.registry, &job.file, &holder, PASS_LEASE)
+                .await
+                .map_err(XetError::Core)?
+            else {
+                return Ok(verdict);
+            };
+            cp = again;
+        }
+        self.audit_stage(job, &holder, &cp).await
+    }
+
+    /// I2: the Xet hash, from the checkpoint to the file's end; its verdict
+    /// releases the held requests.
+    async fn xet_stage(
+        &self,
+        job: &PassJob,
+        holder: &str,
+        cp: &HfFilePass,
+    ) -> Result<Option<HfPassVerdict>, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let (mut fold, mut offset) =
+            load_fold(cp.sha_state.as_ref(), cp.offset).map_err(XetError::Core)?;
+        let kept = match self.walk_xet(job, holder, &mut fold, &mut offset).await {
             Ok(kept) => kept,
             // A range upstream served malformed (I1), or a held one that no
             // longer decodes: retrying cannot verify this file, so it fails
-            // like a digest mismatch and its held requests are answered.
+            // like a hash mismatch and its held requests are answered.
             Err(XetError::Core(CoreError::IntegrityFailure(why))) => {
                 tracing::warn!(
                     registry = job.registry,
@@ -459,18 +551,18 @@ impl ProxyService {
                     why,
                     "xet: a range of the file is malformed; its ranges are purged"
                 );
-                return self.end_pass(job, &holder, HfPassVerdict::Mismatch).await;
+                return self.end_pass(job, holder, HfPassVerdict::Mismatch).await;
             }
             Err(e) => {
-                // Keep what was hashed and let the next request take over.
-                let state = sha.serialize().to_vec();
+                // Keep what was folded and let the next request take over.
+                let state = fold.to_bytes();
                 if let Err(c) = store
                     .checkpoint_file_pass(
                         &job.registry,
                         &job.file,
-                        &holder,
+                        holder,
                         Duration::ZERO,
-                        (offset, &state, HASH_STATE_VERSION),
+                        (offset, &state, FOLD_STATE_VERSION),
                     )
                     .await
                 {
@@ -482,8 +574,8 @@ impl ProxyService {
         if !kept {
             return Ok(None);
         }
-        let computed = hex::encode(sha.finalize());
-        let verdict = if offset == job.size && computed == job.lfs_oid {
+        let computed = xet_hash::to_hex(&fold.file_hash());
+        let verdict = if offset == job.size && computed == job.file {
             HfPassVerdict::Verified
         } else {
             HfPassVerdict::Mismatch
@@ -493,14 +585,90 @@ impl ProxyService {
                 registry = job.registry,
                 repository = job.repository,
                 file = job.file,
-                expected = job.lfs_oid,
                 computed,
                 hashed = offset,
                 size = job.size,
-                "xet: the file does not hash to its lfs.oid; its ranges are purged"
+                "xet: the file does not hash to its Xet hash; its ranges are purged"
             );
         }
-        self.end_pass(job, &holder, verdict).await
+        self.end_pass(job, holder, verdict).await
+    }
+
+    /// §14 q60: the SHA-256 against `lfs.oid`, behind a verified Xet hash.
+    /// Its mismatch fails the file for every later read.
+    async fn audit_stage(
+        &self,
+        job: &PassJob,
+        holder: &str,
+        cp: &HfFilePass,
+    ) -> Result<Option<HfPassVerdict>, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let mut sha = load_state(cp.audit_state.as_ref()).map_err(XetError::Core)?;
+        let mut offset = cp.audit_offset;
+        let malformed = match self.walk_audit(job, holder, &mut sha, &mut offset).await {
+            Ok(true) => false,
+            Ok(false) => return Ok(None),
+            Err(XetError::Core(CoreError::IntegrityFailure(_))) => true,
+            Err(e) => {
+                let state = sha.serialize().to_vec();
+                if let Err(c) = store
+                    .checkpoint_file_audit(
+                        &job.registry,
+                        &job.file,
+                        holder,
+                        Duration::ZERO,
+                        (offset, &state, HASH_STATE_VERSION),
+                    )
+                    .await
+                {
+                    tracing::warn!(error = %c, "xet: a stopped audit's checkpoint was not stored");
+                }
+                return Err(e);
+            }
+        };
+        let computed = hex::encode(sha.finalize());
+        if !malformed && offset == job.size && computed == job.lfs_oid {
+            if !store
+                .finish_file_audit(&job.registry, &job.file, holder, HfPassVerdict::Verified)
+                .await
+                .map_err(XetError::Core)?
+            {
+                return Ok(None);
+            }
+            tracing::info!(
+                registry = job.registry,
+                repository = job.repository,
+                file = job.file,
+                "xet: the file's SHA-256 matches its lfs.oid"
+            );
+            return Ok(Some(HfPassVerdict::Verified));
+        }
+        tracing::warn!(
+            registry = job.registry,
+            repository = job.repository,
+            file = job.file,
+            expected = job.lfs_oid,
+            computed,
+            hashed = offset,
+            size = job.size,
+            malformed,
+            "xet: the file hashes to its Xet hash but not to its lfs.oid; its ranges are purged"
+        );
+        self.purge_file(&job.registry, &job.file).await;
+        if !store
+            .finish_file_audit(&job.registry, &job.file, holder, HfPassVerdict::Mismatch)
+            .await
+            .map_err(XetError::Core)?
+        {
+            return Ok(None);
+        }
+        self.fills
+            .xet()
+            .publish(&job.registry, &job.file, HfPassVerdict::Mismatch);
+        metrics::counter!("batlehub_xet_file_pass_total",
+            "registry" => job.registry.clone(), "outcome" => "sha256_mismatch")
+        .increment(1);
+        Ok(Some(HfPassVerdict::Mismatch))
     }
 
     /// Record `verdict` under `holder`'s lease, purging the file's ranges
@@ -536,9 +704,132 @@ impl ProxyService {
         Ok(Some(verdict))
     }
 
-    /// Hash the file from `offset` to its end; `Ok(false)` when the lease
-    /// was lost to another holder.
-    async fn walk(
+    /// The reconstruction of the block of `job`'s file that starts at
+    /// `offset`.
+    async fn block_at(
+        &self,
+        job: &PassJob,
+        offset: u64,
+    ) -> Result<(XetHttpRange, XetReconstruction), XetError> {
+        let block = XetHttpRange {
+            start: offset,
+            end: offset.saturating_add(PASS_BLOCK).min(job.size) - 1,
+        };
+        let doc = self
+            .hf_xet_doc(
+                &job.registry,
+                job.client.as_ref(),
+                (&job.repository, &job.commit, &job.file),
+                Some(block),
+            )
+            .await?;
+        Ok((block, doc))
+    }
+
+    /// Fold the file from `offset` to its end; `Ok(false)` when the lease
+    /// was lost to another holder. Terms are read and hashed on up to every
+    /// core at once, and folded in order as they come back.
+    async fn walk_xet(
+        &self,
+        job: &PassJob,
+        holder: &str,
+        fold: &mut XetFold,
+        offset: &mut u64,
+    ) -> Result<bool, XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let width = std::thread::available_parallelism().map_or(1, NonZero::get);
+        let (mut since, mut at) = (0u64, tokio::time::Instant::now());
+        while *offset < job.size {
+            let (block, doc) = self.block_at(job, *offset).await?;
+            // Every block after the first starts where a chunk ended, and
+            // the fold takes whole chunks.
+            if doc.offset_into_first_range != 0 {
+                return Err(XetError::Core(CoreError::Registry(format!(
+                    "the reconstruction of {} at {} starts inside a chunk",
+                    job.file, block.start
+                ))));
+            }
+            let before = *offset;
+            let doc = Arc::new(doc);
+            let mut terms = futures::stream::iter(doc.terms.clone())
+                .map(|term| {
+                    let (svc, doc, registry) =
+                        (self.clone(), Arc::clone(&doc), job.registry.clone());
+                    Aborting(tokio::spawn(async move {
+                        svc.term_leaves(&registry, &doc, &term).await
+                    }))
+                })
+                .buffered(width);
+            while let Some(joined) = terms.next().await {
+                let leaves = joined.map_err(|e| {
+                    XetError::Core(CoreError::Registry(format!(
+                        "a term's hashing stopped: {e}"
+                    )))
+                })??;
+                for (hash, len) in leaves {
+                    fold.push(hash, len);
+                    *offset += len;
+                    since += len;
+                }
+                if since >= CHECKPOINT_BYTES || at.elapsed() >= CHECKPOINT_EVERY {
+                    if !store
+                        .checkpoint_file_pass(
+                            &job.registry,
+                            &job.file,
+                            holder,
+                            PASS_LEASE,
+                            (*offset, &fold.to_bytes(), FOLD_STATE_VERSION),
+                        )
+                        .await
+                        .map_err(XetError::Core)?
+                    {
+                        return Ok(false);
+                    }
+                    (since, at) = (0, tokio::time::Instant::now());
+                }
+            }
+            if *offset == before {
+                return Err(XetError::Core(CoreError::Registry(format!(
+                    "the reconstruction of {} at {} named no byte",
+                    job.file, block.start
+                ))));
+            }
+        }
+        Ok(true)
+    }
+
+    /// The hash and length of each chunk of one term.
+    async fn term_leaves(
+        &self,
+        registry: &str,
+        doc: &XetReconstruction,
+        term: &crate::ports::XetTerm,
+    ) -> Result<Vec<(XetHash, u64)>, XetError> {
+        let (d, first, last) = term_range(doc, term)?;
+        let key = xorb_key(registry, &term.hash, d.bytes);
+        let mut stream = self
+            .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
+            .await?;
+        let mut checker = RangeChecker::default();
+        let mut leaves = Vec::with_capacity(last.saturating_sub(first));
+        let bad = |e: String| XetError::Core(CoreError::IntegrityFailure(e));
+        while let Some(piece) = stream.next().await {
+            let piece = piece.map_err(XetError::Core)?;
+            checker
+                .feed_each(&piece, |idx, chunk| {
+                    if (first..last).contains(&idx) {
+                        leaves.push((xet_hash::chunk_hash(chunk), chunk.len() as u64));
+                    }
+                })
+                .map_err(|e| bad(e.to_string()))?;
+        }
+        checker.finish().map_err(|e| bad(e.to_string()))?;
+        Ok(leaves)
+    }
+
+    /// Hash the file with SHA-256 from `offset` to its end, in order;
+    /// `Ok(false)` when the lease was lost to another holder.
+    async fn walk_audit(
         &self,
         job: &PassJob,
         holder: &str,
@@ -548,19 +839,7 @@ impl ProxyService {
         let store = self.hot.read().await.huggingface_hosted.clone();
         let (mut since, mut at) = (0u64, tokio::time::Instant::now());
         while *offset < job.size {
-            let end = offset.saturating_add(PASS_BLOCK).min(job.size) - 1;
-            let block = XetHttpRange {
-                start: *offset,
-                end,
-            };
-            let doc = self
-                .hf_xet_doc(
-                    &job.registry,
-                    job.client.as_ref(),
-                    (&job.repository, &job.commit, &job.file),
-                    Some(block),
-                )
-                .await?;
+            let (block, doc) = self.block_at(job, *offset).await?;
             let before = *offset;
             let mut skip = doc.offset_into_first_range;
             for term in &doc.terms {
@@ -576,7 +855,7 @@ impl ProxyService {
                 if since >= CHECKPOINT_BYTES || at.elapsed() >= CHECKPOINT_EVERY {
                     let state = sha.serialize().to_vec();
                     if !store
-                        .checkpoint_file_pass(
+                        .checkpoint_file_audit(
                             &job.registry,
                             &job.file,
                             holder,
@@ -611,25 +890,11 @@ impl ProxyService {
         skip: &mut u64,
         sha: &mut Sha256,
     ) -> Result<u64, XetError> {
-        let d = doc
-            .xorbs
-            .get(&term.hash)
-            .into_iter()
-            .flatten()
-            .flat_map(|f| &f.ranges)
-            .find(|d| d.chunks.start <= term.range.start && term.range.end <= d.chunks.end)
-            .ok_or_else(|| {
-                XetError::Core(CoreError::Registry(format!(
-                    "no range of xorb {} holds chunks {}..{}",
-                    term.hash, term.range.start, term.range.end
-                )))
-            })?;
+        let (d, first, last) = term_range(doc, term)?;
         let key = xorb_key(registry, &term.hash, d.bytes);
         let mut stream = self
             .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
             .await?;
-        let first = (term.range.start - d.chunks.start) as usize;
-        let last = (term.range.end - d.chunks.start) as usize;
         let mut checker = RangeChecker::default();
         let mut hashed = 0u64;
         let bad = |e: String| XetError::Core(CoreError::IntegrityFailure(e));
@@ -866,5 +1131,19 @@ mod tests {
         b.update(b"world");
         assert_eq!(b.finalize(), Sha256::digest(b"hello world"));
         assert!(load_state(Some(&(stored.0, 2))).is_err());
+    }
+
+    #[test]
+    fn a_fold_resumes_and_a_sha256_checkpoint_starts_again() {
+        let mut fold = XetFold::default();
+        fold.push([7; 32], 10);
+        let stored = (fold.to_bytes(), FOLD_STATE_VERSION);
+        assert_eq!(load_fold(Some(&stored), 10).expect("loads"), (fold, 10));
+        let legacy = (Sha256::new().serialize().to_vec(), HASH_STATE_VERSION);
+        assert_eq!(
+            load_fold(Some(&legacy), 99).expect("restarts"),
+            (XetFold::default(), 0)
+        );
+        assert!(load_fold(Some(&(vec![1], FOLD_STATE_VERSION)), 1).is_err());
     }
 }

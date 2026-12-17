@@ -104,6 +104,59 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
     passes(s, &x1).await;
 }
 
+/// The SHA-256 audit behind a verified Xet hash (§14 q60): the pass is taken
+/// again for it, its checkpoint is its own, and its mismatch fails the file.
+async fn audit(s: &dyn HuggingfaceRepoStore, file: &str) {
+    assert!(!s
+        .checkpoint_file_audit("hf", file, "c", TTL, (1, b"early", 1))
+        .await
+        .unwrap());
+    assert!(s
+        .finish_file_pass("hf", file, "c", HfPassVerdict::Verified)
+        .await
+        .unwrap());
+    let taken = s.take_file_pass("hf", file, "d", TTL).await.unwrap();
+    assert_eq!(
+        taken.map(|p| p.verdict),
+        Some(Some(HfPassVerdict::Verified))
+    );
+    assert!(!s
+        .checkpoint_file_pass("hf", file, "d", TTL, (9, b"fold", 2))
+        .await
+        .unwrap());
+    assert!(s
+        .checkpoint_file_audit("hf", file, "d", Duration::ZERO, (3, b"sha", 1))
+        .await
+        .unwrap());
+    let resumed = s
+        .take_file_pass("hf", file, "e", TTL)
+        .await
+        .unwrap()
+        .expect("open");
+    assert_eq!(
+        (resumed.audit_offset, resumed.audit_state),
+        (3, Some((b"sha".to_vec(), 1)))
+    );
+    assert!(!s
+        .finish_file_audit("hf", file, "d", HfPassVerdict::Verified)
+        .await
+        .unwrap());
+    assert!(s
+        .finish_file_audit("hf", file, "e", HfPassVerdict::Mismatch)
+        .await
+        .unwrap());
+    let ended = s.file_pass("hf", file).await.unwrap().expect("row");
+    assert_eq!(
+        (ended.verdict, ended.audit_verdict),
+        (Some(HfPassVerdict::Mismatch), Some(HfPassVerdict::Mismatch))
+    );
+    assert!(s
+        .take_file_pass("hf", file, "f", TTL)
+        .await
+        .unwrap()
+        .is_none());
+}
+
 /// The file pass (§5.4.2 I2): one holder at a time, a checkpoint only from
 /// the holder, a released lease taken over with the checkpoint, a verdict
 /// ends it for good. Then the terms, insert-only.
@@ -131,6 +184,7 @@ async fn passes(s: &dyn HuggingfaceRepoStore, file: &str) {
             offset: 7,
             sha_state: Some((b"state".to_vec(), 1)),
             verdict: None,
+            ..HfFilePass::default()
         })
     );
     assert!(!s
@@ -164,6 +218,7 @@ async fn passes(s: &dyn HuggingfaceRepoStore, file: &str) {
         .await
         .unwrap()
         .is_some());
+    audit(s, file).await;
 
     s.put_xet_terms("hf", file, "0-9", "{\"a\":1}")
         .await

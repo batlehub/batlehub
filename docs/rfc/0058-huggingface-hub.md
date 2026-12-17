@@ -15,7 +15,7 @@ reference: true
 | Supersedes  | —                                                             |
 | Depends on  | RFC 0019 (refs), RFC 0048-bis (the fill), RFC 0047 (`path_allow`), RFC 0051 (allowlists) |
 | Risk        | high — §7 (bytes that run code on load, files of tens of GiB, an upstream token shared by every reader) |
-| Touches     | `crates/core` (`entities/registry_kind.rs` incl. `speaks_refs()` and `admits_path_allow()`, `ports/registry/client.rs` `fetch_artifact_from`, `services/proxy/fill.rs` resume, ranged joins and `oid`-keyed fills, `services/integrity.rs` git-blob SHA-1, `services/listing_synthesis.rs`, `services/blocking/` the path filter, `services/bundle.rs` the export refusal, `services/security/scan_worker.rs` the byte-scanner cap, `services/transfer_budget.rs` the transfer budget, `services/proxy/cache.rs` the `no-store` cap, `services/proxy/resolve.rs` the bounded introspection read, `services/blocking/mod.rs` `ListingContext`, `ports/` `HuggingfaceRepoStore`, `entities/policy.rs`, `entities/permission.rs` `HuggingfaceRepoClaim`, `services/local_registry/eco_huggingface.rs` through `enforce_publish_policy`, `services/protocols/huggingface/` the Xet read side and the chunk decoder), two migrations (ten `hf_*` tables, §6.3; `postgres.rs`), `crates/config` (`schema/registry.rs`, `schema/allowlist.rs`, `schema/server.rs` (`memory_limit_bytes`, `[limits] no_store_buffer_bytes`), `[worker] scan_max_bytes`, `schema/mod.rs` validation, `schema/warnings.rs` incl. the S3 part-ceiling warning for every kind), `crates/adapters` (`registry/huggingface/` behind `registry-huggingface`, with `xet/` for the upstream reconstruction client; `registry/{guard,fanout,offline}.rs` forwarding `fetch_artifact_from`), a new dependency `lz4_flex` in `crates/core` (§8), `crates/web` (`handlers/proxy/huggingface/` read and write routes, upload tokens, `handlers/proxy/common.rs` `Range`, `middleware/auth.rs` the `hf_` refusal, `handlers/front_office/explore/refs.rs`, `lib.rs`, `tests/huggingface.rs`, `tests/local_huggingface_registry.rs` and the kind-coverage tests), `server` (`builders.rs`, `hot_config.rs`, `grants.rs`, `main.rs` the budget and the cgroup limit), `cli` (`registry suggest`, `coverage.rs`), `ui` (`config/registryTypes.ts`, `openapi.json`, `en.json`/`fr.json`), `helm` (two `# --` notes), `perf` (`mock-upstream` protocol, `k6/soak_arms.js`, `profile_routes.txt`), `fuzz` (`fuzz_xet_chunk`, `fuzz_listing_filter.rs` for the `ListingContext` field), `tests/heavy` (`huggingface.sh` new, `closed_world.sh`, `authz.sh` and `config.authz-live.toml`), `.github/workflows/test.yaml`, docs (`registries/huggingface.md` + French twin, `guide/configuration.md`, generated tables and schema, `techdebt/0008`, `techdebt/0009`), `ROADMAP.md` |
+| Touches     | `crates/core` (`entities/registry_kind.rs` incl. `speaks_refs()` and `admits_path_allow()`, `ports/registry/client.rs` `fetch_artifact_from`, `services/proxy/fill.rs` resume, ranged joins and `oid`-keyed fills, `services/integrity.rs` git-blob SHA-1, `services/listing_synthesis.rs`, `services/blocking/` the path filter, `services/bundle.rs` the export refusal, `services/security/scan_worker.rs` the byte-scanner cap, `services/transfer_budget.rs` the transfer budget, `services/proxy/cache.rs` the `no-store` cap, `services/proxy/resolve.rs` the bounded introspection read, `services/blocking/mod.rs` `ListingContext`, `ports/` `HuggingfaceRepoStore`, `entities/policy.rs`, `entities/permission.rs` `HuggingfaceRepoClaim`, `services/local_registry/eco_huggingface.rs` through `enforce_publish_policy`, `services/protocols/huggingface/` the Xet read side and the chunk decoder), two migrations (ten `hf_*` tables, §6.3; `postgres.rs`), `crates/config` (`schema/registry.rs`, `schema/allowlist.rs`, `schema/server.rs` (`memory_limit_bytes`, `[limits] no_store_buffer_bytes`), `[worker] scan_max_bytes`, `schema/mod.rs` validation, `schema/warnings.rs` incl. the S3 part-ceiling warning for every kind), `crates/adapters` (`registry/huggingface/` behind `registry-huggingface`, with `xet/` for the upstream reconstruction client; `registry/{guard,fanout,offline}.rs` forwarding `fetch_artifact_from`), two new dependencies in `crates/core`, `lz4_flex` and `blake3` (§8), `crates/web` (`handlers/proxy/huggingface/` read and write routes, upload tokens, `handlers/proxy/common.rs` `Range`, `middleware/auth.rs` the `hf_` refusal, `handlers/front_office/explore/refs.rs`, `lib.rs`, `tests/huggingface.rs`, `tests/local_huggingface_registry.rs` and the kind-coverage tests), `server` (`builders.rs`, `hot_config.rs`, `grants.rs`, `main.rs` the budget and the cgroup limit), `cli` (`registry suggest`, `coverage.rs`), `ui` (`config/registryTypes.ts`, `openapi.json`, `en.json`/`fr.json`), `helm` (two `# --` notes), `perf` (`mock-upstream` protocol, `k6/soak_arms.js`, `profile_routes.txt`), `fuzz` (`fuzz_xet_chunk`, `fuzz_listing_filter.rs` for the `ListingContext` field), `tests/heavy` (`huggingface.sh` new, `closed_world.sh`, `authz.sh` and `config.authz-live.toml`), `.github/workflows/test.yaml`, docs (`registries/huggingface.md` + French twin, `guide/configuration.md`, generated tables and schema, `techdebt/0008`, `techdebt/0009`, `techdebt/0010`), `ROADMAP.md` |
 
 ---
 
@@ -624,6 +624,15 @@ Every route goes in both `authz_matrix.rs` inventories and in
 row with no registry, the `_upload` and `_xet/xorbs` routes as token-scoped), and declares `body = UpstreamDocument` or
 `ArtifactBytes` in its `utoipa::path` (CLAUDE.md, step 4).
 
+The console reads the integrity check of §4.5 (phase 8, §14 q61) from
+three existing routes and one new one, none under `/proxy`: the version
+entries of `GET /api/v1/explore/packages/{registry}/{name}` and the rows of
+`GET /api/v1/explore/packages` gain an optional `integrity` object (`state`,
+`file`, `progress`, absent when the commit has no Xet file read), under
+the grants those routes already check; and `GET /api/v1/admin/integrity`
+lists the passes for the `integrity` tab, under the permission
+`GET /api/v1/admin/scans` requires. Each declares a named `ToSchema` body.
+
 ### 4.5 Mocks
 
 **The Setup Guide** (`ui/src/config/registryTypes.ts`), the snippet the
@@ -654,6 +663,44 @@ Qwen/Qwen3-8B                         apache-2.0 · not gated
   9c1f0a2  main (branch, warned)   2026-12-11   5 files   16.4 GB cached
   4d7e19b  v1.0 (tag)              2026-10-02   5 files   16.4 GB cached (12.1 GB shared)
 ```
+
+**The integrity check of a Xet file is visible while it runs** (phase 8,
+§14 q61). A file above `xet_above_bytes` is released by the file pass and
+audited behind it (§5.4.2); until both end, the console says so, in three
+places, from the `hf_file_passes` row and nothing else:
+
+- the **version row** of the package page carries one badge per commit,
+  beside the security scan's `ScanBadge` and never merged into it: the
+  least advanced state of the commit's Xet files, with the pass's progress
+  (`offset / size`) while the Xet hash runs, and the file named on hover;
+- the **catalogue row** carries the same badge when any version of the
+  repository has a pass that has not ended, or a file that failed;
+- **Security → Scans** gains an `integrity` tab beside `queue` and
+  `failures`: every pass not ended and every failure of the last 7 days,
+  with registry, repository, file, commit, state, progress and rate.
+
+```text
+Qwen/Qwen3-235B                       apache-2.0 · not gated   ◔ verifying
+  9c1f0a2  main (branch)   2026-12-11   3 files   470 GB cached
+           ◔ verifying 38 % · model-00002.safetensors      ✓ scanned
+  4d7e19b  v1.0 (tag)      2026-10-02   3 files   470 GB cached
+           ✓ verified · ◔ auditing SHA-256 61 %            ✓ scanned
+
+Security › Scans   queue · failures · integrity
+  hf   Qwen/Qwen3-235B   model-00002.safetensors   9c1f0a2   Xet hash   38 %   1.9 GB/s
+  hf   Qwen/Qwen3-235B   model-00001.safetensors   4d7e19b   SHA-256    61 %   212 MB/s
+  hf   acme/broken       weights.safetensors       77e01aa   ✗ SHA-256 mismatch   2026-12-16 14:07
+```
+
+The states, in the order a file goes through them: `verifying` (the Xet
+hash runs and the last term is held), `auditing` (released; the SHA-256
+runs behind), `verified`, and the two failures, `xet hash mismatch` and
+`sha256 mismatch`. A commit with no Xet file, or none read yet, shows no
+badge: an HTTP file is verified in flight by its fill, before any byte is
+served whole (§5.3), so there is no state to show after it. The badge
+reads the row on each page load and the page polls nothing; the
+`integrity` tab refreshes every 5 s while a pass runs, as the `queue` tab
+does.
 
 **A publish**, on a hybrid registry:
 
@@ -1071,7 +1118,7 @@ no byte request of the client's goes anywhere but `HF_ENDPOINT`.
 | File | Transport to the client | Stored as | Verified by |
 | --- | --- | --- | --- |
 | up to `xet_above_bytes` (default 50 000 000 000, the client's HTTP ceiling) | HTTP `resolve`, Xet hints stripped (below) | one object, `blob/<sha256>` (§5.3) | SHA-256 in flight against `lfs.oid` |
-| above it, up to the Hub's 500 GB | the **Xet read side, served by this instance** (§5.4.2) | xorb ranges, one object each, ≤ 64 MiB | SHA-256 of the reconstructed file against `lfs.oid`, before the client can finish (I2) |
+| above it, up to the Hub's 500 GB | the **Xet read side, served by this instance** (§5.4.2) | xorb ranges, one object each, ≤ 64 MiB | the Xet hash of the reconstructed file against `xetHash`, before the client can finish (I2); its SHA-256 against `lfs.oid` audited behind (§14 q60) |
 
 #### 5.4.1 Files the client takes over HTTP
 
@@ -1156,9 +1203,10 @@ sequenceDiagram
         I->>S: artifact:hf/hf-xet/{x}/{a}-{b}
         I-->>C: 206 (headers, lengths checked)
     end
-    Note over I: the file pass decompresses every term in order<br/>and hashes SHA-256 over the reconstructed bytes
-    C->>I: GET ranges of the final block
-    I-->>C: held until SHA-256 = lfs.oid, then 206
+    Note over I: the file pass hashes every chunk (BLAKE3, in parallel)<br/>and folds the Xet Merkle tree in order
+    C->>I: GET ranges of the last term
+    I-->>C: held until Xet hash = xetHash, then 206
+    Note over I: the SHA-256 audit follows behind, holding nothing
 ```
 
 The diagram is what the design has to make true for a client that verifies
@@ -1185,31 +1233,55 @@ the user's disk silently.** Two invariants make up for it:
   is checked against `lfs.size` before the first range, as `X-Linked-Size`
   is on HTTP.
 - **I2, per file.** The first request for a Xet-served file starts a **file
-  pass**: the instance walks the reconstruction term by term, decompresses
-  each chunk (LZ4 frame; byte-grouping-4 is a fixed regrouping) and hashes
-  the reconstructed stream with SHA-256. The ranges that hold a chunk of
-  the file's **last term**, in the reconstruction block that reaches the
-  end of the file, are answered only once that digest equals the
-  `lfs.oid` the tree published. **Because the client cannot finish a file
-  without its last term, and the last term waits for the digest, no client
-  completes a 500 GB file whose bytes do not hash to the published SHA-256**,
-  the same guarantee the HTTP fill gives by withholding its last segment. On a
-  mismatch every range of the file not also verified for another file is
-  purged, the file is marked failed, and the held requests answer `502`,
-  which `hf_xet` treats as retryable and then fails on. A held request holds
+  pass**: the instance walks the reconstruction, decompresses each chunk
+  (LZ4 frame; byte-grouping-4 is a fixed regrouping) and computes the
+  file's **Xet hash**, the hash the tree publishes as `xetHash` beside
+  `lfs.oid`: the keyed BLAKE3 hash of every chunk, folded into xet-core's
+  content-defined Merkle tree (`file_hash`, `merklehash/aggregated_hashes.rs`
+  at `499541e6`; groups of 2 to 9 nodes cut where a hash is 0 mod 4, each
+  node the keyed BLAKE3 of its children's `"{hash} : {size}\n"` lines, the
+  root HMAC'd with a zero salt). Chunks hash independently, so the pass
+  reads and hashes up to `available_parallelism()` ranges at once; only the
+  fold runs in order, over 40-byte leaves, level by level, each level
+  holding at most one unfinished group, so its memory is O(log n) whatever
+  the file's size. The ranges that hold a chunk of the file's **last
+  term**, in the reconstruction block that reaches the end of the file,
+  are answered only once that hash equals `xetHash`. **Because the client
+  cannot finish a file without its last term, and the last term waits for
+  the hash, no client completes a 500 GB file whose bytes do not hash to
+  the published `xetHash`**, the same guarantee the HTTP fill gives by
+  withholding its last segment. On a mismatch every range of the file not
+  also verified for another file is purged, the file is marked failed, and
+  the held requests answer `502`, which `hf_xet` treats as retryable and
+  then fails on.
+- **The SHA-256, audited behind (§14 q60).** A second walk hashes the
+  reconstructed stream with SHA-256 against `lfs.oid`, in order and on one
+  core, and holds nothing: the client is released by the Xet hash. The Hub
+  binds `lfs.oid` to `xetHash` on the uploader's word (the shard's
+  `sha256` is computed by the client, optional, and not recomputed by the
+  CAS), so a SHA-256 mismatch after the Xet hash matched means the
+  uploader declared a digest its bytes do not have: the file is marked
+  failed and its ranges purged, so every later read is refused, and
+  `batlehub_xet_file_pass_total{outcome="sha256_mismatch"}` counts it. The
+  readers it already served are not reached; nothing on the Hub's side
+  would have reached them either. A held request holds
   no body bytes while it waits; at most 32 are held per identity and 256 per
   file on each replica, counted by guards released on drop, and a hold
   answers `503` after 240 s, under the client's 300 s, which `hf_xet`
   retries.
 
 The wait for the last term is the time the file pass needs to reach the end
-behind the client. Both are bound by the same upstream fetches, so the gap
-is the pass's lag behind the client, not its hashing of the last block;
-that it stays under the client's 300 s read timeout (`client.rs:63`) is a
-claim, measured by case 26 of §6.8 on a multi-GiB file with `hf_xet`'s
+behind the client. Both are bound by the same upstream fetches, and the
+pass hashes on every core, so the gap is the pass's lag behind the
+client's last ranges, not one core's rate times the file: when the pass
+hashed SHA-256 on one core, a client faster than that core fell further
+behind with every gigabyte (case 26 waited 247 s, TD-0010). That the gap
+stays under the client's 300 s read timeout (`client.rs:63`) is a claim,
+measured by case 26 of §6.8 on a multi-GiB file with `hf_xet`'s
 high-performance mode on. The pass keeps its checkpoint (offset and the
-serialised SHA-256 state) and its verdict in a table (§6.3): a restart
-resumes it where it stopped, and requests held on any replica poll the
+fold's unfinished groups; the audit, its offset and serialised SHA-256
+state) and its verdict in a table (§6.3): a restart resumes it where it
+stopped, and requests held on any replica poll the
 verdict as fills poll their lease (§14 q35). A range already verified
 through one file is served at once to every other file that names it.
 
@@ -1219,7 +1291,7 @@ first reconstruction block of a whole-file download (`bytes=0-…`) looks the
 same as a partial read of that block: the instance cannot tell them apart.
 I2 therefore protects every read that reaches the end of the file, and a
 read that ends before the last block, of a file whose pass has not
-finished, receives bytes that passed I1 but not yet the SHA-256. That
+finished, receives bytes that passed I1 but not yet the Xet hash. That
 residual is accepted (§14 q40): the pass still runs to the end, marks the
 file failed and purges its ranges on a mismatch, so every later read is
 refused; `batlehub_xet_unverified_partial_reads_total` counts the reads it
@@ -1588,7 +1660,8 @@ and is not served.
   and rule-chain check per reconstruction, the reconstruction relay and its
   URL rewrite, the single-flight fetch of a xorb range, the per-range checks
   (I1), the file pass with its persisted checkpoint and verdict, the held
-  final block (I2), purge on a mismatch. The file pass is a lease like a
+  last term (I2) released by the Xet hash with the `blake3` fold, the
+  SHA-256 audit behind it, purge on a mismatch of either. The file pass is a lease like a
   fill's, so one replica runs it per file. `chunk.rs`, the 8-byte chunk
   header and the three schemes, lives here too, because I1 and I2 decode
   chunks and core cannot depend on adapters: `lz4_flex` is a dependency of
@@ -1654,7 +1727,8 @@ and is not served.
   - `hf_cas_tokens` (token hash, identity, registry, `(repository, commit)`
     scope, expiry);
   - `hf_file_passes` (registry, file hash, offset, serialised SHA-256 state,
-    verdict, lease);
+    verdict, lease), and from phase 8 the Xet fold's offset and unfinished
+    groups beside the audit's, and the audit's own verdict (§14 q60);
   - `hf_publishers` (pseudonym, principal), the one row an RFC 0036 erasure
     deletes;
   - `hf_xet_terms` (registry, file hash, block, terms), the upstream
@@ -1863,8 +1937,8 @@ a 500 GB one takes:
     synthetic 300 MiB Xet file), one byte flipped inside an LZ4 block of the
     last xorb with its lengths intact: the client does **not** finish
     (`hf_hub_download` raises after `hf_xet`'s retries on the held `502`),
-    the instance logs the digest mismatch with the expected and computed
-    SHA-256, and a second download after the mock is fixed refetches the
+    the instance logs the mismatch with the expected and computed Xet
+    hash, and a second download after the mock is fixed refetches the
     purged ranges.
 24. Mock upstream, a chunk header with scheme `7`: the range is refused at
     I1, never stored, and the client fails with its own malformed-data
@@ -1879,7 +1953,8 @@ a 500 GB one takes:
     margin chosen against the client's 300 s read timeout), and the
     process's peak `batlehub_memory_allocated_bytes`, which must stay under
     the baseline plus the transfer budget. This is the measurement §5.4.2
-    rests on.
+    rests on; the run also logs the pass's rate, which must exceed the
+    client's (§14 q60).
 27. A `pytorch_model.bin` above `xet_above_bytes` under `pickle = "deny"`:
     the reconstruction for its file hash, asked with a CAS token of its
     commit, answers `403` (§14 q32), and no xorb range of it is fetched.
@@ -1938,6 +2013,18 @@ Local and hybrid, same client, `HF_HUB_DISABLE_XET=1` for publishing:
 34. Mock upstream, LFS files answered `cache-control: no-store` as the real
     CDN does (§5.1): a 6 GiB file is filled and cached like any other, and
     the peak stays under the baseline plus the budget (§14 q43).
+35. Mock upstream, a synthetic Xet file whose `xetHash` is right and whose
+    `lfs.oid` is not the SHA-256 of its bytes (an uploader's wrong
+    digest): the download completes, released by the Xet hash; then
+    `batlehub_xet_file_pass_total{outcome="sha256_mismatch"}` moves by 1,
+    the file's ranges are gone from storage, and a second download from an
+    empty client cache fails with the instance's refusal (§14 q60).
+36. In `tests/heavy/hf_explorer.sh` (Chrome, `heavy-browser`), during case
+    26's download on the mock: the version row of `soak-hf/xet-hp` shows
+    `verifying` with a progress that grows between two reads, the
+    catalogue row shows the same badge, the `integrity` tab lists the
+    file; after the download, the row shows `auditing` then `verified`,
+    and case 35's file shows `sha256 mismatch` in the tab (§14 q61).
 
 The four proofs every kind owes, beside this one:
 
@@ -2023,7 +2110,7 @@ for each is added when an estate reports using them through the instance.
 | T15 | A commit refers to bytes it did not upload (another tenant's blob), or `verify` reveals whether a SHA-256 is held | an `oid` counts as held only in a repository the caller can read; otherwise it is uploaded and checked (§5.6 P1, §14 q22); case 28 |
 | T16 | A hybrid name shadows the Hub's model | `huggingface:repo:claim`, failing closed (§5.7) |
 | T17 | Disk exhaustion by publishing | the quota of the publish gate on new bytes, staged and uncommitted bytes included, at the batch; the batch refuses an object over the size ceiling before any byte; staging lives 24 h at most |
-| T18 | Wrong bytes of the right length over Xet, which `hf_xet` writes to disk without a hash check | I1 per range, I2 per file: the final block waits for the SHA-256 (§5.4.2) |
+| T18 | Wrong bytes of the right length over Xet, which `hf_xet` writes to disk without a hash check | I1 per range, I2 per file: the last term waits for the Xet hash; the SHA-256 is audited behind and purges on a mismatch (§5.4.2, §14 q60) |
 | T19 | A CAS or upload token leaks through a log | in the query string, which the root span does not log (`server_factory.rs:89`), asserted by a span-capture test and case 14; scoped to its `(repository, commit)` pairs, 15 minutes |
 | T20 | A crafted chunk from upstream attacks the decoder | header bounds checked before allocation (`MAX_CHUNK_SIZE` 128 KiB), a pure-Rust LZ4 decoder, the fuzz target |
 | T21 | The Xet routes bypass file policy (pickle, `path_allow`, gated, a block issued after the token) | the reconstruction checks the hash against the filtered tree and re-runs the rule chain per request (§14 q32); case 27 |
@@ -2092,8 +2179,8 @@ Upload and CAS tokens come from the OS random source and are stored as
 SHA-256 hashes, so every replica can check them and a database dump does not
 hold a usable one. The commit id's SHA-1 is git's object id, not an integrity check; the
 integrity of a hosted file is its SHA-256. The upstream token lives in `upstream_auth`, masked by `config:read`
-(PR 446). No new cryptography: SHA-256 and SHA-1 over a git blob header are
-integrity checks mandated by the protocol (memory: *Protocol-mandated
+(PR 446). No new cryptography: SHA-256, SHA-1 over a git blob header and
+the Xet hash's keyed BLAKE3 are integrity checks mandated by the protocol (memory: *Protocol-mandated
 hashes*), and the SHA-1 is never the only check on a large file (those are
 LFS, SHA-256).
 
@@ -2145,9 +2232,13 @@ dependency of `crates/core`, where the chunk decoder lives (§6.1), to
 decompress Xet chunks for the SHA-256 of §5.4.2. It is the decoder the
 reference implementation itself uses; its version is the newest at the time
 of phase 7, recorded in `Cargo.lock` and in §16 when it lands. It enters through `cargo deny` and the
-postmortem gate like any crate. No BLAKE3 crate is needed, because the
-instance checks the SHA-256 the Hub publishes and not the Xet merkle hashes
-(§14 q17). `huggingface_hub`, `hf_xet` and `transformers` are
+postmortem gate like any crate. A second, **`blake3`** (the BLAKE3 team's
+reference implementation, the hasher xet-core itself uses), computes the
+chunk and node hashes of I2's Xet hash (§14 q60, phase 8); its SIMD
+back-ends are the one build-script surface it adds, and whether they are
+compiled from its C and assembly sources or kept to Rust intrinsics (its
+`pure` feature) is recorded in §16 when it lands. It enters through the
+same gates. `huggingface_hub`, `hf_xet` and `transformers` are
 installed only in the heavy suite, pinned, from the instance's own PyPI
 proxy, and their versions are recorded in the suite like every other client.
 The kind changes the estate's supply chain in one direction: what was pulled
@@ -2197,7 +2288,7 @@ for a `200` on a resume, `exhausted`), and
 `batlehub_proxy_fill_bytes_in_flight{registry}`, a gauge, because a 46 GiB fill is
 invisible in a per-request histogram until it ends; for Xet,
 `batlehub_xet_ranges_total{registry, source="cache|upstream"}`,
-`batlehub_xet_file_pass_total{registry, outcome="verified|mismatch"}` and
+`batlehub_xet_file_pass_total{registry, outcome="verified|mismatch|sha256_mismatch"}` and
 `batlehub_xet_held_requests{registry}`, the gauge of requests waiting on I2;
 `batlehub_xet_unverified_partial_reads_total{registry}`, the reads of §14
 q40's residual. For memory, the signal to alert on already exists:
@@ -2267,7 +2358,8 @@ under 4 and the registry is refused at load (§14 q51). Hosted repositories grow
 publishing, bounded by the quota, and are never evicted. Network: one
 upstream transfer per file, whatever the number of clients and commits that
 share it (§5.3 L4). CPU: SHA-256 at line rate, the same
-per byte as every kind. The soak arm (§6.8) is the regression signal for
+per byte as every kind; on Xet, BLAKE3 on every core for I2 and one core
+of SHA-256 for the audit, which no longer holds a client (§14 q60). The soak arm (§6.8) is the regression signal for
 memory under ranged reads.
 
 ---
@@ -2282,7 +2374,7 @@ memory under ranged reads.
 | Let Xet pass through for files above 50 GB (keep the Hub's hints) | the bytes would leave the site to `cas-server.xethub.hf.co`, uncached and unverified, for the largest and most expensive files; only the metadata policy would still apply |
 | Xet for every Xet-backed file, at any size | two storage forms for one file whenever a client without `hf_xet` asks too, and the HTTP path's `Range`, resume and fill machinery duplicated in a second transport for files that do not need it; `xet_above_bytes = 0` keeps it available (§14 q16) |
 | Rebuild the whole file and serve it over HTTP | `huggingface_hub` refuses any file above 50 GB over HTTP, whoever serves it |
-| Check the Xet merkle hashes (BLAKE3) instead of the SHA-256 | catches a bad range earlier, per xorb, but a partial xorb range has no hash to compare with; the SHA-256 the Hub publishes covers every byte the client writes (§14 q17) |
+| Check the Xet merkle hashes (BLAKE3) instead of the SHA-256 | catches a bad range earlier, per xorb, but a partial xorb range has no hash to compare with; the SHA-256 the Hub publishes covers every byte the client writes (§14 q17). **Reopened and taken by §14 q60** for the file's hash, not the xorbs': `xetHash` covers every byte too, and hashes in parallel |
 | Serve `HEAD` with a redirect to the instance's own `GET` | the client stops at the first answer carrying `X-Linked-Etag` and takes `Location` as the download URL: it works, but a `200` is one hop less and leaves no `Location` that a path prefix can break |
 | Mirror repositories with git + LFS (RFC 0056's machinery) | LFS is out of RFC 0056, and the libraries do not use git; it would mirror whole repositories (up to 4.8 TiB among those probed) where the client asks for files |
 | Cache under `{repo}/{commit}/{path}` without content addressing | every commit of a model would store its unchanged shards again; the router's `blob/<sha256>` makes dedup free |
@@ -2458,7 +2550,7 @@ memory under ranged reads.
 | 11 | Git-compatible commit ids? | **Yes, ids now; serving git later** (2026-12-13, reopened once RFC 0056 was implemented). The id of a hosted commit is its git commit hash (§5.6 P4), computed and not written: a proxied id is already a real git hash, so a `hybrid` registry would otherwise mix two kinds of id, and a later re-key would cost every client a re-download (`X-Repo-Commit` names its `snapshots/<commit>` directory) and orphan the block list and audit rows keyed on it. `git clone` of a hosted repository stays a follow-up: `git-serve` takes any `gix_pack::Find` object source and does no I/O of its own, so it needs an object source that rebuilds commit, trees and pointer blobs from `hf_*` rows and reads small blobs from storage, and an `info/refs` route for the kind, and a `.gitattributes` covering every pointer blob (the instance's own upload-mode choice, which `git lfs` must see to smudge them); no pack is written. Trigger: a team that wants to `git clone` a hosted model. |
 | 14 | Pull requests? | **Refuse `create_pr=1`** (2026-12-13), with a message that says to push to a branch instead. The hold of RFC 0018 is the review gate meanwhile. |
 | 15 | `hf_xet`'s message on the Xet refusal? | **The docs by default** (2026-12-13). Case 17 is the exit criterion: if it shows `hf_xet` drops the instance's text, the token request answers with a token for a CAS endpoint that only returns the instruction. |
-| 17 | BLAKE3 checks per xorb? | **SHA-256 now** (2026-12-13); BLAKE3 the first time `batlehub_xet_file_pass_total` records a mismatch. |
+| 17 | BLAKE3 checks per xorb? | **SHA-256 now** (2026-12-13); BLAKE3 the first time `batlehub_xet_file_pass_total` records a mismatch. Superseded by q60, for a reason this row did not foresee: one core's rate, not a mismatch. |
 | 18 | Uploads above the S3 ceiling? | **Superseded by q24** (2026-12-13, last review): a hosted object above `xet_above_bytes` ≤ 50 GB is refused at the batch, so no upload reaches the 83.9 GB ceiling. |
 | 19 | `hf_xet` versions? | **The heavy suite pins 1.8.2**; a second matrix row runs 1.8.0, the oldest `huggingface_hub` 2.7.0 admits, on the Xet cases (20–25) only, so the suite does not double (2026-12-13). |
 | 20 | Storage keys? | **Existing key spaces** (2026-12-13, last review): staging at `fill_staging_key(<token id>, …)`, one per upload, part `PUT`s refused once the token is completed; hosted blobs in the registry's non-evicted key space; xorb ranges at `artifact:{registry}/hf-xet/{xorb}/{a}-{b}`, so `storage =`, eviction and the sweep see them and no range is shared across registries. |
@@ -2501,6 +2593,8 @@ memory under ranged reads.
 | 57 | The tree index's lifecycle? | **A `complete` marker, `paths-info` until it is set, upserts and a persisted cursor, eviction with `idle_days`, 2 walks per process and 1 per identity, rows of a refused commit deleted, `revision` read under 32 MiB and its `siblings` served from the complete index** (2026-12-13, RAM panel). |
 | 58 | Client timeouts? | **A 10 s idle read is a reset and the first resume is immediate; a `bytes=N-` ahead of a restarted fill is served uncached from `N`; the docs set `HF_HUB_DOWNLOAD_TIMEOUT=60`** (2026-12-13, RAM panel). |
 | 59 | Xet details? | **The xorb HMAC covers (`bh-hf-xorb:v1`, method, registry, token id, xorb, start, end, expiry) with the `[server.signed_urls]` key, required on this kind, and redemption loads the token row; terms in `hf_xet_terms` with no TTL, signed URLs re-asked, one re-ask on an upstream `403`; the file pass fetches what it lacks; holds counted per replica by drop guards, 240 s deadline** (2026-12-13, RAM panel). |
+| 60 | I2 bound by one core of SHA-256? | **I2 checks the file's Xet hash against the tree's `xetHash`, hashed on every core; the SHA-256 against `lfs.oid` becomes an audit behind it that holds nothing** (2026-12-16, [TD-0010](/techdebt/0010-xet-pass-bound-by-one-core)). Case 26 in CI held the last term 247 s behind a pass at one core's SHA-256 rate, and the gap grows with the file. `hf_xet` checks no hash on download and the Hub binds `lfs.oid` to `xetHash` on the uploader's word, so holding the client on the SHA-256 adds only the catch of an uploader's wrong digest, which the audit still makes, after the fact (case 35). Supersedes q17. Rejected: storing each range's chunk hashes at I1 so the pass reads no byte (a sidecar object per range and its eviction, for a ceiling the parallel pass already lifts past the link); pacing the client to the pass (it removes the `503`s, not the ceiling). |
+| 61 | Show the integrity check in the console? | **Yes, as its own badge on the version and catalogue rows and an `integrity` tab under Security → Scans** (author, 2026-12-16), read from `hf_file_passes` (§4.4, §4.5). Not merged into `ScanBadge`: a security scan and an integrity check fail for different reasons and are acted on by different people, and one badge would hide one behind the other. |
 
 ### Still open
 
@@ -2517,6 +2611,7 @@ None.
 | 5 | `local` mode: its migration, repository creation with its `.gitattributes` commit, preupload, the LFS batch (dedup only across readable repositories, staged bytes in the quota, the `xet_above_bytes` refusal), upload tokens in the query with their sliding expiry and per-token staging, promotion at completion, the commit through `enforce_publish_policy` as one idempotent transaction, the unreferenced-content sweep, git-compatible commit ids with the per-publisher pseudonym, branches and tags, the hosted read side, the upload hardening of q56 (leases, re-sent parts, token cap, header-first gate); heavy cases 14–17, 19, 28, 29 and 33, the `authz.sh` hermetic phase. **Useful alone**: an air-gapped estate can host models with no Hub at all. |
 | 6 | `hybrid` mode: per-repository ownership, the claim verb, failing closed on an unreachable Hub and on a `401` the `whoami-v2` check does not vouch for; heavy case 18. |
 | 7 | The Xet read side for files above `xet_above_bytes`: CAS tokens (`hf_cas_tokens`), the reconstruction relay with the filtered-tree and rule-chain check, xorb ranges under `artifact:` with their staging, I1 and the staging permits of the transfer budget, the signed xorb URLs, `hf_xet_terms`, the file pass with its persisted checkpoint and I2, the telemetry route, `lz4_flex` and the chunk decoder in core, the fuzz target, the mock CAS, the Xet soak arm; the phase 1 cap lifted; heavy cases 20–27. **Useful alone** on top of phase 1: files of 50 to 500 GB, which phase 1 cannot serve. |
+| 8 | I2 on the Xet hash (§14 q60, TD-0010): `blake3` in core, the Merkle fold checked against xet-core's test vectors, the parallel pass and its checkpoint, the SHA-256 audit behind it with `outcome="sha256_mismatch"`; the integrity badge, its catalogue twin and the `integrity` tab (§14 q61), with their API fields in `openapi.json`, the generated client and `en.json`/`fr.json`; heavy cases 23 and 26 again, 35, and 36. **Useful alone** on top of phase 7: lifts the one-core ceiling of the file pass. |
 
 Every phase leaves the tree green: the kind gates are satisfied from
 phase 1, and a security control lands in the phase of the surface it

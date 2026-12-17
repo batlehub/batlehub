@@ -671,8 +671,9 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         file_hash: &str,
     ) -> Result<Option<HfFilePass>, CoreError> {
         let row = sqlx::query(
-            "SELECT \"offset\", sha_state, state_version, verdict FROM hf_file_passes
-             WHERE registry = $1 AND file_hash = $2",
+            "SELECT \"offset\", sha_state, state_version, verdict,
+                    audit_offset, audit_state, audit_state_version, audit_verdict
+               FROM hf_file_passes WHERE registry = $1 AND file_hash = $2",
         )
         .bind(registry)
         .bind(file_hash)
@@ -694,10 +695,12 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
              VALUES ($1, $2, $3, NOW() + make_interval(secs => $4))
              ON CONFLICT (registry, file_hash) DO UPDATE
                  SET holder = EXCLUDED.holder, lease_until = EXCLUDED.lease_until
-                 WHERE p.verdict IS NULL
+                 WHERE (p.verdict IS NULL
+                        OR (p.verdict = 'verified' AND p.audit_verdict IS NULL))
                    AND (p.holder IS NULL OR p.holder = EXCLUDED.holder
                         OR p.lease_until IS NULL OR p.lease_until <= NOW())
-             RETURNING \"offset\", sha_state, state_version, verdict",
+             RETURNING \"offset\", sha_state, state_version, verdict,
+                       audit_offset, audit_state, audit_state_version, audit_verdict",
         )
         .bind(registry)
         .bind(file_hash)
@@ -749,6 +752,59 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
                 SET verdict = $4, holder = NULL, lease_until = NULL, updated_at = NOW()
               WHERE registry = $1 AND file_hash = $2 AND holder = $3
                 AND lease_until > NOW() AND verdict IS NULL",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(holder)
+        .bind(verdict.as_str())
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn checkpoint_file_audit(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        ttl: Duration,
+        (offset, state, version): (u64, &[u8], i16),
+    ) -> Result<bool, CoreError> {
+        let done = sqlx::query(
+            "UPDATE hf_file_passes
+                SET audit_offset = $4, audit_state = $5, audit_state_version = $6,
+                    lease_until = NOW() + make_interval(secs => $7), updated_at = NOW()
+              WHERE registry = $1 AND file_hash = $2 AND holder = $3
+                AND lease_until > NOW() AND verdict = 'verified' AND audit_verdict IS NULL",
+        )
+        .bind(registry)
+        .bind(file_hash)
+        .bind(holder)
+        .bind(to_i64(offset))
+        .bind(state)
+        .bind(version)
+        .bind(ttl.as_secs_f64())
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn finish_file_audit(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        verdict: HfPassVerdict,
+    ) -> Result<bool, CoreError> {
+        let done = sqlx::query(
+            "UPDATE hf_file_passes
+                SET audit_verdict = $4,
+                    verdict = CASE WHEN $4 = 'mismatch' THEN 'mismatch' ELSE verdict END,
+                    holder = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE registry = $1 AND file_hash = $2 AND holder = $3
+                AND lease_until > NOW() AND verdict = 'verified' AND audit_verdict IS NULL",
         )
         .bind(registry)
         .bind(file_hash)
@@ -838,9 +894,15 @@ fn pass_of(row: &sqlx::postgres::PgRow) -> Result<HfFilePass, CoreError> {
     let state: Option<Vec<u8>> = row.try_get("sha_state").db_err()?;
     let version: Option<i16> = row.try_get("state_version").db_err()?;
     let verdict: Option<String> = row.try_get("verdict").db_err()?;
+    let audit_state: Option<Vec<u8>> = row.try_get("audit_state").db_err()?;
+    let audit_version: Option<i16> = row.try_get("audit_state_version").db_err()?;
+    let audit_verdict: Option<String> = row.try_get("audit_verdict").db_err()?;
     Ok(HfFilePass {
         offset: u64::try_from(row.try_get::<i64, _>("offset").db_err()?).unwrap_or(0),
         sha_state: state.zip(version),
         verdict: verdict.as_deref().and_then(HfPassVerdict::parse),
+        audit_offset: u64::try_from(row.try_get::<i64, _>("audit_offset").db_err()?).unwrap_or(0),
+        audit_state: audit_state.zip(audit_version),
+        audit_verdict: audit_verdict.as_deref().and_then(HfPassVerdict::parse),
     })
 }

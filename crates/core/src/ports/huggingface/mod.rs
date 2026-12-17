@@ -676,8 +676,8 @@ pub trait HuggingfaceRepoStore: Send + Sync {
     ) -> Result<Option<HfFilePass>, CoreError>;
 
     /// Take the pass's lease for `holder` for `ttl`, creating the row: its
-    /// checkpoint, or `None` when it has a verdict or another holder's lease
-    /// is live.
+    /// checkpoint, or `None` when it is not [`HfFilePass::open`] or another
+    /// holder's lease is live.
     async fn take_file_pass(
         &self,
         registry: &str,
@@ -700,6 +700,28 @@ pub trait HuggingfaceRepoStore: Send + Sync {
     /// Record the verdict and release the lease; `false` when the lease is
     /// not `holder`'s.
     async fn finish_file_pass(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        verdict: HfPassVerdict,
+    ) -> Result<bool, CoreError>;
+
+    /// [`Self::checkpoint_file_pass`] for the SHA-256 audit, which runs once
+    /// the Xet verdict is `verified`.
+    async fn checkpoint_file_audit(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        ttl: Duration,
+        checkpoint: (u64, &[u8], i16),
+    ) -> Result<bool, CoreError>;
+
+    /// Record the audit's verdict and release the lease; a `Mismatch` marks
+    /// the file failed (its Xet verdict too). `false` when the lease is not
+    /// `holder`'s.
+    async fn finish_file_audit(
         &self,
         registry: &str,
         file_hash: &str,
@@ -1291,7 +1313,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
             .lease
             .as_ref()
             .is_none_or(|(h, until)| h == holder || *until <= now);
-        if p.pass.verdict.is_some() || !free {
+        if !p.pass.open() || !free {
             return Ok(None);
         }
         p.lease = Some((holder.to_owned(), until(ttl)));
@@ -1311,12 +1333,58 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         let Some(p) = passes.get_mut(&(registry.to_owned(), file_hash.to_owned())) else {
             return Ok(false);
         };
-        if !p.held_by(holder, now) {
+        if !p.held_by(holder, now) || p.pass.verdict.is_some() {
             return Ok(false);
         }
         p.pass.offset = offset;
         p.pass.sha_state = Some((state.to_vec(), version));
         p.lease = Some((holder.to_owned(), until(ttl)));
+        Ok(true)
+    }
+
+    async fn checkpoint_file_audit(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        ttl: Duration,
+        (offset, state, version): (u64, &[u8], i16),
+    ) -> Result<bool, CoreError> {
+        let now = Utc::now();
+        let mut passes = self.passes.write().await;
+        let Some(p) = passes.get_mut(&(registry.to_owned(), file_hash.to_owned())) else {
+            return Ok(false);
+        };
+        if !p.held_by(holder, now) || p.pass.verdict != Some(HfPassVerdict::Verified) {
+            return Ok(false);
+        }
+        p.pass.audit_offset = offset;
+        p.pass.audit_state = Some((state.to_vec(), version));
+        p.lease = Some((holder.to_owned(), until(ttl)));
+        Ok(true)
+    }
+
+    async fn finish_file_audit(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        holder: &str,
+        verdict: HfPassVerdict,
+    ) -> Result<bool, CoreError> {
+        let now = Utc::now();
+        let mut passes = self.passes.write().await;
+        let Some(p) = passes.get_mut(&(registry.to_owned(), file_hash.to_owned())) else {
+            return Ok(false);
+        };
+        if !p.held_by(holder, now) || !p.pass.open() || p.pass.verdict.is_none() {
+            return Ok(false);
+        }
+        p.pass.audit_verdict = Some(verdict);
+        if verdict == HfPassVerdict::Mismatch {
+            p.pass.verdict = Some(verdict);
+        }
+        p.lease = None;
+        p.finished_at = Some(now);
         Ok(true)
     }
 
@@ -1332,7 +1400,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         let Some(p) = passes.get_mut(&(registry.to_owned(), file_hash.to_owned())) else {
             return Ok(false);
         };
-        if !p.held_by(holder, now) {
+        if !p.held_by(holder, now) || p.pass.verdict.is_some() {
             return Ok(false);
         }
         p.pass.verdict = Some(verdict);
