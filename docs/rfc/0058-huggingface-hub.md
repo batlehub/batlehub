@@ -1948,9 +1948,10 @@ a 500 GB one takes:
     the same way, and no range is served.
 26. Mock upstream, a synthetic 20 GB Xet file, `hf_xet` in its
     high-performance mode (reconstruction blocks of up to 16 GB, so the last
-    block is a full one): the download completes, and the run records the
-    longest wait of a final-block range, which must stay under 120 s (a
-    margin chosen against the client's 300 s read timeout), and the
+    block is a full one): the download completes, no range answers `503`
+    (the 240 s hold deadline, under the client's 300 s read timeout), the
+    final block is released within 30 s of the last other range the client
+    received, and the
     process's peak `batlehub_memory_allocated_bytes`, which must stay under
     the baseline plus the transfer budget. This is the measurement §5.4.2
     rests on; the run also logs the pass's rate, which must exceed the
@@ -3333,6 +3334,14 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   it (migration 090), which the tab lists; a commit's badge reads its own
   files through the tree index instead, so a Xet file shared by two
   commits shows on both.
+- **Case 26 bounds the release, not the wait (2026-12-17).** `hf_xet` asks
+  the final block about two thirds into the file, so the longest
+  final-block wait measured the download still left: 82, 144 and 166 s
+  for downloads of 376, 460 and 512 s on three CI runs, while the pass
+  ended with the client's last other range. The case now fails when the
+  final block is released more than 30 s after that range, or when any
+  range answers `503`; the wait is still logged. The 120 s margin of the
+  text above is retired with it.
 - **A failed audit is final (§14 q62).** The earlier note's
   `MISMATCH_RETRY` now forgets only a Xet-hash mismatch: the store refuses
   to forget a row whose audit verdict is `mismatch`, and case 35 asks again

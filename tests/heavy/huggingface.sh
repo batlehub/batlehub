@@ -552,8 +552,9 @@ fi
 #       reconstruction, with a CAS token of its own commit, answers 403, and
 #       the mock's CAS is asked nothing.
 #   26. `hf_xet` in high-performance mode (`HF_XET_HIGH_PERFORMANCE=1`): the
-#       download completes, the longest wait of a final-block range is under
-#       120 s and the allocated peak stays under baseline + the transfer
+#       download completes, the final block is released within 30 s of the
+#       last other range, no held range answers 503, and the allocated peak
+#       stays under baseline + the transfer
 #       budget, on `soak-hf/xet-hp`, a file of its own: HEAVY_HF_XET_HP_BYTES,
 #       §6.8's 20 GB under CI (disk: the instance and the client each keep a
 #       copy, ~40 GB).
@@ -737,7 +738,14 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   BASELINE="$(metric batlehub_memory_allocated_bytes)"
   SRV26="$(server_pid)"
   : >"$HEAVY_WORK/mem26.samples"
-  ( while :; do echo "$(metric batlehub_memory_allocated_bytes 2>/dev/null) $(rss_kib "$SRV26")" >>"$HEAVY_WORK/mem26.samples"; sleep 1; done ) &
+  : >"$HEAVY_WORK/wire26.samples"
+  wire26() {  # <epoch> <client ranges done, other blocks> <final-block ranges done>
+    awk -v t="$EPOCHREALTIME" 'index($0, "### case26") == 1 { s = 1; next }
+      s && /\/_xet\/xorbs\// { if (/&file=/) f++; else r++ }
+      END { print t, r + 0, f + 0 }' "$HEAVY_LOG"
+  }
+  ( while :; do echo "$(metric batlehub_memory_allocated_bytes 2>/dev/null) $(rss_kib "$SRV26")" >>"$HEAVY_WORK/mem26.samples"
+      wire26 >>"$HEAVY_WORK/wire26.samples"; sleep 1; done ) &
   SAMPLER=$!
   HEAVY_EXTRA_PIDS+=("$SAMPLER")
   # report26 — the case's measures, logged whether the download passed or not.
@@ -766,9 +774,20 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     seen && /\/_xet\/xorbs\// && /&file=/ && match($0, /\[[0-9]+ms\]$/) {
       ms = substr($0, RSTART + 1, RLENGTH - 4) + 0; if (ms > max) max = ms }
     END { print max + 0 }' "$HEAVY_LOG")"
-  heavy_log "case 26: longest final-block wait ${longest} ms"
+  # The client asks the final block long before the rest has arrived, so its
+  # wait is mostly the download left; I2's own cost is the gap after it.
+  wire26 >>"$HEAVY_WORK/wire26.samples"
+  gap="$("$PY" -c '
+import sys
+rows = [tuple(map(float, l.split())) for l in open(sys.argv[1]) if len(l.split()) == 3]
+rest, fin = rows[-1][1], rows[-1][2]
+t_rest = next(t for t, r, f in rows if r == rest)
+t_fin = next(t for t, r, f in rows if f == fin)
+print(max(0, round(t_fin - t_rest)))' "$HEAVY_WORK/wire26.samples")"
+  heavy_log "case 26: longest final-block wait ${longest} ms; released ${gap} s after the last other range"
   [[ "$held" -gt 0 ]] || heavy_fail "case 26: no final-block range was asked (no &file= on the wire)"
-  [[ "$longest" -lt 120000 ]] || heavy_fail "case 26: a final-block range waited ${longest} ms, over 120 s"
+  [[ "$gap" -le 30 ]] || heavy_fail "case 26: the final block was released ${gap} s after the last other range, over 30 s"
+  [[ "$refused" == 0 ]] || heavy_fail "case 26: $refused range request(s) answered 503"
   [[ "$PEAK" -lt $((BASELINE + BUDGET)) ]] \
     || heavy_fail "case 26: peak allocated $((PEAK / MIB)) MiB is over baseline + budget $(((BASELINE + BUDGET) / MIB)) MiB"
   held_zero "case 26"
