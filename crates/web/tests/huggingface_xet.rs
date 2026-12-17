@@ -34,8 +34,6 @@ const TAMPERED: &str = "acme/tampered";
 const TAMPERED_SHA: &str = "1111111111111111111111111111111111111111";
 const SPLIT: &str = "acme/split";
 const SPLIT_SHA: &str = "2222222222222222222222222222222222222222";
-/// The same bytes as `FILE`, reconstructed from two terms: the same Xet hash,
-/// whose upstream answers come from each test (`hub_repos`).
 const SPLIT_FILE: &str = FILE;
 const RANGE: &str = "486722-904005";
 const DOC: &str = include_str!(
@@ -143,7 +141,6 @@ async fn hub() -> ServerGuard {
     server
 }
 
-/// The repositories and their read tokens, with no reconstruction of `FILE`.
 async fn hub_repos() -> ServerGuard {
     let mut server = Server::new_async().await;
     let files = [("model.safetensors", FILE), ("pytorch_model.bin", PICKLE)];
@@ -662,7 +659,6 @@ async fn a_whole_file_read_waits_for_the_pass_and_the_verdict_is_recorded() {
     cdn.assert_async().await;
 }
 
-/// The pass of `file` once its SHA-256 audit ended (§14 q60).
 async fn audited(svc: &ProxyService, file: &str) -> batlehub_core::ports::HfFilePass {
     let store = svc.hot.read().await.huggingface_hosted.clone();
     for _ in 0..200 {
@@ -676,9 +672,6 @@ async fn audited(svc: &ProxyService, file: &str) -> batlehub_core::ports::HfFile
     panic!("the audit of {file} did not end");
 }
 
-/// Heavy case 35: the right Xet hash under a wrong `lfs.oid`. The Xet hash
-/// releases the last term; the audit behind it fails the file for every
-/// later read.
 #[actix_web::test]
 async fn a_file_that_does_not_hash_to_its_oid_is_purged_by_the_audit() {
     let mut server = hub().await;
@@ -701,7 +694,6 @@ async fn a_file_that_does_not_hash_to_its_oid_is_purged_by_the_audit() {
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
     assert!(!svc.storage.exists(&key).await.unwrap(), "ranges purged");
 
-    // The integrity tab lists the failure (§14 q61), to an operator only.
     let resp = call_service(
         &app,
         get("/api/v1/admin/integrity", Some(ADMIN_TOKEN)).to_request(),
@@ -741,8 +733,6 @@ async fn a_file_that_does_not_hash_to_its_oid_is_purged_by_the_audit() {
     cdn.assert_async().await;
 }
 
-/// Heavy case 23 at the unit level: bytes that do not hash to the Xet hash
-/// the tree names fail the pass itself, and no audit runs.
 #[actix_web::test]
 async fn a_file_that_does_not_hash_to_its_xet_hash_fails_the_pass() {
     let mut server = hub().await;

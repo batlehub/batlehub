@@ -258,8 +258,9 @@ p = admin["palette"]
 assert p["opened"] and p["rows"][0] == "/security/scanners?tab=failures", p
 assert p["landed"] == "/security/scanners?tab=failures", p
 assert "/api/v1/admin/scans" in p["requests"], p
-# RFC 0050: the page's health block reads /admin/security/scanners as well.
-assert all(r.startswith(("/api/v1/admin/scans", "/api/v1/admin/verdicts", "/api/v1/admin/security/scanners")) for r in p["requests"]), p
+# RFC 0050: the page's health block reads /admin/security/scanners as well,
+# and RFC 0058 q61 its integrity tab /admin/integrity.
+assert all(r.startswith(("/api/v1/admin/scans", "/api/v1/admin/verdicts", "/api/v1/admin/security/scanners", "/api/v1/admin/integrity")) for r in p["requests"]), p
 # Obs. 6: every old path of §15 Q8 lands on its section-tree page, query kept.
 wrong = [b for b in admin["bookmarks"] if b["landed"] != b["want"]]
 assert len(admin["bookmarks"]) == 20 and not wrong, wrong
