@@ -887,6 +887,7 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         let done = sqlx::query(
             "DELETE FROM hf_file_passes
               WHERE registry = $1 AND file_hash = $2 AND verdict = 'mismatch'
+                AND audit_verdict IS DISTINCT FROM 'mismatch'
                 AND updated_at <= NOW() - make_interval(secs => $3)",
         )
         .bind(registry)

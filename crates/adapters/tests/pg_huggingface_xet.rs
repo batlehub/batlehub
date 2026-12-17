@@ -226,6 +226,12 @@ async fn audit(s: &dyn HuggingfaceRepoStore, file: &str) {
         .await
         .unwrap()
         .is_none());
+    // A failed audit is final: no retry forgets it (§14 q62).
+    assert!(!s
+        .retry_mismatched_file_pass("hf", file, Duration::ZERO)
+        .await
+        .unwrap());
+    assert!(s.file_pass("hf", file).await.unwrap().is_some());
 }
 
 /// The file pass (§5.4.2 I2): one holder at a time, a checkpoint only from

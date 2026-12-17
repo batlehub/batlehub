@@ -43,8 +43,9 @@ use super::{HfCommit, ProxyRequest, ProxyService};
 /// the hour the CDN signs it for.
 const UPSTREAM_URL_TTL: std::time::Duration = XORB_URL_TTL;
 
-/// How long a `mismatch` verdict refuses its file before a read may run a
-/// new pass (each one a full upstream read of the file).
+/// How long a Xet-hash `mismatch` verdict refuses its file before a read may
+/// run a new pass (each one a full upstream read of the file). A failed
+/// SHA-256 audit is final and never retried (§14 q62).
 pub const MISMATCH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A CAS token as handed to the client.
@@ -314,8 +315,9 @@ impl ProxyService {
         let mut verdict = pass.as_ref().and_then(|p| p.verdict);
         // The SHA-256 audit behind a verified Xet hash (§14 q60) still runs.
         let mut open = pass.as_ref().is_none_or(HfFilePass::open);
-        // A mismatch is refused, then retried once it is MISMATCH_RETRY old:
-        // a CDN that served a bad byte once is not the file's final word.
+        // A Xet-hash mismatch is refused, then retried once it is
+        // MISMATCH_RETRY old: a CDN that served a bad byte once is not the
+        // file's final word. A failed audit is final; the store keeps it.
         if verdict == Some(HfPassVerdict::Mismatch)
             && store
                 .retry_mismatched_file_pass(registry, file_hash, MISMATCH_RETRY)

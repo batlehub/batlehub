@@ -747,8 +747,10 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         verdict: HfPassVerdict,
     ) -> Result<bool, CoreError>;
 
-    /// Forget a `mismatch` verdict recorded more than `after` ago, so the
-    /// next read runs a new pass against upstream; `true` when one was.
+    /// Forget a Xet-hash `mismatch` verdict recorded more than `after` ago,
+    /// so the next read runs a new pass against upstream; `true` when one
+    /// was. A failed SHA-256 audit is never forgotten (§14 q62): the bytes
+    /// matched their Xet hash, so a new pass would only serve them again.
     async fn retry_mismatched_file_pass(
         &self,
         registry: &str,
@@ -1518,6 +1520,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         let mut passes = self.passes.write().await;
         let stale = passes.get(&key).is_some_and(|p| {
             p.pass.verdict == Some(HfPassVerdict::Mismatch)
+                && p.pass.audit_verdict != Some(HfPassVerdict::Mismatch)
                 && p.finished_at
                     .is_some_and(|t| until_from(t, after) <= Utc::now())
         });

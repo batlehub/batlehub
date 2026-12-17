@@ -2018,8 +2018,9 @@ Local and hybrid, same client, `HF_HUB_DISABLE_XET=1` for publishing:
     digest): the download completes, released by the Xet hash; then
     `batlehub_xet_file_pass_total{outcome="sha256_mismatch"}` moves by 1,
     the server logs both digests, the file's ranges are gone from storage,
-    and its reconstruction answers the instance's `502` until
-    `MISMATCH_RETRY` (§14 q60).
+    and its reconstruction answers the instance's `502` for good: asked
+    again past `MISMATCH_RETRY`, still `502`, and the counter does not
+    move again (§14 q60, q62).
 
 Cases 36 and 37, deleting a hosted repository, were added with phase 5
 (§16.5) and live in `tests/heavy/huggingface.sh`.
@@ -2601,6 +2602,7 @@ memory under ranged reads.
 | 59 | Xet details? | **The xorb HMAC covers (`bh-hf-xorb:v1`, method, registry, token id, xorb, start, end, expiry) with the `[server.signed_urls]` key, required on this kind, and redemption loads the token row; terms in `hf_xet_terms` with no TTL, signed URLs re-asked, one re-ask on an upstream `403`; the file pass fetches what it lacks; holds counted per replica by drop guards, 240 s deadline** (2026-12-13, RAM panel). |
 | 60 | I2 bound by one core of SHA-256? | **I2 checks the file's Xet hash against the tree's `xetHash`, hashed on every core; the SHA-256 against `lfs.oid` becomes an audit behind it that holds nothing** (2026-12-16, [TD-0010](/techdebt/0010-xet-pass-bound-by-one-core)). Case 26 in CI held the last term 247 s behind a pass at one core's SHA-256 rate, and the gap grows with the file. `hf_xet` checks no hash on download and the Hub binds `lfs.oid` to `xetHash` on the uploader's word, so holding the client on the SHA-256 adds only the catch of an uploader's wrong digest, which the audit still makes, after the fact (case 35). Supersedes q17. Rejected: storing each range's chunk hashes at I1 so the pass reads no byte (a sidecar object per range and its eviction, for a ceiling the parallel pass already lifts past the link); pacing the client to the pass (it removes the `503`s, not the ceiling). |
 | 61 | Show the integrity check in the console? | **Yes, as its own badge on the version and catalogue rows and an `integrity` tab under Security → Scans** (author, 2026-12-16), read from `hf_file_passes` (§4.4, §4.5). Not merged into `ScanBadge`: a security scan and an integrity check fail for different reasons and are acted on by different people, and one badge would hide one behind the other. |
+| 62 | Retry a file whose SHA-256 audit failed? | **No: a failed audit is final** (author, 2026-12-17). `MISMATCH_RETRY` forgets only a Xet-hash mismatch. A retried audit failure would re-run the pass, which the Xet hash releases again, so the file would be served for one pass in every minute until the audit failed again. The row is keyed on the Xet hash, so the refusal reaches every repository carrying those bytes, including one whose `lfs.oid` is right; that is accepted. The `integrity` tab lists a failure for 7 days; past that only the model page's badge still shows it. Rejected: the 60 s retry for both verdicts (the intermittent serving above). |
 
 ### Still open
 
@@ -3331,3 +3333,7 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   it (migration 090), which the tab lists; a commit's badge reads its own
   files through the tree index instead, so a Xet file shared by two
   commits shows on both.
+- **A failed audit is final (§14 q62).** The earlier note's
+  `MISMATCH_RETRY` now forgets only a Xet-hash mismatch: the store refuses
+  to forget a row whose audit verdict is `mismatch`, and case 35 asks again
+  past the 60 s to see the `502` hold and no new pass run.

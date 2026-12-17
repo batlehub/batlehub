@@ -570,8 +570,8 @@ fi
 #       hash; then the SHA-256 audit behind it fails the file:
 #       `batlehub_xet_file_pass_total{outcome="sha256_mismatch"}` moves by
 #       1, the server logs it with both digests, the file's ranges are gone,
-#       and the file's reconstruction answers 502 until MISMATCH_RETRY
-#       (§14 q60).
+#       and the file's reconstruction answers 502 for good, past
+#       MISMATCH_RETRY too, with no new pass (§14 q60, q62).
 if want xet; then
   XREPO="soak-hf/xet"
   XET_REG="hf-xet-$HEAVY_RUN"
@@ -854,15 +854,20 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     | grep -qE "computed=\"?$XOID" \
     || heavy_fail "case 35: the server did not log the audit's mismatch with both SHA-256s"
   [[ "$(stored_ranges "$XOID_REG")" == 0 ]] || heavy_fail "case 35: $(stored_ranges "$XOID_REG") ranges left after the audit's purge"
-  # Inside MISMATCH_RETRY (60 s) the instance refuses the file. Past it a
-  # read runs a new pass, which the Xet hash releases again, so a client
-  # retrying its 502s for minutes is not the observation: ask once.
+  # A failed audit is final (§14 q62): the file is refused inside
+  # MISMATCH_RETRY (60 s) and past it, and no new pass reads it again.
   heavy_mark case35-again
   BAD_SHA="$(commit_of "$XOID_REG" "$BAD_REPO")"
   tok="$(cas_token "$XOID_REG" "$BAD_REPO" "$BAD_SHA")" || heavy_fail "case 35: no CAS token for $BAD_REPO"
-  code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $tok" -H 'Range: bytes=0-1023' \
-    "$HEAVY_TAP_BASE/proxy/$XOID_REG/_xet/v2/reconstructions/$XHASH")"
-  [[ "$code" == 502 ]] || heavy_fail "case 35: the failed file's reconstruction answered $code, not 502"
+  for when in now past-retry; do
+    [[ "$when" == now ]] || sleep 61
+    code="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" -H "Authorization: Bearer $tok" -H 'Range: bytes=0-1023' \
+      "$HEAVY_TAP_BASE/proxy/$XOID_REG/_xet/v2/reconstructions/$XHASH")"
+    [[ "$code" == 502 ]] || heavy_fail "case 35 ($when): the failed file's reconstruction answered $code, not 502"
+  done
+  [[ $(( $(metric batlehub_xet_file_pass_total "registry=\"$XOID_REG\"" 'outcome="sha256_mismatch"') - s0 )) == 1 ]] \
+    || heavy_fail "case 35: a pass ran again on a file whose audit failed"
+  [[ "$(stored_ranges "$XOID_REG")" == 0 ]] || heavy_fail "case 35: ranges stored again after the audit's purge"
   held_zero "case 35"
   heavy_log "CASE-35-OK"
   heavy_log "XET-CASES-OK"
