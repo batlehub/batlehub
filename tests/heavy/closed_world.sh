@@ -3319,14 +3319,14 @@ phase_dnf() {
 
   script="$(cat <<'SH'
 set -eu
-base="$1"; pkg="$2"; cmd="$3"; probe="$4"
+base="$1"; pkg="$2"; cmd="$3"; probe="$4"; code_fmt="$5"
 command -v curl >/dev/null 2>&1 || { echo "no curl in the image: the egress control cannot be run" >&2; exit 96; }
 # §0 proves the denial for a host process; this proves it for *this* process,
 # in this image. Without it a container that ignored the variables would make
 # every assertion below pass for the wrong reason.
 # As §0 on the host: the denial answers `403 closed world: …`, which `curl`
 # exits 0 on, so the body is what says whether this container is closed.
-probe_status="$(curl -sS --max-time 20 -w "$HTTP_CODE_FMT" -o /tmp/egress.body "$probe")" || probe_status=unreachable
+probe_status="$(curl -sS --max-time 20 -w "$code_fmt" -o /tmp/egress.body "$probe")" || probe_status=unreachable
 case "$probe_status" in
   403) grep -q "closed world" /tmp/egress.body || { echo "the container got a 403 from something other than the closed-world proxy" >&2; exit 98; } ;;
   unreachable) ;;
@@ -3350,7 +3350,7 @@ SH
   "${CW_ENGINE[@]}" run --rm --network host "${denv[@]}" "$RPM_IMAGE" \
     bash -c "$script" _ "$base" "$DNF_PACKAGE" "$DNF_PACKAGE_CMD" \
     "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/repodata/repomd.xml" \
-    >"$out" 2>&1 \
+    "$HTTP_CODE_FMT" >"$out" 2>&1 \
     || { cat "$out" >&2; heavy_fail "dnf: the install failed inside the closed world"; }
 
   heavy_wire_re_after dnf "GET /proxy/$RPM_REG/rpm/[^ ]*repomd.xml -> 200" \
@@ -3396,11 +3396,11 @@ phase_pacman() {
 
   script="$(cat <<'SH'
 set -eu
-base="$1"; arch="$2"; pkg="$3"; cmd="$4"; probe="$5"
+base="$1"; arch="$2"; pkg="$3"; cmd="$4"; probe="$5"; code_fmt="$6"
 command -v curl >/dev/null 2>&1 || { echo "no curl in the image: the egress control cannot be run" >&2; exit 96; }
 # As §0 on the host: the denial answers `403 closed world: …`, which `curl`
 # exits 0 on, so the body is what says whether this container is closed.
-probe_status="$(curl -sS --max-time 20 -w "$HTTP_CODE_FMT" -o /tmp/egress.body "$probe")" || probe_status=unreachable
+probe_status="$(curl -sS --max-time 20 -w "$code_fmt" -o /tmp/egress.body "$probe")" || probe_status=unreachable
 case "$probe_status" in
   403) grep -q "closed world" /tmp/egress.body || { echo "the container got a 403 from something other than the closed-world proxy" >&2; exit 98; } ;;
   unreachable) ;;
@@ -3429,7 +3429,7 @@ SH
   "${CW_ENGINE[@]}" run --rm --network host "${denv[@]}" "$PACMAN_IMAGE" \
     bash -c "$script" _ "$base" "$arch" "$PACMAN_PACKAGE" "$PACMAN_PACKAGE_CMD" \
     "https://geo.mirror.pkgbuild.com/core/os/$arch/core.db" \
-    >"$out" 2>&1 \
+    "$HTTP_CODE_FMT" >"$out" 2>&1 \
     || { cat "$out" >&2; heavy_fail "pacman: the install failed inside the closed world"; }
 
   heavy_wire_re_after pacman "GET /proxy/$PACMAN_REG/pacman/core/os/$arch/core.db -> 200" \

@@ -14,16 +14,21 @@ use super::{ProxyRequest, ProxyResponse, ProxyService, RequestTiming, StreamedIn
 /// (RFC 0048 §15 Q11), capped on S3 where a fill above 10 000 segments
 /// cannot be assembled (RFC 0058 §4.3).
 pub(crate) fn artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
-    let limit = hot
-        .registry_artifact_limits
-        .get(registry)
-        .copied()
-        .or(hot.max_artifact_size_bytes)
-        .unwrap_or(500 * 1024 * 1024);
+    let limit = configured_artifact_limit(hot, registry);
     match hot.s3_registries.contains(registry) {
         true => limit.min(crate::services::hot_config::S3_PART_CEILING_BYTES),
         false => limit,
     }
+}
+
+/// [`artifact_limit`] before the S3 ceiling: what a file never assembled
+/// whole (a Hub file read over Xet, stored as xorb ranges) is held to.
+pub(crate) fn configured_artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
+    hot.registry_artifact_limits
+        .get(registry)
+        .copied()
+        .or(hot.max_artifact_size_bytes)
+        .unwrap_or(500 * 1024 * 1024)
 }
 use crate::entities::Action;
 

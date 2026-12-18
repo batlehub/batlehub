@@ -27,7 +27,7 @@ use batlehub_core::entities::NotificationEventType;
 pub mod discovery;
 pub mod modules;
 pub mod providers;
-mod shared;
+pub(crate) mod shared;
 
 pub use discovery::{
     terraform_discovery, terraform_discovery_host_routed, terraform_mirror_index,

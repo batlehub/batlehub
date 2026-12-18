@@ -1439,8 +1439,9 @@ impl RegistryKind {
 
     /// The spelling this instance stores and reads `name` under.
     ///
-    /// Three kinds answer to more than one spelling of the same package and
-    /// their read paths pick one: NuGet lower-cases the id (the flat and
+    /// Four kinds answer to more than one spelling of the same package and
+    /// their read paths pick one: Hugging Face lower-cases the repository id,
+    /// NuGet lower-cases the id (the flat and
     /// registration handlers, the client, and [`FetchArtifact::NugetFlat`] all
     /// do), PyPI applies PEP 503, and a Go module path reaches the proxy from
     /// the `go` client with every upper-case letter escaped as `!` followed by
@@ -1459,6 +1460,8 @@ impl RegistryKind {
     pub fn canonical_package_name<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
         let canonical = match self {
             Self::Nuget => name.to_lowercase(),
+            // The Hub resolves a repository id whatever its case (RFC 0058 §16).
+            Self::Huggingface => name.to_ascii_lowercase(),
             Self::Pypi => pep503_name(name),
             Self::Goproxy => go_module_escape(name),
             _ => return std::borrow::Cow::Borrowed(name),
@@ -1961,6 +1964,11 @@ mod tests {
         for (kind, display, stored) in [
             (RegistryKind::Nuget, "Newtonsoft.Json", "newtonsoft.json"),
             (RegistryKind::Pypi, "Pillow", "pillow"),
+            (
+                RegistryKind::Huggingface,
+                "Qwen/Qwen2.5-0.5B",
+                "qwen/qwen2.5-0.5b",
+            ),
             (RegistryKind::Pypi, "My_Package.Name", "my-package-name"),
             (
                 RegistryKind::Goproxy,
@@ -2002,7 +2010,10 @@ mod tests {
         for kind in RegistryKind::ALL {
             if matches!(
                 kind,
-                RegistryKind::Nuget | RegistryKind::Pypi | RegistryKind::Goproxy
+                RegistryKind::Nuget
+                    | RegistryKind::Pypi
+                    | RegistryKind::Goproxy
+                    | RegistryKind::Huggingface
             ) {
                 continue;
             }

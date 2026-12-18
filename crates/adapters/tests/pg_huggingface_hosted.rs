@@ -11,7 +11,7 @@ use crate::common;
 use std::time::Duration;
 
 use batlehub_adapters::db::packages::{PgPackageRepository, PoolOptions};
-use batlehub_adapters::db::PgHuggingfaceRepoStore;
+use batlehub_adapters::db::{lead_once, PgHuggingfaceRepoStore};
 use batlehub_core::error::CoreError;
 use batlehub_core::ports::{
     HfCommit, HfCommitOutcome, HfCommitWrite, HfGitEntry, HfGitFile, HfGitTree, HfHeldObject,
@@ -74,6 +74,7 @@ fn write(parent: Option<&str>, tree: HfGitTree, key: &str, objects: &[&str]) -> 
             })
             .collect(),
         idempotency_key: key.to_owned(),
+        publisher: "alice".to_owned(),
     }
 }
 
@@ -118,19 +119,20 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
         (HfRefKind::Branch, c0.as_str())
     );
 
-    // Uploads: two tokens fill a cap of two, a third is refused whole.
+    // Uploads: a token not yet written to counts against no cap, since a
+    // client asks for every batch before its first part.
     let x = "aa".repeat(32);
     let y = "bb".repeat(32);
     assert!(s
         .issue_upload_tokens(R, &[issue("tx", &x, "alice"), issue("ty", &y, "alice")], 2)
         .await
         .unwrap());
-    assert!(!s
-        .issue_upload_tokens(R, &[issue("tz", &y, "alice")], 2)
+    assert_eq!(s.open_upload_tokens("alice").await.unwrap(), 2);
+    assert!(s
+        .issue_upload_tokens(R, &[issue("tw", &x, "alice")], 2)
         .await
         .unwrap());
-    assert!(s.upload_token("tz").await.unwrap().is_none());
-    assert_eq!(s.open_upload_tokens("alice").await.unwrap(), 2);
+    assert!(s.delete_upload_token("tw").await.unwrap());
 
     // One lease at a time; a write fenced on it; released by the part.
     let HfUploadLease::Granted(t) = s.lease_upload("tx", "w1", TTL).await.unwrap() else {
@@ -156,6 +158,19 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
         panic!("lease after the part");
     };
     assert_eq!((t.next_part, t.hash_state), (2, Some((b"s1".to_vec(), 1))));
+    // tx staged and leased, ty with a part in flight: two fill a cap of
+    // two, and a third is refused whole.
+    assert!(matches!(
+        s.lease_upload("ty", "w9", TTL).await.unwrap(),
+        HfUploadLease::Granted(_)
+    ));
+    assert_eq!(s.open_upload_tokens("alice").await.unwrap(), 2);
+    assert!(!s
+        .issue_upload_tokens(R, &[issue("tz", &y, "alice")], 2)
+        .await
+        .unwrap());
+    assert!(s.upload_token("tz").await.unwrap().is_none());
+    s.release_upload("ty", "w9").await.unwrap();
     assert!(!s.complete_upload("tx", "w1").await.unwrap());
     assert!(s.complete_upload("tx", "w2").await.unwrap());
     assert!(matches!(
@@ -181,9 +196,27 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
     assert_eq!(s.open_upload_tokens("alice").await.unwrap(), 0);
 
     // The commit transaction: created, the branch moved, the object held,
-    // tx's reservation converted (its row gone), ty's left for the sweep.
+    // tx's reservation converted (its row gone), ty's left for the sweep, and
+    // so is bob's upload of the same object: alice's commit converts only hers.
+    s.record_completed_upload(R, &issue("tb", &x, "bob"))
+        .await
+        .unwrap();
     let next = write(Some(&c0), file_tree("w.bin", b"weights", &x), "k1", &[&x]);
     let c1 = next.commit.sha.clone();
+    // Another repository writes a tree of the same id first, its file a
+    // regular one of another size: it decides nothing about REPO's tree.
+    let mut poison = next.trees[0].clone();
+    for f in poison.entries.iter_mut().filter_map(|e| e.file.as_mut()) {
+        (f.lfs, f.size, f.sha256) = (false, 1, "ff".repeat(32));
+    }
+    let other = HfRepository {
+        repository: "org/poison".to_owned(),
+        ..repo.clone()
+    };
+    assert!(s
+        .create_repository(R, &other, &write(None, poison, "poison", &[]))
+        .await
+        .unwrap());
     assert_eq!(
         s.commit(R, REPO, "main", &c0, &next).await.unwrap(),
         HfCommitOutcome::Created
@@ -203,6 +236,7 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
     assert!(s.get_commit(R, "org/other", &c1).await.unwrap().is_none());
     assert!(s.upload_token("tx").await.unwrap().is_none());
     assert!(s.upload_token("ty").await.unwrap().is_some());
+    assert!(s.upload_token("tb").await.unwrap().is_some());
     // completed_upload: ty is completed and unconverted; tx was converted.
     assert_eq!(
         s.completed_upload(R, REPO, "alice", &y).await.unwrap(),
@@ -237,7 +271,8 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
     assert_eq!(s.open_upload_tokens("alice").await.unwrap(), 0);
     let tr = s.upload_token("tr").await.unwrap().expect("recorded");
     assert!(tr.completed && !tr.expired && tr.reserved_bytes == 10);
-    s.delete_upload_token("tr").await.unwrap();
+    assert!(s.delete_upload_token("tr").await.unwrap());
+    assert!(!s.delete_upload_token("tr").await.unwrap(), "settled once");
     assert_eq!(
         s.completed_upload(R, REPO, "alice", &z).await.unwrap(),
         None
@@ -250,16 +285,25 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
     assert!(s.holders(R, &x, 0).await.unwrap().is_empty());
 
     // Trees come back in git order and verify against their id.
-    let tree = s.get_tree(R, &next.commit.tree).await.unwrap();
+    let tree = s.get_tree(R, REPO, &next.commit.tree).await.unwrap();
     assert_eq!(tree, next.trees[0].entries);
     assert_eq!(tree_id(&tree).unwrap(), next.commit.tree);
     let e = s
-        .get_tree_entry(R, &next.commit.tree, "w.bin")
+        .get_tree_entry(R, REPO, &next.commit.tree, "w.bin")
         .await
         .unwrap()
         .unwrap();
     assert_eq!(e.file.map(|f| (f.lfs, f.size)), Some((true, 7)));
-    assert!(s.get_tree(R, &"0".repeat(40)).await.unwrap().is_empty());
+    assert!(s
+        .get_tree(R, REPO, &"0".repeat(40))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(s
+        .get_tree(R, "org/other", &next.commit.tree)
+        .await
+        .unwrap()
+        .is_empty());
 
     // A retry is answered with the commit it made; a stale parent writes
     // nothing; a missing branch writes nothing.
@@ -300,6 +344,28 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
         .create_ref(R, REPO, HfRefKind::Branch, "dev", &c1)
         .await
         .unwrap());
+    // The same commit made on another branch at the same parent: that
+    // branch moves to it.
+    assert!(s
+        .create_ref(R, REPO, HfRefKind::Branch, "feat", &c0)
+        .await
+        .unwrap());
+    let same = HfCommitWrite {
+        idempotency_key: "k1-feat".to_owned(),
+        ..next.clone()
+    };
+    assert_eq!(
+        s.commit(R, REPO, "feat", &c0, &same).await.unwrap(),
+        HfCommitOutcome::Replayed(c1.clone())
+    );
+    assert_eq!(
+        s.resolve_ref(R, REPO, "feat")
+            .await
+            .unwrap()
+            .unwrap()
+            .commit,
+        c1
+    );
     assert!(matches!(
         s.create_ref(R, REPO, HfRefKind::Tag, "v2", &"0".repeat(40))
             .await,
@@ -326,31 +392,40 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
         names,
         [
             ("dev".to_owned(), HfRefKind::Branch),
+            ("feat".to_owned(), HfRefKind::Branch),
             ("main".to_owned(), HfRefKind::Branch),
             ("v1".to_owned(), HfRefKind::Tag),
         ]
     );
 
-    // The sweep: ty completed, unreferenced; an open upload of the same oid
-    // keeps it referenced.
+    // The sweep: tb completed, its object committed; ty completed,
+    // unreferenced; an open upload of ty's oid leaves ty for a later pass,
+    // or its content would outlive both rows.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let items = s.sweepable_uploads(R, Duration::ZERO, 10).await.unwrap();
-    assert_eq!(items.len(), 1);
+    let swept = |items: Vec<batlehub_core::ports::HfSweepItem>| {
+        items
+            .into_iter()
+            .map(|i| (i.token.token_hash, i.referenced))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        (items[0].token.token_hash.as_str(), items[0].referenced),
-        ("ty", false)
+        swept(s.sweepable_uploads(R, Duration::ZERO, 10).await.unwrap()),
+        [("tb".to_owned(), true), ("ty".to_owned(), false)]
     );
     assert!(s
         .issue_upload_tokens(R, &[issue("ty2", &y, "bob")], 64)
         .await
         .unwrap());
-    let items = s.sweepable_uploads(R, Duration::ZERO, 10).await.unwrap();
-    assert!(items[0].referenced);
+    assert_eq!(
+        swept(s.sweepable_uploads(R, Duration::ZERO, 10).await.unwrap()),
+        [("tb".to_owned(), true)]
+    );
     assert!(s
         .sweepable_uploads(R, Duration::from_secs(3600), 10)
         .await
         .unwrap()
         .is_empty());
+    assert!(s.delete_upload_token("tb").await.unwrap());
     s.delete_upload_token("ty").await.unwrap();
     assert!(s.upload_token("ty").await.unwrap().is_none());
     // Nothing of this registry has expired.
@@ -428,6 +503,16 @@ async fn deletion(s: &dyn HuggingfaceRepoStore) {
             (own.clone(), String::new(), 0, false),
         ]
     );
+
+    // The same name and object deleted in another registry: released too.
+    const E: &str = "hfe";
+    let w = write(None, file_tree("f.bin", b"f", &own), "initial", &[&own]);
+    assert!(s.create_repository(E, &repo("org/a"), &w).await.unwrap());
+    assert!(s.delete_repository(E, "org/a").await.unwrap().is_some());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let released = s.sweepable_uploads(E, Duration::ZERO, 10).await.unwrap();
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].token.oid, own);
 }
 
 #[tokio::test]
@@ -457,6 +542,49 @@ async fn the_postgres_store_behaves_the_same_and_expires_tokens() {
     let s = PgHuggingfaceRepoStore::new(pool.clone());
     behaviour(&s).await;
     deletion(&s).await;
+
+    // The sweep's lock is one pass's: held while it runs, gone with it even
+    // when the pass is dropped half-way.
+    let key = batlehub_core::services::HF_SWEEP_LEADER_KEY ^ i64::from(std::process::id());
+    let mut nested = None;
+    let won = lead_once(&pool, key, async {
+        nested = Some(lead_once(&pool, key, async {}).await.unwrap());
+    })
+    .await
+    .unwrap();
+    assert_eq!((won, nested), (true, Some(false)));
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(200),
+        lead_once(&pool, key, std::future::pending()),
+    )
+    .await;
+    assert!(dropped.is_err());
+    // The pool rolls the dropped transaction back as it takes the
+    // connection back, a moment later.
+    let mut again = false;
+    for _ in 0..40 {
+        again = lead_once(&pool, key, async {}).await.unwrap();
+        if again {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(again, "the dropped pass's lock was given back");
+
+    // A reservation of bytes alone records and gives back no package.
+    use batlehub_core::ports::QuotaRepository;
+    let quota = batlehub_adapters::db::PgQuotaRepository::new(pool.clone());
+    quota
+        .try_record_usage("alice", R, (10, 0), None, Some(0))
+        .await
+        .unwrap();
+    quota
+        .try_record_usage("alice", R, (5, 1), None, None)
+        .await
+        .unwrap();
+    quota.revoke_usage("alice", R, (4, 0)).await.unwrap();
+    let u = quota.get_usage("alice", R).await.unwrap();
+    assert_eq!((u.bytes_published, u.packages_count), (11, 1));
 
     // Expiry is on the database's clock: age ty2 past the idle window.
     sqlx::query("UPDATE hf_upload_tokens SET last_part_at = NOW() - INTERVAL '7 hours'")

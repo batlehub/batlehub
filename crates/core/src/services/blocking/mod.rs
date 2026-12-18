@@ -835,6 +835,9 @@ pub fn normalize(kind: RegistryKind, version: &str) -> Cow<'_, str> {
         // selects any of them from the index.
         RegistryKind::Helm => crate::services::protocols::helm::canonical_version(version)
             .map_or(Cow::Borrowed(version), Cow::Owned),
+        RegistryKind::Huggingface => Cow::Borrowed(
+            crate::services::protocols::huggingface::canonical_ref(version.trim()),
+        ),
         _ => Cow::Borrowed(version),
     }
 }

@@ -424,6 +424,28 @@ impl AuditTrailStore for PgPackageRepository {
     }
 }
 
+/// Run `work` if this replica wins the advisory lock `key` for it, under a
+/// transaction-scoped lock: the transaction ends with `work` or with the
+/// future dropped, and the lock with it, so a pooled connection never keeps
+/// it. `false` when another replica holds it.
+pub async fn lead_once(
+    pool: &PgPool,
+    key: i64,
+    work: impl std::future::Future<Output = ()>,
+) -> Result<bool, CoreError> {
+    let mut tx = pool.begin().await.db_err()?;
+    let won: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await
+        .db_err()?;
+    if won {
+        work.await;
+    }
+    tx.rollback().await.db_err()?;
+    Ok(won)
+}
+
 /// A PostgreSQL advisory lock held on a dedicated connection: whoever holds
 /// it is the leader until the connection drops.
 pub struct PgAdvisoryLeader {

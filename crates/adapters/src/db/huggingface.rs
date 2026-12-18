@@ -7,12 +7,14 @@
 //! holder whose lease was taken over writes nothing, and the row lock keeps a
 //! takeover from interleaving with a page.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
 use batlehub_core::error::CoreError;
+use batlehub_core::ports::{chunk_hashes_in, XetChunkRange, MAX_TERM_BLOCKS};
 use batlehub_core::ports::{
     HfCasToken, HfCommit, HfCommitOutcome, HfCommitWrite, HfFilePass, HfGitEntry, HfHostedRef,
     HfIntegrityRow, HfPassOrigin, HfPassVerdict, HfRefKind, HfRepository, HfSweepItem, HfTreeEntry,
@@ -420,17 +422,24 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         self.hosted_get_commit(registry, repository, sha).await
     }
 
-    async fn get_tree(&self, registry: &str, sha: &str) -> Result<Vec<HfGitEntry>, CoreError> {
-        self.hosted_get_tree(registry, sha).await
+    async fn get_tree(
+        &self,
+        registry: &str,
+        repository: &str,
+        sha: &str,
+    ) -> Result<Vec<HfGitEntry>, CoreError> {
+        self.hosted_get_tree(registry, repository, sha).await
     }
 
     async fn get_tree_entry(
         &self,
         registry: &str,
+        repository: &str,
         tree: &str,
         name: &str,
     ) -> Result<Option<HfGitEntry>, CoreError> {
-        self.hosted_get_tree_entry(registry, tree, name).await
+        self.hosted_get_tree_entry(registry, repository, tree, name)
+            .await
     }
 
     async fn list_refs(
@@ -545,7 +554,7 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
             .await
     }
 
-    async fn delete_upload_token(&self, token_hash: &str) -> Result<(), CoreError> {
+    async fn delete_upload_token(&self, token_hash: &str) -> Result<bool, CoreError> {
         self.hosted_delete_upload_token(token_hash).await
     }
 
@@ -908,12 +917,16 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
     ) -> Result<(), CoreError> {
         sqlx::query(
             "INSERT INTO hf_xet_terms (registry, file_hash, block, terms)
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+             SELECT $1, $2, $3, $4
+              WHERE (SELECT count(*) FROM hf_xet_terms
+                      WHERE registry = $1 AND file_hash = $2) < $5
+             ON CONFLICT DO NOTHING",
         )
         .bind(registry)
         .bind(file_hash)
         .bind(block)
         .bind(terms)
+        .bind(i64::from(MAX_TERM_BLOCKS))
         .execute(&self.pool)
         .await
         .db_err()?;
@@ -950,6 +963,70 @@ impl HuggingfaceRepoStore for PgHuggingfaceRepoStore {
         .fetch_all(&self.pool)
         .await
         .db_err()
+    }
+
+    async fn put_xet_chunk_hashes(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        (xorb, first): (&str, u32),
+        hashes: &[u8],
+    ) -> Result<(), CoreError> {
+        sqlx::query(
+            "INSERT INTO hf_xet_chunk_hashes AS h (registry, xorb, first_chunk, file_hash, hashes)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (registry, xorb, first_chunk, file_hash) DO UPDATE
+                 SET hashes = EXCLUDED.hashes
+                 WHERE length(EXCLUDED.hashes) > length(h.hashes)",
+        )
+        .bind(registry)
+        .bind(xorb)
+        .bind(i64::from(first))
+        .bind(file_hash)
+        .bind(hashes)
+        .execute(&self.pool)
+        .await
+        .db_err()?;
+        Ok(())
+    }
+
+    async fn xet_chunk_hashes(
+        &self,
+        registry: &str,
+        xorb: &str,
+        chunks: XetChunkRange,
+    ) -> Result<HashMap<u32, [u8; 32]>, CoreError> {
+        let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT first_chunk, hashes FROM hf_xet_chunk_hashes
+              WHERE registry = $1 AND xorb = $2
+                AND first_chunk < $4 AND first_chunk + length(hashes) / 32 > $3",
+        )
+        .bind(registry)
+        .bind(xorb)
+        .bind(i64::from(chunks.start))
+        .bind(i64::from(chunks.end))
+        .fetch_all(&self.pool)
+        .await
+        .db_err()?;
+        Ok(chunk_hashes_in(
+            rows.into_iter()
+                .filter_map(|(first, h)| Some((u32::try_from(first).ok()?, h))),
+            chunks,
+        ))
+    }
+
+    async fn delete_xet_chunk_hashes(
+        &self,
+        registry: &str,
+        file_hash: &str,
+    ) -> Result<(), CoreError> {
+        sqlx::query("DELETE FROM hf_xet_chunk_hashes WHERE registry = $1 AND file_hash = $2")
+            .bind(registry)
+            .bind(file_hash)
+            .execute(&self.pool)
+            .await
+            .db_err()?;
+        Ok(())
     }
 }
 

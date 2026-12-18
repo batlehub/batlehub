@@ -32,6 +32,7 @@ use crate::ports::{
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
+use crate::services::protocols::huggingface::xet_hash;
 use crate::services::signed_url::XorbUrl;
 use crate::services::transfer_budget::{TransferClass, SLOW_PEER};
 
@@ -229,6 +230,22 @@ impl ProxyService {
         Ok(row)
     }
 
+    /// The identity `registry` issued `token` to, within a xorb URL's grace;
+    /// `None` for a token it did not issue. Read by the auth middleware, so
+    /// the user block and the rate limit see the holder and not an anonymous
+    /// caller.
+    pub async fn hf_cas_identity(
+        &self,
+        registry: &str,
+        token: &str,
+    ) -> Result<Option<crate::entities::Identity>, CoreError> {
+        match self.cas_row(registry, token, XORB_URL_TTL).await {
+            Ok(row) => Ok(Some(row.identity)),
+            Err(XetError::Core(e)) => Err(e),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// `v2/reconstructions/{file_hash}` for the holder of `token`: one block
     /// (`range`) of the file, its xorb ranges rewritten under `cas_base`
     /// (`{registry base}/_xet`). Returns the document and the file's size.
@@ -270,8 +287,9 @@ impl ProxyService {
         }
         let index = self.hot.read().await.huggingface_tree_index.clone();
         let hub = HubOf(std::sync::Arc::clone(&commit.client));
+        let who = row.identity.user_id.as_deref().unwrap_or("anonymous");
         let (found, settled) = index
-            .lookup_xet(&hub, registry, &commit.name, &row.commit, file_hash)
+            .lookup_xet(&hub, (registry, &commit.name, &row.commit), file_hash, who)
             .await?;
         let entry = match found {
             TreeLookup::Entry(e) => e,
@@ -392,6 +410,7 @@ impl ProxyService {
                         PackageId::new(registry, "hf-xet", xorb),
                         serde_json::json!({
                             "url": fetch.url,
+                            "first": d.chunks.start,
                             "chunks": d.chunks.end.saturating_sub(d.chunks.start),
                         }),
                     );
@@ -616,48 +635,64 @@ impl ProxyService {
         who: &str,
     ) -> Result<(), XetError> {
         let leases = std::sync::Arc::clone(self.fills.leases());
-        match leases
-            .take(key, self.fills.holder())
-            .await
-            .map_err(XetError::Core)?
-        {
-            Taken::Running(state) => {
-                let mut follow = leases.follow(key, state.fill);
-                while let Some(s) = follow.next().await {
-                    match s.map_err(XetError::Core)?.phase {
-                        // The leader's refusal is this request's too: an I1
-                        // failure must not read as a range now held.
-                        Phase::Failed(e) => return Err(XetError::Core(e.to_core())),
-                        p if p.is_terminal() => break,
-                        _ => {}
+        // A second take, once, after a leader whose lease lapsed: it died.
+        for _ in 0..2 {
+            let (fill, previous) = match leases
+                .take(key, self.fills.holder())
+                .await
+                .map_err(XetError::Core)?
+            {
+                Taken::Running(state) => {
+                    let mut follow = leases.follow(key, state.fill);
+                    while let Some(s) = follow.next().await {
+                        match s.map_err(XetError::Core)?.phase {
+                            // The leader's refusal is this request's too: an
+                            // I1 failure must not read as a range now held.
+                            Phase::Failed(e) => return Err(XetError::Core(e.to_core())),
+                            p if p.is_terminal() => return Ok(()),
+                            _ => {}
+                        }
                     }
-                }
-                Ok(())
-            }
-            Taken::Started { fill, previous } => {
-                if let Some((prev, n)) = previous {
-                    let staged = fill_staging_key(prev, key);
-                    if let Err(e) = self.storage.delete_segments(&staged, n).await {
-                        tracing::warn!(key, error = %e, "xet: a dead staging was not deleted");
+                    if self.storage.exists(key).await.map_err(XetError::Core)? {
+                        return Ok(());
                     }
+                    continue;
                 }
-                let staged = fill_staging_key(fill, key);
-                let result = self
-                    .hf_xet_fill(registry, (xorb, range), (key, &staged, fill), who)
-                    .await;
-                let phase = match &result {
-                    Ok(()) => Phase::Done,
-                    Err(XetError::Core(e)) => Phase::Failed(FillError::from(e)),
-                    Err(_) => Phase::Failed(FillError::from(&CoreError::access_denied(
-                        "xorb range refused",
-                    ))),
-                };
-                if let Err(e) = leases.finish(key, fill, phase).await {
-                    tracing::warn!(key, error = %e, "xet: the range's lease was not ended");
+                Taken::Started { fill, previous } => (fill, previous),
+            };
+            if let Some((prev, n)) = previous {
+                let staged = fill_staging_key(prev, key);
+                if let Err(e) = self.storage.delete_segments(&staged, n).await {
+                    tracing::warn!(key, error = %e, "xet: a dead staging was not deleted");
                 }
-                result
             }
+            let staged = fill_staging_key(fill, key);
+            // The lease lives through the permit wait and a slow range, so
+            // followers keep following.
+            let _beat = StopBeat(super::fill::spawn_heartbeat(
+                std::sync::Arc::clone(&leases),
+                key.to_owned(),
+                fill,
+                std::sync::Arc::default(),
+            ));
+            let result = self
+                .hf_xet_fill(registry, (xorb, range), (key, &staged, fill), who)
+                .await;
+            let phase = match &result {
+                Ok(()) => Phase::Done,
+                Err(XetError::Core(e)) => Phase::Failed(FillError::from(e)),
+                Err(_) => Phase::Failed(FillError::from(&CoreError::access_denied(
+                    "xorb range refused",
+                ))),
+            };
+            if let Err(e) = leases.finish(key, fill, phase).await {
+                tracing::warn!(key, error = %e, "xet: the range's lease was not ended");
+            }
+            return result;
         }
+        Err(XetError::Core(CoreError::TransferBusy(
+            "the fill of this xorb range stopped; retry shortly".to_owned(),
+        )))
     }
 
     async fn hf_xet_fill(
@@ -684,14 +719,26 @@ impl ProxyService {
                 )
             })?;
         let extra = &record.metadata.extra;
-        let (Some(url), Some(chunks)) = (
+        let field = |k: &str| extra.get(k).and_then(serde_json::Value::as_u64);
+        let (Some(url), Some(first), Some(chunks)) = (
             extra.get("url").and_then(serde_json::Value::as_str),
-            extra.get("chunks").and_then(serde_json::Value::as_u64),
+            field("first").and_then(|f| u32::try_from(f).ok()),
+            field("chunks").and_then(|c| u32::try_from(c).ok()),
         ) else {
             return Err(XetError::Core(CoreError::Cache(
                 "a xorb URL record is malformed".to_owned(),
             )));
         };
+        // §14 q63: the chunks a pass verified are checked against it.
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let chunks = XetChunkRange {
+            start: first,
+            end: first.saturating_add(chunks),
+        };
+        let verified = store
+            .xet_chunk_hashes(registry, xorb, chunks)
+            .await
+            .map_err(XetError::Core)?;
         let _permit = self
             .fills
             .budget()
@@ -714,7 +761,13 @@ impl ProxyService {
         };
         let mut written = 0u32;
         let staged_result = self
-            .stage_checked(stream, (key, staged, fill), range, chunks, &mut written)
+            .stage_checked(
+                stream,
+                (key, staged, fill),
+                (range, chunks),
+                &verified,
+                &mut written,
+            )
             .await;
         match staged_result {
             Ok(outcome) => {
@@ -761,13 +814,15 @@ impl ProxyService {
 
     /// Write `stream` to 8 MiB segments of `staged`, I1 checked chunk by
     /// chunk as it arrives; `Err` on any malformed chunk, on a length other
-    /// than the range's, or on a chunk count other than the reconstruction's.
+    /// than the range's, on a chunk count other than the reconstruction's
+    /// (`chunks`), or on a chunk whose hash differs from the one a pass
+    /// verified (`verified`, by chunk index in the xorb).
     async fn stage_checked(
         &self,
         mut stream: ByteStream,
         (key, staged, fill): (&str, &str, crate::ports::FillId),
-        range: XetHttpRange,
-        chunks: u64,
+        (range, chunks): (XetHttpRange, XetChunkRange),
+        verified: &std::collections::HashMap<u32, [u8; 32]>,
         written: &mut u32,
     ) -> Result<StoreOutcome, XetError> {
         let leases = self.fills.leases();
@@ -793,7 +848,23 @@ impl ProxyService {
                 })?;
             let Some(piece) = next else { break };
             let mut piece = piece.map_err(XetError::Core)?;
-            checker.feed(&piece).map_err(|e| i1(e.to_string()))?;
+            let mut differs = None;
+            checker
+                .feed_each(&piece, |idx, chunk| {
+                    let at = chunks.start.saturating_add(idx as u32);
+                    if verified
+                        .get(&at)
+                        .is_some_and(|h| *h != xet_hash::chunk_hash(chunk))
+                    {
+                        differs.get_or_insert(at);
+                    }
+                })
+                .map_err(|e| i1(e.to_string()))?;
+            if let Some(at) = differs {
+                return Err(i1(format!(
+                    "chunk {at} does not hash to the one a file pass verified"
+                )));
+            }
             sha.update(&piece);
             total += piece.len() as u64;
             while !piece.is_empty() {
@@ -831,15 +902,25 @@ impl ProxyService {
         if total != range.length() {
             return Err(i1(format!("{total} bytes, not {}", range.length())));
         }
-        if u64::from(n) != chunks {
+        let want = chunks.end - chunks.start;
+        if n != want {
             return Err(i1(format!(
-                "{n} chunks, not the {chunks} its reconstruction names"
+                "{n} chunks, not the {want} its reconstruction names"
             )));
         }
         Ok(StoreOutcome {
             content_hash: hex::encode(sha.finalize()),
             size: total,
         })
+    }
+}
+
+/// Stops a fill lease's heartbeat when the fill ends, however it ends.
+struct StopBeat(tokio::task::AbortHandle);
+
+impl Drop for StopBeat {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

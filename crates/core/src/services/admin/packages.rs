@@ -8,6 +8,21 @@ use crate::entities::{
 use crate::error::CoreError;
 
 impl AdminService {
+    /// `pkg` under the name its registry's read path judges, so a block
+    /// typed in another spelling (`Acme/Model` on a Hugging Face registry)
+    /// is not one no request ever matches.
+    async fn canonical(&self, pkg: &PackageId) -> PackageId {
+        let Some(hot) = &self.hot else {
+            return pkg.clone();
+        };
+        let kind = hot.read().await.grants.get(&pkg.registry).map(|g| g.kind);
+        let mut pkg = pkg.clone();
+        if let Some(kind) = kind {
+            pkg.name = kind.canonical_package_name(&pkg.name).into_owned();
+        }
+        pkg
+    }
+
     pub async fn block_package(
         &self,
         pkg: &PackageId,
@@ -15,6 +30,7 @@ impl AdminService {
         by_identity: &Identity,
         net: &CallerNet,
     ) -> Result<(), CoreError> {
+        let pkg = &self.canonical(pkg).await;
         let blocked_by = by_identity
             .user_id
             .clone()
@@ -47,6 +63,7 @@ impl AdminService {
         by_identity: &Identity,
         net: &CallerNet,
     ) -> Result<(), CoreError> {
+        let pkg = &self.canonical(pkg).await;
         self.repo.set_status(pkg, PackageStatus::Available).await?;
 
         self.record_admin_action(Some(pkg.clone()), AccessAction::Unblock, by_identity, net)

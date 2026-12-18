@@ -58,11 +58,11 @@ impl QuotaRepository for InMemoryQuotaRepository {
         Ok(())
     }
 
-    async fn try_record_publish(
+    async fn try_record_usage(
         &self,
         user_id: &str,
         registry: &str,
-        bytes: u64,
+        (bytes, packages): (u64, u32),
         max_bytes: Option<u64>,
         max_packages: Option<u32>,
     ) -> Result<QuotaOutcome, CoreError> {
@@ -75,7 +75,7 @@ impl QuotaRepository for InMemoryQuotaRepository {
             .or_insert_with(|| zero_usage(user_id, registry));
 
         let new_bytes = entry.bytes_published.saturating_add(bytes);
-        let new_packages = entry.packages_count.saturating_add(1);
+        let new_packages = entry.packages_count.saturating_add(packages);
 
         let exceeded = max_bytes.is_some_and(|max| new_bytes > max)
             || max_packages.is_some_and(|max| new_packages > max);
@@ -96,18 +96,18 @@ impl QuotaRepository for InMemoryQuotaRepository {
         })
     }
 
-    async fn revoke_publish(
+    async fn revoke_usage(
         &self,
         user_id: &str,
         registry: &str,
-        bytes: u64,
+        (bytes, packages): (u64, u32),
     ) -> Result<(), CoreError> {
         let mut map = self.data.write().await;
         let entry = map
             .entry((user_id.to_owned(), registry.to_owned()))
             .or_insert_with(|| zero_usage(user_id, registry));
         entry.bytes_published = entry.bytes_published.saturating_sub(bytes);
-        entry.packages_count = entry.packages_count.saturating_sub(1);
+        entry.packages_count = entry.packages_count.saturating_sub(packages);
         Ok(())
     }
 

@@ -119,7 +119,7 @@ impl LocalRegistryService {
 
     /// What `create` checks before anything else: the name, the grant to
     /// publish it, its tombstone (RFC 0016: a deleted repository's name stays
-    /// spent). `true` when the repository already exists here, so a hybrid
+    /// spent), the namespace and the repository's owners. `true` when the repository already exists here, so a hybrid
     /// registry's claim check (§5.7), which runs between this and
     /// [`Self::hf_create_repo`], is skipped for `create_repo(exist_ok=True)`.
     pub async fn hf_create_precheck(
@@ -129,6 +129,12 @@ impl LocalRegistryService {
         identity: &Identity,
     ) -> Result<bool, CoreError> {
         super::validate_package_name(name)?;
+        if name != name.to_ascii_lowercase() {
+            return Err(CoreError::InvalidInput(format!(
+                "'{name}': a hosted repository is named in lower case, as the Hub matches \
+                 a name whatever its case"
+            )));
+        }
         self.authorize_write(registry, name, "", identity, Action::ReleasesPublish)
             .await?;
         if identity.user_id.is_none() {
@@ -148,7 +154,23 @@ impl LocalRegistryService {
                 ts.deleted_at.format("%Y-%m-%d")
             )));
         }
+        self.hf_owner_gate(registry, name, identity).await?;
         self.hf_is_hosted(registry, name).await
+    }
+
+    /// The namespace and the owners of `name` (RFC 0058 §16): the creator
+    /// owns a hosted repository, and only an owner (or an administrator, as
+    /// for a delete) writes to it.
+    pub(super) async fn hf_owner_gate(
+        &self,
+        registry: &str,
+        name: &str,
+        identity: &Identity,
+    ) -> Result<(), CoreError> {
+        if identity.is_admin() {
+            return Ok(());
+        }
+        self.check_name_publishable(registry, name, identity).await
     }
 
     /// Whether `name` was created on `registry`, deleted since or not: on a
@@ -194,17 +216,49 @@ impl LocalRegistryService {
             return Ok(false);
         };
         for t in open {
-            if let Err(e) = self
-                .storage
-                .delete_segments(&t.staging_key, super::hf_part_count(t.size))
-                .await
-            {
-                tracing::warn!(registry, error = %e, "huggingface delete: staging not deleted");
-            }
-            self.hf_refund(registry, &t.publisher, t.reserved_bytes)
-                .await;
+            self.hf_release_open(&t).await;
         }
         Ok(true)
+    }
+
+    /// A hosted repository created `private` (RFC 0058 §16): readable by an
+    /// administrator, an owner, or a grant written on the repository itself,
+    /// as a `private` package is; never by an inherited read.
+    pub(super) async fn hf_check_private(
+        &self,
+        registry: &str,
+        name: &str,
+        identity: &Identity,
+    ) -> Result<(), CoreError> {
+        if identity.is_admin() || !self.hot.read().await.huggingface.contains_key(registry) {
+            return Ok(());
+        }
+        let private = self
+            .hf_store()
+            .await
+            .repository(registry, name)
+            .await?
+            .is_some_and(|r| r.private);
+        if !private {
+            return Ok(());
+        }
+        if let Some(ownership) = &self.ownership {
+            if !ownership.list_owners(registry, name).await?.is_empty()
+                && ownership.can_publish(registry, name, identity).await?
+            {
+                return Ok(());
+            }
+        }
+        if self
+            .authorizer()
+            .subject_holds_local_read_grant(registry, name, identity)
+            .await?
+        {
+            return Ok(());
+        }
+        Err(CoreError::credential_denied(
+            "repository is private; only its owners and grants written on it read it",
+        ))
     }
 
     /// Whether `identity` may create a name the Hub has
@@ -312,6 +366,7 @@ impl LocalRegistryService {
             }],
             objects: vec![HfHeldObject { sha256, size }],
             idempotency_key: "initial".to_owned(),
+            publisher: principal.to_owned(),
         };
         let repository = HfRepository {
             repository: name.to_owned(),
@@ -319,7 +374,14 @@ impl LocalRegistryService {
             private,
             created_at: now,
         };
-        store.create_repository(registry, &repository, &write).await
+        let created = store
+            .create_repository(registry, &repository, &write)
+            .await?;
+        // The creator owns it, as a first publish owns a package: every later
+        // commit, ref and delete asks `can_publish`.
+        self.register_initial_owner(created, registry, name, identity)
+            .await;
+        Ok(created)
     }
 
     /// `POST …/branch/{name}` (`at` the client's `startingPoint`, else
@@ -336,6 +398,7 @@ impl LocalRegistryService {
         super::validate_package_name(name)?;
         self.authorize_write(registry, name, "", identity, Action::ReleasesPublish)
             .await?;
+        self.hf_owner_gate(registry, name, identity).await?;
         validate_ref_name(ref_name)?;
         let store = self.hf_store().await;
         if store.repository(registry, name).await?.is_none() {
@@ -506,20 +569,21 @@ impl LocalRegistryService {
     /// and only the first is an answer.
     async fn hf_tree(
         store: &dyn HuggingfaceRepoStore,
-        registry: &str,
+        (registry, name): (&str, &str),
         sha: &str,
     ) -> Result<Vec<HfGitEntry>, CoreError> {
-        let entries = store.get_tree(registry, sha).await?;
+        let entries = store.get_tree(registry, name, sha).await?;
         if entries.is_empty() && sha != git::EMPTY_TREE {
             return Err(CoreError::Database(format!("tree {sha} is missing")));
         }
         Ok(entries)
     }
 
-    /// The entry at `path` of the tree `root`, a segment at a time.
+    /// The entry at `path` of the tree `root` of repository `name`, a
+    /// segment at a time.
     pub async fn hf_hosted_entry(
         &self,
-        registry: &str,
+        (registry, name): (&str, &str),
         root: &str,
         path: &str,
     ) -> Result<Option<HfGitEntry>, CoreError> {
@@ -527,7 +591,7 @@ impl LocalRegistryService {
         let mut tree = root.to_owned();
         let mut segments = path.split('/').peekable();
         while let Some(seg) = segments.next() {
-            let Some(entry) = store.get_tree_entry(registry, &tree, seg).await? else {
+            let Some(entry) = store.get_tree_entry(registry, name, &tree, seg).await? else {
                 return Ok(None);
             };
             if segments.peek().is_none() {
@@ -550,21 +614,21 @@ impl LocalRegistryService {
     /// than one request should walk.
     pub async fn hf_hosted_listing(
         &self,
-        registry: &str,
+        (registry, name): (&str, &str),
         root: &str,
         dir: Option<&str>,
         recursive: bool,
     ) -> Result<Option<Vec<HfHostedEntry>>, CoreError> {
         let start = match dir {
             None => root.to_owned(),
-            Some(dir) => match self.hf_hosted_entry(registry, root, dir).await? {
+            Some(dir) => match self.hf_hosted_entry((registry, name), root, dir).await? {
                 Some(e) if e.file.is_none() => e.oid,
                 _ => return Ok(None),
             },
         };
         let store = self.hf_store().await;
         let mut out = Vec::new();
-        let first = Self::hf_tree(store.as_ref(), registry, &start).await?;
+        let first = Self::hf_tree(store.as_ref(), (registry, name), &start).await?;
         // Depth first, so a directory's contents follow it.
         let mut stack = vec![(
             dir.map(|d| format!("{d}/")).unwrap_or_default(),
@@ -587,7 +651,7 @@ impl LocalRegistryService {
                 )));
             }
             if let Some(sub) = sub {
-                let entries = Self::hf_tree(store.as_ref(), registry, &sub).await?;
+                let entries = Self::hf_tree(store.as_ref(), (registry, name), &sub).await?;
                 stack.push((format!("{path}/"), entries.into_iter()));
             }
         }

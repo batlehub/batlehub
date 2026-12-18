@@ -91,7 +91,10 @@ impl Transfer {
             .http
             .basic_auth_get(&self.basic_auth, &self.url)
             .header(reqwest::header::ACCEPT_ENCODING, "identity");
-        if self.offset > 0 {
+        // `If-Range` without `Range` is ignored (RFC 9110 §13.1.5): a leg cut
+        // before its first byte asks `bytes=0-`, so the answer is still a
+        // `206` the validator vouches for.
+        if self.offset > 0 || self.validator.is_some() {
             req = req.header(reqwest::header::RANGE, format!("bytes={}-", self.offset));
         }
         if let Some(v) = &self.validator {
@@ -288,10 +291,19 @@ pub(super) fn refusal(resp: &reqwest::Response) -> HfError {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.chars().take(ERROR_HEADER_MAX).collect())
     };
+    let status = resp.status().as_u16();
+    let rate_limit = match status {
+        429 => ["retry-after", "ratelimit", "ratelimit-policy"]
+            .into_iter()
+            .filter_map(|n| Some((n.to_owned(), header(n)?)))
+            .collect(),
+        _ => Vec::new(),
+    };
     HfError::Upstream(HfUpstreamRefusal {
-        status: resp.status().as_u16(),
+        status,
         error_code: header("x-error-code"),
         error_message: header("x-error-message"),
+        rate_limit,
     })
 }
 
@@ -538,6 +550,7 @@ impl HuggingfaceUpstream for HuggingfaceRegistryClient {
             branches: convert(view.branches),
             tags: convert(view.tags),
             pull_requests: convert(view.pull_requests),
+            converts: convert(view.converts),
             document,
         })
     }
@@ -836,8 +849,8 @@ mod readme_tests {
 
 #[async_trait]
 impl ForgeRegistry for HuggingfaceRegistryClient {
-    /// Tag, then branch (a pull request's `refs/pr/N` counts as one), from
-    /// one `refs` read. A ref is matched by its short name or its full one.
+    /// Tag, then branch (a pull request's `refs/pr/N` and a convert's
+    /// `refs/convert/parquet` count as one), from one `refs` read. A ref is matched by its short name or its full one.
     async fn resolve_ref(
         &self,
         owner_repo: &str,
@@ -867,7 +880,10 @@ impl ForgeRegistry for HuggingfaceRegistryClient {
         };
         let (kind, sha) = if let Some(sha) = find(&refs.tags) {
             (RefKind::Tag, sha)
-        } else if let Some(sha) = find(&refs.branches).or_else(|| find(&refs.pull_requests)) {
+        } else if let Some(sha) = find(&refs.branches)
+            .or_else(|| find(&refs.pull_requests))
+            .or_else(|| find(&refs.converts))
+        {
             (RefKind::Branch, sha)
         } else {
             return Err(CoreError::NotFound(format!(

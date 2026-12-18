@@ -575,12 +575,46 @@ impl ProxyService {
             .await?;
         let fetched = client.fetch_artifact_from(&req.package_id, from).await?;
         let mut left = limit.saturating_sub(from);
+        // §5.3 L5: the client pulls this stream, so a client that stops
+        // reading would hold the permit for as long as its connection lives.
+        // A watchdog holds it instead and lets it go when fewer than 8 MiB
+        // were read in 120 s; the stream then ends on its next poll.
+        let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        {
+            let (read, cut) = (Arc::clone(&read), Arc::clone(&cut));
+            tokio::spawn(async move {
+                let _held = permit;
+                tokio::pin!(gone);
+                let mut mark = 0u64;
+                loop {
+                    tokio::select! {
+                        _ = &mut gone => return,
+                        () = tokio::time::sleep(SLOW_PEER) => {}
+                    }
+                    let now = read.load(std::sync::atomic::Ordering::Relaxed);
+                    if now < mark.saturating_add(PERMIT_BYTES) {
+                        cut.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    mark = now;
+                }
+            });
+        }
         Ok(Box::pin(fetched.stream.map(move |chunk| {
-            let _held = &permit;
+            let _alive = &alive;
+            if cut.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(CoreError::Registry(format!(
+                    "the client read less than {PERMIT_BYTES} bytes in {} s; the ranged read was cut",
+                    SLOW_PEER.as_secs()
+                )));
+            }
             let b = chunk?;
             left = left.checked_sub(b.len() as u64).ok_or_else(|| {
                 CoreError::Registry("ranged read exceeds the artifact size limit".to_owned())
             })?;
+            read.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
             Ok(b)
         })))
     }
@@ -602,8 +636,8 @@ impl ProxyService {
                 && c.bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })?;
-        // The blob may be another registry's, fetched under a higher limit:
-        // above this one's, the fill refuses it as it would any other.
+        // The storage links only onto this registry's own keys of this size;
+        // above the limit, the fill refuses it as it would any other.
         let size = metadata
             .extra
             .get("size")?
@@ -862,12 +896,10 @@ impl ProxyService {
             return Ok(());
         }
         match metadata.checksum.as_deref() {
-            // An unparseable checksum verifies nothing, so `require_metadata`
-            // treats it as absent; otherwise the verifier logs and counts it.
-            Some(c)
-                if crate::services::integrity::parse_expected(c).is_some()
-                    || !integrity.require_metadata =>
-            {
+            // A checksum the stream cannot check verifies nothing, so
+            // `require_metadata` treats it as absent; otherwise the verifier
+            // logs and counts it.
+            Some(c) if checksum_verifier(metadata, c).is_some() || !integrity.require_metadata => {
                 return Ok(())
             }
             _ => {}
@@ -1092,13 +1124,26 @@ fn build_artifact_verifier(
         return None;
     }
     let checksum = metadata.checksum.as_deref()?;
-    match StreamingVerifier::new(checksum) {
+    match checksum_verifier(metadata, checksum) {
         Some(v) => Some(v),
         None => {
             metrics::counter!("batlehub_integrity_checks_total", "registry" => registry_label.clone(), "outcome" => "unparseable").increment(1);
             tracing::warn!(registry = %registry_name, key = %artifact_key, checksum = checksum, "advertised checksum could not be parsed; skipping verification");
             None
         }
+    }
+}
+
+/// The streaming verifier of `checksum`: a `gitsha1-` one (a Hub file outside
+/// LFS) hashes its length first, so it needs the size its metadata carries.
+fn checksum_verifier(metadata: &PackageMetadata, checksum: &str) -> Option<StreamingVerifier> {
+    match metadata
+        .extra
+        .get("size")
+        .and_then(serde_json::Value::as_u64)
+    {
+        Some(len) => StreamingVerifier::with_len(checksum, len),
+        None => StreamingVerifier::new(checksum),
     }
 }
 

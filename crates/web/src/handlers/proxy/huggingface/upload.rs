@@ -51,7 +51,11 @@ fn upload_fail(e: CoreError) -> Fail {
 }
 
 /// The body, refused past `max` bytes before it is parsed.
-async fn read_bounded(mut payload: web::Payload, max: usize, what: &str) -> Result<Bytes, Fail> {
+pub(super) async fn read_bounded(
+    mut payload: web::Payload,
+    max: usize,
+    what: &str,
+) -> Result<Bytes, Fail> {
     let mut body = BytesMut::new();
     while let Some(chunk) = payload.next().await {
         let chunk = chunk.map_err(|e| AppError::bad_request(e.to_string()))?;
@@ -424,10 +428,10 @@ async fn read_part(mut payload: web::Payload, expected: u64) -> Result<Bytes, Fa
     ),
     request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "8 MiB, the last part the remainder"),
     responses(
-        (status = 200, description = "Received; `ETag` names the part in the completion", body = ProtocolDocument),
+        (status = 200, description = "Received, or a `basic` upload's one part sent again after it completed; `ETag` names the part in the completion", body = ProtocolDocument),
         (status = 400, description = "A part number or `Content-Length` this upload does not have"),
         (status = 404, description = "Unknown or expired token"),
-        (status = 409, description = "The upload is complete, or a part arrived before the one expected"),
+        (status = 409, description = "A multipart upload is complete, or a part arrived before the one expected"),
         (status = 411, description = "No `Content-Length`, or chunked"),
         (status = 422, description = "One part only, and its bytes are not the declared `oid`"),
         (status = 503, description = "Another part of this token is in flight, or the transfer budget is full; `Retry-After`"),

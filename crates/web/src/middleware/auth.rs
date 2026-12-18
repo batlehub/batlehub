@@ -255,9 +255,20 @@ where
         Box::pin(async move {
             // RFC 0058 §5.4.2: the bearer of a Xet CAS route is a CAS token,
             // which its handler checks; no provider sees it, and it is
-            // neither a rejected credential nor audited as one.
-            if crate::handlers::proxy::huggingface::xet::is_cas_path(req.path()) {
-                req.extensions_mut().insert(Identity::anonymous());
+            // neither a rejected credential nor audited as one. Its holder is
+            // the identity, so the user block and the rate limit apply.
+            let kind_of = |r: &str| {
+                req.app_data::<actix_web::web::Data<crate::RegistryMap>>()
+                    .and_then(|map| map.type_of(r))
+            };
+            if crate::handlers::proxy::huggingface::xet::is_cas_path(req.path(), kind_of) {
+                match crate::handlers::proxy::huggingface::xet::cas_identity(req.request()).await {
+                    Ok(identity) => req.extensions_mut().insert(identity),
+                    Err(e) => {
+                        let response = actix_web::ResponseError::error_response(&e);
+                        return Ok(req.into_response(response));
+                    }
+                };
                 return Ok(service.call(req).await?.map_into_boxed_body());
             }
             let raw = raw_auth_from_request(req.request());

@@ -470,6 +470,7 @@ const { stopped: pollStopped, restart: restartPoll } = usePoll(
             :version-total-pages="versionTotalPages"
             :ref-shas="refShas"
             :commit-refs="commitRefs"
+            :hub="registryType === 'huggingface'"
             :scan-unavailable="data.scan_status_unavailable === true"
             @toggle-prereleases="togglePrereleases()"
             @filter="filterVersions"

@@ -67,7 +67,7 @@ fn refs_body() -> String {
             {"name": "main", "ref": "refs/heads/main", "targetCommit": SHA},
             {"name": "v1", "ref": "refs/heads/v1", "targetCommit": SHA_B}
         ],
-        "converts": [],
+        "converts": [{"name": "parquet", "ref": "refs/convert/parquet", "targetCommit": SHA_B}],
         "tags": [{"name": "v1", "ref": "refs/tags/v1", "targetCommit": SHA}],
         "pullRequests": [{"name": "refs/pr/1", "ref": "refs/pr/1", "targetCommit": SHA_B}]
     })
@@ -110,6 +110,11 @@ async fn refs_resolve_tag_first_then_branch_and_pull_request() {
     assert_eq!((main.kind, main.sha.as_str()), (RefKind::Branch, SHA));
     let pr = c.resolve_ref("o/r", "refs/pr/1").await.unwrap();
     assert_eq!((pr.kind, pr.sha.as_str()), (RefKind::Branch, SHA_B));
+    let parquet = c.resolve_ref("o/r", "refs/convert/parquet").await.unwrap();
+    assert_eq!(
+        (parquet.kind, parquet.sha.as_str()),
+        (RefKind::Branch, SHA_B)
+    );
     assert!(matches!(
         c.resolve_ref("o/r", "nope").await,
         Err(CoreError::NotFound(_))
@@ -625,4 +630,24 @@ async fn a_ranged_fetch_asks_for_the_tail_without_a_validator() {
     let seen = seen.lock().unwrap();
     assert!(seen[0].contains("\r\nrange: bytes=5-\r\n"), "{}", seen[0]);
     assert!(!seen[0].contains("if-range"), "{}", seen[0]);
+}
+
+#[tokio::test]
+async fn a_leg_cut_before_its_first_byte_resumes_with_a_range_from_zero() {
+    let empty = Reply(
+        "HTTP/1.1 200 OK\r\netag: \"abc\"\r\ncontent-length: 10\r\nconnection: close\r\n\r\n",
+        false,
+    );
+    let whole = Reply(
+        "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-9/10\r\ncontent-length: 10\r\nconnection: close\r\n\r\nhelloworld",
+        false,
+    );
+    let (base, seen) = scripted_hub(vec![empty, whole]).await;
+    assert_eq!(
+        collect(&plain_client(&base), 0).await.unwrap(),
+        b"helloworld"
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen[1].contains("\r\nrange: bytes=0-\r\n"), "{}", seen[1]);
+    assert!(seen[1].contains("\r\nif-range: \"abc\"\r\n"), "{}", seen[1]);
 }

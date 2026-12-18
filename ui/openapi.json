@@ -7769,7 +7769,7 @@
             "description": "`catalogue:browse` required on the registry"
           },
           "404": {
-            "description": "Not a forge registry"
+            "description": "Not a forge registry, or a repository the caller may not read"
           }
         },
         "security": [
@@ -10325,7 +10325,7 @@
         },
         "responses": {
           "200": {
-            "description": "Received; `ETag` names the part in the completion",
+            "description": "Received, or a `basic` upload's one part sent again after it completed; `ETag` names the part in the completion",
             "content": {
               "application/json": {
                 "schema": {
@@ -10341,7 +10341,7 @@
             "description": "Unknown or expired token"
           },
           "409": {
-            "description": "The upload is complete, or a part arrived before the one expected"
+            "description": "A multipart upload is complete, or a part arrived before the one expected"
           },
           "411": {
             "description": "No `Content-Length`, or chunked"
@@ -13378,7 +13378,7 @@
             }
           },
           "400": {
-            "description": "A malformed line, a bad path, a tag or commit id as `rev`, or `create_pr`"
+            "description": "A malformed line, a bad path, no operation after the header, a tag or commit id as `rev`, or `create_pr`"
           },
           "403": {
             "description": "No `releases:publish`, a path the policy refuses, an `lfsFile` not uploaded by the caller nor readable, or the quota"
@@ -13399,7 +13399,7 @@
             "description": "`parentCommit` is not the branch's head"
           },
           "413": {
-            "description": "A line above 1.5 MiB, a path above 1 024 bytes, more than 100 000 operations, or more than 1 GiB of regular files"
+            "description": "A line above 1.5 MiB, a path above 1 024 bytes, more than 100 000 operations or directories, or more than 1 GiB of regular files"
           }
         },
         "security": [

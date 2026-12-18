@@ -48,6 +48,8 @@ const props = defineProps<{
   refShas: Record<string, string>;
   /** RFC 0058 §4.5: on the Hub, the refs that resolved to each commit. */
   commitRefs?: Record<string, ForgeRefDto[]>;
+  /** A Hugging Face registry: every version is a commit, held here or not. */
+  hub?: boolean;
   /** RFC 0044: the detail's scan-status batch failed. */
   scanUnavailable?: boolean;
 }>();
@@ -283,13 +285,13 @@ function gatedLabel(hub: HubCommitDto): string {
               >
                 <!-- On the Hub the version is a commit: its short SHA, the
                      full one in the title. -->
-                <span v-if="ver.hub" :title="ver.version" data-testid="commit-sha">{{
+                <span v-if="hub || ver.hub" :title="ver.version" data-testid="commit-sha">{{
                   ver.version.slice(0, 7)
                 }}</span>
                 <template v-else>{{ ver.version }}</template>
               </RouterLink>
               <span
-                v-if="ver.hub && commitRefs?.[ver.version]?.length"
+                v-if="(hub || ver.hub) && commitRefs?.[ver.version]?.length"
                 class="ml-2 text-xs text-muted-foreground"
                 data-testid="commit-refs"
                 >{{ commitRefs[ver.version].map(refLabel).join(", ") }}</span

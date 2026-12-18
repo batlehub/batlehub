@@ -132,7 +132,12 @@ pub(super) async fn revision(
     .await?;
     let files = services
         .1
-        .hf_hosted_listing(registry, &c.commit.tree, None, true)
+        .hf_hosted_listing(
+            (registry, &c.repository.repository),
+            &c.commit.tree,
+            None,
+            true,
+        )
         .await?
         .unwrap_or_default();
     let siblings: Vec<Value> = files
@@ -199,7 +204,12 @@ pub(super) async fn tree(
     let recursive = truthy(params.recursive.as_deref());
     let entries = services
         .1
-        .hf_hosted_listing(registry, &c.commit.tree, dir, recursive)
+        .hf_hosted_listing(
+            (registry, &c.repository.repository),
+            &c.commit.tree,
+            dir,
+            recursive,
+        )
         .await?
         .ok_or_else(|| {
             AppError::not_found(format!(
@@ -232,21 +242,15 @@ pub(super) async fn tree(
     let mut response = json_answer(rev, Some(&c), doc);
     let next = from.saturating_add(limit);
     if next < entries.len() {
-        let mut url = format!("{base}/api/{rt}/{id}/tree/{}", c.commit.sha);
-        if let Some(dir) = dir {
-            url.push('/');
-            url.push_str(dir);
-        }
+        let url = format!("{base}/api/{rt}/{id}/tree/{}", c.commit.sha);
         let mut q = url::form_urlencoded::Serializer::new(String::new());
         if recursive {
             q.append_pair("recursive", "true");
         }
         q.append_pair("limit", &limit.to_string());
         q.append_pair("cursor", &next.to_string());
-        let link = format!("<{url}?{}>; rel=\"next\"", q.finish());
-        response
-            .headers_mut()
-            .insert(header::LINK, header_text(&link));
+        let link = super::read::tree_next_link(url, dir, &q.finish())?;
+        response.headers_mut().insert(header::LINK, link);
     }
     Ok(response)
 }
@@ -274,7 +278,7 @@ pub(super) async fn paths_info(
     for path in paths {
         if let Some(entry) = services
             .1
-            .hf_hosted_entry(registry, &c.commit.tree, &path)
+            .hf_hosted_entry((registry, &c.repository.repository), &c.commit.tree, &path)
             .await?
         {
             found.push(entry_json(&HfHostedEntry { path, entry }));
@@ -355,7 +359,7 @@ pub(super) async fn resolve(
     };
     let entry = services
         .1
-        .hf_hosted_entry(registry, &c.commit.tree, path)
+        .hf_hosted_entry((registry, &c.repository.repository), &c.commit.tree, path)
         .await?
         .ok_or_else(missing)?;
     let Some(file) = entry.file.as_ref() else {

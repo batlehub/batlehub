@@ -1441,7 +1441,7 @@ impl RegistryClient for ChecksumRegistry {
             download_url: None,
             checksum: self.checksum.clone(),
             is_signed: None,
-            extra: serde_json::json!({}),
+            extra: serde_json::json!({"size": self.body.len()}),
             cache_control: None,
         })
     }
@@ -1590,6 +1590,39 @@ async fn integrity_mismatch_never_exposes_a_servable_key() {
         leaked.is_empty(),
         "mismatch left staging keys behind: {leaked:?}"
     );
+}
+
+fn gitsha1(data: &[u8]) -> String {
+    use base64::Engine as _;
+    use sha1::{Digest, Sha1};
+    let mut h = Sha1::new();
+    h.update(format!("blob {}\0", data.len()));
+    h.update(data);
+    format!(
+        "gitsha1-{}",
+        base64::engine::general_purpose::STANDARD.encode(h.finalize())
+    )
+}
+
+#[tokio::test]
+async fn a_gitsha1_checksum_is_verified_with_the_size_its_metadata_carries() {
+    let good = Arc::new(ChecksumRegistry {
+        checksum: Some(gitsha1(BODY)),
+        body: BODY,
+    });
+    let (svc, storage) = proxy_with_integrity("npm", good, None);
+    assert!(svc.handle(req("npm")).await.is_ok());
+    let artifact_key = format!("artifact:{}", req("npm").package_id.cache_key());
+    assert!(storage.exists(&artifact_key).await.unwrap());
+
+    let bad = Arc::new(ChecksumRegistry {
+        checksum: Some(gitsha1(b"some-other-bytes")),
+        body: BODY,
+    });
+    let (svc, storage) = proxy_with_integrity("npm", bad, None);
+    let result = svc.handle(req("npm")).await;
+    assert!(matches!(result, Err(CoreError::IntegrityFailure(_))));
+    assert!(!storage.exists(&artifact_key).await.unwrap());
 }
 
 #[tokio::test]
@@ -4721,14 +4754,14 @@ async fn a_huggingface_fill_waits_for_a_permit_and_is_refused_after_the_wait() {
 #[tokio::test]
 async fn a_joiner_takes_no_permit_and_the_fill_returns_its_own() {
     let (client, tx) = GatedRegistry::new(None);
-    let (svc, budget) = budgeted("huggingface", client.clone(), 4);
+    let (svc, budget) = budgeted("huggingface", client.clone(), 1);
     let (a, b) = (svc.clone(), svc.clone());
     let first = tokio::spawn(async move { read_all(stream_of(a.handle(req("reg")).await?)).await });
     tx.send(Ok(Bytes::from_static(b"one-"))).unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(budget.held(), 1, "the fill holds one permit");
-    // Same identity, whose quarter of 4 is 1: a joiner that took one would
-    // wait and be refused.
+    assert_eq!(budget.held(), 1, "the fill holds the only permit");
+    // The budget is full: a joiner that asked for a permit would wait and be
+    // refused, so its whole body is the proof it asked for none.
     let second =
         tokio::spawn(async move { read_all(stream_of(b.handle(req("reg")).await?)).await });
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4918,8 +4951,15 @@ async fn introspection_reads_at_most_the_scan_cap_stored_size_or_not() {
     assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), cap + MIB);
     // Under the cap: read whole.
     let (body, _) = counting(Some(2 * MIB), 2 * MIB, None);
-    let data = read(body, None, cap).await.unwrap();
+    let (data, turn) = read(body, None, cap).await.unwrap();
     assert_eq!(data.len() as u64, 2 * MIB);
+    // The next buffer waits until the bytes in hand are let go.
+    let (body, pulled) = counting(Some(2 * MIB), 2 * MIB, None);
+    let next = tokio::spawn(read(body, None, cap));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), 0);
+    drop((data, turn));
+    assert!(next.await.unwrap().is_some());
 }
 
 // ── RFC 0058 §5.3 L4: content already held is linked, not fetched ──────────
@@ -5206,4 +5246,28 @@ async fn a_range_beyond_the_fill_is_fetched_uncached_from_its_offset() {
         .unwrap();
     assert_eq!(&body[..], b"tail");
     assert_eq!(*client.from.lock().unwrap(), vec![start]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_range_beyond_the_fill_unread_by_its_client_returns_its_permit_at_120_s() {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let client = Arc::new(GatedFile {
+        body: Mutex::new(Some(rx)),
+        from: Mutex::default(),
+    });
+    let budget = crate::services::transfer_budget::TransferBudget::new(8);
+    let mut svc = proxy("hf", client, SpyRepo::new(), vec![]);
+    svc.fills = Arc::new(super::FillCoordinator::default().with_budget(Arc::clone(&budget)));
+    let start = crate::ports::FILL_SEGMENT_BYTES as u64 + 10;
+    let (response, _) = svc
+        .handle_range(req("hf"), ByteRange { start, end: None })
+        .await
+        .unwrap();
+    drop(tx);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(budget.held(), 1, "only the unread ranged read holds one");
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(budget.held(), 0);
+    let body = crate::ports::collect_byte_stream(response.into_stream().ok().unwrap()).await;
+    assert!(body.is_err(), "the cut read is no complete body");
 }

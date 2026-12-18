@@ -15,7 +15,8 @@ use batlehub_adapters::db::PgHuggingfaceRepoStore;
 use batlehub_core::entities::{Identity, Role};
 use batlehub_core::ports::{
     HfCasToken, HfFilePass, HfIntegrityState, HfPassOrigin, HfPassVerdict, HfTreeEntry,
-    HuggingfaceRepoStore, InMemoryHuggingfaceRepoStore, XORB_URL_TTL,
+    HuggingfaceRepoStore, InMemoryHuggingfaceRepoStore, XetChunkRange, MAX_TERM_BLOCKS,
+    XORB_URL_TTL,
 };
 
 const TTL: Duration = Duration::from_secs(60);
@@ -103,6 +104,55 @@ async fn behaviour(s: &dyn HuggingfaceRepoStore) {
 
     passes(s, &x1).await;
     integrity(s, &x1).await;
+    chunk_hashes(s).await;
+}
+
+/// §14 q63: each verified chunk's hash by (xorb, index), whichever file's
+/// pass recorded it, a longer run of a term replacing a shorter one, and a
+/// failed file's own deleted; a file keeps at most MAX_TERM_BLOCKS blocks.
+async fn chunk_hashes(s: &dyn HuggingfaceRepoStore) {
+    let (xorb, f1, f2) = ("9".repeat(64), "4".repeat(64), "5".repeat(64));
+    let h = |b: u8, n: usize| vec![b; 32 * n];
+    s.put_xet_chunk_hashes("hf", &f1, (&xorb, 10), &h(1, 2))
+        .await
+        .unwrap();
+    s.put_xet_chunk_hashes("hf", &f1, (&xorb, 10), &h(1, 3))
+        .await
+        .unwrap();
+    s.put_xet_chunk_hashes("hf", &f2, (&xorb, 20), &h(2, 2))
+        .await
+        .unwrap();
+    let got = s
+        .xet_chunk_hashes("hf", &xorb, XetChunkRange { start: 11, end: 21 })
+        .await
+        .unwrap();
+    let mut seen: Vec<_> = got.iter().map(|(i, h)| (*i, h[0])).collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(11, 1), (12, 1), (20, 2)]);
+    assert!(s
+        .xet_chunk_hashes("hg", &xorb, XetChunkRange { start: 0, end: 99 })
+        .await
+        .unwrap()
+        .is_empty());
+    s.delete_xet_chunk_hashes("hf", &f1).await.unwrap();
+    let left = s
+        .xet_chunk_hashes("hf", &xorb, XetChunkRange { start: 0, end: 99 })
+        .await
+        .unwrap();
+    let mut left: Vec<_> = left.into_keys().collect();
+    left.sort_unstable();
+    assert_eq!(left, [20, 21]);
+
+    let many = "6".repeat(64);
+    for b in 0..=MAX_TERM_BLOCKS {
+        s.put_xet_terms("hf", &many, &format!("{b}-{b}"), "{}")
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        s.xet_terms_of("hf", &many).await.unwrap().len(),
+        MAX_TERM_BLOCKS as usize
+    );
 }
 
 /// The console's reads of the passes (§14 q61): by the commits whose tree

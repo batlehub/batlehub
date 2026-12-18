@@ -131,6 +131,18 @@ impl RegistryClient for FakeForge {
 
 /// The app, with `min_age` on the registry's chain when given; the forge, to
 /// move a branch and count calls; the storage, to see what was cached.
+async fn fixture_with_hot() -> (
+    impl TestService,
+    Arc<FakeForge>,
+    Arc<dyn batlehub_core::ports::StorageBackend>,
+    batlehub_core::services::hot_config::HotConfigLock,
+) {
+    let parts = local_registry_app_parts(REG, "github", RegistryMode::Proxy, None);
+    let hot = parts.proxy_svc.hot.clone();
+    let (app, forge, storage) = fixture_from(parts, Default::default(), None).await;
+    (app, forge, storage, hot)
+}
+
 async fn fixture(
     policy: ForgeRefsPolicy,
     min_age: Option<Duration>,
@@ -140,6 +152,18 @@ async fn fixture(
     Arc<dyn batlehub_core::ports::StorageBackend>,
 ) {
     let parts = local_registry_app_parts(REG, "github", RegistryMode::Proxy, None);
+    fixture_from(parts, policy, min_age).await
+}
+
+async fn fixture_from(
+    parts: LocalRegistryAppParts,
+    policy: ForgeRefsPolicy,
+    min_age: Option<Duration>,
+) -> (
+    impl TestService,
+    Arc<FakeForge>,
+    Arc<dyn batlehub_core::ports::StorageBackend>,
+) {
     let forge = FakeForge::new();
     let storage = Arc::clone(&parts.proxy_svc.storage);
     {
@@ -486,4 +510,29 @@ async fn explore_refs_refuses_a_registry_the_caller_cannot_browse() {
     let (app, _forge, _storage) = fixture(Default::default(), None).await;
     let resp = get(&app, &refs_uri("not-in-the-config", REPO)).await;
     assert_eq!(resp.status(), 403);
+}
+
+#[actix_web::test]
+async fn explore_refs_of_a_sealed_repository_is_404_to_a_reader_the_seal_refuses() {
+    use batlehub_core::entities::{GrantMap, Node, Tier};
+    let (app, _forge, _storage, hot) = fixture_with_hot().await;
+    let tarball = format!("/proxy/{REG}/{REPO}/tarball/main");
+    assert_eq!(get(&app, &tarball).await.status(), 200);
+    let as_user = || {
+        TestRequest::get()
+            .uri(&refs_uri(REG, REPO))
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .to_request()
+    };
+    assert_eq!(call_service(&app, as_user()).await.status(), 200);
+    {
+        let mut hot = hot.write().await;
+        let mut grants = (**hot.grants.get(REG).expect("grants")).clone();
+        grants.namespaces.push((
+            "cli".to_owned(),
+            Node::new(Tier::Namespace, "cli", Some(GrantMap::sealed())),
+        ));
+        hot.grants.insert(REG.to_owned(), Arc::new(grants));
+    }
+    assert_eq!(call_service(&app, as_user()).await.status(), 404);
 }

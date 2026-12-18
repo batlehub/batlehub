@@ -190,10 +190,15 @@ pub async fn claim_namespace(
             .map(|g| batlehub_core::entities::namespace_separator(g.kind))
             .unwrap_or('/')
     };
+    // Stored canonical, as an attach's is: request names are read that way.
+    let prefix = map.type_of(&registry).map_or_else(
+        || body.prefix.clone(),
+        |k| k.canonical_package_name(&body.prefix).into_owned(),
+    );
     store
         .claim_namespace(TeamNamespace {
             registry,
-            prefix: body.prefix.clone(),
+            prefix,
             group_id,
             claimed_by: body.claimed_by.clone(),
             separator,
@@ -237,6 +242,7 @@ pub async fn release_namespace(
     admin_svc: web::Data<Arc<AdminService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
     orgs: Option<web::Data<Arc<OrgService>>>,
+    map: web::Data<RegistryMap>,
 ) -> Result<impl Responder, AppError> {
     let (registry, prefix) = path.into_inner();
     crate::handlers::back_office::require_verb(
@@ -253,6 +259,10 @@ pub async fn release_namespace(
             .map_err(AppError::from)?;
         return Ok(HttpResponse::NoContent().finish());
     }
+    let prefix = map.type_of(&registry).map_or_else(
+        || prefix.clone(),
+        |k| k.canonical_package_name(&prefix).into_owned(),
+    );
     store
         .release_namespace(&registry, &prefix)
         .await

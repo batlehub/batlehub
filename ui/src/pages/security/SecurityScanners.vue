@@ -68,7 +68,8 @@ const failures = ref<ScanQueuePage | null>(null);
 const integrity = ref<IntegrityPassRow[] | null>(null);
 /** Bytes per second of each running check, from the last two reads. */
 const integrityRate = ref<Record<string, number>>({});
-let integrityLast: { at: number; hashed: Record<string, number> } | null = null;
+/** Per stage, the read at which its progress last moved. */
+let integrityLast: Record<string, { at: number; hashed: number }> = {};
 const loading = ref(false);
 const loadError = ref<string | null>(null);
 const announcement = ref("");
@@ -115,24 +116,31 @@ async function fetchIntegrity(): Promise<IntegrityPassRow[]> {
   return data.items;
 }
 
-/** A check's rate is its progress between two reads; a restarted stage reads none. */
+/**
+ * A check's rate is its progress between the two reads where it moved, over
+ * the time between them: a pass checkpoints less often than the page polls,
+ * so the reads in between see no progress. A restarted stage reads none.
+ */
 function rateIntegrity(rows: IntegrityPassRow[]) {
   const at = Date.now();
-  const hashed: Record<string, number> = {};
+  const last: typeof integrityLast = {};
   const rates: Record<string, number> = {};
   for (const r of rows.filter(integrityRunning)) {
     const k = `${integrityKey(r)}:${r.state}`;
-    hashed[k] = r.hashed_bytes;
-    const before = integrityLast?.hashed[k];
-    const secs = integrityLast ? (at - integrityLast.at) / 1000 : 0;
-    if (before !== undefined && secs > 0 && r.hashed_bytes > before) {
-      rates[integrityKey(r)] = (r.hashed_bytes - before) / secs;
-    } else if (integrityRate.value[integrityKey(r)] !== undefined && r.hashed_bytes === before) {
-      // No checkpoint since the last read: keep the last rate.
-      rates[integrityKey(r)] = integrityRate.value[integrityKey(r)];
+    const before = integrityLast[k];
+    if (before && r.hashed_bytes === before.hashed) {
+      last[k] = before;
+      const kept = integrityRate.value[integrityKey(r)];
+      if (kept !== undefined) rates[integrityKey(r)] = kept;
+      continue;
+    }
+    last[k] = { at, hashed: r.hashed_bytes };
+    const secs = before ? (at - before.at) / 1000 : 0;
+    if (before && secs > 0 && r.hashed_bytes > before.hashed) {
+      rates[integrityKey(r)] = (r.hashed_bytes - before.hashed) / secs;
     }
   }
-  integrityLast = { at, hashed };
+  integrityLast = last;
   integrityRate.value = rates;
 }
 

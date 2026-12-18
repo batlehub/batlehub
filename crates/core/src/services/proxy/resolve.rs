@@ -470,7 +470,10 @@ impl ProxyService {
         tokio::spawn(async move {
             // Pull the just-stored bytes back from storage. One read, one
             // decompression, however many consumers.
-            let Some(data) = read_cached_artifact(&storage, &key_clone, cap, &registry).await
+            // The turn is held through README and SBOM extraction: the
+            // buffer it bounds lives until both are done (§5.3 L7).
+            let Some((data, _turn)) =
+                read_cached_artifact(&storage, &key_clone, cap, &registry).await
             else {
                 return;
             };
@@ -503,18 +506,19 @@ impl ProxyService {
 /// three steps it is — read, README, SBOM — rather than a match nested inside a
 /// match inside an async block.
 ///
-/// Bounded (RFC 0058 §5.3 L7): one read at a time per process, and at most
-/// `cap` bytes, stored size known or not; above it nothing is extracted and
-/// `introspection.skipped-too-large` is logged and counted.
+/// Bounded (RFC 0058 §5.3 L7): one buffer at a time per process — the turn
+/// returned with it, which the caller holds for as long as it uses the bytes
+/// — and at most `cap` bytes, stored size known or not; above it nothing is
+/// extracted and `introspection.skipped-too-large` is logged and counted.
 pub(super) async fn read_cached_artifact(
     storage: &Arc<dyn crate::ports::StorageBackend>,
     key: &str,
     cap: u64,
     registry: &str,
-) -> Option<bytes::Bytes> {
+) -> Option<(bytes::Bytes, tokio::sync::SemaphorePermit<'static>)> {
     use futures::StreamExt;
     static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let _turn = ONE_AT_A_TIME.acquire().await.ok()?;
+    let turn = ONE_AT_A_TIME.acquire().await.ok()?;
     let skipped = |size: &dyn std::fmt::Display| {
         metrics::counter!("batlehub_introspection_skipped_total", "registry" => registry.to_owned())
             .increment(1);
@@ -550,7 +554,7 @@ pub(super) async fn read_cached_artifact(
             }
         }
     }
-    Some(buf.freeze())
+    Some((buf.freeze(), turn))
 }
 
 /// What [`capture_readme_from_archive`] needs, as one argument.

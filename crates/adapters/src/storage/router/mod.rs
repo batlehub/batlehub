@@ -561,9 +561,12 @@ impl StorageBackend for StorageRouter {
 
     /// Maps `key` onto `blob/<content_hash>` through the same dedup
     /// transaction as a store, when that blob is already on the backend `key`
-    /// routes to. `commit_new_hash` re-checks the blob under the index row
-    /// lock, so a concurrent delete of its last reference cannot leave `key`
-    /// pointing at nothing.
+    /// routes to, referenced by a key of `key`'s own space (`artifact:hf/…`
+    /// links only onto what `artifact:hf/…` holds: never another registry's
+    /// or a hosted repository's content, which the caller has no right to),
+    /// and recorded at `size` bytes. `commit_new_hash` re-checks the blob
+    /// under the index row lock, so a concurrent delete of its last reference
+    /// cannot leave `key` pointing at nothing.
     async fn link_content(
         &self,
         key: &str,
@@ -574,7 +577,24 @@ impl StorageBackend for StorageRouter {
             && content_hash
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let Some((space, _)) = key.split_once('/') else {
+            return Ok(false);
+        };
         if !is_sha256 || self.staging_leaf(key).is_some() {
+            return Ok(false);
+        }
+        let held: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT di.size_bytes FROM artifact_dedup_refs dr
+             JOIN artifact_dedup_index di USING (content_hash)
+             WHERE dr.content_hash = $1 AND dr.logical_key LIKE $2 ESCAPE '\\'
+             LIMIT 1",
+        )
+        .bind(content_hash)
+        .bind(like_prefix_pattern(&format!("{space}/")))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+        if held != Some(i64::try_from(size).ok()) {
             return Ok(false);
         }
         let backend_name = self.backend_name_for_key(key).to_owned();

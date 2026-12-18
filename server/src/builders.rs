@@ -899,13 +899,14 @@ fn push_flags_rule(
     rules.push(Box::new(rule));
 }
 
-/// The two rules every forge registry carries: the ref gate, and the raw-path
-/// gate.
+/// The ref gate every ref-speaking registry carries, and the raw-path gate
+/// every forge carries.
 ///
 /// RFC 0019 §4.2 *Raw content*, phase 3 — raw is off unless `[registries.raw]`
 /// says otherwise, and bounded when on. Pushed for every forge registry,
 /// because the rule's first job is to refuse a path that was implicitly served
-/// before the section existed.
+/// before the section existed. Not on huggingface: a repository file under
+/// `raw/` is an ordinary file there, and `[registries.raw]` is refused on it.
 fn push_forge_rules(
     rules: &mut Vec<Box<dyn batlehub_core::rules::Rule>>,
     reg: &RegistryConfig,
@@ -921,6 +922,9 @@ fn push_forge_rules(
     }
     rules.push(Box::new(rule));
 
+    if !reg.registry_type.is_forge() {
+        return;
+    }
     let mut raw = batlehub_core::rules::RawPolicyRule::new(forge_raw_policy(reg));
     if quarantined {
         raw = raw.carrying_verdict();
@@ -1609,6 +1613,30 @@ mod tests {
                 "deny_latest"
             ]
         );
+    }
+
+    #[test]
+    fn huggingface_carries_the_ref_gate_but_not_the_raw_gate() {
+        let names_for = |kind: &str| {
+            let policy = build_policy(
+                &make_registry(kind, "reg", ""),
+                InMemoryPackageRepository::new(),
+                InMemoryVulnerabilityRepository::arc(),
+                NoopSbomRepository::arc(),
+                GateStores::default(),
+            )
+            .unwrap();
+            policy
+                .rules
+                .iter()
+                .map(|rule| rule.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let hf = names_for("huggingface");
+        assert!(hf.iter().any(|n| n == batlehub_core::rules::FORGE_REF_GATE));
+        assert!(!hf.iter().any(|n| n == batlehub_core::rules::RAW_GATE));
+        let gh = names_for("github");
+        assert!(gh.iter().any(|n| n == batlehub_core::rules::RAW_GATE));
     }
 
     /// RFC 0051 §15 decision 16: namespace prefixes are canonical, as grants'

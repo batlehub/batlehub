@@ -91,6 +91,9 @@ pub struct FillCoordinator {
     /// The Xet file passes this process runs and the requests it holds for
     /// them (RFC 0058 §5.4.2 I2): counted per replica, never shared.
     xet: super::huggingface_xet_pass::XetLocal,
+    /// The Hub documents this process put in the metadata cache (RFC 0058
+    /// §14 q45), bounded in bytes.
+    hf_docs: std::sync::Mutex<super::huggingface::HfDocBudget>,
 }
 
 impl Default for FillCoordinator {
@@ -117,6 +120,7 @@ impl FillCoordinator {
             holder,
             budget: TransferBudget::new(permits_for(None, None)),
             xet: super::huggingface_xet_pass::XetLocal::default(),
+            hf_docs: std::sync::Mutex::default(),
         }
     }
 
@@ -142,6 +146,15 @@ impl FillCoordinator {
 
     pub(super) fn xet(&self) -> &super::huggingface_xet_pass::XetLocal {
         &self.xet
+    }
+
+    /// Count `key`'s `bytes` against the Hub document budget; the keys it
+    /// pushes out, for the caller to invalidate.
+    pub(super) fn hf_doc_kept(&self, key: &str, bytes: usize) -> Vec<String> {
+        self.hf_docs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(key, bytes)
     }
 
     /// Whether a fill for `key` runs in this process: a request that would
@@ -313,7 +326,7 @@ pub(super) struct FillWriter {
 /// Extend `fill`'s lease every [`heartbeat_every`] until aborted, whatever
 /// the upstream and the assembly are doing; a lease found taken over sets
 /// `lost` and stops.
-fn spawn_heartbeat(
+pub(super) fn spawn_heartbeat(
     leases: Arc<dyn FillLeases>,
     key: String,
     fill: FillId,

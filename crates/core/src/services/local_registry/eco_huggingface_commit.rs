@@ -7,11 +7,16 @@
 //! time and writes a regular file straight to its content key;
 //! [`LocalRegistryService::hf_commit_finish`] assembles the trees, keeps the
 //! `.gitattributes` covering every LFS path of the commit (§14 q25) and moves
-//! the branch in one transaction, idempotent on (parent, header, operations).
+//! the branch in one transaction, idempotent on (branch, parent, header,
+//! operations).
 //!
-//! A regular file written by a commit that is then refused is tracked by a
-//! completed upload row, as an LFS upload is, so the unreferenced sweep
-//! ([`LocalRegistryService::hf_sweep`]) removes it and refunds its quota.
+//! The quota a commit reserves at its header is a row of its own, an open
+//! upload token with no `oid`: settled once by the finish or the abort that
+//! deletes it, or refunded by the sweep when it expires, so a request dropped
+//! mid-body leaks nothing. A regular file a commit writes is tracked by a
+//! completed upload row reserving nothing (the header row holds its bytes),
+//! so the unreferenced sweep ([`LocalRegistryService::hf_sweep`]) removes it
+//! if no commit ever references it.
 
 use std::time::Duration;
 
@@ -24,8 +29,8 @@ use super::{hf_content_key, hf_part_count, LocalRegistryService, PublishPolicyRe
 use crate::entities::{HfPathVerdict, Identity, PackageId};
 use crate::error::CoreError;
 use crate::ports::{
-    hash_upload_token, HfCommit, HfCommitOutcome, HfCommitWrite, HfHeldObject, HfRefKind,
-    HfUploadIssue, StorageMeta,
+    hash_upload_token, reservation_packages, HfCommit, HfCommitOutcome, HfCommitWrite,
+    HfHeldObject, HfRefKind, HfUploadIssue, StorageMeta,
 };
 use crate::services::protocols::huggingface::{
     git,
@@ -45,6 +50,9 @@ pub const HF_UNREFERENCED_AFTER: Duration = Duration::from_secs(24 * 3600);
 pub const HF_SWEEP_LEADER_KEY: i64 = 0x0058_5ee0_0000;
 /// Rows one sweep pass handles per kind, per registry.
 const SWEEP_BATCH: u32 = 500;
+/// How many times a commit with no `parentCommit` is built again over a
+/// branch another commit moved meanwhile, before it is refused as stale.
+const STALE_RETRIES: usize = 8;
 
 const GITATTRIBUTES: &str = ".gitattributes";
 const MODEL_CARD: &str = "README.md";
@@ -115,6 +123,8 @@ pub struct HfCommitSession {
     /// Quota recorded at the header; `charged` of it went to regular files.
     reserved: u64,
     charged: u64,
+    /// The token hash of the row holding `reserved` until it is settled.
+    reservation: String,
 }
 
 fn stale(branch: &str) -> HfCommitError {
@@ -259,7 +269,33 @@ impl LocalRegistryService {
             )),
             e => e,
         })?;
+        let reservation = hash_upload_token(&crate::ports::new_secret_token());
+        let issued = store
+            .issue_upload_tokens(
+                registry,
+                &[HfUploadIssue {
+                    token_hash: reservation.clone(),
+                    repository: name.to_owned(),
+                    oid: String::new(),
+                    size: 0,
+                    publisher: publisher.clone(),
+                    staging_key: String::new(),
+                    reserved_bytes: reserved,
+                }],
+                u32::MAX,
+            )
+            .await;
+        if !matches!(issued, Ok(true)) {
+            self.hf_refund((registry, name), &publisher, (reserved, 1))
+                .await;
+            issued?;
+            return Err(
+                CoreError::Database("the commit's reservation was not recorded".into()).into(),
+            );
+        }
         let mut idem = Sha256::new();
+        idem.update(branch.as_bytes());
+        idem.update([0]);
         idem.update(head.sha.as_bytes());
         idem.update([0]);
         idem.update(&message);
@@ -281,6 +317,7 @@ impl LocalRegistryService {
             idem,
             reserved,
             charged: 0,
+            reservation,
         })
     }
 
@@ -305,15 +342,14 @@ impl LocalRegistryService {
     }
 
     /// Write `bytes` at their content key, tracked by a completed upload row
-    /// of `reserved` quota bytes so the sweep reclaims them if no commit ever
-    /// references them. Always written, never skipped when present: a sweep
-    /// that judged the key unreferenced just before the row landed cannot
-    /// leave this commit pointing at nothing.
+    /// reserving nothing (the header row holds the quota) so the sweep
+    /// reclaims them if no commit ever references them. Always written, never
+    /// skipped when present: a sweep that judged the key unreferenced just
+    /// before the row landed cannot leave this commit pointing at nothing.
     async fn hf_put_regular(
         &self,
         s: &HfCommitSession,
         bytes: Bytes,
-        reserved: u64,
     ) -> Result<(String, u64), CoreError> {
         let sha256 = hex::encode(Sha256::digest(&bytes));
         let size = bytes.len() as u64;
@@ -329,7 +365,7 @@ impl LocalRegistryService {
                     size,
                     publisher: s.publisher.clone(),
                     staging_key: String::new(),
-                    reserved_bytes: reserved,
+                    reserved_bytes: 0,
                 },
             )
             .await?;
@@ -357,6 +393,19 @@ impl LocalRegistryService {
             return Err(too_large("commit above 100 000 operations"));
         }
         match op {
+            HfCommitOp::File { path, .. } | HfCommitOp::LfsFile { path, .. }
+                if path != GITATTRIBUTES && path.ends_with(&format!("/{GITATTRIBUTES}")) =>
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "{path}: a hosted repository holds one {GITATTRIBUTES}, at its root: it \
+                     marks the LFS files"
+                )));
+            }
+            HfCommitOp::LfsFile { path, .. } if path == GITATTRIBUTES => {
+                return Err(CoreError::InvalidInput(format!(
+                    "{GITATTRIBUTES} is a regular file: git reads it from the tree, not from LFS"
+                )));
+            }
             HfCommitOp::File { path, content } => {
                 self.hf_commit_path(s, &path, true).await?;
                 let size = content.len() as u64;
@@ -377,7 +426,7 @@ impl LocalRegistryService {
                     s.card = Some(Some(content.clone()));
                 }
                 let blob = git::blob_id(&content);
-                let (sha256, size) = self.hf_put_regular(s, content, size).await?;
+                let (sha256, size) = self.hf_put_regular(s, content).await?;
                 s.idem.update(format!("file\0{path}\0{sha256}\n"));
                 s.ops.push((
                     path,
@@ -464,6 +513,13 @@ impl LocalRegistryService {
                 s.ops.push((path, TreeOp::Delete));
             }
             HfCommitOp::DeletedFolder { path } => {
+                // `CommitOperationDelete` spells a folder with its trailing `/`.
+                let path = path.strip_suffix('/').unwrap_or(&path).to_owned();
+                if path == GITATTRIBUTES {
+                    return Err(CoreError::InvalidInput(format!(
+                        "a hosted repository keeps its {GITATTRIBUTES}: it marks the LFS files"
+                    )));
+                }
                 self.hf_commit_path(s, &path, false).await?;
                 s.idem.update(format!("delf\0{path}\n"));
                 s.ops.push((path, TreeOp::DeleteFolder));
@@ -480,7 +536,9 @@ impl LocalRegistryService {
         s: &HfCommitSession,
         base: &HfCommit,
     ) -> Result<String, CoreError> {
-        let current = self.hf_tree_attributes(&s.registry, &base.tree).await?;
+        let current = self
+            .hf_tree_attributes(&s.registry, &s.name, &base.tree)
+            .await?;
         let Some(bytes) = &s.attributes else {
             return Ok(current);
         };
@@ -496,9 +554,14 @@ impl LocalRegistryService {
     }
 
     /// The `.gitattributes` of `tree`, empty when it holds none.
-    async fn hf_tree_attributes(&self, registry: &str, tree: &str) -> Result<String, CoreError> {
+    async fn hf_tree_attributes(
+        &self,
+        registry: &str,
+        name: &str,
+        tree: &str,
+    ) -> Result<String, CoreError> {
         let Some(file) = self
-            .hf_hosted_entry(registry, tree, GITATTRIBUTES)
+            .hf_hosted_entry((registry, name), tree, GITATTRIBUTES)
             .await?
             .and_then(|e| e.file)
             .filter(|f| !f.lfs)
@@ -528,7 +591,7 @@ impl LocalRegistryService {
             let bytes = Bytes::from(text.into_bytes());
             let blob = git::blob_id(&bytes);
             // Written by the instance, charged to no one.
-            let (sha256, size) = self.hf_put_regular(s, bytes, 0).await?;
+            let (sha256, size) = self.hf_put_regular(s, bytes).await?;
             ops.push((
                 GITATTRIBUTES.to_owned(),
                 TreeOp::Put {
@@ -541,10 +604,11 @@ impl LocalRegistryService {
                 },
             ));
         }
+        let mut seen = std::collections::HashSet::new();
         let mut objects: Vec<HfHeldObject> = Vec::new();
         for (_, op) in &ops {
             if let TreeOp::Put { file, .. } = op {
-                if !objects.iter().any(|o| o.sha256 == file.sha256) {
+                if seen.insert(file.sha256.clone()) {
                     objects.push(HfHeldObject {
                         sha256: file.sha256.clone(),
                         size: file.size,
@@ -553,27 +617,66 @@ impl LocalRegistryService {
             }
         }
         let store = self.hf_upload_store().await;
-        let build = build_tree(store.as_ref(), &s.registry, Some(&base.tree), ops).await?;
+        let build = build_tree(
+            store.as_ref(),
+            (&s.registry, &s.name),
+            Some(&base.tree),
+            ops,
+        )
+        .await?;
         Ok((build, objects))
     }
 
     /// The end of the body: the commit, or the one this request already
-    /// made. The quota the header reserved and no regular file used is
-    /// refunded whatever the outcome.
+    /// made. The header's reservation is settled whatever the outcome.
     pub async fn hf_commit_finish(&self, s: HfCommitSession) -> Result<String, HfCommitError> {
         let result = self.hf_commit_write(&s).await;
-        self.hf_commit_abort(s).await;
-        result
+        self.hf_commit_settle(&s, matches!(result, Ok((_, true))))
+            .await;
+        result.map(|(sha, _)| sha)
     }
 
-    /// Give back the quota a commit refused mid-body reserved and did not
-    /// use; what its regular files used is refunded by the sweep with them.
+    /// Give back what a commit refused mid-body reserved; its regular files
+    /// reserved nothing of their own, and the sweep removes them.
     pub async fn hf_commit_abort(&self, s: HfCommitSession) {
-        self.hf_refund(&s.registry, &s.publisher, s.reserved - s.charged)
+        self.hf_commit_settle(&s, false).await;
+    }
+
+    /// Settle the header's reservation once: whoever deletes its row refunds
+    /// it. A commit made keeps what its regular files used and its package;
+    /// any other outcome gives everything back. A row already gone was
+    /// refunded by the sweep (expired) or a repository delete.
+    async fn hf_commit_settle(&self, s: &HfCommitSession, created: bool) {
+        match self
+            .hf_upload_store()
+            .await
+            .delete_upload_token(&s.reservation)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                // The row expires and the sweep refunds it whole.
+                tracing::warn!(registry = %s.registry, error = %e, "huggingface commit: reservation unsettled");
+                return;
+            }
+        }
+        let usage = match created {
+            true => (s.reserved - s.charged, 0),
+            false => (s.reserved, 1),
+        };
+        self.hf_refund((&s.registry, &s.name), &s.publisher, usage)
             .await;
     }
 
-    async fn hf_commit_write(&self, s: &HfCommitSession) -> Result<String, HfCommitError> {
+    /// The commit's id, and whether this request made it.
+    async fn hf_commit_write(&self, s: &HfCommitSession) -> Result<(String, bool), HfCommitError> {
+        if s.ops.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "a commit carries at least one operation after its header".to_owned(),
+            )
+            .into());
+        }
         let store = self.hf_upload_store().await;
         let (registry, name) = (s.registry.as_str(), s.name.as_str());
         if s.replay_candidate {
@@ -586,7 +689,7 @@ impl LocalRegistryService {
                 // not this commit sent again.
                 if let Ok((build, _)) = self.hf_assemble(s, &parent).await {
                     if build.root == s.head.tree {
-                        return Ok(s.head.sha.clone());
+                        return Ok((s.head.sha.clone(), false));
                     }
                 }
             }
@@ -594,56 +697,70 @@ impl LocalRegistryService {
                 return Err(stale(&s.branch));
             }
         }
-        let (build, objects) = self.hf_assemble(s, &s.head).await?;
-        let mut commit = HfCommit {
-            sha: String::new(),
-            parent: Some(s.head.sha.clone()),
-            tree: build.root,
-            pseudonym: store.publisher_pseudonym(&s.publisher).await?,
-            committed_at: chrono::Utc::now().timestamp(),
-            message: s.message.clone(),
-        };
-        commit.sha = git::commit_id(&commit, registry);
-        let sha = commit.sha.clone();
-        let write = HfCommitWrite {
-            commit,
-            trees: build.trees,
-            objects,
-            idempotency_key: hex::encode(s.idem.clone().finalize()),
-        };
-        match store
-            .commit(registry, name, &s.branch, &s.head.sha, &write)
-            .await?
-        {
-            HfCommitOutcome::Created => {}
-            HfCommitOutcome::Replayed(sha) => return Ok(sha),
-            HfCommitOutcome::StaleParent { .. } => return Err(stale(&s.branch)),
-            HfCommitOutcome::NoBranch => {
-                return Err(CoreError::NotFound(format!(
-                    "RevisionNotFound: {name} has no branch '{}'",
-                    s.branch
-                ))
-                .into())
+        let mut base = s.head.clone();
+        for _ in 0..STALE_RETRIES {
+            let (build, objects) = self.hf_assemble(s, &base).await?;
+            let mut commit = HfCommit {
+                sha: String::new(),
+                parent: Some(base.sha.clone()),
+                tree: build.root,
+                pseudonym: store.publisher_pseudonym(&s.publisher).await?,
+                committed_at: chrono::Utc::now().timestamp(),
+                message: s.message.clone(),
+            };
+            commit.sha = git::commit_id(&commit, registry);
+            let sha = commit.sha.clone();
+            let write = HfCommitWrite {
+                commit,
+                trees: build.trees,
+                objects,
+                idempotency_key: hex::encode(s.idem.clone().finalize()),
+                publisher: s.publisher.clone(),
+            };
+            match store
+                .commit(registry, name, &s.branch, &base.sha, &write)
+                .await?
+            {
+                HfCommitOutcome::Created => {}
+                HfCommitOutcome::Replayed(sha) => return Ok((sha, false)),
+                // No parentCommit: the client asked for the branch's head,
+                // whichever it is by now (§14 q56).
+                HfCommitOutcome::StaleParent { head } if s.client_parent.is_none() => {
+                    base = store
+                        .get_commit(registry, name, &head)
+                        .await?
+                        .ok_or_else(|| CoreError::Database(format!("{name}: {head} is missing")))?;
+                    continue;
+                }
+                HfCommitOutcome::StaleParent { .. } => return Err(stale(&s.branch)),
+                HfCommitOutcome::NoBranch => {
+                    return Err(CoreError::NotFound(format!(
+                        "RevisionNotFound: {name} has no branch '{}'",
+                        s.branch
+                    ))
+                    .into())
+                }
             }
+            let package = PackageId::new(registry, name, &sha);
+            self.first_sight_after_publish(&package).await;
+            self.hf_record_license(s, &base.sha, &package).await;
+            if let Some(cache) = &self.explore_cache {
+                cache.invalidate(Some(registry)).await;
+            }
+            return Ok((sha, true));
         }
-        let package = PackageId::new(registry, name, &sha);
-        self.first_sight_after_publish(&package).await;
-        self.hf_record_license(s, &package).await;
-        if let Some(cache) = &self.explore_cache {
-            cache.invalidate(Some(registry)).await;
-        }
-        Ok(sha)
+        Err(stale(&s.branch))
     }
 
     /// The model card's licence at the new commit, where `license_gate` and
     /// the Explorer read it: the card this commit wrote, else the parent's.
-    async fn hf_record_license(&self, s: &HfCommitSession, package: &PackageId) {
+    async fn hf_record_license(&self, s: &HfCommitSession, parent: &str, package: &PackageId) {
         let Some(sbom) = &self.sbom else { return };
         let license = match &s.card {
             Some(card) => card.as_deref().and_then(hf_card_license),
             None => sbom
                 .repo
-                .get_license_for_coordinate(&s.registry, &s.name, &s.head.sha)
+                .get_license_for_coordinate(&s.registry, &s.name, parent)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(package = %package, error = %e, "huggingface commit: parent licence unread");
@@ -658,6 +775,26 @@ impl LocalRegistryService {
         {
             tracing::warn!(package = %package, error = %e, "huggingface commit: licence not recorded");
         }
+    }
+
+    /// Drop the staging of an open token its store deleted (expired, or its
+    /// repository deleted) and refund its reservation.
+    pub(super) async fn hf_release_open(&self, t: &crate::ports::HfUploadToken) {
+        if !t.staging_key.is_empty() {
+            if let Err(e) = self
+                .storage
+                .delete_segments(&t.staging_key, hf_part_count(t.size))
+                .await
+            {
+                tracing::warn!(registry = %t.registry, error = %e, "huggingface: staging not deleted");
+            }
+        }
+        self.hf_refund(
+            (&t.registry, &t.repository),
+            &t.publisher,
+            (t.reserved_bytes, reservation_packages(t)),
+        )
+        .await;
     }
 
     /// [`Self::hf_sweep`] on every huggingface registry.
@@ -686,15 +823,7 @@ impl LocalRegistryService {
         match store.expire_upload_tokens(registry, SWEEP_BATCH).await {
             Ok(expired) => {
                 for t in expired {
-                    if let Err(e) = self
-                        .storage
-                        .delete_segments(&t.staging_key, hf_part_count(t.size))
-                        .await
-                    {
-                        tracing::warn!(registry, error = %e, "huggingface sweep: staging not deleted");
-                    }
-                    self.hf_refund(registry, &t.publisher, t.reserved_bytes)
-                        .await;
+                    self.hf_release_open(&t).await;
                 }
             }
             Err(e) => tracing::warn!(registry, error = %e, "huggingface sweep: expiry failed"),
@@ -722,15 +851,21 @@ impl LocalRegistryService {
                     }
                 }
             }
-            if let Err(e) = store.delete_upload_token(&t.token_hash).await {
-                tracing::warn!(registry, error = %e, "huggingface sweep: upload row not deleted");
-                continue;
-            }
-            // A deleted repository's released content has no publisher: nothing
-            // was reserved for it.
-            if !t.publisher.is_empty() {
-                self.hf_refund(registry, &t.publisher, t.reserved_bytes)
+            match store.delete_upload_token(&t.token_hash).await {
+                // A deleted repository's released content has no publisher:
+                // nothing was reserved for it.
+                Ok(true) => {
+                    self.hf_refund(
+                        (registry, &t.repository),
+                        &t.publisher,
+                        (t.reserved_bytes, 0),
+                    )
                     .await;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(registry, error = %e, "huggingface sweep: upload row not deleted");
+                }
             }
         }
         if removed > 0 {

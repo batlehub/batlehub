@@ -15,6 +15,7 @@ use batlehub_core::entities::{
     Node, RegistryGrants, RegistryKind, Role, SubjectMatcher, Tier,
 };
 use batlehub_core::ports::{hash_upload_token, HfPassVerdict, RegistryClient};
+use batlehub_core::services::proxy::FillCoordinator;
 use batlehub_core::services::signed_url::{SignedUrlService, XorbUrl};
 use batlehub_core::services::ProxyService;
 use mockito::{Matcher, Server, ServerGuard};
@@ -69,16 +70,16 @@ fn grants() -> RegistryGrants {
     }
 }
 
-fn file_entry(path: &str, xet: &str, oid: &str) -> serde_json::Value {
+fn file_entry(path: &str, xet: &str, (oid, size): (&str, u64)) -> serde_json::Value {
     serde_json::json!({
         "type": "file", "oid": "3ab313fff6f41bb35969cd359e9ddfb8033b3ac2", "size": 134,
-        "path": path, "lfs": {"oid": oid, "size": SIZE, "pointerSize": 134},
+        "path": path, "lfs": {"oid": oid, "size": size, "pointerSize": 134},
         "xetHash": xet,
     })
 }
 
 async fn hub_repo(server: &mut ServerGuard, id: &str, sha: &str, files: &[(&str, &str)]) {
-    hub_repo_with(server, id, sha, files, LFS_OID).await;
+    hub_repo_with(server, id, sha, files, (LFS_OID, SIZE)).await;
 }
 
 async fn hub_repo_with(
@@ -86,7 +87,7 @@ async fn hub_repo_with(
     id: &str,
     sha: &str,
     files: &[(&str, &str)],
-    oid: &str,
+    lfs: (&str, u64),
 ) {
     let siblings: Vec<_> = files
         .iter()
@@ -118,7 +119,7 @@ async fn hub_repo_with(
         )
         .create_async()
         .await;
-    let page: Vec<_> = files.iter().map(|(f, x)| file_entry(f, x, oid)).collect();
+    let page: Vec<_> = files.iter().map(|(f, x)| file_entry(f, x, lfs)).collect();
     let page = serde_json::Value::Array(page).to_string();
     server
         .mock("GET", Matcher::Regex(format!("^/api/models/{id}/tree/")))
@@ -157,7 +158,7 @@ async fn hub_repos() -> ServerGuard {
         TAMPERED,
         TAMPERED_SHA,
         &[("model.safetensors", FILE)],
-        &"0".repeat(64),
+        (&"0".repeat(64), SIZE),
     )
     .await;
     hub_repo(
@@ -236,7 +237,26 @@ async fn app_with_meta(
     policy: HuggingfacePolicy,
     meta: Arc<dyn batlehub_core::ports::ArtifactMetaRepository>,
 ) -> (impl TestService, Arc<ProxyService>) {
-    let parts = local_registry_app_parts_with_artifact_meta(
+    app_with_fills(server, policy, meta, None).await
+}
+
+async fn app_with_fills(
+    server: &Server,
+    policy: HuggingfacePolicy,
+    meta: Arc<dyn batlehub_core::ports::ArtifactMetaRepository>,
+    fills: Option<FillCoordinator>,
+) -> (impl TestService, Arc<ProxyService>) {
+    app_with_defaults(server, policy, meta, fills, ConfigureAppDefaults::default()).await
+}
+
+async fn app_with_defaults(
+    server: &Server,
+    policy: HuggingfacePolicy,
+    meta: Arc<dyn batlehub_core::ports::ArtifactMetaRepository>,
+    fills: Option<FillCoordinator>,
+    defaults: ConfigureAppDefaults,
+) -> (impl TestService, Arc<ProxyService>) {
+    let mut parts = local_registry_app_parts_with_artifact_meta(
         REG,
         "huggingface",
         RegistryMode::Proxy,
@@ -244,6 +264,11 @@ async fn app_with_meta(
         None,
         meta,
     );
+    if let Some(fills) = fills {
+        let mut svc = (*parts.proxy_svc).clone();
+        svc.fills = Arc::new(fills);
+        parts.proxy_svc = Arc::new(svc);
+    }
     let client =
         HuggingfaceRegistryClient::new(server.url(), REG, &UpstreamHttpOptions::default()).unwrap();
     {
@@ -255,7 +280,12 @@ async fn app_with_meta(
         hot.signed_url = Some(Arc::new(SignedUrlService::new(SECRET, vec![], 300)));
     }
     let svc = Arc::clone(&parts.proxy_svc);
-    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    let app = build_local_registry_app_with_defaults(
+        parts,
+        batlehub_web::CargoIndexMap::default(),
+        defaults,
+    )
+    .await;
     (app, svc)
 }
 
@@ -333,6 +363,40 @@ async fn a_large_file_is_offered_xet_on_head_and_a_small_one_is_not() {
     assert_eq!(resp.status(), 200);
     assert_eq!(header(&resp, "x-xet-hash"), None);
     assert_eq!(header(&resp, "link"), None);
+}
+
+#[actix_web::test]
+async fn a_xet_file_above_the_s3_part_ceiling_is_offered_on_s3() {
+    let mut server = Server::new_async().await;
+    let huge = 100_000_000_000;
+    hub_repo_with(
+        &mut server,
+        REPO,
+        SHA,
+        &[("model.safetensors", FILE)],
+        (LFS_OID, huge),
+    )
+    .await;
+    let (app, svc) = app(&server, policy()).await;
+    {
+        let mut hot = svc.hot.write().await;
+        hot.s3_registries.insert(REG.to_owned());
+        hot.registry_artifact_limits
+            .insert(REG.to_owned(), 500_000_000_000);
+    }
+    let resp = call_service(
+        &app,
+        TestRequest::default()
+            .method(actix_web::http::Method::HEAD)
+            .uri(&format!(
+                "/proxy/{REG}/{REPO}/resolve/{SHA}/model.safetensors"
+            ))
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(header(&resp, "x-xet-hash"), Some(FILE));
 }
 
 #[actix_web::test]
@@ -565,6 +629,53 @@ async fn a_xorb_url_is_served_after_its_cas_token_expired() {
     let resp = call_service(&app, get(&url, None).to_request()).await;
     assert_eq!(resp.status(), 206);
     assert_eq!(read_body(resp).await.as_ref(), XORB_BYTES);
+}
+
+#[actix_web::test]
+async fn a_cas_token_is_its_holder_and_a_blocked_holder_is_refused() {
+    use batlehub_core::ports::UserBlockRepository;
+    let mut server = hub().await;
+    cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let blocks = Arc::new(batlehub_adapters::db::InMemoryUserBlockRepository::new())
+        as Arc<dyn UserBlockRepository>;
+    let meta = batlehub_adapters::in_memory::NoopArtifactMetaRepository::arc();
+    let defaults = ConfigureAppDefaults {
+        user_block_repo: Arc::clone(&blocks),
+        ..Default::default()
+    };
+    let (app, svc) = app_with_defaults(&server, policy(), meta, None, defaults).await;
+    let token = cas_token(&app, REPO, SHA).await;
+    let url = {
+        let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;
+        assert_eq!(resp.status(), 200);
+        let doc: serde_json::Value = serde_json::from_slice(&read_body(resp).await).unwrap();
+        local(doc["xorbs"][XORB][0]["url"].as_str().expect("url"))
+    };
+
+    let holder = |req: TestRequest| {
+        let req = req
+            .app_data(actix_web::web::Data::new(Arc::clone(&svc)))
+            .to_http_request();
+        async move {
+            batlehub_web::handlers::proxy::huggingface::xet::cas_identity(&req)
+                .await
+                .unwrap()
+                .user_id
+        }
+    };
+    let bearer = format!("/proxy/{REG}/_xet/v2/reconstructions/{FILE}");
+    assert_eq!(
+        holder(get(&bearer, Some(&token))).await.as_deref(),
+        Some("user-1")
+    );
+    assert_eq!(holder(get(&url, None)).await.as_deref(), Some("user-1"));
+    assert_eq!(holder(get(&bearer, Some("not-issued"))).await, None);
+
+    blocks.block("user-1", "admin", None).await.unwrap();
+    let resp = call_service(&app, reconstruction(FILE, &token, "bytes=0-1023")).await;
+    assert_eq!(resp.status(), 403);
+    let resp = call_service(&app, get(&url, None).to_request()).await;
+    assert_eq!(resp.status(), 403);
 }
 
 /// §6.4, §14 q33
@@ -1106,4 +1217,131 @@ async fn a_malformed_final_block_range_fails_the_pass_and_is_not_held() {
     assert_eq!(verdict, Some(HfPassVerdict::Mismatch));
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
     assert!(!svc.storage.exists(&key).await.unwrap());
+}
+
+fn chunk_spans() -> Vec<std::ops::Range<usize>> {
+    use batlehub_core::services::protocols::huggingface::chunk;
+    let (mut at, mut spans) = (0usize, Vec::new());
+    while at < XORB_BYTES.len() {
+        let h: &[u8; chunk::CHUNK_HEADER_LEN] = XORB_BYTES[at..at + chunk::CHUNK_HEADER_LEN]
+            .try_into()
+            .unwrap();
+        let end =
+            at + chunk::CHUNK_HEADER_LEN + chunk::parse_header(h).unwrap().compressed_len as usize;
+        spans.push(at..end);
+        at = end;
+    }
+    spans
+}
+
+#[actix_web::test]
+async fn an_evicted_range_of_a_verified_file_is_restaged_only_with_its_verified_chunks() {
+    let mut server = hub().await;
+    let first = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let (app, svc) = app(&server, policy()).await;
+    let url = final_block_url(&app, REPO, SHA).await;
+    assert_eq!(
+        call_service(&app, get(&url, None).to_request())
+            .await
+            .status(),
+        206
+    );
+    assert_eq!(
+        audited(&svc, FILE).await.audit_verdict,
+        Some(HfPassVerdict::Verified)
+    );
+    first.assert_async().await;
+    first.remove_async().await;
+
+    let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
+    svc.storage.delete(&key).await.unwrap();
+    let spans = chunk_spans();
+    let swapped = [
+        &XORB_BYTES[spans[1].clone()],
+        &XORB_BYTES[spans[0].clone()],
+        &XORB_BYTES[spans[1].end..],
+    ]
+    .concat();
+    assert_eq!(swapped.len(), XORB_BYTES.len());
+    let forged = cdn(&mut server, swapped, 1).await;
+    let url = xorb_url(&app).await;
+    assert_eq!(
+        call_service(&app, get(&url, None).to_request())
+            .await
+            .status(),
+        502
+    );
+    assert!(!svc.storage.exists(&key).await.unwrap(), "not stored");
+    forged.assert_async().await;
+}
+
+#[actix_web::test]
+async fn a_malformed_range_in_the_audit_is_retried_not_a_final_mismatch() {
+    use batlehub_core::ports::HfPassOrigin;
+    let mut server = hub().await;
+    let mut corrupt = XORB_BYTES.to_vec();
+    corrupt[0] = 7;
+    let bad = cdn(&mut server, corrupt, 1).await;
+    let (_app, svc) = app(&server, policy()).await;
+    let store = svc.hot.read().await.huggingface_hosted.clone();
+    let ttl = std::time::Duration::from_secs(60);
+    store
+        .take_file_pass(REG, FILE, "seed", ttl, &HfPassOrigin::default())
+        .await
+        .unwrap()
+        .expect("taken");
+    assert!(store
+        .finish_file_pass(REG, FILE, "seed", HfPassVerdict::Verified)
+        .await
+        .unwrap());
+
+    assert!(svc.hf_xet_file_pass(REG, (REPO, SHA), FILE).await.is_err());
+    let pass = store.file_pass(REG, FILE).await.unwrap().expect("row");
+    assert_eq!(
+        (pass.verdict, pass.audit_verdict),
+        (Some(HfPassVerdict::Verified), None)
+    );
+    bad.assert_async().await;
+    bad.remove_async().await;
+
+    let good = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let verdict = svc
+        .hf_xet_file_pass(REG, (REPO, SHA), FILE)
+        .await
+        .expect("ends");
+    assert_eq!(verdict, Some(HfPassVerdict::Verified));
+    let pass = store.file_pass(REG, FILE).await.unwrap().expect("row");
+    assert_eq!(pass.audit_verdict, Some(HfPassVerdict::Verified));
+    good.assert_async().await;
+}
+
+#[actix_web::test]
+async fn a_range_fill_waiting_for_a_permit_keeps_its_lease_and_its_follower() {
+    use batlehub_core::ports::InMemoryFillLeases;
+    use batlehub_core::services::transfer_budget::{TransferBudget, TransferClass};
+    let mut server = hub().await;
+    let cdn = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let leases = InMemoryFillLeases::with_ttl(std::time::Duration::from_millis(300));
+    let fills = FillCoordinator::new(Arc::new(leases), "local".to_owned())
+        .with_budget(TransferBudget::new(1));
+    let meta = batlehub_adapters::in_memory::NoopArtifactMetaRepository::arc();
+    let (app, svc) = app_with_fills(&server, policy(), meta, Some(fills)).await;
+    let url = xorb_url(&app).await;
+    let held = svc
+        .fills
+        .budget()
+        .acquire(TransferClass::Xet, "someone")
+        .await
+        .unwrap();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        drop(held);
+    };
+    let (a, b, ()) = futures::join!(
+        call_service(&app, get(&url, None).to_request()),
+        call_service(&app, get(&url, None).to_request()),
+        release,
+    );
+    assert_eq!((a.status().as_u16(), b.status().as_u16()), (206, 206));
+    cdn.assert_async().await;
 }

@@ -1151,7 +1151,7 @@ impl LocalRegistryService {
     /// any estate. Adding a fifth copy of the write here would have been the
     /// convention this document exists to replace; wrapping the port instead
     /// means every door gets it because there is no other port to call.
-    async fn register_initial_owner(
+    pub(super) async fn register_initial_owner(
         &self,
         is_new_package: bool,
         registry: &str,

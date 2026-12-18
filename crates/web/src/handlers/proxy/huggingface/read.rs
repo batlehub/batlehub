@@ -45,6 +45,8 @@ const PATHS_INFO_BODY_MAX: usize = 1024 * 1024;
 const PATHS_INFO_MAX: usize = 1_000;
 /// The longest `tree` cursor forwarded (§6.4).
 pub(super) const CURSOR_MAX: usize = 1024;
+/// The largest `tree` page asked upstream: a page of the Hub's.
+const TREE_LIMIT_MAX: u32 = 1_000;
 /// The longest message put in a header.
 const HEADER_TEXT_MAX: usize = 512;
 
@@ -92,6 +94,24 @@ pub(super) fn header_text(text: &str) -> HeaderValue {
     HeaderValue::from_str(&clean).unwrap_or_else(|_| HeaderValue::from_static("refused"))
 }
 
+/// `Link: <{tree}/{dir}?{query}>; rel="next"`, each segment of `dir`
+/// percent-encoded and nothing cut: a client that finds no usable next link
+/// keeps a partial tree as the whole one.
+pub(super) fn tree_next_link(
+    mut url: String,
+    dir: Option<&str>,
+    query: &str,
+) -> Result<HeaderValue, AppError> {
+    for segment in dir.into_iter().flat_map(|d| d.split('/')) {
+        url.push('/');
+        url.push_str(&batlehub_core::services::percent_encode_path_segment(
+            segment,
+        ));
+    }
+    HeaderValue::from_str(&format!("<{url}?{query}>; rel=\"next\""))
+        .map_err(|e| AppError::internal(format!("the tree's next link: {e}")))
+}
+
 /// The not-found code a core error carries in its message: the client's
 /// adapter and the ref resolver name it there (`RevisionNotFound: …`, `the
 /// Hub answered 404 RepoNotFound: …`).
@@ -105,6 +125,7 @@ const X_ERROR_MESSAGE: HeaderName = HeaderName::from_static("x-error-message");
 const X_ERROR_CODE: HeaderName = HeaderName::from_static("x-error-code");
 
 pub(super) fn fail_response(fail: Fail) -> HttpResponse {
+    let mut relayed = Vec::new();
     let (error, code) = match fail {
         Fail::App(e) => {
             let code = (e.status == StatusCode::NOT_FOUND)
@@ -130,6 +151,12 @@ pub(super) fn fail_response(fail: Fail) -> HttpResponse {
                     AppError::forbidden(format!("the Hub refused the upstream token: {message}")),
                     None,
                 )
+            } else if r.status == 429 {
+                relayed = r.rate_limit;
+                (AppError::too_many_requests(message), None)
+            } else if r.is_bad_token() {
+                let message = format!("the Hub refused this registry's upstream token: {message}");
+                (AppError::bad_gateway(message), None)
             } else {
                 (AppError::bad_gateway(message), None)
             }
@@ -140,6 +167,11 @@ pub(super) fn fail_response(fail: Fail) -> HttpResponse {
     headers.insert(X_ERROR_MESSAGE, header_text(&error.message));
     if let Some(code) = code {
         headers.insert(X_ERROR_CODE, HeaderValue::from_static(code));
+    }
+    for (name, value) in relayed {
+        if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::from_str(&value)) {
+            headers.insert(name, value);
+        }
     }
     response
 }
@@ -195,8 +227,17 @@ pub(super) fn repo_name(rt: &str, id: &str) -> Result<(HuggingfaceRepoType, Stri
              and '-'"
         )));
     }
+    // `_xet/…` is this registry's CAS route space, never an owner.
+    if segments.len() == 2 && segments[0].eq_ignore_ascii_case("_xet") {
+        return Err(AppError::bad_request(
+            "'_xet' is reserved on this registry and names no Hub owner",
+        ));
+    }
+    // The Hub resolves a repository id whatever its case, so every check here
+    // (grant, namespace, seal, block, owner, hosted name) reads one spelling.
+    let id = id.to_ascii_lowercase();
     let name = match kind {
-        HuggingfaceRepoType::Model => id.to_owned(),
+        HuggingfaceRepoType::Model => id,
         HuggingfaceRepoType::Dataset => format!("datasets/{id}"),
     };
     batlehub_core::services::validate_package_name(&name)?;
@@ -497,7 +538,7 @@ async fn tree_page(
         recursive: truthy(params.recursive.as_deref()),
         expand: truthy(params.expand.as_deref()),
         cursor: params.cursor,
-        limit: params.limit,
+        limit: params.limit.map(|l| l.clamp(1, TREE_LIMIT_MAX)),
     };
     let hub = commit.hub()?;
     let asked = format!("tree\n{}\n{query:?}", commit.commit());
@@ -524,11 +565,7 @@ async fn tree_page(
             .name
             .strip_prefix("datasets/")
             .unwrap_or(&commit.name);
-        let mut url = format!("{base}/api/{rt}/{id}/tree/{}", commit.commit());
-        if let Some(dir) = &query.path {
-            url.push('/');
-            url.push_str(dir);
-        }
+        let url = format!("{base}/api/{rt}/{id}/tree/{}", commit.commit());
         let mut q = url::form_urlencoded::Serializer::new(String::new());
         if query.recursive {
             q.append_pair("recursive", "true");
@@ -540,10 +577,8 @@ async fn tree_page(
             q.append_pair("limit", &limit.to_string());
         }
         q.append_pair("cursor", cursor);
-        let link = format!("<{url}?{}>; rel=\"next\"", q.finish());
-        response
-            .headers_mut()
-            .insert(header::LINK, header_text(&link));
+        let link = tree_next_link(url, query.path.as_deref(), &q.finish())?;
+        response.headers_mut().insert(header::LINK, link);
     }
     Ok(response)
 }
@@ -681,6 +716,9 @@ async fn paths_info_form(mut payload: web::Payload) -> Result<(Vec<String>, bool
             _ => {}
         }
     }
+    // One cached answer per set of paths, whatever order the form names them.
+    paths.sort_unstable();
+    paths.dedup();
     Ok((paths, expand))
 }
 
@@ -1174,7 +1212,9 @@ mod tests {
         assert!(repo_name("models", "openai-community/gpt2").is_ok());
         assert!(repo_name("models", "gpt2").is_ok());
         let (_, name) = repo_name("datasets", "HuggingFaceFW/fineweb").unwrap();
-        assert_eq!(name, "datasets/HuggingFaceFW/fineweb");
+        assert_eq!(name, "datasets/huggingfacefw/fineweb");
+        assert!(repo_name("models", "_xet/m").is_err());
+        assert!(repo_name("models", "_XET/m").is_err());
         assert!(repo_name("models", "a/b/c").is_err());
         assert!(repo_name("models", "../x").is_err());
         assert!(repo_name("spaces", "a/b").is_err());

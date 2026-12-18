@@ -200,7 +200,8 @@ async fn concurrent_deletes_of_one_key_decrement_the_shared_blob_once() {
 }
 
 // RFC 0058 §5.3 L4: a key linked onto a held blob is one more reference to
-// it, so deleting the key it came from keeps it; a blob not held links nothing.
+// it, so deleting the key it came from keeps it; a blob not held, held only by
+// another registry's keys, or held at another size links nothing.
 #[tokio::test]
 async fn link_content_maps_a_key_onto_a_held_blob_with_its_own_reference() {
     let Some(url) = db_url() else { return };
@@ -218,6 +219,14 @@ async fn link_content_maps_a_key_onto_a_held_blob_with_its_own_reference() {
         .store(&a, data.clone(), StorageMeta::default())
         .await
         .unwrap();
+    assert!(!router
+        .link_content(&ukey("other", "b"), &hash, data.len() as u64)
+        .await
+        .unwrap());
+    assert!(!router
+        .link_content(&b, &hash, data.len() as u64 + 1)
+        .await
+        .unwrap());
     assert!(router
         .link_content(&b, &hash, data.len() as u64)
         .await

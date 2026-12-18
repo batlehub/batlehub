@@ -121,6 +121,32 @@ pub trait PackageRepository: Send + Sync {
             .collect())
     }
 
+    /// One status row per version of `name`, at most `max_versions` versions in
+    /// version order: a blocked file's row where the version has one. The
+    /// explorer's listing, which counts versions — a multi-file kind (a
+    /// Hugging Face commit, a Maven version) holds a status row per file.
+    async fn version_summaries(
+        &self,
+        registry: &str,
+        name: &str,
+        max_versions: u64,
+    ) -> Result<Vec<PackageSummary>, CoreError> {
+        let filter = PackageFilter {
+            registry: Some(registry.to_owned()),
+            name_exact: Some(name.to_owned()),
+            limit: u64::MAX,
+            ..Default::default()
+        };
+        let mut rows = self.list_packages(filter).await?;
+        rows.sort_by(|a, b| {
+            (&a.package_id.version, !a.status.is_blocked())
+                .cmp(&(&b.package_id.version, !b.status.is_blocked()))
+        });
+        rows.dedup_by(|b, a| a.package_id.version == b.package_id.version);
+        rows.truncate(usize::try_from(max_versions).unwrap_or(usize::MAX));
+        Ok(rows)
+    }
+
     /// When this package's newest block was written, or `None` when it has no
     /// block rows.
     ///

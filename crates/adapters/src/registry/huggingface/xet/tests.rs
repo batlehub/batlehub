@@ -252,3 +252,17 @@ async fn a_target_from_a_public_hub_must_be_public_and_plain() {
     let onprem = reqwest::Url::parse("http://10.0.0.5/cas").unwrap();
     check_target(&onprem, true).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_hub_lookup_that_failed_is_not_remembered() {
+    let unresolvable =
+        HuggingfaceRegistryClient::new("http://nothing.invalid", "hf", &Default::default())
+            .unwrap();
+    assert!(!unresolvable.hub_is_private().await);
+    assert!(unresolvable.xet.hub_is_private.get().is_none());
+
+    let server = mockito::Server::new_async().await;
+    let on_prem = client(&server);
+    assert!(on_prem.hub_is_private().await);
+    assert_eq!(on_prem.xet.hub_is_private.get(), Some(&true));
+}

@@ -368,7 +368,7 @@ impl Authorizer {
     /// precisely to *not* see the path, so the registry and namespace nodes are
     /// excluded rather than resolved and discarded — resolving them would union
     /// in the inherited read this value exists to drop.
-    async fn subject_holds_local_read_grant(
+    pub(crate) async fn subject_holds_local_read_grant(
         &self,
         registry: &str,
         package: &str,

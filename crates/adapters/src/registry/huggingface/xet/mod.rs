@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use super::client::{bad_document, idle_cut, refusal, HuggingfaceRegistryClient};
 use crate::registry::http_client::{
-    apply_upstream_tls, is_private_host, to_registry_error, CappedBody, UpstreamHttpOptions,
+    apply_upstream_tls, private_host_answer, to_registry_error, CappedBody, UpstreamHttpOptions,
 };
 use crate::registry::ssrf::{ensure_public_url, public_only_dns};
 use batlehub_core::{
@@ -137,17 +137,25 @@ async fn check_target(url: &reqwest::Url, hub_is_private: bool) -> Result<(), Co
 }
 
 impl HuggingfaceRegistryClient {
+    /// Remembered once answered; a failed lookup is asked again next time,
+    /// so a DNS blip cannot hold a private Hub's Xet refused until reload.
     async fn hub_is_private(&self) -> bool {
-        *self
-            .xet
-            .hub_is_private
-            .get_or_init(|| async {
-                match reqwest::Url::parse(&self.base_url) {
-                    Ok(u) => is_private_host(&u).await,
-                    Err(_) => false,
-                }
-            })
-            .await
+        if let Some(known) = self.xet.hub_is_private.get() {
+            return *known;
+        }
+        let Ok(url) = reqwest::Url::parse(&self.base_url) else {
+            return false;
+        };
+        match private_host_answer(&url).await {
+            Some(answer) => {
+                *self
+                    .xet
+                    .hub_is_private
+                    .get_or_init(|| async { answer })
+                    .await
+            }
+            None => false,
+        }
     }
 
     fn cas_client(&self, hub_is_private: bool) -> &reqwest::Client {

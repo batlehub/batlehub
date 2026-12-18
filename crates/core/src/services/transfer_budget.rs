@@ -31,6 +31,9 @@ pub const UNKNOWN_LIMIT_BYTES: u64 = 1024 * MIB;
 pub const MIN_PERMITS: u32 = 4;
 /// Requests queued for a permit at once; the next one is refused at once.
 pub const MAX_WAITERS: usize = 64;
+/// A quarter of the queue per identity, as of the permits: one identity
+/// cannot fill the queue and refuse everyone else at once.
+pub const MAX_WAITERS_PER_IDENTITY: usize = MAX_WAITERS / 4;
 /// How long a request waits for a permit before it is refused, per class.
 /// A download answers its `429` within `huggingface_hub`'s 10 s read timeout,
 /// or the client reads a timeout and not the refusal it would retry.
@@ -213,6 +216,15 @@ impl TransferBudget {
             }
             if s.waiting >= MAX_WAITERS {
                 return Err(self.refuse(class, "too many requests already wait"));
+            }
+            let own: u32 = s
+                .queued
+                .iter()
+                .filter(|((who, _), _)| who == identity)
+                .map(|(_, n)| *n)
+                .sum();
+            if own as usize >= MAX_WAITERS_PER_IDENTITY {
+                return Err(self.refuse(class, "this identity already has a quarter of the queue"));
             }
             s.waiting += 1;
             *s.queued.entry((identity.to_owned(), class)).or_default() += 1;
@@ -489,6 +501,26 @@ mod tests {
         for w in waiters {
             assert!(w.await.unwrap().is_err());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_identity_takes_a_quarter_of_the_queue_and_leaves_room_for_others() {
+        let budget = TransferBudget::new(1);
+        let _held = budget.acquire(TransferClass::Download, "a").await.unwrap();
+        let waiters: Vec<_> = (0..MAX_WAITERS_PER_IDENTITY)
+            .map(|_| wait_for(&budget, TransferClass::Download, "greedy"))
+            .collect();
+        until(&budget, |s| s.waiting == MAX_WAITERS_PER_IDENTITY).await;
+        let start = tokio::time::Instant::now();
+        assert!(budget
+            .acquire(TransferClass::Download, "greedy")
+            .await
+            .is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO, "refused without waiting");
+        let other = wait_for(&budget, TransferClass::Download, "other");
+        until(&budget, |s| s.waiting == MAX_WAITERS_PER_IDENTITY + 1).await;
+        drop(waiters);
+        other.abort();
     }
 
     #[tokio::test]

@@ -586,15 +586,15 @@ const CARD_MAX: usize = 1024 * 1024 + BODY_MAX;
 pub async fn hf_validate_yaml(
     req: HttpRequest,
     path: web::Path<String>,
-    payload: web::Bytes,
+    payload: web::Payload,
     modes: web::Data<RegistryModeMap>,
 ) -> HttpResponse {
     let registry = path.into_inner();
-    let result = (|| {
+    let result = async {
         writable(&req, &registry, &modes)?;
-        if payload.len() > CARD_MAX {
-            return Err(AppError::payload_too_large("a model card is at most 1 MiB").into());
-        }
+        // Read here, not by `web::Bytes`, whose 256 KiB default refuses a
+        // larger card in plain text the client cannot parse.
+        let payload = super::upload::read_bounded(payload, CARD_MAX, "model card").await?;
         let asked: HfValidateYaml = body(&payload)?;
         let errors: Vec<HfYamlMessage> =
             batlehub_core::services::local_registry::hf_card_yaml_error(&asked.content)
@@ -609,8 +609,8 @@ pub async fn hf_validate_yaml(
             errors,
             warnings: Vec::new(),
         }))
-    })();
-    respond(result)
+    };
+    respond(result.await)
 }
 
 /// A Xet write token: refused with the instruction that makes the client

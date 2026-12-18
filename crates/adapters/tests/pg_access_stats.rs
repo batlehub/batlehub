@@ -189,3 +189,58 @@ async fn a_batch_writes_one_status_row_per_coordinate() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+async fn file_rows_carry_the_version_count(repo: &dyn PackageRepository, reg: &str) {
+    let version = PackageId::new(reg, "org/model", "c0ffee");
+    for file in ["config.json", "model.safetensors", "model.safetensors"] {
+        let pkg = version.clone().with_artifact(file);
+        repo.record_access(event(&pkg, "a", AccessResult::Allowed, Utc::now()))
+            .await
+            .unwrap();
+    }
+    let rows = repo
+        .list_packages(PackageFilter {
+            registry: Some(reg.to_owned()),
+            limit: 10,
+            ..PackageFilter::new()
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2, "one status row per file");
+    for r in &rows {
+        assert_eq!(r.access_count, 3, "{:?}", r.package_id.artifact);
+    }
+
+    let blocked = batlehub_core::entities::PackageStatus::Blocked {
+        reason: "pickle".into(),
+        blocked_by: "admin".into(),
+        blocked_at: Utc::now(),
+    };
+    repo.set_status(&version.clone().with_artifact("config.json"), blocked)
+        .await
+        .unwrap();
+    let later = PackageId::new(reg, "org/model", "d00d").with_artifact("config.json");
+    repo.record_access(event(&later, "a", AccessResult::Allowed, Utc::now()))
+        .await
+        .unwrap();
+    let versions = repo.version_summaries(reg, "org/model", 500).await.unwrap();
+    assert_eq!(versions.len(), 2, "one row per version: {versions:?}");
+    assert_eq!(versions[0].package_id.version, "c0ffee");
+    assert!(
+        versions[0].status.is_blocked(),
+        "a blocked file's row first"
+    );
+    assert_eq!(versions[0].access_count, 3);
+    let first = repo.version_summaries(reg, "org/model", 1).await.unwrap();
+    assert_eq!(first.len(), 1, "the cap counts versions, not files");
+}
+
+#[tokio::test]
+async fn every_file_row_of_a_version_carries_the_version_count_in_both_stores() {
+    let memory = batlehub_adapters::in_memory::InMemoryPackageRepository::new();
+    file_rows_carry_the_version_count(memory.as_ref(), "files-mem").await;
+    let Some((repo, reg)) = repo().await else {
+        return;
+    };
+    file_rows_carry_the_version_count(&repo, &reg).await;
+}

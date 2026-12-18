@@ -700,20 +700,10 @@ async fn held_rows(
     name: &String,
     kind: Option<batlehub_core::entities::RegistryKind>,
 ) -> HeldRows {
-    // Proxied versions from package_statuses
-    let proxied_filter = PackageFilter {
-        readable: vec![],
-        registry: Some(registry.clone()),
-        registries: vec![],
-        name_exact: Some(name.clone()),
-        name_contains: None,
-        blocked_only: false,
-        limit: 500,
-        offset: 0,
-        viewer: None,
-    };
+    // Proxied versions from package_statuses, 500 versions however many
+    // files each holds.
     let (proxied_summaries, upstream_unavailable) =
-        match admin_svc.list_packages(proxied_filter).await {
+        match admin_svc.version_summaries(registry, name, 500).await {
             Ok(summaries) => (summaries, false),
             Err(_) => (vec![], true),
         };
@@ -996,16 +986,13 @@ fn held_version_rows(
             continue;
         }
         // A status row is per file on a multi-file kind (a Hugging Face commit,
-        // a Maven version): one version row, its counts summed, a block kept.
+        // a Maven version): one version row, a block kept. Every file row
+        // carries the version's counter, so it is taken once, not summed.
         if let Some(row) = row_of
             .get(summary.package_id.version.as_str())
             .and_then(|&i| versions.get_mut(i))
         {
-            row.download_count = Some(
-                row.download_count
-                    .unwrap_or(0)
-                    .saturating_add(summary.access_count),
-            );
+            row.download_count = row.download_count.max(Some(summary.access_count));
             row.download_count_capped |= summary.access_count_capped;
             // UTC RFC 3339 strings order as the instants they name.
             let last = summary.last_accessed.map(format_dt);
@@ -1372,7 +1359,7 @@ fn paginate_versions(
 /// Both answer `404`, never `403`: a 403 confirms the package exists, which is
 /// the fact a non-public package is trying not to disclose. Denied and absent
 /// look identical from outside.
-async fn enforce_detail_gates(
+pub(super) async fn enforce_detail_gates(
     // The lock, passed rather than taken from `local_svc.hot`.
     //
     // They are not always the same lock: `cli/tests/integration.rs` builds one
@@ -1733,7 +1720,7 @@ async fn hub_columns<'a>(
         *bytes = bytes.saturating_add(artifact.size_bytes.unwrap_or(0));
     }
     let checks = super::integrity::rows(&proxy_svc.hot, registry, &[name.to_owned()]).await;
-    let mut integrity = super::integrity::badges_by(&checks, |r| r.origin.commit.clone());
+    let integrity = super::integrity::badges_by(&checks, |r| r.origin.commit.clone());
     for row in rows {
         if row.source == "upstream" {
             continue;
@@ -1753,7 +1740,7 @@ async fn hub_columns<'a>(
             gated: field("gated").and_then(|g| g.as_bool()),
             cached_files,
             cached_bytes,
-            integrity: integrity.remove(&row.version),
+            integrity: integrity.get(&row.version).cloned(),
         });
     }
 }

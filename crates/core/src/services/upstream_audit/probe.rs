@@ -37,10 +37,13 @@ impl ProbeOutcome {
 /// Whether `kind` answers rung 1 — one listing request covers every cached
 /// version — or falls straight to the per-version rung 3.
 pub fn listing_capable(kind: RegistryKind) -> bool {
-    matches!(
-        kind.upstream_detail(),
-        UpstreamDetailSupport::Document(_) | UpstreamDetailSupport::ListVersions
-    )
+    // A huggingface listing names only the refs' tips: a commit its branch
+    // moved past is still upstream, so each commit is asked about by SHA.
+    kind != RegistryKind::Huggingface
+        && matches!(
+            kind.upstream_detail(),
+            UpstreamDetailSupport::Document(_) | UpstreamDetailSupport::ListVersions
+        )
 }
 
 /// The rung a miss was observed on, as the notification names it (RFC 0014

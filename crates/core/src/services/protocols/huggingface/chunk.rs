@@ -117,19 +117,40 @@ pub fn decode_payload(header: &ChunkHeader, payload: &[u8]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
-/// An LZ4 frame, its block size checked, read into at most `want + 1` bytes.
-fn lz4_exact(payload: &[u8], want: usize) -> Result<Vec<u8>, String> {
-    // Byte 5 is the frame descriptor's BD byte, block-size id in bits 4-6.
-    if payload.get(..4) == Some(&LZ4_MAGIC[..]) {
-        let id = payload.get(5).map_or(0, |bd| (bd >> 4) & 0x7);
-        if id > MAX_LZ4_BLOCK_ID {
-            return Err(format!(
-                "LZ4 frame block size id {id} above {MAX_LZ4_BLOCK_ID}"
-            ));
-        }
+/// The length of the one modern LZ4 frame `p` starts with, walked by its
+/// block sizes; `None` when it starts with anything else (a legacy frame's
+/// 8 MiB block buffer, a skippable frame) or is cut short.
+fn lz4_frame_len(p: &[u8]) -> Option<usize> {
+    if p.get(..4)? != LZ4_MAGIC {
+        return None;
     }
-    // shortcut: only the first frame's block size is checked; a concatenated
-    // second frame could ask `lz4_flex` for a 4 MiB block buffer, still bounded.
+    let flg = *p.get(4)?;
+    let bit = |b: u8, n: usize| if flg & b != 0 { n } else { 0 };
+    // Magic, FLG, BD, the optional content size and dictionary id, HC.
+    let mut at = 7 + bit(0x08, 8) + bit(0x01, 4);
+    loop {
+        let size = u32::from_le_bytes(p.get(at..at + 4)?.try_into().ok()?);
+        at += 4;
+        if size == 0 {
+            return Some(at + bit(0x04, 4));
+        }
+        at = at.checked_add((size & 0x7FFF_FFFF) as usize + bit(0x10, 4))?;
+    }
+}
+
+/// One LZ4 frame filling the payload, its block size checked, read into at
+/// most `want + 1` bytes.
+fn lz4_exact(payload: &[u8], want: usize) -> Result<Vec<u8>, String> {
+    if lz4_frame_len(payload) != Some(payload.len()) {
+        return Err("the payload is not exactly one LZ4 frame".to_owned());
+    }
+    // Byte 5 is the frame descriptor's BD byte, block-size id in bits 4-6.
+    let id = payload.get(5).map_or(0, |bd| (bd >> 4) & 0x7);
+    if id > MAX_LZ4_BLOCK_ID {
+        return Err(format!(
+            "LZ4 frame block size id {id} above {MAX_LZ4_BLOCK_ID}"
+        ));
+    }
     let mut out = Vec::with_capacity(want);
     FrameDecoder::new(payload)
         .take(want as u64 + 1)
@@ -443,6 +464,27 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("block size id 6"));
+    }
+
+    #[test]
+    fn a_legacy_skippable_or_second_lz4_frame_is_refused_before_decoding() {
+        let modern = lz4(b"abcdabcd");
+        let mut legacy = vec![0x02, 0x21, 0x4C, 0x18];
+        legacy.extend(8u32.to_le_bytes());
+        legacy.extend(b"abcdabcd");
+        let mut skippable = vec![0x50, 0x2A, 0x4D, 0x18];
+        skippable.extend(0u32.to_le_bytes());
+        for payload in [legacy, skippable, [modern.clone(), modern.clone()].concat()] {
+            let mut c = header(payload.len(), 1, 8);
+            c.extend(payload);
+            assert!(check_range(&c)
+                .unwrap_err()
+                .to_string()
+                .contains("not exactly one LZ4 frame"));
+        }
+        let mut c = header(modern.len(), 1, 8);
+        c.extend(modern);
+        assert_eq!(check_range(&c), Ok((1, 8)));
     }
 
     #[test]

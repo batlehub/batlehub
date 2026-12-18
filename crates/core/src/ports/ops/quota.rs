@@ -49,6 +49,20 @@ pub trait QuotaRepository: Send + Sync {
         bytes: u64,
         max_bytes: Option<u64>,
         max_packages: Option<u32>,
+    ) -> Result<QuotaOutcome, CoreError> {
+        self.try_record_usage(user_id, registry, (bytes, 1), max_bytes, max_packages)
+            .await
+    }
+
+    /// [`Self::try_record_publish`] of `(bytes, packages)`: a reservation of
+    /// bytes alone counts no package.
+    async fn try_record_usage(
+        &self,
+        user_id: &str,
+        registry: &str,
+        usage: (u64, u32),
+        max_bytes: Option<u64>,
+        max_packages: Option<u32>,
     ) -> Result<QuotaOutcome, CoreError>;
 
     /// Subtract `bytes` from the published-bytes counter (used when a publish is
@@ -58,6 +72,16 @@ pub trait QuotaRepository: Send + Sync {
         user_id: &str,
         registry: &str,
         bytes: u64,
+    ) -> Result<(), CoreError> {
+        self.revoke_usage(user_id, registry, (bytes, 1)).await
+    }
+
+    /// [`Self::revoke_publish`] of `(bytes, packages)`, each floored at 0.
+    async fn revoke_usage(
+        &self,
+        user_id: &str,
+        registry: &str,
+        usage: (u64, u32),
     ) -> Result<(), CoreError>;
 
     /// Reset the usage counters for a specific user in a registry to zero.

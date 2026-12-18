@@ -129,32 +129,11 @@ pub(super) fn spawn_hf_sweep(
             tokio::time::interval(std::time::Duration::from_secs(HF_SWEEP_INTERVAL_SECS));
         loop {
             ticker.tick().await;
-            let mut conn = match pool.acquire().await {
-                Ok(conn) => conn,
-                Err(e) => {
-                    tracing::warn!(error = %e, "huggingface sweep: no connection for the lock");
-                    continue;
-                }
+            let pass = async {
+                local.hf_sweep_all().await;
             };
-            let won = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
-                .bind(key)
-                .fetch_one(&mut *conn)
-                .await;
-            match won {
-                Ok(true) => {
-                    local.hf_sweep_all().await;
-                    if let Err(e) = sqlx::query("SELECT pg_advisory_unlock($1)")
-                        .bind(key)
-                        .execute(&mut *conn)
-                        .await
-                    {
-                        // The session's lock dies with the connection.
-                        tracing::warn!(error = %e, "huggingface sweep: unlock failed");
-                        drop(conn.detach());
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => tracing::warn!(error = %e, "huggingface sweep: leader election failed"),
+            if let Err(e) = batlehub_adapters::db::lead_once(&pool, key, pass).await {
+                tracing::warn!(error = %e, "huggingface sweep: leader election failed");
             }
         }
     });

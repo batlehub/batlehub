@@ -271,8 +271,10 @@ describe("SecurityScanners", () => {
     expect(rows[1]!.find('[data-testid="integrity-badge"]').attributes("data-state")).toBe(
       "sha256_mismatch",
     );
-    // A running check keeps the page polling, and the second read gives a rate.
-    listIntegrityMock.mockResolvedValue({ data: { items: [check(430 * 1024 * 1024), failed] } });
+    // A running check keeps the page polling; a read without a checkpoint
+    // gives no progress, and the rate spans the time since the last one.
+    await vi.advanceTimersByTimeAsync(5_000);
+    listIntegrityMock.mockResolvedValue({ data: { items: [check(480 * 1024 * 1024), failed] } });
     await vi.advanceTimersByTimeAsync(5_000);
     rows = w.findAll('[data-testid="integrity-row"]');
     expect(rows[0]!.text()).toContain("10.0 MiB/s");

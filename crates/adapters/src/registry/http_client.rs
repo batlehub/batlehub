@@ -453,15 +453,21 @@ impl UpstreamRequest {
 /// an upstream the operator placed inside the network. A name that does not
 /// resolve counts as public, the side that refuses more.
 pub(crate) async fn is_private_host(url: &reqwest::Url) -> bool {
+    private_host_answer(url).await.unwrap_or(false)
+}
+
+/// [`is_private_host`], with `None` when the host's lookup failed: an answer
+/// not to be remembered.
+pub(crate) async fn private_host_answer(url: &reqwest::Url) -> Option<bool> {
     if is_blocked_literal(url) {
-        return true;
+        return Some(true);
     }
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
-        return false;
+        return Some(false);
     };
     match tokio::net::lookup_host((host, port)).await {
-        Ok(mut addrs) => addrs.any(|a| super::ssrf::is_blocked_ip(a.ip())),
-        Err(_) => false,
+        Ok(mut addrs) => Some(addrs.any(|a| super::ssrf::is_blocked_ip(a.ip()))),
+        Err(_) => None,
     }
 }
 

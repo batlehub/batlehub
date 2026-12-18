@@ -194,8 +194,13 @@ pub const PATH_KIND_VERSION: &str = "_";
 /// path-addressed kind the file's upstream path, read off the artifact key
 /// `{registry}/repo/_/{path}` — there is one version (`_`) for every file
 /// of such a registry, and a probe per "version" would ask about nothing.
-/// `None` for a row of a path kind whose key is not of that shape.
+/// `None` for a row of a path kind whose key is not of that shape, and for a
+/// huggingface Xet range.
 pub fn held_version(kind: RegistryKind, row: &crate::ports::ArtifactMeta) -> Option<String> {
+    // A huggingface Xet range (`xet:{xorb}`) is no repository: nothing upstream to ask.
+    if kind == RegistryKind::Huggingface && row.package_name.starts_with("xet:") {
+        return None;
+    }
     if !kind.is_path_addressed() {
         return Some(row.version.clone());
     }

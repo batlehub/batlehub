@@ -131,13 +131,19 @@ fn commit_fail(e: HfCommitError) -> Fail {
 struct Lines {
     payload: web::Payload,
     buf: BytesMut,
+    /// `buf[..scanned]` holds no line break: each byte is searched once.
+    scanned: usize,
     done: bool,
 }
 
 impl Lines {
     async fn next(&mut self) -> Result<Option<Bytes>, Fail> {
         loop {
-            if let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
+            let from = self.scanned.min(self.buf.len());
+            let found = self.buf[from..].iter().position(|&b| b == b'\n');
+            self.scanned = self.buf.len();
+            if let Some(at) = found.map(|at| from + at) {
+                self.scanned = 0;
                 if at > HF_COMMIT_LINE_MAX {
                     return Err(AppError::payload_too_large("commit line above 1.5 MiB").into());
                 }
@@ -201,14 +207,14 @@ async fn commit_body(
     request_body(content = String, content_type = "application/x-ndjson", description = "A `header` line, then `file`, `lfsFile`, `deletedFile` and `deletedFolder` lines"),
     responses(
         (status = 200, description = "Committed, or this very commit sent again", body = HfCommitAnswer),
-        (status = 400, description = "A malformed line, a bad path, a tag or commit id as `rev`, or `create_pr`"),
+        (status = 400, description = "A malformed line, a bad path, no operation after the header, a tag or commit id as `rev`, or `create_pr`"),
         (status = 403, description = "No `releases:publish`, a path the policy refuses, an `lfsFile` not uploaded by the caller nor readable, or the quota"),
         (status = 404, description = "No such repository or branch"),
         (status = 405, description = "A proxy registry"),
         (status = 409, description = "A spent name, or an object's content gone"),
         (status = 411, description = "No Content-Length"),
         (status = 412, description = "`parentCommit` is not the branch's head"),
-        (status = 413, description = "A line above 1.5 MiB, a path above 1 024 bytes, more than 100 000 operations, or more than 1 GiB of regular files"),
+        (status = 413, description = "A line above 1.5 MiB, a path above 1 024 bytes, more than 100 000 operations or directories, or more than 1 GiB of regular files"),
     ),
     security(("bearer_token" = [])),
 )]
@@ -231,9 +237,12 @@ pub async fn hf_commit(
         require_type(&svc, &registry, kind).await?;
         hosted_here((&local, &modes), &registry, &name, &identity).await?;
         let body_len = content_length(&req, "commit")?;
+        // No byte of the body is read for a caller who may not publish here.
+        local.hf_publishable(&registry, &name, &identity.0).await?;
         let mut lines = Lines {
             payload,
             buf: BytesMut::new(),
+            scanned: 0,
             done: false,
         };
         let Some(Line::Header(h)) = lines.next().await?.map(|l| parse(&l)).transpose()? else {

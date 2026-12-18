@@ -54,11 +54,14 @@ impl HfTreeEntry {
 /// `X-Error-Code` / `X-Error-Message` the client keys its own errors on
 /// (`RepoNotFound`, `RevisionNotFound`, `GatedRepo`), kept so a handler can
 /// relay them exactly (RFC 0058 §4.2 *Refusals*).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HfUpstreamRefusal {
     pub status: u16,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    /// A `429`'s `Retry-After`, `RateLimit` and `RateLimit-Policy`, relayed
+    /// as received (RFC 0058 §10.2): `huggingface_hub` waits on them.
+    pub rate_limit: Vec<(String, String)>,
 }
 
 impl HfUpstreamRefusal {
@@ -68,15 +71,24 @@ impl HfUpstreamRefusal {
         self.error_code.as_deref() == Some("GatedRepo")
     }
 
+    /// `401 Invalid credentials in Authorization header`: the Hub refuses
+    /// this registry's token itself (revoked, mistyped), whatever was asked.
+    /// `huggingface_hub` keys on the same message to tell it from a missing
+    /// repository.
+    pub fn is_bad_token(&self) -> bool {
+        self.status == 401
+            && self.error_message.as_deref() == Some("Invalid credentials in Authorization header")
+    }
+
     /// The repository, revision or file does not exist. The Hub answers a
     /// missing repository `401` with no code (probed 2026-12-13), so a `401`
-    /// that is not `GatedRepo` counts too.
+    /// that is neither `GatedRepo` nor a refused token counts too.
     pub fn is_not_found(&self) -> bool {
         matches!(
             self.error_code.as_deref(),
             Some("RepoNotFound" | "RevisionNotFound" | "EntryNotFound")
         ) || self.status == 404
-            || (self.status == 401 && !self.is_gated())
+            || (self.status == 401 && !self.is_gated() && !self.is_bad_token())
     }
 
     fn describe(&self) -> String {
@@ -105,12 +117,13 @@ pub enum HfError {
 }
 
 impl HfError {
-    /// The Hub could not be asked: transport, `5xx`, `429`. Only this is
-    /// served stale; a refusal or a `404` never is (RFC 0058 §4.2).
+    /// The Hub could not be asked: transport, `5xx`, `429`, or this
+    /// registry's own token refused. Only this is served stale; a refusal of
+    /// the request or a `404` never is (RFC 0058 §4.2).
     pub fn is_outage(&self) -> bool {
         match self {
             HfError::Core(e) => matches!(e, CoreError::Registry(_)),
-            HfError::Upstream(r) => r.status >= 500 || r.status == 429,
+            HfError::Upstream(r) => r.status >= 500 || r.status == 429 || r.is_bad_token(),
         }
     }
 }
@@ -120,6 +133,11 @@ impl From<HfError> for CoreError {
         match e {
             HfError::Core(e) => e,
             HfError::Upstream(r) if r.is_not_found() => CoreError::NotFound(r.describe()),
+            // This instance's configuration failed, not the request: `502`.
+            HfError::Upstream(r) if r.is_bad_token() => CoreError::Registry(format!(
+                "the Hub refused this registry's upstream token: {}",
+                r.describe()
+            )),
             // A refusal, never an outage: as `Registry` it would be served
             // stale at the ref's last commit (RFC 0058 §4.2).
             HfError::Upstream(r) if matches!(r.status, 401 | 403) => {
@@ -177,6 +195,8 @@ pub struct HfRefs {
     pub branches: Vec<HfRef>,
     pub tags: Vec<HfRef>,
     pub pull_requests: Vec<HfRef>,
+    /// `refs/convert/parquet` and its kin, the Hub's own conversions.
+    pub converts: Vec<HfRef>,
     pub document: serde_json::Value,
 }
 
@@ -483,10 +503,12 @@ pub trait HuggingfaceRepoStore: Send + Sync {
 
     /// The commit transaction of §5.6 P3: with `branch`'s row locked, a used
     /// idempotency key answers `Replayed`; a head other than
-    /// `expected_parent` answers `StaleParent`; otherwise the commit row, the
-    /// trees not yet present, the referenced objects and the branch move are
-    /// written together, and the completed uploads of those objects in this
-    /// repository are deleted (their reservation is converted).
+    /// `expected_parent` answers `StaleParent`; a commit already made (on
+    /// another branch) moves the branch to it and answers `Replayed`;
+    /// otherwise the commit row, the trees not yet present, the referenced
+    /// objects and the branch move are written together, and one completed
+    /// upload of `write.publisher` per object in this repository is deleted
+    /// (its reservation is converted).
     async fn commit(
         &self,
         registry: &str,
@@ -503,15 +525,24 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         sha: &str,
     ) -> Result<Option<HfCommit>, CoreError>;
 
-    /// One tree's entries, in git's order; empty when the tree is unknown,
-    /// so a reader that needs it whole checks it against its id
-    /// (`git::tree_id`).
-    async fn get_tree(&self, registry: &str, sha: &str) -> Result<Vec<HfGitEntry>, CoreError>;
+    /// One tree of `repository`'s, its entries in git's order; empty when
+    /// the tree is unknown, so a reader that needs it whole checks it against
+    /// its id (`git::tree_id`). A tree is the repository's own: a git tree id
+    /// does not fix its files' SHA-256, size or LFS flag (an LFS file and a
+    /// regular file holding its pointer share a blob id), so another
+    /// repository's tree of the same id is not this one's.
+    async fn get_tree(
+        &self,
+        registry: &str,
+        repository: &str,
+        sha: &str,
+    ) -> Result<Vec<HfGitEntry>, CoreError>;
 
     /// One entry of one tree: a path is resolved a segment at a time.
     async fn get_tree_entry(
         &self,
         registry: &str,
+        repository: &str,
         tree: &str,
         name: &str,
     ) -> Result<Option<HfGitEntry>, CoreError>;
@@ -542,8 +573,10 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         name: &str,
     ) -> Result<Option<HfHostedRef>, CoreError>;
 
-    /// Issue a batch's tokens, all or none: `false` when a publisher would
-    /// hold more than `max_open` open tokens (§14 q56).
+    /// Issue a batch's tokens, all or none: `false` when a publisher holds
+    /// `max_open` open tokens with staged bytes or a part in flight already
+    /// (§14 q56); a token not yet written to, this batch's included, does not
+    /// count.
     async fn issue_upload_tokens(
         &self,
         registry: &str,
@@ -571,6 +604,7 @@ pub trait HuggingfaceRepoStore: Send + Sync {
     ) -> Result<Option<u64>, CoreError>;
 
     /// The publisher's tokens neither completed nor expired, every registry.
+    /// The cap counts only those holding staged bytes or a part in flight.
     async fn open_upload_tokens(&self, publisher: &str) -> Result<u64, CoreError>;
 
     async fn upload_token(&self, token_hash: &str) -> Result<Option<HfUploadToken>, CoreError>;
@@ -608,8 +642,9 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<HfUploadToken>, CoreError>;
 
-    /// Completed uploads older than `older_than`, for the unreferenced
-    /// content sweep (§5.6 P3); the row goes with `delete_upload_token`.
+    /// Completed uploads older than `older_than` with no other upload of
+    /// their `oid` open or younger, for the unreferenced content sweep (§5.6
+    /// P3); the row goes with `delete_upload_token`.
     async fn sweepable_uploads(
         &self,
         registry: &str,
@@ -617,7 +652,9 @@ pub trait HuggingfaceRepoStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<HfSweepItem>, CoreError>;
 
-    async fn delete_upload_token(&self, token_hash: &str) -> Result<(), CoreError>;
+    /// `false` when the row was gone already: whoever deleted it settled its
+    /// reservation.
+    async fn delete_upload_token(&self, token_hash: &str) -> Result<bool, CoreError>;
 
     /// The principal's pseudonym, drawn on first use (§9, §14 q26).
     async fn publisher_pseudonym(&self, principal: &str) -> Result<String, CoreError>;
@@ -759,7 +796,8 @@ pub trait HuggingfaceRepoStore: Send + Sync {
     ) -> Result<bool, CoreError>;
 
     /// Keep the terms (`XetReconstruction` JSON, no URL) of one block of a
-    /// file; they never change, so a second write is a no-op.
+    /// file; they never change, so a second write is a no-op, and a file
+    /// past [`MAX_TERM_BLOCKS`] blocks keeps no more.
     async fn put_xet_terms(
         &self,
         registry: &str,
@@ -779,9 +817,37 @@ pub trait HuggingfaceRepoStore: Send + Sync {
     /// Every block's terms of a file kept: what a mismatch purges.
     async fn xet_terms_of(&self, registry: &str, file_hash: &str)
         -> Result<Vec<String>, CoreError>;
+
+    /// Keep the Xet hashes (32 bytes each) of chunks `first..` of `xorb`, as
+    /// `file_hash`'s pass computed them (§14 q63); kept through eviction.
+    async fn put_xet_chunk_hashes(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        (xorb, first): (&str, u32),
+        hashes: &[u8],
+    ) -> Result<(), CoreError>;
+
+    /// The recorded hash of each chunk of `xorb` in `chunks`, by index,
+    /// whichever file's pass recorded it.
+    async fn xet_chunk_hashes(
+        &self,
+        registry: &str,
+        xorb: &str,
+        chunks: XetChunkRange,
+    ) -> Result<HashMap<u32, [u8; 32]>, CoreError>;
+
+    /// Forget the chunk hashes `file_hash`'s pass recorded: it failed.
+    async fn delete_xet_chunk_hashes(
+        &self,
+        registry: &str,
+        file_hash: &str,
+    ) -> Result<(), CoreError>;
 }
 
 type CommitKey = (String, String, String);
+/// `(registry, xorb, first chunk, file)` of a term's chunk hashes.
+type ChunkHashKey = (String, String, u32, String);
 
 #[derive(Debug, Default)]
 struct MemCommit {
@@ -808,6 +874,7 @@ pub struct InMemoryHuggingfaceRepoStore {
     cas: RwLock<HashMap<String, HfCasToken>>,
     passes: RwLock<HashMap<(String, String), MemPass>>,
     terms: RwLock<BTreeMap<(String, String, String), String>>,
+    chunk_hashes: RwLock<BTreeMap<ChunkHashKey, Vec<u8>>>,
 }
 
 #[derive(Debug, Default)]
@@ -1079,13 +1146,19 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
             .get_commit(registry, repository, sha))
     }
 
-    async fn get_tree(&self, registry: &str, sha: &str) -> Result<Vec<HfGitEntry>, CoreError> {
-        Ok(self.hosted.read().await.get_tree(registry, sha))
+    async fn get_tree(
+        &self,
+        registry: &str,
+        repository: &str,
+        sha: &str,
+    ) -> Result<Vec<HfGitEntry>, CoreError> {
+        Ok(self.hosted.read().await.get_tree(registry, repository, sha))
     }
 
     async fn get_tree_entry(
         &self,
         registry: &str,
+        repository: &str,
         tree: &str,
         name: &str,
     ) -> Result<Option<HfGitEntry>, CoreError> {
@@ -1093,7 +1166,7 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
             .hosted
             .read()
             .await
-            .get_tree_entry(registry, tree, name))
+            .get_tree_entry(registry, repository, tree, name))
     }
 
     async fn list_refs(
@@ -1243,9 +1316,8 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
             .sweepable_uploads(registry, older_than, limit))
     }
 
-    async fn delete_upload_token(&self, token_hash: &str) -> Result<(), CoreError> {
-        self.hosted.write().await.delete_upload_token(token_hash);
-        Ok(())
+    async fn delete_upload_token(&self, token_hash: &str) -> Result<bool, CoreError> {
+        Ok(self.hosted.write().await.delete_upload_token(token_hash))
     }
 
     async fn publisher_pseudonym(&self, principal: &str) -> Result<String, CoreError> {
@@ -1537,11 +1609,15 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
         block: &str,
         terms: &str,
     ) -> Result<(), CoreError> {
-        self.terms
-            .write()
-            .await
-            .entry((registry.to_owned(), file_hash.to_owned(), block.to_owned()))
-            .or_insert_with(|| terms.to_owned());
+        let mut all = self.terms.write().await;
+        let kept = all
+            .keys()
+            .filter(|(r, f, _)| r == registry && f == file_hash)
+            .count();
+        if kept < MAX_TERM_BLOCKS as usize {
+            all.entry((registry.to_owned(), file_hash.to_owned(), block.to_owned()))
+                .or_insert_with(|| terms.to_owned());
+        }
         Ok(())
     }
 
@@ -1572,6 +1648,53 @@ impl HuggingfaceRepoStore for InMemoryHuggingfaceRepoStore {
             .filter(|((r, f, _), _)| r == registry && f == file_hash)
             .map(|(_, t)| t.clone())
             .collect())
+    }
+
+    async fn put_xet_chunk_hashes(
+        &self,
+        registry: &str,
+        file_hash: &str,
+        (xorb, first): (&str, u32),
+        hashes: &[u8],
+    ) -> Result<(), CoreError> {
+        let key = (
+            registry.to_owned(),
+            xorb.to_owned(),
+            first,
+            file_hash.to_owned(),
+        );
+        let mut all = self.chunk_hashes.write().await;
+        let row = all.entry(key).or_default();
+        if hashes.len() > row.len() {
+            *row = hashes.to_vec();
+        }
+        Ok(())
+    }
+
+    async fn xet_chunk_hashes(
+        &self,
+        registry: &str,
+        xorb: &str,
+        chunks: XetChunkRange,
+    ) -> Result<HashMap<u32, [u8; 32]>, CoreError> {
+        let all = self.chunk_hashes.read().await;
+        let rows = all
+            .iter()
+            .filter(|((r, x, _, _), _)| r == registry && x == xorb)
+            .map(|((_, _, first, _), h)| (*first, h.clone()));
+        Ok(chunk_hashes_in(rows, chunks))
+    }
+
+    async fn delete_xet_chunk_hashes(
+        &self,
+        registry: &str,
+        file_hash: &str,
+    ) -> Result<(), CoreError> {
+        self.chunk_hashes
+            .write()
+            .await
+            .retain(|(r, _, _, f), _| !(r == registry && f == file_hash));
+        Ok(())
     }
 }
 
@@ -1618,7 +1741,7 @@ mod tests {
             CoreError::from(HfError::Upstream(HfUpstreamRefusal {
                 status,
                 error_code: code.map(str::to_owned),
-                error_message: None,
+                ..Default::default()
             }))
         };
         assert!(matches!(
@@ -1637,6 +1760,21 @@ mod tests {
         ));
         assert!(matches!(r(403, None), CoreError::AccessDenied(_)));
         assert!(matches!(r(500, None), CoreError::Registry(_)));
+    }
+
+    #[test]
+    fn a_refused_upstream_token_is_a_bad_gateway_never_a_missing_repository() {
+        let refusal = HfUpstreamRefusal {
+            status: 401,
+            error_code: None,
+            error_message: Some("Invalid credentials in Authorization header".to_owned()),
+            ..Default::default()
+        };
+        assert!(!refusal.is_not_found());
+        assert!(matches!(
+            CoreError::from(HfError::Upstream(refusal)),
+            CoreError::Registry(m) if m.contains("upstream token")
+        ));
     }
 
     #[tokio::test]

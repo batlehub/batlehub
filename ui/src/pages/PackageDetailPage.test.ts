@@ -444,6 +444,30 @@ describe("PackageDetailPage forge short SHA", () => {
     expect(w.findAll('[data-testid="ref-sha"]')).toHaveLength(0);
   });
 
+  it("names an upstream-only Hub commit by its short SHA and its refs too", async () => {
+    const sha = "1d2e3f4ccccccccccccccccccccccccccccccccc";
+    listRegistriesMock
+      .mockReset()
+      .mockResolvedValue({ data: [{ name: "npm1", type: "huggingface" }] });
+    explorePackageDetailMock
+      .mockReset()
+      .mockImplementation(serve({ versions: [version({ version: sha, source: "upstream" })] }));
+    upstreamApiMock.mockImplementation((endpoint: string) =>
+      Promise.resolve(
+        endpoint === "refs"
+          ? ok({ refs: [{ git_ref: "main", ref_kind: "branch", sha }], remembered: true })
+          : NOT_FOUND,
+      ),
+    );
+    try {
+      const w = await mountPage();
+      expect(w.find('[data-testid="commit-sha"]').text()).toBe("1d2e3f4");
+      expect(w.find('[data-testid="commit-refs"]').text()).toBe("main (branch)");
+    } finally {
+      upstreamApiMock.mockReset().mockResolvedValue(OFF);
+    }
+  });
+
   it("names a Hub commit by its short SHA, its refs, licence, gate and cached size", async () => {
     const sha = "9c1f0a2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     listRegistriesMock

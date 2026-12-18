@@ -697,12 +697,16 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(hfu::hf_upload_part); // PUT  …/_upload/{part}?token=… (the token, no identity)
         cfg.service(hfu::hf_upload_complete); // POST …/_upload?token=… (the token, no identity)
         cfg.service(handlers::proxy::huggingface::commit::hf_commit); // POST …/api/{rt}/{repo}/commit/{rev}
+                                                                      // A repository named like a keyword (`org/tree`): the routes whose
+                                                                      // tail is fixed first, then `tree/{rev}` before `tree/{rev}/{path}`,
+                                                                      // so the two-segment `{repo}` reading is tried before a legacy name
+                                                                      // with the keyword taken as a ref.
         cfg.service(hf::hf_revision); // GET  …/api/{rt}/{repo}/revision/{rev}
-        cfg.service(hf::hf_tree_path); // GET  …/api/{rt}/{repo}/tree/{rev}/{path}
-        cfg.service(hf::hf_tree); // GET  …/api/{rt}/{repo}/tree/{rev}
-        cfg.service(hf::hf_paths_info); // POST …/api/{rt}/{repo}/paths-info/{rev}
         cfg.service(hf::hf_refs); // GET  …/api/{rt}/{repo}/refs
         cfg.service(hf::hf_xet_read_token); // GET  …/api/{rt}/{repo}/xet-read-token/{rev}
+        cfg.service(hf::hf_tree); // GET  …/api/{rt}/{repo}/tree/{rev}
+        cfg.service(hf::hf_tree_path); // GET  …/api/{rt}/{repo}/tree/{rev}/{path}
+        cfg.service(hf::hf_paths_info); // POST …/api/{rt}/{repo}/paths-info/{rev}
         cfg.service(hf::hf_info); // GET  …/api/{rt}/{repo}
         cfg.service(hf::hf_resolve); // GET|HEAD …/{prefix}{repo}/resolve/{rev}/{path}
     }

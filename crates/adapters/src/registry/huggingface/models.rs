@@ -66,6 +66,8 @@ pub(super) struct RefsView {
     pub tags: Vec<RefView>,
     #[serde(rename = "pullRequests", default)]
     pub pull_requests: Vec<RefView>,
+    #[serde(default)]
+    pub converts: Vec<RefView>,
 }
 
 #[derive(Debug, Deserialize)]

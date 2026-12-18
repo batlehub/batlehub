@@ -74,11 +74,11 @@ impl QuotaRepository for PgQuotaRepository {
         Ok(())
     }
 
-    async fn try_record_publish(
+    async fn try_record_usage(
         &self,
         user_id: &str,
         registry: &str,
-        bytes: u64,
+        (bytes, packages): (u64, u32),
         max_bytes: Option<u64>,
         max_packages: Option<u32>,
     ) -> Result<QuotaOutcome, CoreError> {
@@ -112,7 +112,7 @@ impl QuotaRepository for PgQuotaRepository {
         let current_bytes: i64 = row.try_get("bytes_published").unwrap_or(0);
         let current_packages: i32 = row.try_get("packages_count").unwrap_or(0);
         let new_bytes = current_bytes.max(0) as u64 + bytes;
-        let new_packages = current_packages.max(0) as u32 + 1;
+        let new_packages = current_packages.max(0) as u32 + packages;
 
         let exceeded = max_bytes.is_some_and(|max| new_bytes > max)
             || max_packages.is_some_and(|max| new_packages > max);
@@ -145,22 +145,23 @@ impl QuotaRepository for PgQuotaRepository {
         })
     }
 
-    async fn revoke_publish(
+    async fn revoke_usage(
         &self,
         user_id: &str,
         registry: &str,
-        bytes: u64,
+        (bytes, packages): (u64, u32),
     ) -> Result<(), CoreError> {
         sqlx::query(
             "UPDATE quota_usage SET \
                  bytes_published = GREATEST(0, bytes_published - $3), \
-                 packages_count  = GREATEST(0, packages_count - 1), \
+                 packages_count  = GREATEST(0, packages_count - $4), \
                  updated_at      = NOW() \
              WHERE user_id = $1 AND registry = $2",
         )
         .bind(user_id)
         .bind(registry)
         .bind(bytes as i64)
+        .bind(i32::try_from(packages).unwrap_or(i32::MAX))
         .execute(&self.pool)
         .await
         .db_err()?;

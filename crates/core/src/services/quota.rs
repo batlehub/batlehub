@@ -97,6 +97,19 @@ impl QuotaService {
         bytes: u64,
         tier_quota: Option<&RegistryQuotaConfig>,
     ) -> Result<QuotaCheck, CoreError> {
+        self.check_and_record_usage_at_tier(identity, registry, (bytes, 1), tier_quota)
+            .await
+    }
+
+    /// [`Self::check_and_record_publish_at_tier`] of `(bytes, packages)`: a
+    /// reservation of bytes alone counts no package.
+    pub async fn check_and_record_usage_at_tier(
+        &self,
+        identity: &Identity,
+        registry: &str,
+        (bytes, packages): (u64, u32),
+        tier_quota: Option<&RegistryQuotaConfig>,
+    ) -> Result<QuotaCheck, CoreError> {
         let config = match tier_quota.or_else(|| self.configs.get(registry)) {
             Some(c) => c,
             None => {
@@ -134,7 +147,13 @@ impl QuotaService {
 
         let outcome = self
             .repo
-            .try_record_publish(&user_id, registry, bytes, enforce_bytes, enforce_packages)
+            .try_record_usage(
+                &user_id,
+                registry,
+                (bytes, packages),
+                enforce_bytes,
+                enforce_packages,
+            )
             .await?;
 
         let (new_bytes, new_count) = match outcome {
@@ -191,6 +210,26 @@ impl QuotaService {
         };
         if self.configs.contains_key(registry) {
             self.repo.revoke_publish(user_id, registry, bytes).await?;
+        }
+        Ok(())
+    }
+
+    /// Give back `(bytes, packages)` recorded by
+    /// [`Self::check_and_record_usage_at_tier`] with the same `tier_quota`:
+    /// a registry with no quota of its own still counts what a deeper tier's
+    /// quota recorded.
+    pub async fn revoke_usage_at_tier(
+        &self,
+        identity: &Identity,
+        registry: &str,
+        usage: (u64, u32),
+        tier_quota: Option<&RegistryQuotaConfig>,
+    ) -> Result<(), CoreError> {
+        let Some(user_id) = &identity.user_id else {
+            return Ok(());
+        };
+        if tier_quota.is_some() || self.configs.contains_key(registry) {
+            self.repo.revoke_usage(user_id, registry, usage).await?;
         }
         Ok(())
     }
@@ -441,17 +480,17 @@ mod tests {
             Ok(())
         }
 
-        async fn try_record_publish(
+        async fn try_record_usage(
             &self,
             _: &str,
             _: &str,
-            bytes: u64,
+            (bytes, packages): (u64, u32),
             max_bytes: Option<u64>,
             max_packages: Option<u32>,
         ) -> Result<QuotaOutcome, CoreError> {
             let mut g = self.usage.lock().unwrap();
             let new_bytes = g.0 + bytes;
-            let new_packages = g.1 + 1;
+            let new_packages = g.1 + packages;
             let exceeded = max_bytes.is_some_and(|max| new_bytes > max)
                 || max_packages.is_some_and(|max| new_packages > max);
             if exceeded {
@@ -468,10 +507,15 @@ mod tests {
             })
         }
 
-        async fn revoke_publish(&self, _: &str, _: &str, bytes: u64) -> Result<(), CoreError> {
+        async fn revoke_usage(
+            &self,
+            _: &str,
+            _: &str,
+            (bytes, packages): (u64, u32),
+        ) -> Result<(), CoreError> {
             let mut g = self.usage.lock().unwrap();
             g.0 = g.0.saturating_sub(bytes);
-            g.1 = g.1.saturating_sub(1);
+            g.1 = g.1.saturating_sub(packages);
             Ok(())
         }
 
@@ -603,6 +647,23 @@ mod tests {
         let usage = svc.get_usage("alice", "cargo").await.unwrap();
         assert_eq!(usage.bytes_published, 300);
         assert_eq!(usage.packages_count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_reservation_recorded_at_a_deeper_tier_is_given_back_bytes_alone() {
+        let svc = QuotaService::new(
+            MockQuotaRepo::new(0, 0) as Arc<dyn QuotaRepository>,
+            HashMap::new(),
+        );
+        let tier = block_config(1_000, 5);
+        svc.check_and_record_usage_at_tier(&user("alice"), "hf", (600, 0), Some(&tier))
+            .await
+            .unwrap();
+        svc.revoke_usage_at_tier(&user("alice"), "hf", (400, 0), Some(&tier))
+            .await
+            .unwrap();
+        let usage = svc.get_usage("alice", "hf").await.unwrap();
+        assert_eq!((usage.bytes_published, usage.packages_count), (200, 0));
     }
 
     #[tokio::test]

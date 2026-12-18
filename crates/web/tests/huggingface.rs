@@ -570,6 +570,66 @@ async fn the_tree_link_is_rewritten_here() {
 }
 
 #[actix_web::test]
+async fn the_tree_link_encodes_a_non_ascii_long_dir_and_is_never_cut() {
+    let server = hub().await;
+    let app = app(&server).await;
+    let long = "a".repeat(600);
+    let dir = format!("donn%C3%A9es/{long}");
+    let resp = call_service(
+        &app,
+        get(&api(&format!("/tree/main/{dir}?limit=2")), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let link = header(&resp, "link").unwrap_or_default().to_owned();
+    let next = format!("/proxy/{REG}/api/models/{REPO}/tree/{SHA}/{dir}?limit=2&cursor=Q1VSU09S");
+    assert!(link.contains(&format!("{next}>")), "{link}");
+    let page2 = call_service(&app, get(&next, Some(USER_TOKEN))).await;
+    assert_eq!(page2.status().as_u16(), 200);
+}
+
+#[actix_web::test]
+async fn a_repository_named_like_a_route_keyword_is_routed_as_the_repository() {
+    let mut server = Server::new_async().await;
+    hub_repo(
+        &mut server,
+        "acme/tree",
+        serde_json::Value::Bool(false),
+        false,
+    )
+    .await;
+    let app = app(&server).await;
+    let base = format!("/proxy/{REG}/api/models/acme/tree");
+    let refs = call_service(&app, get(&format!("{base}/refs"), Some(USER_TOKEN))).await;
+    assert_eq!(refs.status().as_u16(), 200);
+    assert_eq!(json_of(refs).await["branches"][0]["targetCommit"], SHA);
+    let tree = call_service(&app, get(&format!("{base}/tree/{SHA}"), Some(USER_TOKEN))).await;
+    assert_eq!(tree.status().as_u16(), 200);
+    assert!(json_of(tree).await.is_array());
+}
+
+#[actix_web::test]
+async fn a_hub_429_is_relayed_with_its_rate_limit_headers() {
+    let mut server = Server::new_async().await;
+    server
+        .mock(
+            "GET",
+            Matcher::Regex(format!("^/api/models/{}/tree/", regex_escape(REPO))),
+        )
+        .with_status(429)
+        .with_header("retry-after", "7")
+        .with_header("ratelimit", "\"api\";r=0;t=7")
+        .create_async()
+        .await;
+    hub_repo(&mut server, REPO, serde_json::Value::Bool(false), false).await;
+    let app = app(&server).await;
+    let resp = call_service(&app, get(&api(&format!("/tree/{SHA}")), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 429);
+    assert_eq!(header(&resp, "retry-after"), Some("7"));
+    assert_eq!(header(&resp, "ratelimit"), Some("\"api\";r=0;t=7"));
+}
+
+#[actix_web::test]
 async fn paths_info_is_bounded() {
     let server = hub().await;
     let app = app(&server).await;
@@ -581,6 +641,54 @@ async fn paths_info_is_bounded() {
         .set_payload(body)
         .to_request();
     assert_eq!(call_service(&app, req).await.status().as_u16(), 400);
+}
+
+#[actix_web::test]
+async fn paths_info_in_another_order_is_answered_from_the_same_kept_document() {
+    use batlehub_core::entities::ForgeRefsPolicy;
+    use batlehub_core::services::hot_config::RegistryPolicy;
+    use std::time::Duration;
+
+    let mut server = hub().await;
+    let mut parts = hub_parts(&server, policy()).await;
+    {
+        let svc = Arc::get_mut(&mut parts.proxy_svc).expect("the only handle");
+        let mut hot = svc.hot.try_write().expect("not yet shared");
+        hot.ref_resolutions =
+            Some(batlehub_adapters::in_memory::InMemoryRefResolutionRepository::new());
+        hot.forge_refs.insert(
+            REG.to_owned(),
+            ForgeRefsPolicy {
+                branch_ttl: Duration::ZERO,
+                ..ForgeRefsPolicy::default()
+            },
+        );
+        hot.policies.insert(
+            REG.to_owned(),
+            Arc::new(RegistryPolicy {
+                metadata_ttl: Some(Duration::ZERO),
+                firewall_only: false,
+                serve_stale_metadata: true,
+                artifact_ttl: None,
+                rules: vec![],
+            }),
+        );
+    }
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    let paths_info = |body: &'static str| {
+        TestRequest::post()
+            .uri(&api("/paths-info/main"))
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(body)
+            .to_request()
+    };
+    let resp = call_service(&app, paths_info("paths=a&paths=b")).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    server.reset();
+    let resp = call_service(&app, paths_info("paths=b&paths=a&paths=b")).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "x-batlehub-ref-stale"), Some("true"));
 }
 
 #[actix_web::test]
@@ -665,6 +773,32 @@ async fn a_blocked_ref_name_leaves_refs_and_is_refused() {
     )
     .await;
     assert_eq!(resp.status().as_u16(), 200);
+}
+
+#[actix_web::test]
+async fn a_blocked_ref_is_refused_in_its_refs_heads_spelling_and_the_reverse() {
+    let server = hub().await;
+    let app = app(&server).await;
+    block_version(&app, REG, REPO, "main").await;
+    let resp = call_service(
+        &app,
+        get(
+            &resolve("refs%2Fheads%2Fmain", "model.safetensors"),
+            Some(USER_TOKEN),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 403);
+
+    let server2 = hub().await;
+    let app2 = self::app(&server2).await;
+    block_version(&app2, REG, REPO, "refs/heads/main").await;
+    let resp = call_service(
+        &app2,
+        get(&resolve("main", "model.safetensors"), Some(USER_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 403);
 }
 
 /// RFC 0058 §5.5: the first request is judged, not waved through as "unknown".

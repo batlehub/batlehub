@@ -497,6 +497,46 @@ pub(super) async fn list_packages_impl(
     Ok(rows.into_iter().map(map_package_summary).collect())
 }
 
+/// [`PackageRepository::version_summaries`]: `DISTINCT ON` the version, a
+/// blocked row first, so a version of 100 000 files is one row.
+pub(super) async fn version_summaries_impl(
+    pool: &PgPool,
+    registry: &str,
+    name: &str,
+    max_versions: u64,
+) -> Result<Vec<PackageSummary>, CoreError> {
+    let rows = sqlx::query(
+        r#"
+        WITH page AS (
+            SELECT DISTINCT ON (ps.package_version)
+                ps.id, ps.registry, ps.package_name, ps.package_version,
+                ps.package_artifact, ps.status, ps.block_reason, ps.blocked_by,
+                ps.blocked_at
+            FROM package_statuses ps
+            WHERE ps.registry = $1 AND ps.package_name = $2
+            ORDER BY ps.package_version, (ps.status = 'blocked') DESC
+            LIMIT $3
+        )
+        SELECT page.*,
+            COALESCE(st.access_count, 0) AS access_count,
+            st.last_accessed,
+            st.last_accessed_by
+        FROM page
+        LEFT JOIN package_access_stats st
+          ON st.registry = page.registry AND st.package_name = page.package_name
+         AND st.package_version = page.package_version
+        ORDER BY page.package_version
+        "#,
+    )
+    .bind(registry)
+    .bind(name)
+    .bind(i64::try_from(max_versions).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .db_err()?;
+    Ok(rows.into_iter().map(super::map_package_summary).collect())
+}
+
 pub(super) async fn count_packages_impl(
     pool: &PgPool,
     filter: PackageFilter,

@@ -2604,6 +2604,7 @@ memory under ranged reads.
 | 60 | I2 bound by one core of SHA-256? | **I2 checks the file's Xet hash against the tree's `xetHash`, hashed on every core; the SHA-256 against `lfs.oid` becomes an audit behind it that holds nothing** (2026-12-16, [TD-0010](/techdebt/0010-xet-pass-bound-by-one-core)). Case 26 in CI held the last term 247 s behind a pass at one core's SHA-256 rate, and the gap grows with the file. `hf_xet` checks no hash on download and the Hub binds `lfs.oid` to `xetHash` on the uploader's word, so holding the client on the SHA-256 adds only the catch of an uploader's wrong digest, which the audit still makes, after the fact (case 35). Supersedes q17. Rejected: storing each range's chunk hashes at I1 so the pass reads no byte (a sidecar object per range and its eviction, for a ceiling the parallel pass already lifts past the link); pacing the client to the pass (it removes the `503`s, not the ceiling). |
 | 61 | Show the integrity check in the console? | **Yes, as its own badge on the version and catalogue rows and an `integrity` tab under Security → Scans** (author, 2026-12-16), read from `hf_file_passes` (§4.4, §4.5). Not merged into `ScanBadge`: a security scan and an integrity check fail for different reasons and are acted on by different people, and one badge would hide one behind the other. |
 | 62 | Retry a file whose SHA-256 audit failed? | **No: a failed audit is final** (author, 2026-12-17). `MISMATCH_RETRY` forgets only a Xet-hash mismatch. A retried audit failure would re-run the pass, which the Xet hash releases again, so the file would be served for one pass in every minute until the audit failed again. The row is keyed on the Xet hash, so the refusal reaches every repository carrying those bytes, including one whose `lfs.oid` is right; that is accepted. The `integrity` tab lists a failure for 7 days; past that only the model page's badge still shows it. Rejected: the 60 s retry for both verdicts (the intermittent serving above). |
+| 63 | Tie a re-staged range of a verified file to its hash? | **Yes: the pass keeps each verified chunk's Xet hash, by (registry, xorb, chunk index), and every range staged later is checked against them chunk by chunk** (author, 2026-12-17, "corrige tout" on the review). A verified file's range that is evicted or purged was staged again with I1 alone, so well-framed wrong bytes were served and cached with no hash tying them to the file; and the pass's 4 GiB blocks and `hf_xet`'s 8–16 GB blocks can cut one xorb into different ranges, so the client's copy was never hashed. Keyed on the chunk, not on the range, both copies are covered, and the pass is no longer the only check. Reopens q60's rejected alternative in a cheaper form: 32 bytes per chunk (about 0.05 % of the file at 64 KiB chunks, some 10 MB for a 20 GB file) in `hf_xet_chunk_hashes`, one row per term, never evicted, a failed file's rows deleted; staging hashes only the chunks that have one. A file verified before this (migration 092) has its Xet verdict reopened, so its next read runs the pass again and holds its last term. |
 
 ### Still open
 
@@ -3342,7 +3343,104 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   final block is released more than 30 s after that range, or when any
   range answers `503`; the wait is still logged. The 120 s margin of the
   text above is retired with it.
+- **The read path's review fixes (2026-12-18).** A huggingface proxy
+  carries the ref gate but not RFC 0019's raw gate: a file under `raw/` is
+  an ordinary file there. A ref is compared bare (`refs/heads/main` is
+  `main`, `refs/tags/v1.0` is `v1.0`) by the block list, the stored
+  resolution and `tag_moved`, and `refs/convert/*` resolves. The upstream
+  audit asks the Hub about each held commit by SHA, since `refs` lists only
+  the tips, and skips the Xet ranges. A `401 Invalid credentials in
+  Authorization header` is the registry's token refused: `502`, an outage
+  for `serve_stale`, never `RepoNotFound`. A Hub `429` is relayed with its
+  `Retry-After` and `RateLimit` headers (§10.2). The `tree` next link
+  percent-encodes the directory and is never cut. Cached Hub documents are
+  keyed on sorted, deduplicated `paths-info` paths and a `limit` clamped to
+  1 000, and held under 256 MiB and 50 000 entries per process. A ranged read beyond the fill returns its permit when its
+  client reads less than 8 MiB in 120 s; one identity holds at most a
+  quarter of the 64 waiters; and the introspection turn is held until README
+  and SBOM extraction let go of the buffer.
 - **A failed audit is final (§14 q62).** The earlier note's
   `MISMATCH_RETRY` now forgets only a Xet-hash mismatch: the store refuses
   to forget a row whose audit verdict is `mismatch`, and case 35 asks again
   past the 60 s to see the `502` hold and no new pass run.
+- **Owners, `private`, one spelling (2026-12-17).** A hosted repository's
+  creator is registered as its owner, as a first publish is: a commit, an
+  upload, a branch or tag, a second `create` and a delete run the namespace
+  gate and `can_publish`, so another user's write is `403` (an
+  administrator passes, as on a delete). `private=true` is enforced: a
+  private repository is read by an administrator, an owner, or a grant
+  written on the repository itself, never by an inherited read, and the
+  Explorer's refs endpoint runs the package page's gates (visibility, seal)
+  before it answers. A repository id is lower-cased where a request names
+  it and after the Hub's canonicalisation, because the Hub resolves an id
+  whatever its case: grants, namespaces, seals, blocks, owners and the
+  hosted name read one spelling (`canonical_package_name` lower-cases the
+  kind, so stored grants, claims and blocks are canonical too), and a
+  hosted name is created in lower case only. A rename the Hub answers with
+  a `307` is still judged under the asked name: following it would cost a
+  Hub request before every grant. `_xet` is reserved as an owner, and the
+  auth middleware leaves only a huggingface registry's exact CAS routes to
+  the CAS token. A tree's rows are its repository's own (migration 091): a
+  git tree id does not fix its files' SHA-256, size or LFS flag. A cache
+  fill links onto held content only under a key of the same registry and
+  at the recorded size, and a part is written only after its lease is
+  renewed, so a request that lost its lease cannot overwrite a recorded
+  part.
+- **The pass's work and its checks (2026-12-17).** The pass runs where its
+  first request spawned it, an actix worker whose runtime has one thread,
+  so its decoding and hashing now run on the blocking pool, 8 MiB at a
+  time, still `available_parallelism()` terms at once. Each verified
+  chunk's hash is kept for the ranges staged later (§14 q63). A range that
+  fails I1 during the SHA-256 audit no longer fails the file: the audit
+  checkpoints, deletes the range and resumes on the next read; only a
+  whole-file SHA-256 other than `lfs.oid` is `mismatch`. A file read over
+  Xet is not held to S3's part ceiling: it is stored as xorb ranges, never
+  assembled, so `storage.s3-part-ceiling` no longer warns for a proxy
+  registry of this kind, while the plain HTTP fill keeps the ceiling.
+  `hf_xet_terms` keeps at most 256 blocks per file, the client's `Range`
+  being its key. A xorb range's fill lease is renewed while it waits for
+  its permit, and a follower that sees the lease lapse takes the fill over;
+  a Xet lookup walks a tree inline only within the walks' caps, and a tree
+  whose cursor cycles ends its walk. Every non-LFS file (a `gitsha1-`
+  checksum) is verified against its size; an LZ4 payload must be exactly
+  one modern frame.
+- **The write path's reservations and commits (2026-12-17).** One
+  lifecycle for every quota reservation: recorded at its begin as an upload
+  row, settled exactly once by whoever deletes that row, refunded by the
+  sweep when it expires. A commit's header reservation (¾ of the body, one
+  package) is such a row, an open token with no `oid`: the finish keeps
+  the bytes its regular files used and the package when the commit is
+  made and refunds the rest, any other outcome (refused, replayed, aborted)
+  refunds it whole, and a request dropped mid-body leaves the row to expire
+  (6 h) and the sweep to refund. Regular files reserve nothing of their
+  own. A batch reserves bytes and no package, so `max_packages_per_user`
+  counts commits; a refund honours a namespace or package quota as the
+  record did. A commit converts one upload of each object of the
+  committer's only; another publisher's upload of it is refunded by the
+  sweep, which leaves an upload for a later pass while another upload of
+  its `oid` is open, so no content outlives every row. A batch answers
+  "held" for an object the caller already uploaded to the repository, so a
+  run again after a failed commit is not charged twice (§10.2). The cap of
+  64 counts uploads holding staged bytes or a part in flight, since
+  `huggingface_hub` asks for every batch (up to 256 objects each) before its
+  first part. The idempotency key holds the branch, and a commit already
+  made on another branch moves the branch it was sent to; a commit with no
+  `parentCommit` whose branch moved meanwhile is built again over the new
+  head instead of answering `412`. A commit with no operation, a
+  `.gitattributes` below the root or sent over LFS is `400`; a
+  `deletedFolder` takes its trailing `/`, and a file deleted then files put
+  under its path make it a directory. A commit naming more than 100 000
+  directories is `413`. `.gitattributes` quoting follows git's
+  `unquote_c_style`. `validate-yaml` reads up to the 1 MiB card bound, and a
+  `basic` upload's PUT sent again after it completed answers its `200`.
+- **The CAS token's holder, the console's counts (2026-12-18).** The auth
+  middleware resolves a Xet route's CAS token to the identity it was issued
+  to, so the user block and the rate limit see that user and not an
+  anonymous caller: a blocked user's reconstructions and xorb URLs are
+  refused at once (`403`, failing closed as a signed URL does) instead of
+  for the token's 15 min and the URLs' 50 min. The `/v1/telemetry`
+  throttle counts an IPv6 client by its /64 and tracks at most 100 000
+  clients. The explorer lists 500 commits however many files each holds,
+  and a commit's download count is the commit's, not summed per file. The
+  `integrity` tab's rate spans the two reads between which a stage's
+  progress moved, since a pass checkpoints less often than the page reads.

@@ -368,6 +368,16 @@ pub fn embedded_migrator() -> Migrator {
             "huggingface pass origin",
             "../migrations/090_huggingface_pass_origin.sql"
         ),
+        mig!(
+            91,
+            "huggingface trees per repository",
+            "../migrations/091_huggingface_trees_per_repository.sql"
+        ),
+        mig!(
+            92,
+            "huggingface xet chunk hashes",
+            "../migrations/092_huggingface_xet_chunk_hashes.sql"
+        ),
     ])
 }
 

@@ -504,6 +504,15 @@ impl PackageRepository for PgPackageRepository {
         crud::list_packages_impl(&self.pool, filter).await
     }
 
+    async fn version_summaries(
+        &self,
+        registry: &str,
+        name: &str,
+        max_versions: u64,
+    ) -> Result<Vec<PackageSummary>, CoreError> {
+        crud::version_summaries_impl(&self.pool, registry, name, max_versions).await
+    }
+
     async fn count_packages(&self, filter: PackageFilter) -> Result<u64, CoreError> {
         crud::count_packages_impl(&self.pool, filter).await
     }

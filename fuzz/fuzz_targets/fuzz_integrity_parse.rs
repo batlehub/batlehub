@@ -70,15 +70,22 @@ fuzz_target!(|data: &[u8]| {
             parsed.clone(),
             "SRI round trip of {expected:?}"
         );
+        // Bare hex names no algorithm, so 40 digits read as SHA-1, a
+        // `gitsha1-` digest's included.
+        let hex_algo = match algo {
+            ChecksumAlgo::GitSha1 => ChecksumAlgo::Sha1,
+            a => *a,
+        };
+        let as_hex = Some((hex_algo, digest.clone()));
         let hex = hex::encode(digest);
         assert_eq!(
             parse_expected(&hex),
-            parsed.clone(),
+            as_hex,
             "hex round trip of {expected:?}"
         );
         assert_eq!(
             parse_expected(&hex.to_ascii_uppercase()),
-            parsed.clone(),
+            as_hex,
             "hex is case-insensitive"
         );
     }

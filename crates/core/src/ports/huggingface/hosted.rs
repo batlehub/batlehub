@@ -88,9 +88,12 @@ pub struct HfCommitWrite {
     pub commit: HfCommit,
     pub trees: Vec<HfGitTree>,
     pub objects: Vec<HfHeldObject>,
-    /// Unique per repository: a retry of the same (parent, header,
+    /// Unique per repository: a retry of the same (branch, parent, header,
     /// operations) finds the commit it made (§14 q34).
     pub idempotency_key: String,
+    /// The committer: one of its completed uploads per object is converted
+    /// (§14 q56); another publisher's are left to the sweep, which refunds them.
+    pub publisher: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,9 +190,9 @@ pub enum HfUploadLease {
     Gone,
 }
 
-/// A completed upload older than the sweep's age; `referenced` when a commit
-/// of the registry references its `oid`, or another upload of the same `oid`
-/// is still open or younger, so its content key must stay.
+/// A completed upload older than the sweep's age, no other upload of its
+/// `oid` open or younger; `referenced` when a commit of the registry
+/// references the `oid`, so its content key must stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HfSweepItem {
     pub token: HfUploadToken,
@@ -198,9 +201,15 @@ pub struct HfSweepItem {
 
 /// The token row a deleted repository's object is released to the sweep
 /// under: no token hashes to it (a token's key is 64 hex), and a deleted name
-/// is never created again, so it is unique.
-pub fn released_token_hash(repository: &str, sha256: &str) -> String {
-    format!("deleted:{repository}:{sha256}")
+/// is never created again in its registry, so it is unique.
+pub fn released_token_hash(registry: &str, repository: &str, sha256: &str) -> String {
+    format!("deleted:{registry}:{repository}:{sha256}")
+}
+
+/// The quota packages a reservation row holds: a commit's header row (no
+/// `oid`) reserved its commit's package, an upload token bytes alone.
+pub fn reservation_packages(t: &HfUploadToken) -> u32 {
+    u32::from(t.oid.is_empty())
 }
 
 /// The key an upload token is stored under: its SHA-256, hex.
@@ -269,7 +278,7 @@ pub(super) struct MemHosted {
     repos: HashMap<RepoKey, HfRepository>,
     commits: HashMap<(String, String, String), HfCommit>,
     idempotency: HashMap<(String, String, String), String>,
-    trees: HashMap<(String, String), Vec<HfGitEntry>>,
+    trees: HashMap<(String, String, String), Vec<HfGitEntry>>,
     refs: BTreeMap<(String, String, String), (HfRefKind, String)>,
     objects: HashSet<(String, String, String)>,
     tokens: HashMap<String, MemToken>,
@@ -289,20 +298,32 @@ impl MemHosted {
     fn write_commit(&mut self, registry: &str, repo: &str, w: &HfCommitWrite) {
         for t in &w.trees {
             self.trees
-                .entry(rk(registry, &t.sha))
+                .entry(k3(registry, repo, &t.sha))
                 .or_insert_with(|| t.entries.clone());
         }
         for o in &w.objects {
             self.objects.insert(k3(registry, repo, &o.sha256));
         }
-        // The content is now referenced: its uploads' reservations are
-        // converted, so their rows go (§14 q56).
-        self.tokens.retain(|_, t| {
-            !(t.completed_at.is_some()
+        // The content is now referenced: one of the committer's uploads of
+        // each object is converted, the least reserved, so its row goes (§14 q56).
+        let objects: HashSet<&str> = w.objects.iter().map(|o| o.sha256.as_str()).collect();
+        let mut converted: HashMap<&str, (u64, &str)> = HashMap::new();
+        for (h, t) in &self.tokens {
+            if t.completed_at.is_some()
                 && t.token.registry == registry
                 && t.token.repository == repo
-                && w.objects.iter().any(|o| o.sha256 == t.token.oid))
-        });
+                && t.token.publisher == w.publisher
+                && objects.contains(t.token.oid.as_str())
+            {
+                let row = (t.token.reserved_bytes, h.as_str());
+                let best = converted.entry(&t.token.oid).or_insert(row);
+                *best = (*best).min(row);
+            }
+        }
+        let gone: Vec<String> = converted.into_values().map(|(_, h)| h.to_owned()).collect();
+        for h in gone {
+            self.tokens.remove(&h);
+        }
         self.commits
             .insert(k3(registry, repo, &w.commit.sha), w.commit.clone());
         self.idempotency
@@ -350,6 +371,7 @@ impl MemHosted {
         self.commits.retain(|(r, p, _), _| !mine(r, p));
         self.idempotency.retain(|(r, p, _), _| !mine(r, p));
         self.refs.retain(|(r, p, _), _| !mine(r, p));
+        self.trees.retain(|(r, p, _), _| !mine(r, p));
         let objects: Vec<String> = self
             .objects
             .iter()
@@ -371,7 +393,7 @@ impl MemHosted {
             .map(|t| t.view(now))
             .collect();
         for sha in objects {
-            let hash = released_token_hash(repo, &sha);
+            let hash = released_token_hash(registry, repo, &sha);
             self.record_completed_upload(
                 registry,
                 &HfUploadIssue {
@@ -413,6 +435,12 @@ impl MemHosted {
             .commits
             .contains_key(&k3(registry, repo, &w.commit.sha))
         {
+            // The same commit, made on another branch this second: its
+            // parent is this branch's head, so the branch moves to it.
+            self.refs.insert(
+                k3(registry, repo, branch),
+                (HfRefKind::Branch, w.commit.sha.clone()),
+            );
             return HfCommitOutcome::Replayed(w.commit.sha.clone());
         }
         self.write_commit(registry, repo, w);
@@ -427,9 +455,9 @@ impl MemHosted {
         self.commits.get(&k3(registry, repo, sha)).cloned()
     }
 
-    pub(super) fn get_tree(&self, registry: &str, sha: &str) -> Vec<HfGitEntry> {
+    pub(super) fn get_tree(&self, registry: &str, repo: &str, sha: &str) -> Vec<HfGitEntry> {
         self.trees
-            .get(&rk(registry, sha))
+            .get(&k3(registry, repo, sha))
             .cloned()
             .unwrap_or_default()
     }
@@ -437,11 +465,12 @@ impl MemHosted {
     pub(super) fn get_tree_entry(
         &self,
         registry: &str,
+        repo: &str,
         tree: &str,
         name: &str,
     ) -> Option<HfGitEntry> {
         self.trees
-            .get(&rk(registry, tree))?
+            .get(&k3(registry, repo, tree))?
             .iter()
             .find(|e| e.name == name)
             .cloned()
@@ -493,11 +522,16 @@ impl MemHosted {
             })
     }
 
+    /// Open tokens holding staged bytes or a part in flight: a client asks
+    /// for every batch before its first part (`lfs.py:_upload_lfs_files`).
     fn open_count(&self, publisher: &str, now: DateTime<Utc>) -> u64 {
         self.tokens
             .values()
             .filter(|t| {
-                t.token.publisher == publisher && t.completed_at.is_none() && !t.expired(now)
+                t.token.publisher == publisher
+                    && t.completed_at.is_none()
+                    && !t.expired(now)
+                    && (t.token.next_part > 1 || t.lease.as_ref().is_some_and(|(_, u)| *u > now))
             })
             .count() as u64
     }
@@ -509,13 +543,9 @@ impl MemHosted {
         max_open: u32,
     ) -> bool {
         let now = Utc::now();
-        let mut per: HashMap<&str, u64> = HashMap::new();
-        for i in issues {
-            *per.entry(&i.publisher).or_default() += 1;
-        }
-        if per
+        if issues
             .iter()
-            .any(|(p, n)| self.open_count(p, now) + n > u64::from(max_open))
+            .any(|i| self.open_count(&i.publisher, now) >= u64::from(max_open))
         {
             return false;
         }
@@ -594,7 +624,13 @@ impl MemHosted {
     }
 
     pub(super) fn open_upload_tokens(&self, publisher: &str) -> u64 {
-        self.open_count(publisher, Utc::now())
+        let now = Utc::now();
+        self.tokens
+            .values()
+            .filter(|t| {
+                t.token.publisher == publisher && t.completed_at.is_none() && !t.expired(now)
+            })
+            .count() as u64
     }
 
     pub(super) fn upload_token(&self, token_hash: &str) -> Option<HfUploadToken> {
@@ -697,27 +733,29 @@ impl MemHosted {
     ) -> Vec<HfSweepItem> {
         let now = Utc::now();
         let cutoff = now - dur(older_than);
-        let referenced = |me: &str, oid: &str| {
-            self.objects
-                .iter()
-                .any(|(r, _, o)| r == registry && o == oid)
-                || self.tokens.iter().any(|(h, t)| {
-                    h != me
-                        && t.token.registry == registry
-                        && t.token.oid == oid
-                        && t.completed_at.is_none_or(|c| c >= cutoff)
-                        && !t.expired(now)
-                })
+        let pending = |me: &str, oid: &str| {
+            self.tokens.iter().any(|(h, t)| {
+                h != me
+                    && t.token.registry == registry
+                    && t.token.oid == oid
+                    && t.completed_at.is_none_or(|c| c >= cutoff)
+                    && !t.expired(now)
+            })
         };
         let mut items: Vec<HfSweepItem> = self
             .tokens
             .iter()
-            .filter(|(_, t)| {
-                t.token.registry == registry && t.completed_at.is_some_and(|c| c < cutoff)
+            .filter(|(h, t)| {
+                t.token.registry == registry
+                    && t.completed_at.is_some_and(|c| c < cutoff)
+                    && !pending(h, &t.token.oid)
             })
-            .map(|(h, t)| HfSweepItem {
+            .map(|(_, t)| HfSweepItem {
                 token: t.view(now),
-                referenced: referenced(h, &t.token.oid),
+                referenced: self
+                    .objects
+                    .iter()
+                    .any(|(r, _, o)| r == registry && *o == t.token.oid),
             })
             .collect();
         items.sort_by(|a, b| a.token.token_hash.cmp(&b.token.token_hash));
@@ -725,8 +763,8 @@ impl MemHosted {
         items
     }
 
-    pub(super) fn delete_upload_token(&mut self, token_hash: &str) {
-        self.tokens.remove(token_hash);
+    pub(super) fn delete_upload_token(&mut self, token_hash: &str) -> bool {
+        self.tokens.remove(token_hash).is_some()
     }
 
     pub(super) fn publisher_pseudonym(&mut self, principal: &str) -> String {
@@ -784,6 +822,11 @@ mod tests {
         let mut m = MemHosted::default();
         assert!(m.issue_upload_tokens("hf", &[issue("idle"), issue("old"), issue("live")], 64));
         let now = Utc::now();
+        assert_eq!(m.open_upload_tokens("alice"), 3);
+        assert_eq!(m.open_count("alice", now), 0, "no token was written to");
+        if let Some(t) = m.tokens.get_mut("live") {
+            t.token.next_part = 2;
+        }
         if let Some(t) = m.tokens.get_mut("idle") {
             t.last_part_at = now - dur(UPLOAD_TOKEN_IDLE);
         }
@@ -794,7 +837,7 @@ mod tests {
             m.lease_upload("idle", "w", Duration::from_secs(5)),
             HfUploadLease::Gone
         );
-        assert_eq!(m.open_upload_tokens("alice"), 1);
+        assert_eq!(m.open_count("alice", Utc::now()), 1);
         let mut gone: Vec<_> = m
             .expire_upload_tokens("hf", 10)
             .into_iter()

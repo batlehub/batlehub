@@ -122,20 +122,53 @@ pub fn commit_id(c: &HfCommit, registry: &str) -> String {
     object_id("commit", &body)
 }
 
-/// A `.gitattributes` pattern and the rest of its line; a pattern that
-/// opens with `"` is C-quoted (`\"` and `\\` are what this file writes).
-fn split_pattern(line: &str) -> (String, &str) {
-    if let Some(rest) = line.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = rest.char_indices();
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '"' => return (out, &rest[i + 1..]),
-                '\\' => out.extend(chars.next().map(|(_, c)| c)),
-                c => out.push(c),
+/// git's `unquote_c_style`: the pattern of a line opening with `"` and the
+/// rest of the line, `None` on any escape git refuses or no closing `"`.
+fn unquote_c(line: &str) -> Option<(String, &str)> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 1;
+    loop {
+        let b = *bytes.get(i)?;
+        i += 1;
+        match b {
+            b'"' => return Some((String::from_utf8_lossy(&out).into_owned(), line.get(i..)?)),
+            b'\\' => {}
+            b => {
+                out.push(b);
+                continue;
             }
         }
-        return (out, "");
+        let e = *bytes.get(i)?;
+        i += 1;
+        out.push(match e {
+            b'a' => 7,
+            b'b' => 8,
+            b'f' => 12,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 11,
+            b'\\' | b'"' => e,
+            b'0'..=b'3' => {
+                let d = |b: Option<&u8>| b.filter(|b| (b'0'..=b'7').contains(b)).map(|b| b - b'0');
+                let (d2, d3) = (d(bytes.get(i))?, d(bytes.get(i + 1))?);
+                i += 2;
+                ((e - b'0') << 6) | (d2 << 3) | d3
+            }
+            _ => return None,
+        });
+    }
+}
+
+/// A `.gitattributes` pattern and the rest of its line, as git's
+/// `parse_attr_line` reads it: a line opening with `"` is C-quoted, and one
+/// git cannot unquote is a raw pattern up to the first blank, quotes and all.
+fn split_pattern(line: &str) -> (String, &str) {
+    if line.starts_with('"') {
+        if let Some(quoted) = unquote_c(line) {
+            return quoted;
+        }
     }
     match line.split_once(char::is_whitespace) {
         Some((p, rest)) => (p.to_owned(), rest),
@@ -181,32 +214,55 @@ pub fn keeps_lfs_coverage(old: &str, new: &str) -> bool {
 /// last matching line that sets `filter` decides, as in git. A pattern with
 /// no `/` matches the file name at any depth, one with a `/` the whole path.
 pub fn lfs_covered(attributes: &str, path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let opts = glob::MatchOptions {
-        case_sensitive: true,
-        require_literal_separator: true,
-        require_literal_leading_dot: false,
-    };
-    let mut covered = false;
-    for (pattern, lfs) in filter_lines(attributes) {
-        let anchored = pattern.contains('/');
-        let pattern = pattern.strip_prefix('/').unwrap_or(&pattern);
-        let target = if anchored { path } else { name };
-        if glob::Pattern::new(pattern).is_ok_and(|p| p.matches_with(target, opts)) {
-            covered = lfs;
-        }
+    LfsLines::new(attributes).covers(path)
+}
+
+/// The `filter` lines of a `.gitattributes`, each pattern compiled once.
+struct LfsLines(Vec<(Option<glob::Pattern>, bool, bool)>);
+
+impl LfsLines {
+    fn new(attributes: &str) -> Self {
+        Self(
+            filter_lines(attributes)
+                .map(|(pattern, lfs)| {
+                    let anchored = pattern.contains('/');
+                    let pattern = pattern.strip_prefix('/').unwrap_or(&pattern);
+                    (glob::Pattern::new(pattern).ok(), anchored, lfs)
+                })
+                .collect(),
+        )
     }
-    covered
+
+    fn covers(&self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let opts = glob::MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        self.0
+            .iter()
+            .rev()
+            .find(|(p, anchored, _)| {
+                p.as_ref()
+                    .is_some_and(|p| p.matches_with(if *anchored { path } else { name }, opts))
+            })
+            .is_some_and(|(_, _, lfs)| *lfs)
+    }
 }
 
 /// `attributes` with a line for each of `paths` it does not already mark
 /// `filter=lfs`, as the Hub adds one for an LFS file no pattern covers
 /// (§14 q25); `None` when every path is covered.
 pub fn cover_lfs<'a>(attributes: &str, paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let lines = LfsLines::new(attributes);
     let mut out = attributes.to_owned();
-    let mut added = false;
+    // A line added here comes last and is a literal: its path, or with no
+    // `/` that file name at any depth, is covered by it whatever came before.
+    let mut added = std::collections::HashSet::new();
     for path in paths {
-        if lfs_covered(&out, path) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if added.contains(path) || added.contains(name) || lines.covers(path) {
             continue;
         }
         if !out.is_empty() && !out.ends_with('\n') {
@@ -221,9 +277,9 @@ pub fn cover_lfs<'a>(attributes: &str, paths: impl IntoIterator<Item = &'a str>)
             out.push_str(&pattern);
         }
         out.push_str(" filter=lfs diff=lfs merge=lfs -text\n");
-        added = true;
+        added.insert(path);
     }
-    added.then_some(out)
+    (!added.is_empty()).then_some(out)
 }
 
 /// Refuse a commit path before it is hashed into a tree (§6.1): empty, over
@@ -275,6 +331,24 @@ mod tests {
         assert!(!lfs_covered(&more, "other.raw"));
         // Idempotent: a second pass adds nothing.
         assert_eq!(cover_lfs(&more, ["data.raw", odd]), None);
+        // A line added for a name covers it at any depth, as git reads it.
+        let once = cover_lfs("", ["data.raw", "sub/data.raw", "data.raw"]).unwrap();
+        assert_eq!(once.lines().count(), 1, "{once}");
+    }
+
+    #[test]
+    fn a_quoted_pattern_is_unquoted_as_git_does() {
+        // git check-attr: `"\*.pt"` is no escape git knows, so the pattern is
+        // the raw `"\*.pt"`, quotes and all, and covers no `.pt` file.
+        assert!(!lfs_covered("\"\\*.pt\" filter=lfs\n", "a.pt"));
+        assert!(!keeps_lfs_coverage(
+            "*.pt filter=lfs\n",
+            "\"\\*.pt\" filter=lfs\n"
+        ));
+        assert!(lfs_covered("\"my model.pt\" filter=lfs\n", "my model.pt"));
+        assert!(lfs_covered("\"a\\\"b\" filter=lfs\n", "a\"b"));
+        assert!(lfs_covered("\"\\141.pt\" filter=lfs\n", "a.pt"));
+        assert!(!lfs_covered("\"unclosed filter=lfs\n", "unclosed"));
     }
 
     #[test]

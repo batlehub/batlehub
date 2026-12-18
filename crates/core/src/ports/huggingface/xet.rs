@@ -12,6 +12,29 @@ use serde::{Deserialize, Serialize};
 /// (`constants.rs:17`). A signed range above it is refused before the fetch.
 pub const MAX_XORB_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The blocks of one file whose terms `hf_xet_terms` keeps: a block is the
+/// client's `Range`, so without a cap a client asking distinct ranges grows
+/// the table without end. 500 GB in the pass's 4 GiB blocks is 117, plus the
+/// client's own.
+pub const MAX_TERM_BLOCKS: u32 = 256;
+
+/// The 32-byte chunk hashes of `rows` (`(first chunk, hashes)`, as
+/// `hf_xet_chunk_hashes` keeps them) whose index falls in `chunks`, by index.
+pub fn chunk_hashes_in(
+    rows: impl IntoIterator<Item = (u32, Vec<u8>)>,
+    chunks: XetChunkRange,
+) -> HashMap<u32, [u8; 32]> {
+    let mut out = HashMap::new();
+    for (first, hashes) in rows {
+        for (at, hash) in (first..).zip(hashes.as_chunks::<32>().0) {
+            if (chunks.start..chunks.end).contains(&at) {
+                out.insert(at, *hash);
+            }
+        }
+    }
+    out
+}
+
 /// A range of chunk indices in a xorb, `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct XetChunkRange {

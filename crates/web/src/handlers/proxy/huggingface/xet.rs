@@ -7,7 +7,9 @@
 //! `Authorization` there. The root span logs the path and never the query
 //! (§14 q33), and nothing here logs a request's query.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use actix_web::{
     body::SizedStream,
@@ -28,16 +30,70 @@ use crate::extractors::AuthIdentity;
 use crate::handlers::proxy::common::registry_public_base;
 use crate::handlers::schemas::{ArtifactBytes, UpstreamDocument};
 
-/// Whether `path` is a Xet CAS route of a registry, or the telemetry route,
-/// whose bearer is a CAS token the auth providers must not see. A
-/// host-routed request is matched too: the host-routing middleware runs
-/// first and rewrites it to `/proxy/{registry}/…`.
-pub fn is_cas_path(path: &str) -> bool {
-    path == TELEMETRY_PATH
-        || path
-            .strip_prefix("/proxy/")
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(_, rest)| rest.starts_with("_xet/") || rest == "v1/telemetry")
+/// Whether `path` is a Xet CAS route of a huggingface registry (`kind_of`
+/// names a registry's kind), or the telemetry route, whose bearer is a CAS
+/// token the auth providers must not see. A host-routed request is matched
+/// too: the host-routing middleware runs first and rewrites it to
+/// `/proxy/{registry}/…`.
+pub fn is_cas_path(
+    path: &str,
+    kind_of: impl FnOnce(&str) -> Option<batlehub_core::entities::RegistryKind>,
+) -> bool {
+    if path == TELEMETRY_PATH {
+        return true;
+    }
+    let Some((registry, rest)) = path
+        .strip_prefix("/proxy/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let cas = rest == "v1/telemetry"
+        || [
+            "_xet/v2/reconstructions/",
+            "_xet/v1/reconstructions/",
+            "_xet/xorbs/",
+        ]
+        .iter()
+        .any(|p| rest.starts_with(p));
+    cas && kind_of(registry) == Some(batlehub_core::entities::RegistryKind::Huggingface)
+}
+
+/// The holder of the CAS token a Xet route carries (`Authorization: Bearer`
+/// on a reconstruction, `?token=` on a xorb URL), refused when that user is
+/// blocked; anonymous for no token or one this registry did not issue, which
+/// the handler then refuses. A store error is anonymous too: the handler
+/// reads the same row and fails on it.
+pub async fn cas_identity(
+    req: &HttpRequest,
+) -> Result<batlehub_core::entities::Identity, AppError> {
+    let anonymous = batlehub_core::entities::Identity::anonymous();
+    let Some((registry, _)) = req
+        .path()
+        .strip_prefix("/proxy/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return Ok(anonymous);
+    };
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().strip_prefix("Bearer "))
+        .map(|t| t.trim().to_owned());
+    let token = bearer.or_else(|| {
+        form_urlencoded::parse(req.query_string().as_bytes())
+            .find(|(k, _)| k == "token")
+            .map(|(_, v)| v.into_owned())
+    });
+    let (Some(token), Some(svc)) = (token, req.app_data::<web::Data<Arc<ProxyService>>>()) else {
+        return Ok(anonymous);
+    };
+    let Ok(Some(identity)) = svc.hf_cas_identity(registry, &token).await else {
+        return Ok(anonymous);
+    };
+    crate::handlers::proxy::terraform::shared::reject_blocked_user(req, &identity).await?;
+    Ok(identity)
 }
 
 /// Where `hf_xet` posts its transfer telemetry: the host root, because it
@@ -225,23 +281,72 @@ pub async fn hf_xet_xorb(
     }
 }
 
-/// Count one telemetry post from `client`; `false` above the per-minute
-/// ceiling. Process-wide: the actix factory runs per worker.
+/// Telemetry posts per client per minute, bounded like the auth middleware's
+/// `RejectionThrottle`: expired windows are swept at most once a second past
+/// [`Self::SWEEP_AT`] clients, and past [`Self::MAX_TRACKED`] a new client is
+/// admitted untracked, so an address spray costs no memory and no O(n) scan
+/// per post. Process-wide: the actix factory runs per worker.
+#[derive(Default)]
+struct TelemetryThrottle {
+    seen: std::sync::Mutex<TelemetryWindows>,
+}
+
+/// Per client, when its window started and the posts in it; and when the
+/// table was last swept.
+#[derive(Default)]
+struct TelemetryWindows(HashMap<String, (Instant, u32)>, Option<Instant>);
+
+impl TelemetryThrottle {
+    const WINDOW: Duration = Duration::from_secs(60);
+    const SWEEP_AT: usize = 10_000;
+    const SWEEP_EVERY: Duration = Duration::from_secs(1);
+    const MAX_TRACKED: usize = 100_000;
+
+    /// Count one post from `client`; `false` above the per-minute ceiling.
+    fn admit(&self, client: &str, now: Instant) -> bool {
+        let key = telemetry_key(client);
+        let mut guard = self
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let TelemetryWindows(windows, swept_at) = &mut *guard;
+        if let Some((start, count)) = windows.get_mut(&key) {
+            if now.duration_since(*start) >= Self::WINDOW {
+                *start = now;
+                *count = 0;
+            }
+            *count += 1;
+            return *count <= TELEMETRY_PER_MINUTE;
+        }
+        if windows.len() >= Self::SWEEP_AT
+            && swept_at.is_none_or(|t| now.duration_since(t) >= Self::SWEEP_EVERY)
+        {
+            windows.retain(|_, (start, _)| now.duration_since(*start) < Self::WINDOW);
+            *swept_at = Some(now);
+        }
+        if windows.len() < Self::MAX_TRACKED {
+            windows.insert(key, (now, 1));
+        }
+        true
+    }
+}
+
+/// An IPv6 client counts by its /64, which one host holds whole.
+fn telemetry_key(client: &str) -> String {
+    match client.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let net = u128::from(v6) & !((1u128 << 64) - 1);
+            format!("{}/64", std::net::Ipv6Addr::from(net))
+        }
+        _ => client.to_owned(),
+    }
+}
+
 fn telemetry_allowed(client: &str) -> bool {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-    static WINDOWS: OnceLock<Mutex<HashMap<String, (Instant, u32)>>> = OnceLock::new();
-    let now = Instant::now();
-    let mut w = WINDOWS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let minute = Duration::from_secs(60);
-    w.retain(|_, (start, _)| now.duration_since(*start) < minute);
-    let entry = w.entry(client.to_owned()).or_insert((now, 0));
-    entry.1 += 1;
-    entry.1 <= TELEMETRY_PER_MINUTE
+    static THROTTLE: std::sync::OnceLock<TelemetryThrottle> = std::sync::OnceLock::new();
+    THROTTLE
+        .get_or_init(TelemetryThrottle::default)
+        .admit(client, Instant::now())
 }
 
 async fn telemetry(req: &HttpRequest, mut body: web::Payload, svc: &ProxyService) -> HttpResponse {
@@ -328,14 +433,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_registry_s_xet_routes_are_cas_paths() {
-        assert!(is_cas_path("/proxy/hf/_xet/v2/reconstructions/ab"));
-        assert!(is_cas_path("/proxy/hf/_xet/xorbs/ab/0-9"));
-        assert!(is_cas_path("/v1/telemetry"));
-        assert!(is_cas_path("/proxy/hf/v1/telemetry"));
-        assert!(!is_cas_path("/v1/telemetry/x"));
-        assert!(!is_cas_path("/proxy/hf/api/models/_xet/x"));
-        assert!(!is_cas_path("/proxy/_xet/x"));
-        assert!(!is_cas_path("/api/v1/_xet/"));
+    fn the_telemetry_throttle_counts_an_ipv6_64_as_one_client_and_stays_bounded() {
+        let throttle = TelemetryThrottle::default();
+        let now = Instant::now();
+        for i in 0..TELEMETRY_PER_MINUTE {
+            assert!(throttle.admit(&format!("2001:db8::{i:x}"), now));
+        }
+        assert!(!throttle.admit("2001:db8::ffff:1", now), "same /64");
+        assert!(throttle.admit("2001:db8:0:1::1", now), "another /64");
+        let later = now + TelemetryThrottle::WINDOW;
+        assert!(throttle.admit("2001:db8::1", later), "a new window");
+
+        for i in 0..TelemetryThrottle::MAX_TRACKED + 10 {
+            throttle.admit(
+                &format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255),
+                now,
+            );
+        }
+        let tracked = throttle.seen.lock().unwrap().0.len();
+        assert_eq!(tracked, TelemetryThrottle::MAX_TRACKED);
+        let swept = later + TelemetryThrottle::SWEEP_EVERY;
+        throttle.admit("192.0.2.1", swept);
+        assert!(
+            throttle.seen.lock().unwrap().0.len() <= 2,
+            "expired windows swept"
+        );
+    }
+
+    #[test]
+    fn only_a_huggingface_registry_s_xet_routes_are_cas_paths() {
+        use batlehub_core::entities::RegistryKind;
+        let hf = |r: &str| (r == "hf").then_some(RegistryKind::Huggingface);
+        assert!(is_cas_path("/proxy/hf/_xet/v2/reconstructions/ab", hf));
+        assert!(is_cas_path("/proxy/hf/_xet/v1/reconstructions/ab", hf));
+        assert!(is_cas_path("/proxy/hf/_xet/xorbs/ab/0-9", hf));
+        assert!(is_cas_path("/v1/telemetry", hf));
+        assert!(is_cas_path("/proxy/hf/v1/telemetry", hf));
+        assert!(!is_cas_path("/v1/telemetry/x", hf));
+        assert!(!is_cas_path("/proxy/hf/api/models/_xet/x", hf));
+        assert!(!is_cas_path("/proxy/hf/_xet/m/resolve/main/f", hf));
+        assert!(!is_cas_path("/proxy/_xet/x", hf));
+        assert!(!is_cas_path("/api/v1/_xet/", hf));
+        assert!(!is_cas_path("/proxy/gl/_xet/xorbs/ab/0-9", |_| {
+            Some(RegistryKind::Gitlab)
+        }));
     }
 }

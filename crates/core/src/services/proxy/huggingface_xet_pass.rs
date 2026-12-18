@@ -359,6 +359,58 @@ impl<T> Drop for Aborting<T> {
     }
 }
 
+/// How much of a range is decoded and hashed per blocking task.
+const DECODE_BATCH: usize = 8 * 1024 * 1024;
+
+/// Decode `stream`'s range (I1) and hand each chunk and its index in the
+/// range to `sink`, with `state`, on the blocking pool: the pass is spawned
+/// from an actix worker, whose runtime has one thread, so its decoding and
+/// hashing there would run on one core and slow that worker's connections.
+async fn decode_off_thread<S, F>(
+    mut stream: crate::ports::ByteStream,
+    mut state: S,
+    sink: F,
+) -> Result<S, XetError>
+where
+    S: Send + 'static,
+    F: Fn(&mut S, usize, &[u8]) + Copy + Send + 'static,
+{
+    let bad = |e: String| XetError::Core(CoreError::IntegrityFailure(e));
+    let mut checker = RangeChecker::default();
+    let (mut batch, mut held) = (Vec::new(), 0usize);
+    loop {
+        let piece = stream.next().await.transpose().map_err(XetError::Core)?;
+        let end = piece.is_none();
+        if let Some(p) = piece {
+            held += p.len();
+            batch.push(p);
+        }
+        if held >= DECODE_BATCH || (end && !batch.is_empty()) {
+            let pieces = std::mem::take(&mut batch);
+            held = 0;
+            let (c, s, fed) = tokio::task::spawn_blocking(move || {
+                let fed = pieces
+                    .iter()
+                    .try_for_each(|p| checker.feed_each(p, |i, c| sink(&mut state, i, c)));
+                (checker, state, fed)
+            })
+            .await
+            .map_err(|e| {
+                XetError::Core(CoreError::Registry(format!(
+                    "a term's hashing stopped: {e}"
+                )))
+            })?;
+            fed.map_err(|e| bad(e.to_string()))?;
+            (checker, state) = (c, s);
+        }
+        if end {
+            break;
+        }
+    }
+    checker.finish().map_err(|e| bad(e.to_string()))?;
+    Ok(state)
+}
+
 /// The range of `doc` that holds `term`'s chunks, and the term's chunks'
 /// indices in it.
 fn term_range<'d>(
@@ -451,7 +503,7 @@ impl ProxyService {
         let index = self.hot.read().await.huggingface_tree_index.clone();
         let hub = HubOf(Arc::clone(&client));
         let (found, _) = index
-            .lookup_xet(&hub, registry, repository, commit, file)
+            .lookup_xet(&hub, (registry, repository, commit), file, PASS_IDENTITY)
             .await?;
         let TreeLookup::Entry(entry) = found else {
             return Err(XetError::Forbidden(format!(
@@ -619,10 +671,12 @@ impl ProxyService {
         let store = self.hot.read().await.huggingface_hosted.clone();
         let mut sha = load_state(cp.audit_state.as_ref()).map_err(XetError::Core)?;
         let mut offset = cp.audit_offset;
-        let malformed = match self.walk_audit(job, holder, &mut sha, &mut offset).await {
-            Ok(true) => false,
+        // A range that fails I1 here (re-staged after an eviction, or a CDN
+        // read gone wrong) stops the audit like any other error: it resumes
+        // from its checkpoint, the bad range deleted.
+        match self.walk_audit(job, holder, &mut sha, &mut offset).await {
+            Ok(true) => {}
             Ok(false) => return Ok(None),
-            Err(XetError::Core(CoreError::IntegrityFailure(_))) => true,
             Err(e) => {
                 let state = sha.serialize().to_vec();
                 if let Err(c) = store
@@ -641,7 +695,7 @@ impl ProxyService {
             }
         };
         let computed = hex::encode(sha.finalize());
-        if !malformed && offset == job.size && computed == job.lfs_oid {
+        if offset == job.size && computed == job.lfs_oid {
             if !store
                 .finish_file_audit(&job.registry, &job.file, holder, HfPassVerdict::Verified)
                 .await
@@ -665,7 +719,6 @@ impl ProxyService {
             computed,
             hashed = offset,
             size = job.size,
-            malformed,
             "xet: the file hashes to its Xet hash but not to its lfs.oid; its ranges are purged"
         );
         self.purge_file(&job.registry, &job.file).await;
@@ -767,10 +820,10 @@ impl ProxyService {
             let doc = Arc::new(doc);
             let mut terms = futures::stream::iter(doc.terms.clone())
                 .map(|term| {
-                    let (svc, doc, registry) =
-                        (self.clone(), Arc::clone(&doc), job.registry.clone());
+                    let (svc, doc) = (self.clone(), Arc::clone(&doc));
+                    let (registry, file) = (job.registry.clone(), job.file.clone());
                     Aborting(tokio::spawn(async move {
-                        svc.term_leaves(&registry, &doc, &term).await
+                        svc.term_leaves((&registry, &file), &doc, &term).await
                     }))
                 })
                 .buffered(width);
@@ -812,32 +865,32 @@ impl ProxyService {
         Ok(true)
     }
 
-    /// The hash and length of each chunk of one term.
+    /// The hash and length of each chunk of one term, kept by chunk index
+    /// in the xorb for the ranges staged later (§14 q63).
     async fn term_leaves(
         &self,
-        registry: &str,
+        (registry, file): (&str, &str),
         doc: &XetReconstruction,
         term: &crate::ports::XetTerm,
     ) -> Result<Vec<(XetHash, u64)>, XetError> {
         let (d, first, last) = term_range(doc, term)?;
         let key = xorb_key(registry, &term.hash, d.bytes);
-        let mut stream = self
+        let stream = self
             .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
             .await?;
-        let mut checker = RangeChecker::default();
-        let mut leaves = Vec::with_capacity(last.saturating_sub(first));
-        let bad = |e: String| XetError::Core(CoreError::IntegrityFailure(e));
-        while let Some(piece) = stream.next().await {
-            let piece = piece.map_err(XetError::Core)?;
-            checker
-                .feed_each(&piece, |idx, chunk| {
-                    if (first..last).contains(&idx) {
-                        leaves.push((xet_hash::chunk_hash(chunk), chunk.len() as u64));
-                    }
-                })
-                .map_err(|e| bad(e.to_string()))?;
-        }
-        checker.finish().map_err(|e| bad(e.to_string()))?;
+        let leaves = Vec::with_capacity(last.saturating_sub(first));
+        let leaves = decode_off_thread(stream, leaves, move |leaves, idx, chunk| {
+            if (first..last).contains(&idx) {
+                leaves.push((xet_hash::chunk_hash(chunk), chunk.len() as u64));
+            }
+        })
+        .await?;
+        let hashes: Vec<u8> = leaves.iter().flat_map(|(h, _)| *h).collect();
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        store
+            .put_xet_chunk_hashes(registry, file, (&term.hash, term.range.start), &hashes)
+            .await
+            .map_err(XetError::Core)?;
         Ok(leaves)
     }
 
@@ -895,7 +948,8 @@ impl ProxyService {
     }
 
     /// Hash one term's bytes, after the first `skip` of them; the number of
-    /// bytes hashed.
+    /// bytes hashed. A stored range that no longer decodes is deleted, to be
+    /// staged again by the next attempt.
     async fn hash_term(
         &self,
         registry: &str,
@@ -906,27 +960,30 @@ impl ProxyService {
     ) -> Result<u64, XetError> {
         let (d, first, last) = term_range(doc, term)?;
         let key = xorb_key(registry, &term.hash, d.bytes);
-        let mut stream = self
+        let stream = self
             .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
             .await?;
-        let mut checker = RangeChecker::default();
-        let mut hashed = 0u64;
-        let bad = |e: String| XetError::Core(CoreError::IntegrityFailure(e));
-        while let Some(piece) = stream.next().await {
-            let piece = piece.map_err(XetError::Core)?;
-            checker
-                .feed_each(&piece, |idx, chunk| {
-                    if (first..last).contains(&idx) {
-                        let from = (*skip).min(chunk.len() as u64) as usize;
-                        *skip -= from as u64;
-                        let rest = chunk.get(from..).unwrap_or_default();
-                        sha.update(rest);
-                        hashed += rest.len() as u64;
-                    }
-                })
-                .map_err(|e| bad(e.to_string()))?;
-        }
-        checker.finish().map_err(|e| bad(e.to_string()))?;
+        let state = (*skip, sha.clone(), 0u64);
+        let fed = decode_off_thread(stream, state, move |(skip, sha, hashed), idx, chunk| {
+            if (first..last).contains(&idx) {
+                let from = (*skip).min(chunk.len() as u64) as usize;
+                *skip -= from as u64;
+                let rest = chunk.get(from..).unwrap_or_default();
+                sha.update(rest);
+                *hashed += rest.len() as u64;
+            }
+        })
+        .await;
+        let (left, next, hashed) = match fed {
+            Ok(state) => state,
+            Err(e @ XetError::Core(CoreError::IntegrityFailure(_))) => {
+                let _ = self.storage.delete(&key).await;
+                let _ = self.artifact_meta.delete_artifact_meta(&key).await;
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        (*skip, *sha) = (left, next);
         Ok(hashed)
     }
 
@@ -937,6 +994,9 @@ impl ProxyService {
     /// keep a per-range verified mark if that refetch ever costs.
     async fn purge_file(&self, registry: &str, file: &str) {
         let store = self.hot.read().await.huggingface_hosted.clone();
+        if let Err(e) = store.delete_xet_chunk_hashes(registry, file).await {
+            tracing::warn!(registry, file, error = %e, "xet: a failed file's chunk hashes stayed");
+        }
         let docs = match store.xet_terms_of(registry, file).await {
             Ok(d) => d,
             Err(e) => {
@@ -1006,6 +1066,23 @@ impl ProxyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_range_is_decoded_off_the_runtime_thread() {
+        let mut range = vec![0u8, 3, 0, 0, 0, 3, 0, 0];
+        range.extend(b"abc");
+        let stream: crate::ports::ByteStream = Box::pin(futures::stream::once(async move {
+            Ok(bytes::Bytes::from(range))
+        }));
+        let seen = decode_off_thread(stream, Vec::new(), |seen: &mut Vec<_>, _, chunk| {
+            seen.push((std::thread::current().id(), chunk.to_vec()));
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, b"abc");
+        assert_ne!(seen[0].0, std::thread::current().id());
+    }
 
     #[test]
     fn holds_are_capped_per_identity_under_contention_and_released_on_drop() {

@@ -15,6 +15,17 @@ impl AdminService {
         self.repo.list_packages(filter).await
     }
 
+    pub async fn version_summaries(
+        &self,
+        registry: &str,
+        name: &str,
+        max_versions: u64,
+    ) -> Result<Vec<PackageSummary>, CoreError> {
+        self.repo
+            .version_summaries(registry, name, max_versions)
+            .await
+    }
+
     pub async fn count_packages(&self, filter: PackageFilter) -> Result<u64, CoreError> {
         self.repo.count_packages(filter).await
     }

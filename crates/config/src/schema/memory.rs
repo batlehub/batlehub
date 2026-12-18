@@ -125,7 +125,11 @@ impl AppConfig {
                 .max_artifact_size_bytes
                 .or(self.limits.max_artifact_size_bytes)
                 .unwrap_or(DEFAULT_ARTIFACT_LIMIT_BYTES);
-            if limit > S3_PART_CEILING_BYTES && self.registry_routes_to_s3(reg) {
+            // A Hub proxy assembles nothing above the ceiling: every such file
+            // is above xet_above_bytes, read over Xet as 64 MiB xorb ranges.
+            let xet_only = reg.registry_type == RegistryKind::Huggingface
+                && reg.mode == super::RegistryMode::Proxy;
+            if limit > S3_PART_CEILING_BYTES && !xet_only && self.registry_routes_to_s3(reg) {
                 out.push(ConfigWarning::new(
                     warnings::STORAGE_S3_PART_CEILING,
                     format!("registries[{i}].max_artifact_size_bytes"),
@@ -322,6 +326,10 @@ mod tests {
         assert!(!codes(&cfg(FS, big), None).contains(&code));
         let small = big.replace("100000000000", "83886080000");
         assert!(!codes(&cfg(S3, &small), None).contains(&code));
+        let hf = HF.replace("50000000000", "500000000000");
+        assert!(!codes(&cfg(S3, &hf), None).contains(&code), "read over Xet");
+        let hosted = format!("{hf}mode = \"hybrid\"\n");
+        assert!(codes(&cfg(S3, &hosted), None).contains(&code));
         // An existing configuration above the ceiling still loads.
         assert!(cfg(S3, big)
             .validate_memory_with(Some(Some(1024 * MIB)))

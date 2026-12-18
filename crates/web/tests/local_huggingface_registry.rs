@@ -127,6 +127,16 @@ async fn app_full(
             [(REG.to_owned(), config)].into(),
         )));
     }
+    Arc::get_mut(&mut parts.local_svc)
+        .expect("the local service is not shared yet")
+        .ownership = Some(
+        batlehub_core::services::ownership_grants::OwnershipGrants::wrap(
+            batlehub_adapters::in_memory::InMemoryOwnershipStore::new()
+                as Arc<dyn batlehub_core::ports::OwnershipPort>,
+            batlehub_adapters::in_memory::InMemoryGrantRepository::new()
+                as Arc<dyn batlehub_core::ports::GrantRepository>,
+        ),
+    );
     let store = {
         let mut hot = parts.proxy_svc.hot.write().await;
         hot.huggingface.insert(REG.to_owned(), policy);
@@ -276,7 +286,7 @@ async fn the_initial_commit_is_read_back_with_its_git_id() {
         .expect("commit");
     assert_eq!(git::commit_id(&commit, REG), head);
     assert_eq!(commit.parent, None);
-    let tree = store.get_tree(REG, &commit.tree).await.expect("tree");
+    let tree = store.get_tree(REG, REPO, &commit.tree).await.expect("tree");
     assert_eq!(git::tree_id(&tree).expect("tree id"), commit.tree);
     assert_eq!(
         tree[0].oid,
@@ -666,6 +676,9 @@ async fn a_basic_upload_is_one_put_and_a_wrong_digest_keeps_nothing() {
     let resp = put(&app, &href(0), file.clone()).await;
     assert_eq!(resp.status().as_u16(), 200);
     assert!(!etag(&resp).is_empty());
+    let retried = put(&app, &href(0), file.clone()).await;
+    assert_eq!(retried.status().as_u16(), 200);
+    assert_eq!(etag(&retried), etag(&resp));
     assert_eq!(
         content(&local, &oid).await.as_deref(),
         Some(file.as_slice())
@@ -740,6 +753,7 @@ async fn a_held_object_is_skipped_only_for_a_caller_who_can_read_it() {
             size: 14,
         }],
         idempotency_key: "initial".to_owned(),
+        publisher: String::new(),
     };
     assert!(store
         .create_repository(REG, &repo, &write)
@@ -764,7 +778,7 @@ async fn a_held_object_is_skipped_only_for_a_caller_who_can_read_it() {
 }
 
 #[actix_web::test]
-async fn a_batch_is_refused_above_xet_above_the_quota_or_64_open_uploads() {
+async fn a_batch_is_refused_above_xet_above_the_quota_or_64_uploads_in_flight() {
     let mut p = policy();
     p.xet_above_bytes = 100;
     let App { app, .. } = app_with(p, grants(), Some(150)).await;
@@ -805,15 +819,35 @@ async fn a_batch_is_refused_above_xet_above_the_quota_or_64_open_uploads() {
         403
     );
 
-    // 64 open tokens per publisher.
-    let App { app, .. } = app_with(policy(), grants(), None).await;
+    let App { app, store, .. } = app_with(policy(), grants(), None).await;
     assert_eq!(create(&app).await, 200);
-    let oids: Vec<String> = (0..64).map(oid).collect();
+    let oids: Vec<String> = (100..100 + 65 + 256).map(oid).collect();
     let objects: Vec<(&str, usize)> = oids.iter().map(|o| (o.as_str(), 10)).collect();
+    let first = batch(&app, USER_TOKEN, &objects[..65]).await;
+    assert_eq!(first.status().as_u16(), 200, "{}", message(&first));
     assert_eq!(
-        batch(&app, USER_TOKEN, &objects).await.status().as_u16(),
+        batch(&app, USER_TOKEN, &objects[65..])
+            .await
+            .status()
+            .as_u16(),
         200
     );
+    let answer = json_of(first).await;
+    for i in 0..64 {
+        let href = answer["objects"][i]["actions"]["upload"]["href"]
+            .as_str()
+            .expect("href");
+        let token = href.split("token=").nth(1).expect("token");
+        let hash = batlehub_core::ports::hash_upload_token(token);
+        let lease = store
+            .lease_upload(&hash, "in-flight", std::time::Duration::from_secs(60))
+            .await
+            .expect("store");
+        assert!(matches!(
+            lease,
+            batlehub_core::ports::HfUploadLease::Granted(_)
+        ));
+    }
     let resp = batch(&app, USER_TOKEN, &[(&oid(64), 10)]).await;
     assert_eq!(resp.status().as_u16(), 403);
     assert!(
@@ -1351,6 +1385,11 @@ async fn validate_yaml_answers_what_create_commit_reads() {
     let answer = json_of(resp).await;
     assert_eq!(answer["errors"], serde_json::json!([]));
     assert_eq!(answer["warnings"], serde_json::json!([]));
+    let card = format!("---\nlicense: mit\n---\n{}", "x".repeat(300 * 1024));
+    let large = serde_json::json!({"content": card, "repoType": "model"});
+    let resp = call_service(&app, post_json(&uri, Some(USER_TOKEN), large)).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(json_of(resp).await["errors"], serde_json::json!([]));
     let bad = serde_json::json!({"content": "---\nlicense: [unclosed\n---\n", "repoType": "model"});
     let resp = call_service(&app, post_json(&uri, Some(USER_TOKEN), bad)).await;
     assert_eq!(resp.status().as_u16(), 400);
@@ -1672,4 +1711,392 @@ async fn delete_repo_spends_the_name_and_the_sweep_keeps_only_shared_content() {
     assert_eq!(content(&local, &sha256_hex(shared)).await, None);
     let other = post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "other"));
     assert_eq!(call_service(&app, other).await.status().as_u16(), 410);
+}
+
+fn second_user() -> batlehub_core::entities::Identity {
+    batlehub_core::entities::Identity {
+        user_id: Some("user-2".to_owned()),
+        role: Role::User,
+        ..batlehub_core::entities::Identity::anonymous()
+    }
+}
+
+fn grants_with_delete() -> RegistryGrants {
+    let mut g = grants();
+    g.namespaces[0].1 = Node::new(
+        Tier::Namespace,
+        "acme",
+        Some(GrantMap::new().grant(
+            SubjectMatcher::Role(Role::User),
+            [Action::ReleasesPublish, Action::ReleasesDelete],
+        )),
+    );
+    g
+}
+
+#[actix_web::test]
+async fn only_the_creator_commits_to_tags_or_deletes_a_hosted_repository() {
+    use batlehub_core::error::CoreError;
+    use batlehub_core::ports::HfRefKind;
+    let App { app, local, .. } = app_with(policy(), grants_with_delete(), None).await;
+    assert_eq!(create(&app).await, 200);
+    let other = second_user();
+    let oid = sha256_hex(b"weights");
+
+    let tag = local
+        .hf_create_ref(REG, REPO, (HfRefKind::Tag, "v1"), None, &other)
+        .await;
+    assert!(matches!(tag, Err(CoreError::AccessDenied(_))), "{tag:?}");
+    let upload = local.hf_lfs_batch(REG, REPO, &other, &[(oid, 7)]).await;
+    assert!(
+        matches!(upload, Err(CoreError::AccessDenied(_))),
+        "{upload:?}"
+    );
+    let delete = local.delete_version(REG, REPO, "*", &other).await;
+    assert!(
+        matches!(delete, Err(CoreError::AccessDenied(_))),
+        "{delete:?}"
+    );
+    let again = local
+        .hf_create_repo(REG, REPO, HuggingfaceRepoType::Model, false, &other)
+        .await;
+    assert!(
+        matches!(again, Err(CoreError::AccessDenied(_))),
+        "{again:?}"
+    );
+
+    let resp = call_service(
+        &app,
+        post_json(
+            &api("/tag/main"),
+            Some(USER_TOKEN),
+            serde_json::json!({"tag": "v1"}),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+}
+
+#[actix_web::test]
+async fn a_private_repository_is_read_by_its_owner_and_no_other_user() {
+    let App { app, local, .. } = app().await;
+    let uri = format!("/proxy/{REG}/api/repos/create");
+    let mut body = create_body(Some("acme"), "llm");
+    body["visibility"] = "private".into();
+    let resp = call_service(&app, post_json(&uri, Some(USER_TOKEN), body)).await;
+    assert_eq!(resp.status().as_u16(), 200);
+
+    let resp = call_service(&app, get(&api("/revision/main"), Some(USER_TOKEN))).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let denied = local
+        .hf_hosted_repository(REG, REPO, &second_user(), Action::ReleasesRead)
+        .await;
+    assert!(denied.is_err(), "{denied:?}");
+
+    let uri = format!("/proxy/{REG}/api/repos/create");
+    assert_eq!(
+        call_service(
+            &app,
+            post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "open"))
+        )
+        .await
+        .status()
+        .as_u16(),
+        200
+    );
+    assert!(local
+        .hf_hosted_repository(REG, "acme/open", &second_user(), Action::ReleasesRead)
+        .await
+        .is_ok());
+}
+
+#[actix_web::test]
+async fn a_repository_id_is_one_name_whatever_its_case() {
+    let App { app, local, .. } = app().await;
+    let uri = format!("/proxy/{REG}/api/repos/create");
+    let resp = call_service(
+        &app,
+        post_json(&uri, Some(USER_TOKEN), create_body(Some("ACME"), "LLM")),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(json_of(resp).await["name"], REPO);
+    let resp = call_service(
+        &app,
+        post_json(&uri, Some(USER_TOKEN), create_body(Some("acme"), "llm")),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 409);
+    let resp = call_service(
+        &app,
+        get(
+            &format!("/proxy/{REG}/api/models/Acme/Llm/revision/main"),
+            Some(USER_TOKEN),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let mixed = local
+        .hf_create_repo(
+            REG,
+            "acme/Other",
+            HuggingfaceRepoType::Model,
+            false,
+            &second_user(),
+        )
+        .await;
+    assert!(mixed.is_err(), "{mixed:?}");
+}
+
+#[actix_web::test]
+async fn huggingface_publish_traversal_version_returns_400() {
+    let App { app, store, .. } = app().await;
+    assert_eq!(create(&app).await, 200);
+    let initial = head_of(&store, REPO).await;
+    let body = || ndjson(&[header_line("x", "", None), file_line("a.txt", b"a")]);
+    let resp = commit_to(&app, USER_TOKEN, &api("/commit/..%2F..%2Fetc%2Fx"), body()).await;
+    assert_eq!(resp.status().as_u16(), 400);
+    for line in [
+        file_line("../../etc/x", b"x"),
+        lfs_line("../../etc/x", &sha256_hex(b"x"), 1),
+        serde_json::json!({"key": "deletedFile", "value": {"path": "../../etc/x"}}),
+        serde_json::json!({"key": "deletedFolder", "value": {"path": "../../etc/"}}),
+    ] {
+        let resp = commit_main(&app, ndjson(&[header_line("x", "", None), line.clone()])).await;
+        assert_eq!(resp.status().as_u16(), 400, "{line}");
+    }
+    let files = serde_json::json!({"files": [{"path": "../../etc/x", "sample": "", "size": 1}]});
+    let resp = call_service(
+        &app,
+        post_json(&api("/preupload/main"), Some(USER_TOKEN), files),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 400);
+    assert_eq!(head_of(&store, REPO).await, initial);
+}
+
+#[actix_web::test]
+async fn an_empty_commit_and_a_gitattributes_off_the_root_or_over_lfs_are_400() {
+    let App { app, store, .. } = app().await;
+    assert_eq!(create(&app).await, 200);
+    let initial = head_of(&store, REPO).await;
+    let attrs = git::MODEL_GITATTRIBUTES.as_bytes();
+    for body in [
+        ndjson(&[header_line("empty", "", None)]),
+        ndjson(&[
+            header_line("x", "", None),
+            file_line("sub/.gitattributes", b"* -filter\n"),
+        ]),
+        ndjson(&[
+            header_line("x", "", None),
+            lfs_line(".gitattributes", &sha256_hex(attrs), attrs.len()),
+        ]),
+    ] {
+        assert_eq!(commit_main(&app, body).await.status().as_u16(), 400);
+    }
+    assert_eq!(head_of(&store, REPO).await, initial);
+}
+
+#[actix_web::test]
+async fn a_folder_deleted_with_its_slash_and_a_file_replaced_by_a_directory_commit() {
+    let App { app, store, .. } = app().await;
+    assert_eq!(create(&app).await, 200);
+    let body = ndjson(&[
+        header_line("seed", "", None),
+        file_line("checkpoints/a.txt", b"a"),
+        file_line("a", b"a file"),
+    ]);
+    assert!(oid_of(commit_main(&app, body).await).await.is_ok());
+    let body = ndjson(&[
+        header_line("swap", "", None),
+        serde_json::json!({"key": "deletedFolder", "value": {"path": "checkpoints/"}}),
+        serde_json::json!({"key": "deletedFile", "value": {"path": "a"}}),
+        file_line("a/b", b"under a"),
+    ]);
+    let sha = oid_of(commit_main(&app, body).await)
+        .await
+        .expect("committed");
+    assert_eq!(head_of(&store, REPO).await, sha);
+    let uri = format!("/proxy/{REG}/{REPO}/resolve/{sha}/a/b");
+    let resp = call_service(&app, get(&uri, Some(USER_TOKEN))).await;
+    assert_eq!(read_body(resp).await.to_vec(), b"under a");
+    let uri = format!("/proxy/{REG}/{REPO}/resolve/{sha}/checkpoints/a.txt");
+    assert_eq!(
+        call_service(&app, get(&uri, Some(USER_TOKEN)))
+            .await
+            .status()
+            .as_u16(),
+        404
+    );
+}
+
+#[actix_web::test]
+async fn the_same_upload_to_another_branch_moves_that_branch() {
+    let App { app, store, .. } = app().await;
+    assert_eq!(create(&app).await, 200);
+    let initial = head_of(&store, REPO).await;
+    let resp = call_service(
+        &app,
+        post_json(&api("/branch/dev"), Some(USER_TOKEN), serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body = || {
+        ndjson(&[
+            header_line("Add a.txt", "", None),
+            file_line("a.txt", b"one"),
+        ])
+    };
+    let on_main = oid_of(commit_main(&app, body()).await).await.expect("main");
+    let on_dev = oid_of(commit_to(&app, USER_TOKEN, &api("/commit/dev"), body()).await)
+        .await
+        .expect("dev");
+    let dev = store
+        .resolve_ref(REG, REPO, "dev")
+        .await
+        .expect("store")
+        .expect("dev");
+    assert_eq!(dev.commit, on_dev);
+    assert_ne!(dev.commit, initial);
+    assert_eq!(head_of(&store, REPO).await, on_main);
+}
+
+fn user_one() -> batlehub_core::entities::Identity {
+    batlehub_core::entities::Identity {
+        user_id: Some("user-1".to_owned()),
+        role: Role::User,
+        auth_provider: Some("static-token".to_owned()),
+        groups: vec![],
+    }
+}
+
+#[actix_web::test]
+async fn a_commit_with_no_parent_is_built_again_over_a_branch_that_moved() {
+    use batlehub_core::services::{HfCommitHeader, HfCommitOp};
+    let App { app, store, local } = app().await;
+    assert_eq!(create(&app).await, 200);
+    let header = HfCommitHeader {
+        summary: "late".to_owned(),
+        ..HfCommitHeader::default()
+    };
+    let mut late = local
+        .hf_commit_begin((REG, REPO, "main"), header, 1024, &user_one())
+        .await
+        .expect("begin");
+    let op = HfCommitOp::File {
+        path: "late.txt".to_owned(),
+        content: bytes::Bytes::from_static(b"late"),
+    };
+    local.hf_commit_line(&mut late, op).await.expect("line");
+    let body = ndjson(&[
+        header_line("early", "", None),
+        file_line("early.txt", b"early"),
+    ]);
+    let early = oid_of(commit_main(&app, body).await).await.expect("early");
+    let sha = local
+        .hf_commit_finish(late)
+        .await
+        .expect("not stale: no parentCommit was given");
+    let c = store
+        .get_commit(REG, REPO, &sha)
+        .await
+        .expect("store")
+        .expect("late");
+    assert_eq!(c.parent.as_deref(), Some(early.as_str()));
+}
+
+async fn usage(local: &batlehub_core::services::LocalRegistryService, user: &str) -> (u64, u32) {
+    let q = local.quota.as_ref().expect("quota");
+    let u = q.get_usage(user, REG).await.expect("usage");
+    (u.bytes_published, u.packages_count)
+}
+
+#[actix_web::test]
+async fn a_commit_charges_its_bytes_and_one_package_once_whatever_its_retries() {
+    let App { app, store, local } = app_with(policy(), grants(), Some(1 << 30)).await;
+    assert_eq!(create(&app).await, 200);
+    let initial = head_of(&store, REPO).await;
+    let weights = b"weights uploaded once".to_vec();
+    let oid = upload_basic(&app, &weights).await;
+    let w = weights.len() as u64;
+    assert_eq!(usage(&local, "user-1").await, (w, 0));
+    let refused = ndjson(&[
+        header_line("r", "", None),
+        lfs_line("w.raw", &oid, weights.len()),
+        file_line("pytorch_model.bin", b"pickled"),
+    ]);
+    assert_eq!(commit_main(&app, refused).await.status().as_u16(), 403);
+    assert_eq!(usage(&local, "user-1").await, (w, 0));
+    let answer = json_of(batch(&app, USER_TOKEN, &[(&oid, weights.len())]).await).await;
+    assert!(answer["objects"][0].get("actions").is_none(), "{answer}");
+    assert_eq!(usage(&local, "user-1").await, (w, 0));
+    let body = || {
+        ndjson(&[
+            header_line("w", "", Some(&initial)),
+            lfs_line("w.raw", &oid, weights.len()),
+            file_line("notes.txt", b"notes"),
+        ])
+    };
+    let sha = oid_of(commit_main(&app, body()).await)
+        .await
+        .expect("commit");
+    assert_eq!(usage(&local, "user-1").await, (w + 5, 1));
+    assert_eq!(oid_of(commit_main(&app, body()).await).await, Ok(sha));
+    assert_eq!(usage(&local, "user-1").await, (w + 5, 1));
+    local.hf_sweep(REG, std::time::Duration::ZERO).await;
+    assert_eq!(usage(&local, "user-1").await, (w + 5, 1));
+}
+
+#[actix_web::test]
+async fn another_publishers_upload_of_a_committed_object_is_refunded_by_the_sweep() {
+    let App { app, local, .. } = app_with(policy(), grants(), Some(1 << 30)).await;
+    assert_eq!(create(&app).await, 200);
+    let weights = b"weights both uploaded".to_vec();
+    let oid = sha256_hex(&weights);
+    let answer = json_of(batch(&app, ADMIN_TOKEN, &[(&oid, weights.len())]).await).await;
+    let href = local_uri(
+        answer["objects"][0]["actions"]["upload"]["href"]
+            .as_str()
+            .expect("href"),
+    );
+    assert_eq!(
+        put(&app, &href, weights.clone()).await.status().as_u16(),
+        200
+    );
+    assert_eq!(upload_basic(&app, &weights).await, oid);
+    let body = ndjson(&[
+        header_line("w", "", None),
+        lfs_line("w.raw", &oid, weights.len()),
+    ]);
+    assert!(oid_of(commit_main(&app, body).await).await.is_ok());
+    let w = weights.len() as u64;
+    assert_eq!(usage(&local, "admin").await, (w, 0));
+    local.hf_sweep(REG, std::time::Duration::ZERO).await;
+    assert_eq!(usage(&local, "admin").await, (0, 0));
+    assert_eq!(usage(&local, "user-1").await, (w, 1));
+}
+
+#[actix_web::test]
+async fn a_commit_reservation_is_settled_once_when_its_repository_goes_mid_body() {
+    use batlehub_core::services::HfCommitHeader;
+    let App { app, local, .. } = app_with(policy(), grants(), Some(1 << 30)).await;
+    assert_eq!(create(&app).await, 200);
+    let body = ndjson(&[header_line("w", "", None), file_line("a.txt", b"12345")]);
+    assert!(oid_of(commit_main(&app, body).await).await.is_ok());
+    assert_eq!(usage(&local, "user-1").await, (5, 1));
+    let late = local
+        .hf_commit_begin(
+            (REG, REPO, "main"),
+            HfCommitHeader::default(),
+            4000,
+            &user_one(),
+        )
+        .await
+        .expect("begin");
+    assert_eq!(usage(&local, "user-1").await, (3005, 2));
+    let resp = call_service(&app, delete_req(Some(ADMIN_TOKEN), "acme", "llm")).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(usage(&local, "user-1").await, (5, 1));
+    assert!(local.hf_commit_finish(late).await.is_err());
+    assert_eq!(usage(&local, "user-1").await, (5, 1));
 }

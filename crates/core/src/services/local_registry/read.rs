@@ -729,7 +729,8 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorizer()
             .check_visibility(registry, package, identity)
-            .await
+            .await?;
+        self.hf_check_private(registry, package, identity).await
     }
 
     /// The read set of [`Self::readable_packages`], for a listing outside this

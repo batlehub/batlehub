@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::CoreError;
 use crate::ports::{HfError, HfTreeEntry, HfTreeQuery, HuggingfaceRepoStore, HuggingfaceUpstream};
@@ -132,15 +132,15 @@ impl TreeIndex {
     /// The file of `commit` whose Xet hash is `xet_hash`, walking the commit
     /// first when no walk has settled it (§5.4.2: a reconstruction names a
     /// hash, not a path, so only the whole tree can answer). `Missing` while
-    /// another walk still holds the commit, with `false`: the caller asks
-    /// again later.
+    /// another walk still holds the commit, or this process or `identity`
+    /// already runs its share of walks, with `false`: the caller asks again
+    /// later.
     pub async fn lookup_xet(
         &self,
         upstream: &dyn HuggingfaceUpstream,
-        registry: &str,
-        repo: &str,
-        commit: &str,
+        (registry, repo, commit): (&str, &str, &str),
         xet_hash: &str,
+        identity: &str,
     ) -> Result<(TreeLookup, bool), HfError> {
         if let Some(entry) = self
             .store
@@ -150,6 +150,9 @@ impl TreeIndex {
             return Ok((TreeLookup::Entry(entry), true));
         }
         if !self.settled(registry, repo, commit).await? {
+            let Some(_held) = self.slot(identity) else {
+                return Ok((TreeLookup::Missing, false));
+            };
             self.walk(upstream, registry, repo, commit).await?;
         }
         let state = self.store.state(registry, repo, commit).await?;
@@ -184,25 +187,13 @@ impl TreeIndex {
         commit: &str,
         identity: &str,
     ) -> bool {
-        let Ok(permit) = Arc::clone(&self.walks).try_acquire_owned() else {
+        let Some(held) = self.slot(identity) else {
             return false;
-        };
-        if !self
-            .walking
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(identity.to_owned())
-        {
-            return false;
-        }
-        let slot = IdentitySlot {
-            walking: Arc::clone(&self.walking),
-            identity: identity.to_owned(),
         };
         let this = Arc::clone(self);
         let (registry, repo, commit) = (registry.to_owned(), repo.to_owned(), commit.to_owned());
         tokio::spawn(async move {
-            let _held = (permit, slot);
+            let _held = held;
             match this
                 .walk(upstream.as_ref(), &registry, &repo, &commit)
                 .await
@@ -222,6 +213,23 @@ impl TreeIndex {
             }
         });
         true
+    }
+
+    /// One of this process's [`WALKS_PER_PROCESS`] walks, and `identity`'s
+    /// one, held until dropped; `None` when either is taken.
+    fn slot(&self, identity: &str) -> Option<(OwnedSemaphorePermit, IdentitySlot)> {
+        let permit = Arc::clone(&self.walks).try_acquire_owned().ok()?;
+        self.walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(identity.to_owned())
+            .then(|| {
+                let slot = IdentitySlot {
+                    walking: Arc::clone(&self.walking),
+                    identity: identity.to_owned(),
+                };
+                (permit, slot)
+            })
     }
 
     /// Walk `commit` to the end, from the cursor a previous holder left.
@@ -247,6 +255,7 @@ impl TreeIndex {
             return Ok(WalkOutcome::NotNeeded);
         };
         let mut cursor = state.cursor;
+        let mut known = state.entries;
         loop {
             let query = HfTreeQuery {
                 recursive: true,
@@ -269,6 +278,14 @@ impl TreeIndex {
             else {
                 return Ok(WalkOutcome::LostLease);
             };
+            // A page that adds no entry and names a next one is a cursor
+            // that cycles: the walk would never end.
+            if entries == known && page.next_cursor.is_some() {
+                return Err(HfError::Core(CoreError::Registry(format!(
+                    "the Hub's tree of {repo} at {commit} pages in a cycle"
+                ))));
+            }
+            known = entries;
             if entries > self.max_entries {
                 return Ok(
                     if self
@@ -327,6 +344,8 @@ mod tests {
         paths_info_calls: AtomicUsize,
         /// Hold every `tree_page` until released, to keep a walk running.
         gate: Option<Arc<tokio::sync::Notify>>,
+        /// The last page names the first again.
+        cycle: bool,
     }
 
     #[async_trait]
@@ -345,7 +364,9 @@ mod tests {
             Ok(HfTreePage {
                 document: serde_json::Value::Null,
                 entries: vec![entry(&format!("f{n}a")), entry(&format!("f{n}b"))],
-                next_cursor: (n + 1 < self.pages).then(|| (n + 1).to_string()),
+                next_cursor: (n + 1 < self.pages)
+                    .then(|| (n + 1).to_string())
+                    .or_else(|| self.cycle.then(|| "0".to_owned())),
             })
         }
 
@@ -497,5 +518,46 @@ mod tests {
         }
         assert_eq!(index.walks.available_permits(), WALKS_PER_PROCESS);
         assert!(index.spawn_walk(hub, "hf", "o/r", "c3", "alice"));
+    }
+
+    #[tokio::test]
+    async fn a_xet_lookup_walks_inline_only_within_the_walk_caps() {
+        let (_, index) = index();
+        let index = Arc::new(index);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let held: Arc<dyn HuggingfaceUpstream> = Arc::new(FakeHub {
+            pages: 1,
+            gate: Some(gate),
+            ..FakeHub::default()
+        });
+        assert!(index.spawn_walk(held, "hf", "o/r", "c1", "alice"));
+        let hub = FakeHub {
+            pages: 1,
+            ..FakeHub::default()
+        };
+        let found = index
+            .lookup_xet(&hub, ("hf", "o/r", "c2"), "x", "alice")
+            .await
+            .unwrap();
+        assert_eq!(found, (TreeLookup::Missing, false), "alice's one walk runs");
+        assert_eq!(hub.tree_calls.load(Ordering::SeqCst), 0);
+        let found = index
+            .lookup_xet(&hub, ("hf", "o/r", "c2"), "x", "bob")
+            .await
+            .unwrap();
+        assert_eq!(found, (TreeLookup::Missing, true));
+        assert_eq!(hub.tree_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_tree_cursor_that_cycles_ends_the_walk() {
+        let (_, index) = index();
+        let hub = FakeHub {
+            pages: 2,
+            cycle: true,
+            ..FakeHub::default()
+        };
+        assert!(index.walk(&hub, "hf", "o/r", "c").await.is_err());
+        assert_eq!(hub.tree_calls.load(Ordering::SeqCst), 3);
     }
 }

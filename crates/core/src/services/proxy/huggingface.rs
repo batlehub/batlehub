@@ -114,7 +114,21 @@ impl ProxyService {
         entry: &HfTreeEntry,
     ) -> Result<(), CoreError> {
         let registry = &commit.registry;
-        let limit = super::handle::artifact_limit(&*self.hot.read().await, registry);
+        let hot = self.hot.read().await;
+        // A file read over Xet is stored as xorb ranges of at most 64 MiB,
+        // never assembled whole: S3's part ceiling is not its limit.
+        let xet = hot.signed_url.is_some()
+            && entry.xet_hash.is_some()
+            && hot
+                .huggingface
+                .get(registry.as_str())
+                .is_some_and(|p| entry.size > p.xet_above_bytes);
+        let limit = if xet {
+            super::handle::configured_artifact_limit(&hot, registry)
+        } else {
+            super::handle::artifact_limit(&hot, registry)
+        };
+        drop(hot);
         if entry.size > limit {
             return Err(CoreError::access_denied(format!(
                 "{} of {} is {} bytes, above the {limit}-byte limit of registry '{registry}'",
@@ -234,6 +248,7 @@ impl ProxyService {
 
     /// The canonical name of `name` (a legacy `gpt2` becomes
     /// `openai-community/gpt2`, the one upstream request before the grant),
+    /// lower-cased as the Hub matches it,
     /// then the grant on that name, so a grant on `gpt2` never admits
     /// `openai-community/gpt2` (RFC 0058 §4.2).
     pub async fn hf_admit(
@@ -244,7 +259,10 @@ impl ProxyService {
         action: Action,
     ) -> Result<String, HfError> {
         let (client, _) = self.hf_client(registry).await?;
-        let canonical = hub_of(client.as_ref())?.canonical_name(name).await?;
+        let canonical = hub_of(client.as_ref())?
+            .canonical_name(name)
+            .await?
+            .to_ascii_lowercase();
         crate::services::validate_package_name(&canonical)?;
         self.hf_authorize(registry, &canonical, identity, action)
             .await?;
@@ -354,6 +372,7 @@ impl ProxyService {
                 status: 404,
                 error_code: text("code"),
                 error_message: text("message"),
+                ..Default::default()
             }));
         }
         Ok((held["ok"].take(), true))
@@ -370,7 +389,8 @@ impl ProxyService {
         // A page of `tree` is 1 000 entries, a few hundred KiB; a document
         // larger than this is answered and not kept (§14 q45).
         const KEPT_MAX: usize = 4 * 1024 * 1024;
-        if serde_json::to_vec(doc).map_or(usize::MAX, |b| b.len()) > KEPT_MAX {
+        let bytes = serde_json::to_vec(doc).map_or(usize::MAX, |b| b.len());
+        if bytes > KEPT_MAX {
             return;
         }
         let entry = crate::ports::CacheEntry {
@@ -383,6 +403,12 @@ impl ProxyService {
         };
         if let Err(e) = self.cache.set(key, entry, ttl).await {
             tracing::warn!(key, error = %e, "caching a Hub document failed");
+            return;
+        }
+        for old in self.fills.hf_doc_kept(key, bytes) {
+            if let Err(e) = self.cache.invalidate(&old).await {
+                tracing::warn!(key = old, error = %e, "dropping a Hub document past the budget failed");
+            }
         }
     }
 
@@ -422,7 +448,7 @@ impl ProxyService {
         };
         // A ref blocked by its name (`v1.0`, `main`) is refused before it is
         // resolved; a blocked commit is the rule chain's, below.
-        let rev = &req.package_id.version;
+        let rev = crate::services::protocols::huggingface::canonical_ref(&req.package_id.version);
         if self
             .blocked_versions_for(&registry, &name, RegistryKind::Huggingface)
             .await
@@ -507,6 +533,7 @@ impl ProxyService {
                 status: 404,
                 error_code: Some("EntryNotFound".to_owned()),
                 error_message: Some(format!("{name} has no file '{path}' at {sha}")),
+                ..Default::default()
             })),
             // §4.5: a size refusal, `413`, not a policy one.
             TreeLookup::TooLarge => {
@@ -746,5 +773,67 @@ impl ProxyService {
             Action::ReleasesPublish,
         )
         .await
+    }
+}
+
+/// The Hub documents kept in the metadata cache, oldest stored first, held
+/// under a total of bytes and of entries: their keys follow what requesters
+/// ask, so nothing else bounds them (RFC 0058 §14 q45).
+#[derive(Debug, Default)]
+pub(crate) struct HfDocBudget {
+    order: std::collections::VecDeque<String>,
+    sizes: std::collections::HashMap<String, usize>,
+    total: usize,
+}
+
+impl HfDocBudget {
+    pub(crate) const MAX_BYTES: usize = 256 * 1024 * 1024;
+    pub(crate) const MAX_ENTRIES: usize = 50_000;
+
+    /// Count `key` at `bytes` (a key kept again replaces its old size and
+    /// keeps its place); the oldest keys over either bound, which leave.
+    pub(crate) fn admit(&mut self, key: &str, bytes: usize) -> Vec<String> {
+        let bytes = bytes.saturating_add(key.len());
+        match self.sizes.insert(key.to_owned(), bytes) {
+            Some(old) => self.total = self.total.saturating_sub(old),
+            None => self.order.push_back(key.to_owned()),
+        }
+        self.total = self.total.saturating_add(bytes);
+        let mut out = Vec::new();
+        while self.order.len() > 1
+            && (self.total > Self::MAX_BYTES || self.order.len() > Self::MAX_ENTRIES)
+        {
+            let Some(k) = self.order.pop_front() else {
+                break;
+            };
+            let b = self.sizes.remove(&k).unwrap_or_default();
+            self.total = self.total.saturating_sub(b);
+            out.push(k);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod doc_budget_tests {
+    use super::HfDocBudget;
+
+    #[test]
+    fn the_oldest_documents_leave_past_the_byte_budget_and_a_rekept_key_counts_once() {
+        let mut budget = HfDocBudget::default();
+        let half = HfDocBudget::MAX_BYTES / 2;
+        assert!(budget.admit("a", half).is_empty());
+        assert!(budget.admit("a", half).is_empty());
+        assert!(budget.admit("b", half - 16).is_empty());
+        assert_eq!(budget.admit("c", 64), vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn the_oldest_documents_leave_past_the_entry_budget() {
+        let mut budget = HfDocBudget::default();
+        for i in 0..HfDocBudget::MAX_ENTRIES {
+            assert!(budget.admit(&i.to_string(), 2).is_empty());
+        }
+        assert_eq!(budget.admit("last", 2), vec!["0".to_owned()]);
     }
 }

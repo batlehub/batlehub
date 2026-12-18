@@ -62,8 +62,34 @@ version of any of them, not only the package's first publisher.
   [Organisations](docs/use/organisations.md) and
   [Access control § Organisations](docs/guide/access-control.md#organisations).
 
+- **The `huggingface` registry kind** (RFC 0058). `hf`, `huggingface_hub`,
+  `transformers` and `datasets` read models and datasets through the instance
+  with `HF_ENDPOINT` set to the registry: proxy mode caches files from
+  `huggingface.co`, Xet-stored files included (the instance answers `hf_xet`
+  as the CAS and checks every file against its Xet hash before the last
+  block is released); local and hybrid modes host repositories that
+  `hf upload` publishes to. Pickle weights are refused or warned per
+  `[registries.huggingface]`, and the console shows each commit's licence,
+  gate, cached size and integrity check. Xet reads need a
+  `[server.signed_urls]` secret. See
+  [Hugging Face](docs/registries/huggingface.md).
+
 ### Changed
 
+- **Every kind: memory ceilings** (RFC 0058 §12). A `no-store` artifact above
+  `[limits] no_store_buffer_bytes` (32 MiB) is refused instead of buffered
+  whole; raise the setting where a registry needs more. The post-fill read for
+  SBOM and README extraction stops at the new `[worker] scan_max_bytes`, whose
+  default is today's scan cap, so neither is extracted above it; the scan
+  worker records `skipped: too large` for such a file, which follows the
+  `scanner_error` mode. `[server] memory_limit_bytes` (else the cgroup's)
+  sizes one transfer budget shared by fills, Xet ranges and upload parts.
+- **New config warnings** (RFC 0058 §4.3, §12). `storage.s3-part-ceiling`
+  fires for a registry whose artifact limit is above 83.9 GB on S3, and such a
+  file is now refused before its first byte instead of after a complete fill;
+  the warning becomes a load error in the next release. `security.scan-buffer`
+  fires when the worker scans bytes in a pod too small for its buffer, which
+  the default chart is when a byte scanner is configured.
 - **`batlehub_proxy_fill_active` has a `registry` label** (RFC 0058 §10.1).
   A query or alert on the bare series now sees one series per registry: use
   `sum(batlehub_proxy_fill_active)` for the old per-replica figure. New beside

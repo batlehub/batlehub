@@ -28,7 +28,8 @@ pub const HF_REGULAR_MAX_BYTES: u64 = 1024 * 1024;
 /// The most files a `preupload` or objects a `batch` names: the client's own
 /// chunk (`_commit_api.py:52`).
 pub const HF_BATCH_MAX: usize = 256;
-/// The most open upload tokens one publisher holds (§14 q56).
+/// The most uploads with staged bytes or a part in flight one publisher
+/// holds when a batch is issued (§14 q56).
 pub const HF_MAX_OPEN_UPLOADS: u32 = 64;
 /// The holders of an `oid` a batch checks for one the caller may read.
 const HOLDERS_CHECKED: u32 = 32;
@@ -134,6 +135,11 @@ fn load_state(token: &HfUploadToken) -> Result<Sha256, CoreError> {
     Sha256::deserialize(&state).map_err(|_| corrupt())
 }
 
+/// How long a part's writer holds its token: the slowest body read, then
+/// the segment write.
+const PART_LEASE: std::time::Duration =
+    SLOW_PEER.saturating_add(std::time::Duration::from_secs(30));
+
 pub(super) fn principal(identity: &Identity) -> Result<&str, CoreError> {
     identity.user_id.as_deref().ok_or_else(|| {
         CoreError::credential_denied("publishing needs this instance's token".to_owned())
@@ -145,8 +151,9 @@ impl LocalRegistryService {
         self.hot.read().await.huggingface_hosted.clone()
     }
 
-    /// `releases:publish` on an existing hosted repository.
-    pub(super) async fn hf_publishable(
+    /// `releases:publish` on an existing hosted repository, its namespace
+    /// and its owners.
+    pub async fn hf_publishable(
         &self,
         registry: &str,
         name: &str,
@@ -156,6 +163,7 @@ impl LocalRegistryService {
         self.authorize_write(registry, name, "", identity, Action::ReleasesPublish)
             .await?;
         principal(identity)?;
+        self.hf_owner_gate(registry, name, identity).await?;
         if self
             .hf_upload_store()
             .await
@@ -228,9 +236,11 @@ impl LocalRegistryService {
 
     /// `POST /{prefix}{repo}.git/info/lfs/objects/batch` (§5.6 P1, P2): an
     /// object held in a repository the caller may read is skipped (§14 q22);
-    /// the others are checked against the size limit and `xet_above_bytes`
-    /// (§14 q24), their sizes reserved against the quota in one atomic
-    /// check-and-record (§14 q34, q46), and each given a token.
+    /// so is one the caller uploaded to this repository already, its content
+    /// still held: a run again after a failed commit is not charged twice
+    /// (§10.2). The others are checked against the size limit and
+    /// `xet_above_bytes` (§14 q24), their sizes reserved against the quota in
+    /// one atomic check-and-record (§14 q34, q46), and each given a token.
     pub async fn hf_lfs_batch(
         &self,
         registry: &str,
@@ -281,8 +291,14 @@ impl LocalRegistryService {
         let mut answers = Vec::with_capacity(objects.len());
         let mut seen = std::collections::HashSet::new();
         let mut issues = Vec::new();
+        let store = self.hf_upload_store().await;
         for (oid, size) in objects {
             if !seen.insert(oid.as_str())
+                || (store
+                    .completed_upload(registry, name, &publisher, oid)
+                    .await?
+                    .is_some()
+                    && self.storage.exists(&hf_content_key(registry, oid)).await?)
                 || self.hf_readable_holder(registry, oid, identity).await?
             {
                 answers.push(HfBatchAnswer::Held);
@@ -312,7 +328,7 @@ impl LocalRegistryService {
         if let Some(quota) = &self.quota {
             let tier = Self::tier_quota(&self.resolve_policy(registry, name, None).await?);
             quota
-                .check_and_record_publish_at_tier(identity, registry, total, tier.as_ref())
+                .check_and_record_usage_at_tier(identity, registry, (total, 0), tier.as_ref())
                 .await
                 .map_err(|e| match e {
                     CoreError::QuotaExceeded(why) => CoreError::access_denied(format!(
@@ -321,13 +337,12 @@ impl LocalRegistryService {
                     e => e,
                 })?;
         }
-        let issued = self
-            .hf_upload_store()
-            .await
+        let issued = store
             .issue_upload_tokens(registry, &issues, HF_MAX_OPEN_UPLOADS)
             .await;
         if !matches!(issued, Ok(true)) {
-            self.hf_refund(registry, &publisher, total).await;
+            self.hf_refund((registry, name), &publisher, (total, 0))
+                .await;
         }
         if !issued? {
             return Err(CoreError::access_denied(format!(
@@ -338,13 +353,34 @@ impl LocalRegistryService {
         Ok(answers)
     }
 
-    pub(super) async fn hf_refund(&self, registry: &str, publisher: &str, bytes: u64) {
+    /// Give `publisher` back `(bytes, packages)` reserved on `name`, under
+    /// the quota the reservation was recorded against: the registry's, or a
+    /// deeper tier's.
+    pub(super) async fn hf_refund(
+        &self,
+        (registry, name): (&str, &str),
+        publisher: &str,
+        usage: (u64, u32),
+    ) {
         let Some(quota) = &self.quota else { return };
+        if publisher.is_empty() || usage == (0, 0) {
+            return;
+        }
         let who = Identity {
             user_id: Some(publisher.to_owned()),
             ..Identity::anonymous()
         };
-        if let Err(e) = quota.revoke_publish(&who, registry, bytes).await {
+        let tier = match self.resolve_policy(registry, name, None).await {
+            Ok(resolved) => Self::tier_quota(&resolved),
+            Err(e) => {
+                tracing::warn!(registry, error = %e, "huggingface: quota tier unread for a refund");
+                None
+            }
+        };
+        if let Err(e) = quota
+            .revoke_usage_at_tier(&who, registry, usage, tier.as_ref())
+            .await
+        {
             tracing::warn!(registry, error = %e, "huggingface upload: quota refund failed");
         }
     }
@@ -378,12 +414,14 @@ impl LocalRegistryService {
         content_length: u64,
     ) -> Result<HfPartPlan, CoreError> {
         let row = self.hf_token(registry, token).await?;
-        if row.completed {
+        let parts = hf_part_count(row.size);
+        // A `basic` upload completes on its one PUT: the same PUT again is a
+        // retry of a lost answer, and the digest it was checked on stands.
+        if row.completed && !(parts == 1 && part == 1 && content_length == row.size) {
             return Err(CoreError::Conflict(
                 "this upload is complete; no part is taken after its digest was checked".to_owned(),
             ));
         }
-        let parts = hf_part_count(row.size);
         if part == 0 || part > parts {
             return Err(CoreError::InvalidInput(format!(
                 "this upload has parts 1 to {parts}, not {part}"
@@ -395,7 +433,7 @@ impl LocalRegistryService {
                 "part {part} is {expected} bytes; Content-Length says {content_length}"
             )));
         }
-        if part < row.next_part {
+        if part < row.next_part || row.completed {
             return Ok(HfPartPlan::Replay(hf_part_etag(&row.token_hash, part)));
         }
         if part > row.next_part {
@@ -405,9 +443,11 @@ impl LocalRegistryService {
             )));
         }
         let holder = uuid::Uuid::new_v4().to_string();
-        let ttl = SLOW_PEER + std::time::Duration::from_secs(30);
         let store = self.hf_upload_store().await;
-        let token = match store.lease_upload(&row.token_hash, &holder, ttl).await? {
+        let token = match store
+            .lease_upload(&row.token_hash, &holder, PART_LEASE)
+            .await?
+        {
             HfUploadLease::Granted(t) => t,
             HfUploadLease::Busy => return Err(busy()),
             HfUploadLease::Completed(_) => {
@@ -460,6 +500,18 @@ impl LocalRegistryService {
         let t = &w.token;
         let mut hasher = load_state(t)?;
         hasher.update(&bytes);
+        // The body was read under a lease that may have lapsed, and another
+        // request may have written and recorded this part since: renewed
+        // here, a full term before the write, or nothing is written.
+        match self
+            .hf_upload_store()
+            .await
+            .lease_upload(&t.token_hash, &w.holder, PART_LEASE)
+            .await?
+        {
+            HfUploadLease::Granted(now) if now.next_part == w.part => {}
+            _ => return Err(busy()),
+        }
         self.storage
             .put_segment(&t.staging_key, w.part - 1, bytes)
             .await?;
@@ -501,9 +553,14 @@ impl LocalRegistryService {
             if let Err(e) = self.storage.delete_segments(&t.staging_key, parts).await {
                 tracing::warn!(error = %e, "huggingface upload: staging purge failed");
             }
-            store.delete_upload_token(&t.token_hash).await?;
-            self.hf_refund(&t.registry, &t.publisher, t.reserved_bytes)
+            if store.delete_upload_token(&t.token_hash).await? {
+                self.hf_refund(
+                    (&t.registry, &t.repository),
+                    &t.publisher,
+                    (t.reserved_bytes, 0),
+                )
                 .await;
+            }
             return Err(CoreError::Unprocessable(format!(
                 "the uploaded bytes hash to {digest}, not to the declared oid {}; nothing was \
                  kept, upload the file again",
@@ -672,6 +729,69 @@ mod tests {
             ..token
         };
         assert!(load_state(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_part_whose_lease_lapsed_overwrites_nothing() {
+        use super::super::test_support::{InMemBackend, MemStore};
+        use crate::ports::StorageBackend;
+        use futures::StreamExt;
+        let storage = MemStore::arc();
+        let svc = LocalRegistryService {
+            backend: InMemBackend::arc(),
+            storage: storage.clone(),
+            hot: crate::services::hot_config::new_hot_lock(Default::default()),
+            quota: None,
+            ownership: None,
+            team_namespace: None,
+            sbom: None,
+            explore_cache: None,
+            package_repo: None,
+            readme: None,
+        };
+        let body = Bytes::from_static(b"weights");
+        let oid = hex::encode(Sha256::digest(&body));
+        let token = crate::ports::new_secret_token();
+        let token_hash = hash_upload_token(&token);
+        let content = hf_content_key("hf", &oid);
+        let store = svc.hf_upload_store().await;
+        let issue = HfUploadIssue {
+            staging_key: fill_staging_key(&token_hash, &content),
+            token_hash: token_hash.clone(),
+            repository: "acme/llm".to_owned(),
+            oid,
+            size: 7,
+            publisher: "user-1".to_owned(),
+            reserved_bytes: 7,
+        };
+        assert!(store.issue_upload_tokens("hf", &[issue], 64).await.unwrap());
+        let write = |plan| match plan {
+            HfPartPlan::Write(w) => *w,
+            HfPartPlan::Replay(_) => panic!("a write"),
+        };
+
+        let late = write(svc.hf_part_begin("hf", &token, 1, 7).await.unwrap());
+        // Its lease lapses while its body is read; another request takes the
+        // part and completes the upload.
+        store
+            .release_upload(&token_hash, &late.holder)
+            .await
+            .unwrap();
+        let first = write(svc.hf_part_begin("hf", &token, 1, 7).await.unwrap());
+        svc.hf_part_write(first, body.clone()).await.unwrap();
+        assert!(svc
+            .hf_part_write(late, Bytes::from_static(b"garbage"))
+            .await
+            .is_err());
+
+        let t = store.upload_token(&token_hash).await.unwrap().unwrap();
+        assert!(t.completed);
+        let mut stream = storage.retrieve(&content).await.unwrap().unwrap().stream;
+        let mut held = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            held.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(held, body);
     }
 
     #[test]

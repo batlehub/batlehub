@@ -24,6 +24,13 @@ macro_rules! expired {
               OR issued_at <= NOW() - INTERVAL '24 hours'))"
     };
 }
+// An open token the per-publisher cap counts: staged bytes or a part in
+// flight, since a client asks for every batch before its first part.
+macro_rules! staged {
+    () => {
+        "completed_at IS NULL AND (next_part > 1 OR lease_expires_at > NOW())"
+    };
+}
 macro_rules! token_cols {
     () => {
         concat!(
@@ -146,8 +153,8 @@ async fn write_commit(
         lfs.push(e.file.as_ref().is_some_and(|f| f.lfs));
     }
     sqlx::query(
-        "INSERT INTO hf_trees (registry, tree_sha, name, mode, oid, sha256, size, lfs)
-         SELECT $1, t, n, m, o, s, z, l
+        "INSERT INTO hf_trees (registry, repository, tree_sha, name, mode, oid, sha256, size, lfs)
+         SELECT $1, $9, t, n, m, o, s, z, l
          FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
                      $7::bigint[], $8::bool[]) AS x(t, n, m, o, s, z, l)
          ON CONFLICT DO NOTHING",
@@ -160,6 +167,7 @@ async fn write_commit(
     .bind(&sha256)
     .bind(&size)
     .bind(&lfs)
+    .bind(repo)
     .execute(&mut **tx)
     .await
     .db_err()?;
@@ -178,15 +186,19 @@ async fn write_commit(
     .execute(&mut **tx)
     .await
     .db_err()?;
-    // The content is referenced now: its uploads' reservations are converted.
+    // The content is referenced now: one of the committer's uploads of each
+    // object, the least reserved, is converted; any other is the sweep's.
     sqlx::query(
-        "DELETE FROM hf_upload_tokens
-         WHERE registry = $1 AND repository = $2 AND completed_at IS NOT NULL
-           AND oid = ANY($3)",
+        "DELETE FROM hf_upload_tokens WHERE token_hash IN (
+             SELECT DISTINCT ON (oid) token_hash FROM hf_upload_tokens
+              WHERE registry = $1 AND repository = $2 AND publisher = $4
+                AND completed_at IS NOT NULL AND oid = ANY($3)
+              ORDER BY oid, reserved_bytes, token_hash)",
     )
     .bind(registry)
     .bind(repo)
     .bind(&objs)
+    .bind(&w.publisher)
     .execute(&mut **tx)
     .await
     .db_err()?;
@@ -299,7 +311,8 @@ impl PgHuggingfaceRepoStore {
         sqlx::query(
             "INSERT INTO hf_upload_tokens (token_hash, registry, repository, oid, size,
                  publisher, staging_key, reserved_bytes, completed_at)
-             SELECT 'deleted:' || repository || ':' || sha256, registry, repository, sha256,
+             SELECT 'deleted:' || registry || ':' || repository || ':' || sha256, registry,
+                    repository, sha256,
                     0, '', '', 0, NOW()
                FROM hf_repo_objects WHERE registry = $1 AND repository = $2
              ON CONFLICT DO NOTHING",
@@ -353,7 +366,22 @@ impl PgHuggingfaceRepoStore {
         w: &HfCommitWrite,
     ) -> Result<HfCommitOutcome, CoreError> {
         let mut tx = self.pool().begin().await.db_err()?;
-        // The branch row is the lock that serialises the move (§14 q56).
+        // The repository row first, as a delete takes it, then the branch
+        // row, the lock that serialises the move (§14 q56): the commit row's
+        // foreign key would take the first after the second, and a delete
+        // holding it waits on the branch row its cascade reaches.
+        let present: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM hf_repositories WHERE registry = $1 AND repository = $2
+             FOR KEY SHARE",
+        )
+        .bind(registry)
+        .bind(repo)
+        .fetch_optional(&mut *tx)
+        .await
+        .db_err()?;
+        if present.is_none() {
+            return Ok(HfCommitOutcome::NoBranch);
+        }
         let head = sqlx::query(
             "SELECT kind, commit_sha FROM hf_refs
              WHERE registry = $1 AND repository = $2 AND name = $3 FOR UPDATE",
@@ -396,10 +424,9 @@ impl PgHuggingfaceRepoStore {
         .fetch_one(&mut *tx)
         .await
         .db_err()?;
-        if exists {
-            return Ok(HfCommitOutcome::Replayed(w.commit.sha.clone()));
+        if !exists {
+            write_commit(&mut tx, registry, repo, w).await?;
         }
-        write_commit(&mut tx, registry, repo, w).await?;
         sqlx::query(
             "UPDATE hf_refs SET commit_sha = $4
              WHERE registry = $1 AND repository = $2 AND name = $3 AND kind = 'branch'",
@@ -412,7 +439,11 @@ impl PgHuggingfaceRepoStore {
         .await
         .db_err()?;
         tx.commit().await.db_err()?;
-        Ok(HfCommitOutcome::Created)
+        // Made on another branch this second: its parent is this head.
+        Ok(match exists {
+            true => HfCommitOutcome::Replayed(w.commit.sha.clone()),
+            false => HfCommitOutcome::Created,
+        })
     }
 
     pub(super) async fn hosted_get_commit(
@@ -437,14 +468,16 @@ impl PgHuggingfaceRepoStore {
     pub(super) async fn hosted_get_tree(
         &self,
         registry: &str,
+        repo: &str,
         sha: &str,
     ) -> Result<Vec<HfGitEntry>, CoreError> {
         let rows = sqlx::query(
             "SELECT name, mode, oid, sha256, size, lfs FROM hf_trees
-             WHERE registry = $1 AND tree_sha = $2",
+             WHERE registry = $1 AND repository = $3 AND tree_sha = $2",
         )
         .bind(registry)
         .bind(sha)
+        .bind(repo)
         .fetch_all(self.pool())
         .await
         .db_err()?;
@@ -456,16 +489,18 @@ impl PgHuggingfaceRepoStore {
     pub(super) async fn hosted_get_tree_entry(
         &self,
         registry: &str,
+        repo: &str,
         tree: &str,
         name: &str,
     ) -> Result<Option<HfGitEntry>, CoreError> {
         let row = sqlx::query(
             "SELECT name, mode, oid, sha256, size, lfs FROM hf_trees
-             WHERE registry = $1 AND tree_sha = $2 AND name = $3",
+             WHERE registry = $1 AND repository = $4 AND tree_sha = $2 AND name = $3",
         )
         .bind(registry)
         .bind(tree)
         .bind(name)
+        .bind(repo)
         .fetch_optional(self.pool())
         .await
         .db_err()?;
@@ -546,13 +581,11 @@ impl PgHuggingfaceRepoStore {
         issues: &[HfUploadIssue],
         max_open: u32,
     ) -> Result<bool, CoreError> {
-        let mut per: std::collections::BTreeMap<&str, u64> = Default::default();
-        for i in issues {
-            *per.entry(i.publisher.as_str()).or_default() += 1;
-        }
+        let publishers: std::collections::BTreeSet<&str> =
+            issues.iter().map(|i| i.publisher.as_str()).collect();
         let mut tx = self.pool().begin().await.db_err()?;
         // Publishers in order, so two batches lock in the same order.
-        for (p, n) in per {
+        for p in publishers {
             // Serialise the count and the insert per publisher, so two
             // concurrent batches cannot both pass the cap.
             sqlx::query(
@@ -565,13 +598,14 @@ impl PgHuggingfaceRepoStore {
             let open: i64 = sqlx::query_scalar(concat!(
                 "SELECT COUNT(*) FROM hf_upload_tokens WHERE publisher = $1 AND NOT ",
                 expired!(),
-                " AND completed_at IS NULL"
+                " AND ",
+                staged!()
             ))
             .bind(p)
             .fetch_one(&mut *tx)
             .await
             .db_err()?;
-            if open.saturating_add(i64_of(n)) > i64::from(max_open) {
+            if open >= i64::from(max_open) {
                 return Ok(false);
             }
         }
@@ -652,9 +686,8 @@ impl PgHuggingfaceRepoStore {
         publisher: &str,
     ) -> Result<u64, CoreError> {
         let n: i64 = sqlx::query_scalar(concat!(
-            "SELECT COUNT(*) FROM hf_upload_tokens WHERE publisher = $1 AND NOT ",
-            expired!(),
-            " AND completed_at IS NULL"
+            "SELECT COUNT(*) FROM hf_upload_tokens WHERE publisher = $1 AND completed_at IS NULL AND NOT ",
+            expired!()
         ))
         .bind(publisher)
         .fetch_one(self.pool())
@@ -805,15 +838,15 @@ impl PgHuggingfaceRepoStore {
             "SELECT ",
             token_cols!(),
             ", EXISTS (SELECT 1 FROM hf_repo_objects o
-                       WHERE o.registry = t.registry AND o.sha256 = t.oid)
-               OR EXISTS (SELECT 1 FROM hf_upload_tokens
+                       WHERE o.registry = t.registry AND o.sha256 = t.oid) AS referenced
+             FROM hf_upload_tokens t
+             WHERE registry = $1 AND completed_at < NOW() - make_interval(secs => $2)
+               AND NOT EXISTS (SELECT 1 FROM hf_upload_tokens
                           WHERE registry = t.registry AND oid = t.oid
                             AND token_hash <> t.token_hash
                             AND ((completed_at IS NULL AND NOT ",
             expired!(),
-            ") OR completed_at >= NOW() - make_interval(secs => $2))) AS referenced
-             FROM hf_upload_tokens t
-             WHERE registry = $1 AND completed_at < NOW() - make_interval(secs => $2)
+            ") OR completed_at >= NOW() - make_interval(secs => $2)))
              ORDER BY token_hash LIMIT $3"
         ))
         .bind(registry)
@@ -835,13 +868,13 @@ impl PgHuggingfaceRepoStore {
     pub(super) async fn hosted_delete_upload_token(
         &self,
         token_hash: &str,
-    ) -> Result<(), CoreError> {
-        sqlx::query("DELETE FROM hf_upload_tokens WHERE token_hash = $1")
+    ) -> Result<bool, CoreError> {
+        let done = sqlx::query("DELETE FROM hf_upload_tokens WHERE token_hash = $1")
             .bind(token_hash)
             .execute(self.pool())
             .await
             .db_err()?;
-        Ok(())
+        Ok(done.rows_affected() == 1)
     }
 
     pub(super) async fn hosted_publisher_pseudonym(

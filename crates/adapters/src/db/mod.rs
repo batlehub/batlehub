@@ -136,7 +136,7 @@ pub use ops::quota::PgQuotaRepository;
 pub use packages::PgPackageRepository;
 
 #[cfg(feature = "db-postgres")]
-pub use packages::audit_trail::PgAdvisoryLeader;
+pub use packages::audit_trail::{lead_once, PgAdvisoryLeader};
 
 pub use ops::upstream_status::PgUpstreamStatusStore;
 #[cfg(feature = "db-postgres")]
