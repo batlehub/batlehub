@@ -945,7 +945,7 @@ impl ProxyService {
             self.hf_xet_stage(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY)
                 .await?;
         }
-        let leaves = match self.staged_leaves(&key, first..last).await? {
+        let leaves = match self.staged_leaves(&key, first..last).await {
             Some(leaves) => leaves,
             None => {
                 let stream = self
@@ -971,25 +971,22 @@ impl ProxyService {
 
     /// The leaves `chunks` of the range under `key`, as this replica's fill
     /// computed them, when the bytes stored there are still the ones it
-    /// hashed: same SHA-256 in the range's cache row, and still held.
+    /// hashed: same SHA-256 in the range's cache row, and still held. A
+    /// failed lookup is `None`: the range is decoded again, not the pass
+    /// stopped.
     async fn staged_leaves(
         &self,
         key: &str,
         chunks: std::ops::Range<usize>,
-    ) -> Result<Option<Vec<(XetHash, u64)>>, XetError> {
-        let Some(staged) = self.fills.xet().staged(key) else {
-            return Ok(None);
-        };
-        let stored = self
-            .artifact_meta
-            .get_artifact_checksum(key)
+    ) -> Option<Vec<(XetHash, u64)>> {
+        let staged = self.fills.xet().staged(key)?;
+        let stored = self.artifact_meta.get_artifact_checksum(key).await.ok()?;
+        let leaves = usable_leaves(&staged, stored.as_deref(), chunks)?;
+        self.storage
+            .exists(key)
             .await
-            .map_err(XetError::Core)?;
-        let leaves = usable_leaves(&staged, stored.as_deref(), chunks);
-        if leaves.is_none() || !self.storage.exists(key).await.map_err(XetError::Core)? {
-            return Ok(None);
-        }
-        Ok(leaves)
+            .unwrap_or(false)
+            .then_some(leaves)
     }
 
     /// Hash the file with SHA-256 from `offset` to its end, in order;

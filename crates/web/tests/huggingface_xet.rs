@@ -1351,14 +1351,28 @@ async fn a_pass_over_ranges_it_staged_itself_verifies_from_the_fills_chunk_hashe
     let mut server = hub().await;
     let cdn = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
     let meta = batlehub_adapters::in_memory::InMemoryArtifactMetaRepository::arc();
-    let (_app, svc) = app_with_meta(&server, policy(), meta.clone()).await;
-    let verdict = svc
-        .hf_xet_file_pass(REG, (REPO, SHA), FILE)
-        .await
-        .expect("ends");
-    assert_eq!(verdict, Some(HfPassVerdict::Verified));
+    let (app, svc) = app_with_meta(&server, policy(), meta).await;
+    let url = xorb_url(&app).await;
+    assert_eq!(
+        call_service(&app, get(&url, None).to_request())
+            .await
+            .status(),
+        206
+    );
     let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
-    use batlehub_core::ports::ArtifactCacheMeta;
-    assert!(meta.get_artifact_checksum(&key).await.unwrap().is_some());
+    let mut bytes = XORB_BYTES.to_vec();
+    if let Some(b) = bytes.last_mut() {
+        *b ^= 0xff;
+    }
+    use batlehub_core::ports::StorageMeta;
+    svc.storage
+        .store(&key, bytes.into(), StorageMeta::default())
+        .await
+        .unwrap();
+    let _ = svc.hf_xet_file_pass(REG, (REPO, SHA), FILE).await;
+    let store = svc.hot.read().await.huggingface_hosted.clone();
+    let pass = store.file_pass(REG, FILE).await.unwrap().expect("a pass");
+    assert_eq!(pass.verdict, Some(HfPassVerdict::Verified));
+    assert_ne!(pass.audit_verdict, Some(HfPassVerdict::Verified));
     cdn.assert_async().await;
 }
