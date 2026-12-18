@@ -1345,3 +1345,20 @@ async fn a_range_fill_waiting_for_a_permit_keeps_its_lease_and_its_follower() {
     assert_eq!((a.status().as_u16(), b.status().as_u16()), (206, 206));
     cdn.assert_async().await;
 }
+
+#[actix_web::test]
+async fn a_pass_over_ranges_it_staged_itself_verifies_from_the_fills_chunk_hashes() {
+    let mut server = hub().await;
+    let cdn = cdn(&mut server, XORB_BYTES.to_vec(), 1).await;
+    let meta = batlehub_adapters::in_memory::InMemoryArtifactMetaRepository::arc();
+    let (_app, svc) = app_with_meta(&server, policy(), meta.clone()).await;
+    let verdict = svc
+        .hf_xet_file_pass(REG, (REPO, SHA), FILE)
+        .await
+        .expect("ends");
+    assert_eq!(verdict, Some(HfPassVerdict::Verified));
+    let key = format!("artifact:{REG}/hf-xet/{XORB}/{RANGE}");
+    use batlehub_core::ports::ArtifactCacheMeta;
+    assert!(meta.get_artifact_checksum(&key).await.unwrap().is_some());
+    cdn.assert_async().await;
+}

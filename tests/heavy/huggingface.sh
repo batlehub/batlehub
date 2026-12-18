@@ -737,6 +737,12 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
   sleep 6
   BASELINE="$(metric batlehub_memory_allocated_bytes)"
   SRV26="$(server_pid)"
+  cpu26() {  # server CPU ticks, machine busy ticks, machine total ticks
+    echo "$(awk '{print $14 + $15}' "/proc/$SRV26/stat")" \
+      "$(awk '/^cpu / { b = $2 + $3 + $4 + $7 + $8; print b, b + $5 + $6 }' /proc/stat)"
+  }
+  CPU26_FROM="$(cpu26)"
+  START26="$(date -u +%Y-%m-%dT%H:%M:%S)"
   : >"$HEAVY_WORK/mem26.samples"
   : >"$HEAVY_WORK/wire26.samples"
   wire26() {  # <epoch> <client ranges done, other blocks> <final-block ranges done>
@@ -756,6 +762,14 @@ print(t["model.safetensors"], t["pytorch_model.bin"])')
     held="$(heavy_wire_count_after case26 '/_xet/xorbs/.*&file=')"
     refused="$(heavy_wire_count_after case26 '/_xet/.* -> 503 ')"
     heavy_log "case 26: $XET_HP_BYTES B in ${t26}s, $held final-block range request(s), $refused answered 503; allocated baseline $((BASELINE / MIB)) MiB, peak $((PEAK / MIB)) MiB, budget $((BUDGET / MIB)) MiB; server RSS peak $((RSS26 / 1024)) MiB; held now $(metric batlehub_xet_held_requests)"
+    # Where the time went: the server's CPU, the machine's, and the pass's
+    # end in the server log against the case's start.
+    read -r s0 b0 t0 <<<"$CPU26_FROM"
+    read -r s1 b1 t1 <<<"$(cpu26 2>/dev/null || echo "$CPU26_FROM")"
+    heavy_log "case 26: $(nproc) cores, machine busy $(( (b1 - b0) * 100 / (t1 - t0 > 0 ? t1 - t0 : 1) ))%, server CPU $(( (s1 - s0) / $(getconf CLK_TCK) )) s; started ${START26}Z"
+    sed 's/\x1b\[[0-9;]*m//g' "$HEAVY_WORK/server.log" \
+      | grep -E "$XHP_REG.*(file pass ended|SHA-256 matches)|(file pass ended|SHA-256 matches).*$XHP_REG" \
+      | cut -c1-200 | while read -r l; do heavy_log "case 26: $l"; done || true
   }
   HPOID="$(curl -fsS "$HEAVY_BASE/proxy/$XHP_REG/api/models/$XHP_REPO/tree/main" \
     | "$PY" -c 'import json, sys; print(next(e["lfs"]["oid"] for e in json.load(sys.stdin) if e["path"] == sys.argv[1]))' "$FILE")" \

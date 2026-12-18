@@ -32,12 +32,12 @@ use crate::ports::{
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
-use crate::services::protocols::huggingface::xet_hash;
+use crate::services::protocols::huggingface::xet_hash::{self, XetHash};
 use crate::services::signed_url::XorbUrl;
 use crate::services::transfer_budget::{TransferClass, SLOW_PEER};
 
 use super::huggingface::{hub_of, judge_path};
-use super::huggingface_xet_pass::{mismatch, PassJob};
+use super::huggingface_xet_pass::{mismatch, PassJob, StagedRange};
 use super::{HfCommit, ProxyRequest, ProxyService};
 
 /// How long an upstream signed xorb URL is kept for the xorb route: under
@@ -770,11 +770,18 @@ impl ProxyService {
             )
             .await;
         match staged_result {
-            Ok(outcome) => {
+            Ok((outcome, leaves)) => {
                 self.storage
                     .promote_segments(staged, written, key, &outcome)
                     .await
                     .map_err(XetError::Core)?;
+                self.fills.xet().remember_staged(
+                    key,
+                    StagedRange {
+                        content_hash: outcome.content_hash.clone(),
+                        leaves,
+                    },
+                );
                 // The row eviction counts and picks from (L6). Its package is
                 // `xet:{xorb}`, a name no repository can carry (`:`), so the
                 // Explorer's per-commit sizes never see a range.
@@ -816,7 +823,8 @@ impl ProxyService {
     /// chunk as it arrives; `Err` on any malformed chunk, on a length other
     /// than the range's, on a chunk count other than the reconstruction's
     /// (`chunks`), or on a chunk whose hash differs from the one a pass
-    /// verified (`verified`, by chunk index in the xorb).
+    /// verified (`verified`, by chunk index in the xorb). With the outcome,
+    /// the hash and length of every chunk, for the file pass.
     async fn stage_checked(
         &self,
         mut stream: ByteStream,
@@ -824,7 +832,7 @@ impl ProxyService {
         (range, chunks): (XetHttpRange, XetChunkRange),
         verified: &std::collections::HashMap<u32, [u8; 32]>,
         written: &mut u32,
-    ) -> Result<StoreOutcome, XetError> {
+    ) -> Result<(StoreOutcome, Vec<(XetHash, u64)>), XetError> {
         let leases = self.fills.leases();
         let i1 = |why: String| {
             XetError::Core(CoreError::IntegrityFailure(format!(
@@ -833,6 +841,7 @@ impl ProxyService {
         };
         let mut checker = RangeChecker::default();
         let mut sha = Sha256::new();
+        let mut leaves = Vec::new();
         let (mut total, mut open, mut parts) = (0u64, 0usize, Vec::<Bytes>::new());
         // §5.3 L5: each 8 MiB within SLOW_PEER, or the range is cut and its
         // permit returned.
@@ -852,12 +861,11 @@ impl ProxyService {
             checker
                 .feed_each(&piece, |idx, chunk| {
                     let at = chunks.start.saturating_add(idx as u32);
-                    if verified
-                        .get(&at)
-                        .is_some_and(|h| *h != xet_hash::chunk_hash(chunk))
-                    {
+                    let hash = xet_hash::chunk_hash(chunk);
+                    if verified.get(&at).is_some_and(|h| *h != hash) {
                         differs.get_or_insert(at);
                     }
+                    leaves.push((hash, chunk.len() as u64));
                 })
                 .map_err(|e| i1(e.to_string()))?;
             if let Some(at) = differs {
@@ -908,10 +916,13 @@ impl ProxyService {
                 "{n} chunks, not the {want} its reconstruction names"
             )));
         }
-        Ok(StoreOutcome {
-            content_hash: hex::encode(sha.finalize()),
-            size: total,
-        })
+        Ok((
+            StoreOutcome {
+                content_hash: hex::encode(sha.finalize()),
+                size: total,
+            },
+            leaves,
+        ))
     }
 }
 

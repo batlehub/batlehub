@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/huggingface.md
-sourceHash: 013d0acd04e74366
+sourceHash: 4961e0202e582be9
 ---
 
 # Hugging Face Hub
@@ -97,7 +97,7 @@ Dimensionnement : un fichier froid est transmis au client pendant sa mise en cac
 | `remote_code` | comme `pickle` | les fichiers `.py` d'un dépôt, qu'exécute `trust_remote_code` |
 | `xet_above_bytes` | `50000000000` | au-delà, les fichiers sont servis par Xet ; au plus la valeur par défaut, taille au-delà de laquelle le client refuse HTTP |
 
-Le `package_allowlist` du registre accepte des préfixes `org/*`, et un nom historique (`gpt2`) est comparé sous le nom canonique qu'il prend (`openai-community/gpt2`). `path_allow` restreint les fichiers servis dans chaque dépôt. `[registries.refs] mutable_refs = "deny"` ne sert qu'un commit ou une étiquette. Une règle `license_gate` lit la licence que déclare la fiche du modèle (`license:` dans son en-tête) dès la première requête. Bloquer une version bloque un commit, ou une branche ou une étiquette par son nom : une étiquette bloquée disparaît de `list_repo_refs` et son téléchargement est refusé, tandis que son commit reste lisible par son SHA.
+Le `package_allowlist` du registre accepte des préfixes `org/*`, et un nom historique (`gpt2`) est comparé sous le nom canonique qu'il prend (`openai-community/gpt2`). `path_allow` restreint les fichiers servis dans chaque dépôt. `[registries.refs] mutable_refs = "deny"` ne sert qu'un commit ou une étiquette. Une règle `license_gate` lit la licence que déclare la fiche du modèle (`license:` dans son en-tête) dès la première requête. Bloquer une version bloque un commit, ou une branche ou une étiquette par son nom, quelle que soit l'écriture qu'emploient le blocage ou la requête (`main` et `refs/heads/main`, `v1.0` et `refs/tags/v1.0` sont une seule référence) : une étiquette bloquée disparaît de `list_repo_refs` et son téléchargement est refusé, tandis que son commit reste lisible par son SHA.
 
 ## Publication
 
@@ -128,6 +128,8 @@ hf repos branch create <org>/<name> dev
 hf repos tag create <org>/<name> v1.0 --revision main
 ```
 
+L'utilisateur qui crée un dépôt en est le propriétaire : seuls ses propriétaires (et un administrateur) y font des commits, y téléversent ou y créent des branches et des étiquettes ; tout autre reçoit un `403`. Un dépôt créé privé (`hf upload --private`, `create_repo(private=True)`) n'est lu que par un administrateur, ses propriétaires ou un droit écrit sur le dépôt lui-même. Un identifiant de dépôt est reconnu quelle que soit sa casse, comme sur le Hub, et stocké en minuscules : `Acme/Model` et `acme/model` sont un seul dépôt, et les droits, espaces de noms, blocages et propriétaires écrits pour l'un des deux noms valent pour les deux.
+
 Une étiquette ne bouge jamais, un nom est une branche ou une étiquette mais pas les deux, et rien ici ne supprime une branche, une étiquette ou un commit : l'historique est conservé, et `super_squash_history` comme les pull requests (`create_pr=True`) sont refusés.
 
 Un dépôt entier se supprime avec le verbe du client lui-même, ou par un administrateur à travers la même suppression que pour toute autre sorte (`batlehub-cli package delete <registre>/<org>/<nom>@*` ; un dépôt se supprime en entier, la version est donc `*`) :
@@ -148,8 +150,9 @@ Publier demande `releases:publish` sur le nom, que tout utilisateur détient sur
 | Xet laissé actif | `xet-write-token`, `403` | `set HF_HUB_DISABLE_XET=1` |
 | un fichier que l'appelant n'a envoyé nulle part où il peut lire, nommé par son SHA-256 | le commit, `403` | `upload it first` |
 | un `.gitattributes` qui retire une ligne `filter=lfs` | le commit, `400` | les lignes qu'il doit garder |
+| un `.gitattributes` sous la racine, ou envoyé par LFS | le commit, `400` | `one .gitattributes, at its root` |
 
-Un identifiant de commit est un identifiant de commit git, celui que `git` calcule pour le même arbre, le même `.gitattributes` et les mêmes pointeurs LFS : un dépôt se vérifie donc contre un clone. Son auteur et son committer sont un pseudonyme de l'éditeur (`hf-` suivi de 16 chiffres hexadécimaux), jamais le nom d'utilisateur, si bien que l'identifiant ne porte le nom de personne. Le même commit envoyé une seconde fois, comme le fait `upload_large_folder` après une réponse perdue, renvoie le commit déjà créé.
+Un identifiant de commit est un identifiant de commit git, celui que `git` calcule pour le même arbre, le même `.gitattributes` et les mêmes pointeurs LFS : un dépôt se vérifie donc contre un clone. Son auteur et son committer sont un pseudonyme de l'éditeur (`hf-` suivi de 16 chiffres hexadécimaux), jamais le nom d'utilisateur, si bien que l'identifiant ne porte le nom de personne. Le même commit envoyé une seconde fois, comme le fait `upload_large_folder` après une réponse perdue, renvoie le commit déjà créé et n'est pas compté une seconde fois ; un commit fait pendant qu'un autre a déplacé la branche, sans `parentCommit`, est posé par-dessus au lieu d'être refusé. Le quota d'un commit est réservé à l'arrivée de son en-tête et réglé à la fin de son corps ; la réservation d'une requête coupée en cours de corps est rendue par le balayage du contenu non référencé en quelques heures. Un téléversement relancé après un commit en échec ne téléverse ni ne réserve de nouveau les fichiers qu'il avait téléversés la première fois.
 
 ### Hybride : à qui appartient un nom {#hybride-a-qui-appartient-un-nom}
 
@@ -206,7 +209,7 @@ Aucun de ces refus ne porte les codes d'erreur du Hub : `EntryNotFound` laissera
 
 ## Quand le Hub est indisponible
 
-Une branche dont la résolution a expiré (`[registries.refs] branch_ttl_secs`, 60 s par défaut) est redemandée au Hub ; quand le Hub est injoignable (erreur de transport, `5xx` ou `429`) et que `[registries.cache] serve_stale` est actif (par défaut), la branche est servie au dernier commit vers lequel elle a été résolue, et chaque réponse porte `X-BatleHub-Ref-Stale: true`. Un refus du Hub (`401`, `403`, `404`) n'est jamais masqué ainsi. Une référence que cette instance n'a jamais résolue reçoit un `502`, l'erreur du Hub en fin de message.
+Une branche dont la résolution a expiré (`[registries.refs] branch_ttl_secs`, 60 s par défaut) est redemandée au Hub ; quand le Hub est injoignable (erreur de transport, `5xx` ou `429`) et que `[registries.cache] serve_stale` est actif (par défaut), la branche est servie au dernier commit vers lequel elle a été résolue, et chaque réponse porte `X-BatleHub-Ref-Stale: true`. Un refus du Hub (`401`, `403`, `404`) n'est jamais masqué ainsi, sauf un `401 Invalid credentials in Authorization header` : c'est le Hub qui refuse le jeton du registre lui-même, une panne en amont qui reçoit un `502` (*the Hub refused this registry's upstream token*) et est servie périmée comme une indisponibilité, jamais un dépôt absent. Un `429` du Hub est relayé en `429` avec ses en-têtes `Retry-After` et `RateLimit` quand rien de conservé ne peut répondre. Une référence que cette instance n'a jamais résolue reçoit un `502`, l'erreur du Hub en fin de message.
 
 Les documents de l'API (les informations du dépôt, `revision`, `tree` page par page, `paths-info`, `refs`) sont mis en cache tels que le Hub les a envoyés, par le commit qu'ils décrivent, chaque fois que le Hub répond. Tant qu'il est injoignable, ils sont servis depuis cette copie, ceux d'une branche à son dernier commit et signalés de la même façon, et toujours filtrés par la politique en vigueur : un chemin refusé depuis la copie en est absent. Un répertoire absent du commit garde le `404` du Hub. Un document jamais demandé avant la panne reçoit un `502` ; un client qui liste un dépôt (`snapshot_download`) traverse donc une panne seulement pour ce qui a été lu avant elle. Un document de plus de 4 Mio est servi mais pas conservé.
 

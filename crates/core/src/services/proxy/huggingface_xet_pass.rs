@@ -1,6 +1,8 @@
 //! The file pass of the Xet read side (RFC 0058 §5.4.2, I2): the instance
-//! walks a file's reconstruction, decompresses every chunk and computes the
-//! file's Xet hash, its chunks hashed on every core and folded in order; the
+//! walks a file's reconstruction and computes the file's Xet hash from the
+//! hash of every chunk, folded in order: the hashes a fill on this replica
+//! computed while it checked the range (I1), else the range decompressed
+//! and hashed again on every core; the
 //! ranges of the file's last term are answered only once that hash equals
 //! the file's own name. Behind it, a second walk audits the reconstructed
 //! bytes' SHA-256 against the tree's `lfs.oid`, holding nothing (§14 q60).
@@ -19,7 +21,7 @@
 //!   file whose first pass has not ended, gets bytes that passed I1 only;
 //!   `batlehub_xet_unverified_partial_reads_total` counts them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZero;
 use std::pin::Pin;
@@ -78,12 +80,40 @@ const HOLDS_PER_IDENTITY: u32 = 32;
 const HOLDS_PER_FILE: u32 = 256;
 /// Files with held requests on one replica, each with its verdict watch.
 const HELD_FILES: usize = 1024;
+/// The chunk hashes kept per replica for the ranges it staged: 40 bytes per
+/// chunk of about 64 KiB, so this covers some 50 GiB of staged ranges.
+const STAGED_HASH_BYTES: usize = 32 * 1024 * 1024;
 
 /// The Xet state of one process: the passes it runs and the requests it
 /// holds. Counted per replica by guards released on drop (§14 q59).
 #[derive(Default)]
 pub(crate) struct XetLocal {
     state: Arc<Mutex<LocalState>>,
+    staged: Mutex<StagedHashes>,
+}
+
+/// The hash and length of every chunk of the ranges this replica staged,
+/// computed by the fill's own I1 decode, so the pass folds them rather than
+/// decoding each range a second time. Oldest dropped first past
+/// [`STAGED_HASH_BYTES`]; a range not here is decoded again.
+#[derive(Default)]
+struct StagedHashes {
+    by_key: HashMap<String, Arc<StagedRange>>,
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+/// One staged range: its stored SHA-256, which ties the leaves to the bytes
+/// held under its key, and its chunks' leaves in order.
+pub(super) struct StagedRange {
+    pub content_hash: String,
+    pub leaves: Vec<(XetHash, u64)>,
+}
+
+impl StagedRange {
+    fn cost(&self, key: &str) -> usize {
+        key.len() + self.content_hash.len() + self.leaves.len() * 40 + 64
+    }
 }
 
 #[derive(Default)]
@@ -133,7 +163,7 @@ impl VerdictWatch {
     }
 }
 
-fn lock(m: &Mutex<LocalState>) -> std::sync::MutexGuard<'_, LocalState> {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -268,6 +298,29 @@ impl XetLocal {
         if let Some((_, watch)) = s.by_file.get(&(registry.to_owned(), file.to_owned())) {
             watch.verdict.send_replace(Some(verdict));
         }
+    }
+
+    /// Keep the leaves the fill computed for the range stored under `key`.
+    pub(super) fn remember_staged(&self, key: &str, range: StagedRange) {
+        let mut s = lock(&self.staged);
+        let range = Arc::new(range);
+        s.bytes += range.cost(key);
+        match s.by_key.insert(key.to_owned(), Arc::clone(&range)) {
+            Some(old) => s.bytes = s.bytes.saturating_sub(old.cost(key)),
+            None => s.order.push_back(key.to_owned()),
+        }
+        while s.bytes > STAGED_HASH_BYTES {
+            let Some(oldest) = s.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = s.by_key.remove(&oldest) {
+                s.bytes = s.bytes.saturating_sub(old.cost(&oldest));
+            }
+        }
+    }
+
+    fn staged(&self, key: &str) -> Option<Arc<StagedRange>> {
+        lock(&self.staged).by_key.get(key).cloned()
     }
 
     /// `None` when this process already runs the pass of `file`.
@@ -409,6 +462,19 @@ where
     }
     checker.finish().map_err(|e| bad(e.to_string()))?;
     Ok(state)
+}
+
+/// `chunks` of `staged`, when `stored` (the range's recorded SHA-256) says
+/// the bytes under its key are still the ones the fill hashed.
+fn usable_leaves(
+    staged: &StagedRange,
+    stored: Option<&str>,
+    chunks: std::ops::Range<usize>,
+) -> Option<Vec<(XetHash, u64)>> {
+    if stored != Some(staged.content_hash.as_str()) {
+        return None;
+    }
+    staged.leaves.get(chunks).map(<[_]>::to_vec)
 }
 
 /// The range of `doc` that holds `term`'s chunks, and the term's chunks'
@@ -875,22 +941,54 @@ impl ProxyService {
     ) -> Result<Vec<(XetHash, u64)>, XetError> {
         let (d, first, last) = term_range(doc, term)?;
         let key = xorb_key(registry, &term.hash, d.bytes);
-        let stream = self
-            .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
-            .await?;
-        let leaves = Vec::with_capacity(last.saturating_sub(first));
-        let leaves = decode_off_thread(stream, leaves, move |leaves, idx, chunk| {
-            if (first..last).contains(&idx) {
-                leaves.push((xet_hash::chunk_hash(chunk), chunk.len() as u64));
+        if !self.storage.exists(&key).await.map_err(XetError::Core)? {
+            self.hf_xet_stage(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY)
+                .await?;
+        }
+        let leaves = match self.staged_leaves(&key, first..last).await? {
+            Some(leaves) => leaves,
+            None => {
+                let stream = self
+                    .hf_xet_range_stream(registry, (&term.hash, d.bytes), &key, PASS_IDENTITY, 0)
+                    .await?;
+                let leaves = Vec::with_capacity(last.saturating_sub(first));
+                decode_off_thread(stream, leaves, move |leaves, idx, chunk| {
+                    if (first..last).contains(&idx) {
+                        leaves.push((xet_hash::chunk_hash(chunk), chunk.len() as u64));
+                    }
+                })
+                .await?
             }
-        })
-        .await?;
+        };
         let hashes: Vec<u8> = leaves.iter().flat_map(|(h, _)| *h).collect();
         let store = self.hot.read().await.huggingface_hosted.clone();
         store
             .put_xet_chunk_hashes(registry, file, (&term.hash, term.range.start), &hashes)
             .await
             .map_err(XetError::Core)?;
+        Ok(leaves)
+    }
+
+    /// The leaves `chunks` of the range under `key`, as this replica's fill
+    /// computed them, when the bytes stored there are still the ones it
+    /// hashed: same SHA-256 in the range's cache row, and still held.
+    async fn staged_leaves(
+        &self,
+        key: &str,
+        chunks: std::ops::Range<usize>,
+    ) -> Result<Option<Vec<(XetHash, u64)>>, XetError> {
+        let Some(staged) = self.fills.xet().staged(key) else {
+            return Ok(None);
+        };
+        let stored = self
+            .artifact_meta
+            .get_artifact_checksum(key)
+            .await
+            .map_err(XetError::Core)?;
+        let leaves = usable_leaves(&staged, stored.as_deref(), chunks);
+        if leaves.is_none() || !self.storage.exists(key).await.map_err(XetError::Core)? {
+            return Ok(None);
+        }
         Ok(leaves)
     }
 
@@ -1066,6 +1164,48 @@ impl ProxyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn staged(sha: &str, n: u8) -> StagedRange {
+        StagedRange {
+            content_hash: sha.to_owned(),
+            leaves: (0..n).map(|i| ([i; 32], u64::from(i) + 1)).collect(),
+        }
+    }
+
+    #[test]
+    fn staged_leaves_are_used_only_for_the_bytes_they_were_computed_from() {
+        let range = staged("aa", 4);
+        assert_eq!(
+            usable_leaves(&range, Some("aa"), 1..3),
+            Some(vec![([1; 32], 2), ([2; 32], 3)])
+        );
+        assert_eq!(usable_leaves(&range, Some("bb"), 1..3), None, "restaged");
+        assert_eq!(usable_leaves(&range, None, 1..3), None, "no cache row");
+        assert_eq!(
+            usable_leaves(&range, Some("aa"), 2..5),
+            None,
+            "past the range"
+        );
+    }
+
+    #[test]
+    fn staged_hashes_are_bounded_oldest_first() {
+        let local = XetLocal::default();
+        let per = staged("aa", 255).cost("k0");
+        let fits = STAGED_HASH_BYTES / per;
+        for i in 0..=fits {
+            local.remember_staged(&format!("k{i}"), staged("aa", 255));
+        }
+        assert!(local.staged("k0").is_none(), "oldest dropped");
+        assert!(local.staged(&format!("k{fits}")).is_some());
+        local.remember_staged("k1", staged("bb", 1));
+        assert_eq!(
+            local.staged("k1").map(|r| r.leaves.len()),
+            Some(1),
+            "replaced"
+        );
+        assert!(lock(&local.staged).bytes <= STAGED_HASH_BYTES);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_range_is_decoded_off_the_runtime_thread() {

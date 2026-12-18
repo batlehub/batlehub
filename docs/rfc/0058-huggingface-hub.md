@@ -3280,6 +3280,16 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   without the last term either, so only the ranges holding one of its
   chunks are held now; the rest of the block is §14 q40's residual, like
   any earlier block (`only_the_last_term_of_a_final_block_is_held`).
+- **The pass folds the fill's chunk hashes** (case 26 in CI,
+  2026-12-18). Moving the pass off the actix worker left the final block
+  released 152 s after the last other range: the pass was already one term
+  per core, and the runner's four cores were the limit, since the server
+  decoded every byte twice, once to check a range as it was staged (I1)
+  and once in the pass. The fill now keeps the hash and length of every
+  chunk it checked, per replica and bounded (32 MiB, oldest first), and the
+  pass folds those for a range whose cache row still records the SHA-256
+  the fill computed; any other range is decoded again as before. Case 26
+  logs the cores, the machine's busy share and the server's CPU time.
 
 ## 17. References and sources
 
