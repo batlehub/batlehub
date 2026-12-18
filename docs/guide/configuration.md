@@ -1884,7 +1884,7 @@ bypass_roles  = ["admin"]
 >
 > Configuring `license_gate` on a registry type with no parser raises a config warning — `license-gate.no-extractor` when the rule is merely inert, or `license-gate.denies-everything` when `block = true` and `allow_unknown = false` combine to refuse every download. Both appear on the **Config Reload** admin page and at `GET /api/v1/admin/config/warnings`, because neither state produces a runtime error: the config is valid, the rule is loaded, and it simply cannot see what it claims to govern.
 
-Comparison is case-insensitive and ignores surrounding whitespace. It is otherwise literal: `allow = ["MIT"]` does **not** match a package declaring `MIT OR Apache-2.0`, because a compound expression is a different declaration — accepting it would let any package opt out of the gate by adding an alternative.
+Comparison is case-insensitive and ignores surrounding whitespace. It is otherwise literal: `allow = ["MIT"]` does **not** match a package declaring `MIT OR Apache-2.0`, because a compound expression is a different declaration — accepting it would let any package opt out of the gate by adding an alternative. The deny list reads the expression the other way: a licence it names refuses any `OR` or `AND` expression that contains it, so `deny = ["GPL-3.0"]` refuses `MIT OR GPL-3.0` (a licence with a `WITH` exception, such as `GPL-3.0 WITH GCC-exception-3.1`, is its own entry).
 
 The rule gates the package's own licence, not its dependencies': BatleHub does not resolve a dependency graph, so it cannot answer a question about transitive licences and does not pretend to.
 

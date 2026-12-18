@@ -72,6 +72,25 @@ fn matches(candidate: &str, list: &[String]) -> bool {
         .any(|entry| entry.trim().eq_ignore_ascii_case(candidate.trim()))
 }
 
+/// The licences an `OR`/`AND` expression names (`(MIT OR GPL-3.0)` gives
+/// `MIT` and `GPL-3.0`; a `WITH` exception stays on its licence): one denied
+/// alternative refuses the whole, as the deny list must not be opted out of
+/// by adding one.
+fn licence_terms(expr: &str) -> impl Iterator<Item = String> {
+    let mut terms = vec![String::new()];
+    for token in expr.split(['(', ')', ' ']).filter(|t| !t.is_empty()) {
+        if token.eq_ignore_ascii_case("OR") || token.eq_ignore_ascii_case("AND") {
+            terms.push(String::new());
+        } else if let Some(term) = terms.last_mut() {
+            if !term.is_empty() {
+                term.push(' ');
+            }
+            term.push_str(token);
+        }
+    }
+    terms.into_iter().filter(|t| !t.is_empty())
+}
+
 #[async_trait]
 impl Rule for LicenseGateRule {
     fn name(&self) -> &str {
@@ -138,7 +157,8 @@ impl Rule for LicenseGateRule {
 
         // Deny is checked first so an entry in both lists is a refusal: a
         // policy that contradicts itself should fail safe.
-        if matches(&license, &self.deny) {
+        if matches(&license, &self.deny) || licence_terms(&license).any(|t| matches(&t, &self.deny))
+        {
             return RuleDecision::Deny {
                 reason: format!("blocked: licence '{license}' is on the deny list"),
             };
@@ -429,6 +449,32 @@ mod tests {
             eval(&r, &identity(Role::Anonymous)).await,
             RuleDecision::Deny { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn one_denied_alternative_refuses_the_whole_expression() {
+        for expr in ["mit OR gpl-3.0", "(GPL-3.0 AND MIT)", "GPL-3.0"] {
+            let repo = MemSbomRepo::with("npm", "left-pad", "1.3.0", expr);
+            let r = rule(repo, &[], &["GPL-3.0"]);
+            assert!(
+                matches!(
+                    eval(&r, &identity(Role::Anonymous)).await,
+                    RuleDecision::Deny { .. }
+                ),
+                "{expr}"
+            );
+        }
+        for expr in ["MIT OR Apache-2.0", "GPL-3.0 WITH GCC-exception-3.1"] {
+            let repo = MemSbomRepo::with("npm", "left-pad", "1.3.0", expr);
+            let r = rule(repo, &[], &["GPL-3.0"]);
+            assert!(
+                matches!(
+                    eval(&r, &identity(Role::Anonymous)).await,
+                    RuleDecision::Allow
+                ),
+                "{expr}"
+            );
+        }
     }
 
     /// A licence in both lists is a policy that contradicts itself; it fails safe.

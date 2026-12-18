@@ -90,6 +90,12 @@ version of any of them, not only the package's first publisher.
   the warning becomes a load error in the next release. `security.scan-buffer`
   fires when the worker scans bytes in a pod too small for its buffer, which
   the default chart is when a byte scanner is configured.
+- **`license_gate`: a denied licence refuses any expression naming it.**
+  `deny = ["GPL-3.0"]` now refuses `MIT OR GPL-3.0` and `GPL-3.0 AND MIT`,
+  on every kind: an alternative no longer opts a package out of the deny
+  list. A Hub model card listing several licences is read the same way. A
+  licence with a `WITH` exception stays its own entry; the allow list is
+  unchanged (a compound expression still matches no bare entry).
 - **`batlehub_proxy_fill_active` has a `registry` label** (RFC 0058 §10.1).
   A query or alert on the bare series now sees one series per registry: use
   `sum(batlehub_proxy_fill_active)` for the old per-replica figure. New beside

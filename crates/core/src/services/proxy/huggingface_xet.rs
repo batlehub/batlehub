@@ -561,9 +561,20 @@ impl ProxyService {
                 .await?;
         }
         if !held_for.is_empty() {
+            // Read before the wait, which can outlast the record.
+            let (_, chunks) = self.xorb_record(registry, xorb, signed).await?;
             // The range is staged and checked; it waits for the file (I2),
-            // holding no body byte and no permit.
-            if let Err(e) = self.hf_xet_hold(&row, held_for, &row.identity).await {
+            // holding no body byte and no permit, then is checked against the
+            // chunk hashes the pass folded: it may have been staged from
+            // another cut of the xorb than the pass's, before any was known.
+            let released = match self.hf_xet_hold(&row, held_for, &row.identity).await {
+                Ok(()) => {
+                    self.hf_xet_check_released(registry, (xorb, signed), chunks, &key)
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = released {
                 // Staged after the pass purged the file (whatever ended the
                 // hold, a hold cap included): purge it too.
                 if matches!(e, XetError::Core(CoreError::IntegrityFailure(_)))
@@ -695,20 +706,17 @@ impl ProxyService {
         )))
     }
 
-    async fn hf_xet_fill(
+    /// The upstream URL of a xorb range and the chunks it holds, as the
+    /// reconstruction that named it recorded them.
+    async fn xorb_record(
         &self,
         registry: &str,
-        (xorb, range): (&str, XetHttpRange),
-        (key, staged, fill): (&str, &str, crate::ports::FillId),
-        who: &str,
-    ) -> Result<(), XetError> {
-        if self.storage.exists(key).await.map_err(XetError::Core)? {
-            return Ok(());
-        }
-        let url_key = upstream_url_key(registry, xorb, range);
+        xorb: &str,
+        range: XetHttpRange,
+    ) -> Result<(String, XetChunkRange), XetError> {
         let record = self
             .cache
-            .get(&url_key)
+            .get(&upstream_url_key(registry, xorb, range))
             .await
             .map_err(XetError::Core)?
             .filter(|e| !e.is_expired())
@@ -729,12 +737,30 @@ impl ProxyService {
                 "a xorb URL record is malformed".to_owned(),
             )));
         };
+        Ok((
+            url.to_owned(),
+            XetChunkRange {
+                start: first,
+                end: first.saturating_add(chunks),
+            },
+        ))
+    }
+
+    async fn hf_xet_fill(
+        &self,
+        registry: &str,
+        (xorb, range): (&str, XetHttpRange),
+        (key, staged, fill): (&str, &str, crate::ports::FillId),
+        who: &str,
+    ) -> Result<(), XetError> {
+        if self.storage.exists(key).await.map_err(XetError::Core)? {
+            return Ok(());
+        }
+        let url_key = upstream_url_key(registry, xorb, range);
+        let (url, chunks) = self.xorb_record(registry, xorb, range).await?;
+        let url = url.as_str();
         // §14 q63: the chunks a pass verified are checked against it.
         let store = self.hot.read().await.huggingface_hosted.clone();
-        let chunks = XetChunkRange {
-            start: first,
-            end: first.saturating_add(chunks),
-        };
         let verified = store
             .xet_chunk_hashes(registry, xorb, chunks)
             .await

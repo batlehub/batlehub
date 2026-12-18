@@ -3290,6 +3290,17 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   pass folds those for a range whose cache row still records the SHA-256
   the fill computed; any other range is decoded again as before. Case 26
   logs the cores, the machine's busy share and the server's CPU time.
+- **A released last-term range is checked against the pass's chunk
+  hashes** (security review, 2026-12-18). The client's range can be cut
+  from the xorb at other bounds than the pass's, and staged before the pass
+  recorded any chunk hash, so q63's check at staging saw nothing and a CDN
+  answering differently by `Range` could have its bytes released on the
+  pass's verdict. Once the hold ends, the range's chunks are hashed (the
+  fill's own leaves when this replica staged it) and must agree with every
+  recorded hash they overlap, at least one; otherwise the range is purged
+  and refused like an I1 failure. The guarantee of §5.4.2 still assumes
+  the CAS names the same terms to every block request of a file: the Hub
+  is trusted for that, as for the `lfs.oid` binding (q60).
 
 ## 17. References and sources
 

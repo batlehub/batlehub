@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: 310f231ea422c868
+sourceHash: 6c64357208153f56
 ---
 
 # Référence de configuration
@@ -2500,7 +2500,11 @@ La comparaison est insensible à la casse et ignore les espaces autour. Elle est
 littérale par ailleurs : `allow = ["MIT"]` ne correspond **pas** à un paquet qui
 déclare `MIT OR Apache-2.0`, parce qu'une expression composée est une autre
 déclaration — l'accepter permettrait à n'importe quel paquet de sortir du
-garde-fou en ajoutant une alternative.
+garde-fou en ajoutant une alternative. La liste de refus lit l'expression
+à l'inverse : une licence qu'elle nomme refuse toute expression `OR` ou `AND`
+qui la contient, donc `deny = ["GPL-3.0"]` refuse `MIT OR GPL-3.0` (une
+licence avec une exception `WITH`, comme `GPL-3.0 WITH GCC-exception-3.1`, est
+une entrée à part).
 
 La règle filtre la licence du paquet lui-même, pas celle de ses dépendances :
 BatleHub ne résout pas de graphe de dépendances, il ne peut donc pas répondre à

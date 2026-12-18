@@ -36,8 +36,8 @@ use sha2::{Digest, Sha256};
 use crate::entities::Identity;
 use crate::error::CoreError;
 use crate::ports::{
-    HfCasToken, HfFilePass, HfPassOrigin, HfPassVerdict, HubOf, RegistryClient, XetHttpRange,
-    XetReconstruction,
+    HfCasToken, HfFilePass, HfPassOrigin, HfPassVerdict, HubOf, RegistryClient, XetChunkRange,
+    XetHttpRange, XetReconstruction,
 };
 use crate::services::protocols::huggingface::chunk::RangeChecker;
 use crate::services::protocols::huggingface::tree_index::TreeLookup;
@@ -475,6 +475,24 @@ fn usable_leaves(
         return None;
     }
     staged.leaves.get(chunks).map(<[_]>::to_vec)
+}
+
+/// Whether `leaves` (from chunk `first` of the xorb on) agree with every
+/// recorded chunk hash they overlap, at least one of them.
+fn released_matches(
+    recorded: &HashMap<u32, [u8; 32]>,
+    first: u32,
+    leaves: &[(XetHash, u64)],
+) -> bool {
+    let mut seen = false;
+    for (at, (hash, _)) in (first..).zip(leaves) {
+        match recorded.get(&at) {
+            Some(r) if r != hash => return false,
+            Some(_) => seen = true,
+            None => {}
+        }
+    }
+    seen
 }
 
 /// The range of `doc` that holds `term`'s chunks, and the term's chunks'
@@ -969,6 +987,43 @@ impl ProxyService {
         Ok(leaves)
     }
 
+    /// A released last-term range against the chunk hashes its file's pass
+    /// recorded (§14 q63): `IntegrityFailure` when one differs, or when none
+    /// is recorded, since the pass then never saw this range's chunks.
+    pub(super) async fn hf_xet_check_released(
+        &self,
+        registry: &str,
+        (xorb, range): (&str, XetHttpRange),
+        chunks: XetChunkRange,
+        key: &str,
+    ) -> Result<(), XetError> {
+        let store = self.hot.read().await.huggingface_hosted.clone();
+        let recorded = store
+            .xet_chunk_hashes(registry, xorb, chunks)
+            .await
+            .map_err(XetError::Core)?;
+        let n = chunks.end.saturating_sub(chunks.start) as usize;
+        let leaves = match self.staged_leaves(key, 0..n).await {
+            Some(leaves) => leaves,
+            None => {
+                let stream = self
+                    .hf_xet_range_stream(registry, (xorb, range), key, PASS_IDENTITY, 0)
+                    .await?;
+                decode_off_thread(stream, Vec::with_capacity(n), |leaves, _, chunk| {
+                    leaves.push((xet_hash::chunk_hash(chunk), chunk.len() as u64));
+                })
+                .await?
+            }
+        };
+        if released_matches(&recorded, chunks.start, &leaves) {
+            return Ok(());
+        }
+        Err(XetError::Core(CoreError::IntegrityFailure(format!(
+            "xorb {xorb} range {}-{}: its chunks are not the ones the file pass verified",
+            range.start, range.end
+        ))))
+    }
+
     /// The leaves `chunks` of the range under `key`, as this replica's fill
     /// computed them, when the bytes stored there are still the ones it
     /// hashed: same SHA-256 in the range's cache row, and still held. A
@@ -1182,6 +1237,25 @@ mod tests {
             usable_leaves(&range, Some("aa"), 2..5),
             None,
             "past the range"
+        );
+    }
+
+    #[test]
+    fn a_released_range_must_agree_with_the_hashes_the_pass_recorded() {
+        let recorded: HashMap<u32, [u8; 32]> = [(10, [1; 32]), (11, [2; 32])].into();
+        let leaves = |a: u8, b: u8| vec![([a; 32], 1), ([b; 32], 1)];
+        assert!(released_matches(&recorded, 10, &leaves(1, 2)));
+        assert!(
+            !released_matches(&recorded, 10, &leaves(1, 9)),
+            "one differs"
+        );
+        assert!(
+            !released_matches(&recorded, 20, &leaves(1, 2)),
+            "none recorded"
+        );
+        assert!(
+            released_matches(&recorded, 9, &leaves(7, 1)),
+            "overlap only"
         );
     }
 
