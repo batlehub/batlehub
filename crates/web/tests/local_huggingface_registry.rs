@@ -769,6 +769,9 @@ async fn a_held_object_is_skipped_only_for_a_caller_who_can_read_it() {
     assert!(answer["objects"][0].get("actions").is_none(), "{answer}");
     let href = git_lfs("verify");
     assert_eq!(verify(&app, &href, &secret, 14).await, 404);
+    let body = serde_json::json!({"oid": secret, "size": 14});
+    let resp = call_service(&app, post_json(&local_uri(&href), Some(ADMIN_TOKEN), body)).await;
+    assert_eq!(resp.status().as_u16(), 404, "held elsewhere, readable");
     let attrs = sha256_hex(git::MODEL_GITATTRIBUTES.as_bytes());
     let size = git::MODEL_GITATTRIBUTES.len();
     let answer = json_of(batch(&app, USER_TOKEN, &[(&attrs, size), (&attrs, size)]).await).await;

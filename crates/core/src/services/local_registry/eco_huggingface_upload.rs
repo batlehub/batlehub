@@ -648,10 +648,11 @@ impl LocalRegistryService {
         result
     }
 
-    /// `POST <verify href>` (§4.4): `true` when `oid` of `size` is held in a
-    /// repository the caller may read, or was completed by the caller's own
-    /// token for this repository (between upload and commit no repository
-    /// holds it yet, and the client verifies right after uploading).
+    /// `POST <verify href>` (§4.4): `true` when `oid` of `size` is held in
+    /// this repository, or was completed by the caller's own token for it
+    /// (between upload and commit no repository holds it yet, and the client
+    /// verifies right after uploading). Never another repository: the batch
+    /// gives an object held elsewhere no `verify` to ask.
     pub async fn hf_lfs_verify(
         &self,
         registry: &str,
@@ -676,7 +677,10 @@ impl LocalRegistryService {
         if !is_sha256(oid) {
             return Ok(false);
         }
-        self.hf_readable_holder(registry, oid, identity).await
+        self.hf_upload_store()
+            .await
+            .held_in(registry, oid, &[name.to_owned()])
+            .await
     }
 }
 

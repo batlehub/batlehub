@@ -412,6 +412,42 @@ async fn a_grant_on_the_legacy_name_does_not_admit_the_canonical_one() {
 }
 
 #[actix_web::test]
+async fn a_refused_legacy_name_does_not_say_whether_the_hub_has_it() {
+    let mut server = hub().await;
+    server
+        .mock("GET", "/api/models/bert")
+        .with_status(307)
+        .with_header("location", "/api/models/google-bert/bert")
+        .create_async()
+        .await;
+    server
+        .mock("GET", "/api/models/google-bert/bert")
+        .with_body("{}")
+        .create_async()
+        .await;
+    server
+        .mock("GET", "/api/models/ghost")
+        .with_status(404)
+        .create_async()
+        .await;
+    let app = app(&server).await;
+    let mut answers = Vec::new();
+    for name in ["bert", "ghost"] {
+        let resp = call_service(
+            &app,
+            get(&format!("/proxy/{REG}/api/models/{name}/refs"), None),
+        )
+        .await;
+        let status = resp.status().as_u16();
+        let body = String::from_utf8_lossy(&actix_web::test::read_body(resp).await).into_owned();
+        assert!(!body.contains("google-bert"), "{body}");
+        answers.push((status, body.replace(name, "NAME")));
+    }
+    assert!(matches!(answers[0].0, 401 | 403), "{answers:?}");
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[actix_web::test]
 async fn gated_and_private_repositories_are_refused() {
     for (gated, private) in [
         (serde_json::json!("auto"), false),

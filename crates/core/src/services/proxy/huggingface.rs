@@ -250,7 +250,8 @@ impl ProxyService {
     /// `openai-community/gpt2`, the one upstream request before the grant),
     /// lower-cased as the Hub matches it,
     /// then the grant on that name, so a grant on `gpt2` never admits
-    /// `openai-community/gpt2` (RFC 0058 §4.2).
+    /// `openai-community/gpt2` (RFC 0058 §4.2). A caller refused on the name
+    /// it asked gets that refusal whether the Hub knows the name or not.
     pub async fn hf_admit(
         &self,
         registry: &str,
@@ -259,13 +260,26 @@ impl ProxyService {
         action: Action,
     ) -> Result<String, HfError> {
         let (client, _) = self.hf_client(registry).await?;
-        let canonical = hub_of(client.as_ref())?
-            .canonical_name(name)
-            .await?
-            .to_ascii_lowercase();
+        let asked = name.to_ascii_lowercase();
+        let canonical = match hub_of(client.as_ref())?.canonical_name(name).await {
+            Ok(c) => c.to_ascii_lowercase(),
+            Err(e) => {
+                self.hf_authorize(registry, &asked, identity, action)
+                    .await?;
+                return Err(e);
+            }
+        };
         crate::services::validate_package_name(&canonical)?;
-        self.hf_authorize(registry, &canonical, identity, action)
-            .await?;
+        if let Err(e) = self
+            .hf_authorize(registry, &canonical, identity, action)
+            .await
+        {
+            if canonical != asked {
+                self.hf_authorize(registry, &asked, identity, action)
+                    .await?;
+            }
+            return Err(e.into());
+        }
         Ok(canonical)
     }
 

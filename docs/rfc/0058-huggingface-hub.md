@@ -613,7 +613,7 @@ On `local` and `hybrid` registries, the write side, driven by
 | `POST /{prefix}{repo}.git/info/lfs/objects/batch` `{operation: "upload", transfers, objects: [{oid, size}]}` | `basic` up to 8 MiB, `multipart` with `chunk_size` above (q12); an object already held in a repository the caller can read gets no `actions` (the client skips it); others get `upload` (one `href`, or one URL per part, all under `/_upload/…?token=…`) and `verify`. Refused here: an object above `xet_above_bytes` (q24) and an object whose size the quota cannot hold, staged bytes included (q34) | `releases:publish` |
 | `PUT /_upload/{part}?token=…` | the part, to a segment of the token's own staging key; the response `ETag` is the part's SHA-256; refused once the token is completed | the upload token |
 | `POST /_upload?token=…` `{oid, parts: [{partNumber, etag}]}` (completion) | `200` once the object is assembled, its SHA-256 equals `oid`, and it is promoted to its content key (§5.6 P2); idempotent | the upload token |
-| `POST <verify href>` `{oid, size}` | `200` when held in a repository the caller can read, `404` otherwise | `releases:publish` |
+| `POST <verify href>` `{oid, size}` | `200` when held in this repository or completed by the caller's own upload token for it, `404` otherwise | `releases:publish` |
 | `POST /api/{rt}/{repo}/commit/{rev}` NDJSON `header`, `file`, `lfsFile`, `deletedFile`, `deletedFolder` | `{commitUrl, commitOid}`, `commitUrl` the console's page of the package; `412` on a stale `parentCommit`; refusals of the publish gate; a retry of the same commit answers the same `commitOid` (§5.6 P3) | `releases:publish` |
 | `POST /api/{rt}/{repo}/branch/{branch}`, `…/tag/{tag}` | `200`; `409` when it exists | `releases:publish` |
 | `GET /api/{rt}/{repo}/xet-write-token/{rev}` | `403` *"this registry does not accept Xet uploads; set HF_HUB_DISABLE_XET=1"* | none |
@@ -3301,6 +3301,14 @@ as on the Hub. `a_xorb_url_is_served_after_its_cas_token_expired`
   and refused like an I1 failure. The guarantee of §5.4.2 still assumes
   the CAS names the same terms to every block request of a file: the Hub
   is trusted for that, as for the `lfs.oid` binding (q60).
+- **A refusal does not say what the Hub holds** (security review,
+  2026-12-18). The legacy-name `307` is asked before the grant, so a
+  caller with no grant told a Hub `404` from a `403` on the canonical
+  name, which the refusal also named. A caller refused on the name it
+  asked now gets that refusal either way. `verify` answers only for this
+  repository and the caller's own upload: the batch gives an object held
+  elsewhere no `verify` to ask, so answering for every readable repository
+  only made the endpoint a probe.
 
 ## 17. References and sources
 
