@@ -321,6 +321,11 @@ Absent means the feature is unavailable. It is *global* rather than per-registry
 because the key is a property of the instance; the switch that uses it is
 [`signed_downloads`](#registry-signed-downloads) on each registry.
 
+A `huggingface` registry in `proxy` or `hybrid` mode needs it whatever its
+`signed_downloads`: every Xet piece URL it hands `hf_xet` is signed with this
+key, so a configuration with such a registry and no `[server.signed_urls]` is
+refused at load.
+
 ```toml
 [server.signed_urls]
 secret           = "${BATLEHUB_URL_SIGNING_SECRET}"
@@ -963,7 +968,7 @@ deny_missing_timestamp = false   # set true to block packages with no timestamp
 | `type` | string | yes | `"github"`, `"forgejo"`, `"gitlab"`, `"npm"`, `"cargo"`, `"nuget"`, `"openvsx"`, `"vscode-marketplace"`, `"goproxy"`, `"maven"`, `"terraform"`, `"rubygems"`, `"composer"`, `"pypi"`, `"conda"`, `"deb"`, `"rpm"`, `"pacman"`, `"jetbrains"`, `"jetbrains-marketplace"`, `"generic"`, `"nodedist"`, `"sdkman"`, `"rustup"`, `"apk"`, `"galaxy"`, `"nix"` |
 | `name` | string | yes | Unique identifier; used in proxy URL paths |
 | `mode` | string | no | `"proxy"` (default), `"local"`, or `"hybrid"`. Supported for `cargo`, `npm`, `nuget`, `openvsx`, `vscode-marketplace`, `jetbrains-marketplace`, `goproxy`, `maven`, `terraform`, `rubygems`, `composer`, `pypi`, `conda`, `deb`, `rpm`, `pacman`, `apk`, `galaxy`, and `nix`. See [registry modes](#registry-modes). |
-| `upstreams` | string[] | no | Upstream URLs tried in order on cache miss; 404 from one falls through to the next. Defaults to the registry's built-in URL. Required for `hybrid` mode. |
+| `upstreams` | string[] | no | Upstream URLs tried in order on cache miss; 404 from one falls through to the next. Defaults to the registry's built-in URL. Required for `hybrid` mode, except on a `huggingface` registry, which defaults to the Hub as in `proxy` mode. |
 | `index_url` | string | no | Cargo only: sparse crate index URL. Defaults to `https://index.crates.io`. Required for `hybrid` mode and self-hosted Gitea/Forgejo registries. |
 | `broker_url` | string | no | **sdkman only.** The download broker, the second host of the one protocol. Defaults to `https://broker.sdkman.io`; `upstreams` is the candidates API (`https://api.sdkman.io/2`). An absolute http(s) URL; rejected on any other type ([RFC 0010](/rfc/0010-toolchain-managers) §4.5). |
 | `metadata_url` | string | no | **godist only.** Go's release document, read for which releases and files exist and each file's `sha256`. Defaults to `https://go.dev/dl/?mode=json&include=all`; `upstreams` is the archive tree (`https://dl.google.com/go`). An absolute http(s) URL; rejected on any other type ([RFC 0048](/rfc/0048-mise-core-toolchains) §4.1). |
@@ -998,7 +1003,7 @@ deny_missing_timestamp = false   # set true to block packages with no timestamp
 |------|-------------|
 | `proxy` | Default. BatleHub only forwards requests to upstream registries. Publishing is rejected. |
 | `local` | BatleHub is the authoritative registry. No upstream needed. Clients publish directly to BatleHub. |
-| `hybrid` | Local-first. Serves locally published packages directly; falls back to the configured upstream for anything not published locally. Requires `upstreams` (and `index_url` for Cargo). |
+| `hybrid` | Local-first. Serves locally published packages directly; falls back to the configured upstream for anything not published locally. Requires `upstreams` (and `index_url` for Cargo), except `huggingface`, whose default is the Hub. |
 
 Publishing requires at least the `user` role. The `published_by` field is set from the authenticated user's `user_id`.
 
@@ -1502,6 +1507,22 @@ export RUSTUP_DIST_SERVER=https://batlehub.example.com/proxy/rust-dist/generic
 
 **Artifact size:** mirrored archives are often large, so set `max_artifact_size_bytes` on the registry that mirrors toolchains or IDE-sized downloads, rather than raising `limits.max_artifact_size_bytes` (default 500 MiB) for every registry. A cold download is streamed to the client while it is cached, so its size no longer races the client's read timeout ([Caching](/guide/caching#cold-fill)).
 
+**`huggingface`** — proxies models and datasets from the Hugging Face Hub for `hf`, `huggingface_hub` and `transformers` (RFC 0058), in `proxy` mode, or in `local` mode, where it hosts repositories `hf upload` publishes and reaches no Hub ([Publishing](/registries/huggingface#publishing)), or in `hybrid` mode, where a repository created here is answered from here and every other name from the Hub, and creating a name the Hub has needs `huggingface:repo:claim` ([Hybrid](/registries/huggingface#hybrid-who-owns-a-name)). `max_artifact_size_bytes` is **mandatory** on this type: the 500 MiB default refuses the weights of almost every model. It goes up to 500 GB, the Hub's largest file: a value above `xet_above_bytes` (50 GB by default) admits files only a client with `hf_xet` can download, and the `huggingface.xet-only-above-ceiling` warning says so. In `proxy` and `hybrid` mode it also needs [`[server.signed_urls]`](#server-signed-urls), which signs the Xet URLs of files above `xet_above_bytes`; without it the configuration is refused at load. `[registries.huggingface]` decides what is served of the Hub; its keys (`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`) are described on the [Hugging Face Hub](/registries/huggingface#server-config) page.
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "hf"
+mode = "proxy"                         # upstream defaults to https://huggingface.co
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+repo_types = ["model", "dataset"]      # default ["model"]
+pickle = "deny"
+```
+
+`[registries.refs]` applies to it as to a forge, and `warm_packages` takes `repo@rev` entries (a bare name is `@main`, a dataset is `datasets/org/name`). On a `local` registry, `max_artifact_size_bytes` also bounds a commit: its body may decode to at most ¾ of its length in regular files, and that bound is judged against the limit. `[registries.versioning] enforce_semver = true` is refused on this type at load, since its versions are commit ids and it would refuse every commit; pin releases with tags.
+
 ---
 
 **`[registries.cache]` fields:**
@@ -1587,7 +1608,7 @@ BatleHub stores physical artifact bytes at a content-addressed key (`blob/{sha25
 | `admin` | string[] | `[]` | Permissions granted to admins (inherits user and anonymous perms) |
 | `groups` | map | `{}` | Dynamic group permissions (see [Section 4](#_4-permissions-reference)) |
 
-**`[registries.refs]` — Git-forge ref resolution (`github`, `gitlab`, `forgejo` only; RFC 0019):**
+**`[registries.refs]` — Git ref resolution (`github`, `gitlab`, `forgejo`, `huggingface` only; RFC 0019):**
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
@@ -1863,7 +1884,7 @@ bypass_roles  = ["admin"]
 >
 > Configuring `license_gate` on a registry type with no parser raises a config warning — `license-gate.no-extractor` when the rule is merely inert, or `license-gate.denies-everything` when `block = true` and `allow_unknown = false` combine to refuse every download. Both appear on the **Config Reload** admin page and at `GET /api/v1/admin/config/warnings`, because neither state produces a runtime error: the config is valid, the rule is loaded, and it simply cannot see what it claims to govern.
 
-Comparison is case-insensitive and ignores surrounding whitespace. It is otherwise literal: `allow = ["MIT"]` does **not** match a package declaring `MIT OR Apache-2.0`, because a compound expression is a different declaration — accepting it would let any package opt out of the gate by adding an alternative.
+Comparison is case-insensitive and ignores surrounding whitespace. It is otherwise literal: `allow = ["MIT"]` does **not** match a package declaring `MIT OR Apache-2.0`, because a compound expression is a different declaration — accepting it would let any package opt out of the gate by adding an alternative. The deny list reads the expression the other way: a licence it names refuses any `OR` or `AND` expression that contains it, so `deny = ["GPL-3.0"]` refuses `MIT OR GPL-3.0` (a licence with a `WITH` exception, such as `GPL-3.0 WITH GCC-exception-3.1`, is its own entry).
 
 The rule gates the package's own licence, not its dependencies': BatleHub does not resolve a dependency graph, so it cannot answer a question about transitive licences and does not pretend to.
 

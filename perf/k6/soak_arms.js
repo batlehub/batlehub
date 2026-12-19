@@ -25,9 +25,10 @@
  *                Mostly `[200]`; the miss arm is allowed its `404`.
  *   - `request`  `(n) => {url, method?, body?, headers?}`, where `n` is a
  *                rotation index bounded by the arm's own coordinate space.
- *   - `verify`   optional `(res) => bool`, the pre-flight's second check for
- *                an arm whose failure is a `200` too: git answers a refusal
- *                as an `ERR` pkt-line in a `200`.
+ *   - `verify`   optional `(res, req) => bool`, a second check for an arm
+ *                whose failure is a `200` too: git answers a refusal as an
+ *                `ERR` pkt-line in a `200`, and a range served whole is a
+ *                `200` of the right bytes. `req` is what `request(n)` built.
  *
  * **Every coordinate space is bounded, and that is load-bearing.** A space that
  * grows with the run adds a cache entry, a metadata row and a stored object per
@@ -40,8 +41,12 @@
  * doing. The two spaces that were found the hard way carry their measurement
  * below; the rest are small enough to plateau within the warm-up.
  */
+import crypto from "k6/crypto";
 import encoding from "k6/encoding";
+import http from "k6/http";
+import { sleep } from "k6";
 import {
+  ADMIN_TOKEN,
   APK_REGISTRY,
   BASE_URL,
   CAFFEINE_REGISTRY,
@@ -53,6 +58,8 @@ import {
   FORGEJO_REGISTRY,
   GALAXY_REGISTRY,
   HELM_REGISTRY,
+  HUGGINGFACE_REGISTRY,
+  HUGGINGFACE_XET_REGISTRY,
   GEMS_REGISTRY,
   GENERIC_REGISTRY,
   GITHUB_REGISTRY,
@@ -95,6 +102,65 @@ const CAFFEINE_PACK = encoding.b64decode(
 );
 
 const p = (path) => `${BASE_URL}${path}`;
+
+/**
+ * The mock Hub's large file, `soak-hf/big/model.safetensors`: its size is the
+ * mock's `--hf-big-bytes`, which `perf/scripts/soak.sh` sets to this. A mock
+ * started without it serves 1 MiB, and the ranged arms' pre-flight says so.
+ */
+const HF_BIG_BYTES = Number(__ENV.BATLEHUB_SOAK_HF_BIG_BYTES || 64 * 1024 * 1024);
+const MIB = 1024 * 1024;
+const hfBig = () => p(`/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/big/resolve/main/model.safetensors`);
+/** A `206` of exactly `bytes=start-end` of the large file, and nothing else. */
+const hfRange = (res, start, end) =>
+  res.status === 206 &&
+  res.headers["Content-Range"] === `bytes ${start}-${end}/${HF_BIG_BYTES}` &&
+  res.headers["Content-Length"] === String(end - start + 1);
+
+/**
+ * The Xet read side (RFC 0058 §5.4.2) on `perf-hf-xet`, whose
+ * `xet_above_bytes` puts the mock's `soak-hf/xet` file (`--hf-xet-bytes`,
+ * 9 000 001 by default) on it. Each VU keeps one CAS token and the whole
+ * file's reconstruction for 10 minutes (the token lives 15): the arms below
+ * then ask what `hf_xet` asks, a reconstruction with that token and the
+ * xorb ranges it names, every one a fixed coordinate once the file is held.
+ */
+const XET_SHA = crypto.sha1("soak-hf/xet", "hex");
+const xetBase = () => p(`/proxy/${HUGGINGFACE_XET_REGISTRY}`);
+const xetTokenUrl = () => `${xetBase()}/api/models/soak-hf/xet/xet-read-token/${XET_SHA}`;
+const XET_REFRESH_MS = 10 * 60 * 1000;
+let xetState = null;
+/** This VU's CAS token, file hash and reconstruction, fetched again when old. */
+function xetSession() {
+  if (xetState && Date.now() - xetState.at < XET_REFRESH_MS) return xetState;
+  const token = http.get(xetTokenUrl(), { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+  const head = http.head(`${xetBase()}/soak-hf/xet/resolve/main/model.safetensors`, {
+    headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+  });
+  const access = token.status === 200 ? token.json("accessToken") : "";
+  const hash = head.headers["X-Xet-Hash"] || "";
+  // A cold commit answers 503 while its tree is indexed; retried, or the
+  // session would hold no URL for XET_REFRESH_MS.
+  let doc;
+  for (let i = 0; i < 20; i++) {
+    doc = http.get(`${xetBase()}/_xet/v2/reconstructions/${hash}`, {
+      headers: { Authorization: `Bearer ${access}` },
+    });
+    if (doc.status !== 503) break;
+    sleep(0.5);
+  }
+  const urls =
+    doc.status === 200
+      ? Object.values(doc.json("xorbs")).flatMap((fetches) => fetches.map((f) => f.url))
+      : [];
+  xetState = { at: Date.now(), access, hash, urls };
+  return xetState;
+}
+/** The byte count a signed xorb URL of this instance names (`…/{s}-{e}?…`). */
+const xorbLength = (url) => {
+  const m = /\/xorbs\/[0-9a-f]{64}\/(\d+)-(\d+)\?/.exec(url);
+  return m ? Number(m[2]) - Number(m[1]) + 1 : -1;
+};
 
 /// A well-formed store hash for arm index `n`.
 ///
@@ -772,6 +838,199 @@ export const ARMS = [
     request: (n) => ({
       url: p(`/proxy/${HELM_REGISTRY}/helm/charts/chart${n % 8}-1.${Math.floor(n / 8)}.0.tgz`),
     }),
+  },
+
+  // ── Hugging Face Hub (RFC 0058) ───────────────────────────────────────────
+  // What `hf download` asks, in its order: the revision, the tree, a cold
+  // `HEAD` (answered from the tree index, else `paths-info`), the file. The
+  // mock's four repositories of one commit each (`protocols/huggingface.rs`);
+  // `main` is a branch, so every answer also carries `MUTABLE_REF`. The Xet
+  // arm comes with RFC 0058 phase 7.
+  {
+    op: "hf_revision",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "the revision document at a branch: ref resolved, siblings filtered, xetHash stripped",
+    request: (n) => ({
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/revision/main`),
+    }),
+  },
+  {
+    op: "hf_info",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "model_info without a revision: the revision document at main",
+    request: (n) => ({ url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}`) }),
+  },
+  {
+    op: "hf_tree",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "one tree page, filtered, relayed",
+    request: (n) => ({
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/tree/main?recursive=true`),
+    }),
+  },
+  {
+    op: "hf_paths_info",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "paths-info, a read over POST",
+    request: (n) => ({
+      method: "POST",
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/paths-info/main`),
+      body: "paths=config.json&expand=true",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    }),
+  },
+  {
+    op: "hf_refs",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    space: 4,
+    doc: "the refs document, blocked commits removed",
+    request: (n) => ({ url: p(`/proxy/${HUGGINGFACE_REGISTRY}/api/models/soak-hf/model${n % 4}/refs`) }),
+  },
+  {
+    op: "hf_head",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    space: 4,
+    doc: "HEAD of a file: the commit's headers from the tree index, no body",
+    request: (n) => ({
+      method: "HEAD",
+      url: p(`/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/model${n % 4}/resolve/main/config.json`),
+    }),
+  },
+  {
+    op: "hf_file",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 2,
+    expect: [200],
+    space: 8,
+    doc: "a file through the fill: config.json in git, model.safetensors over LFS's 302",
+    request: (n) => ({
+      url: p(
+        `/proxy/${HUGGINGFACE_REGISTRY}/soak-hf/model${n % 4}/resolve/main/${n % 8 < 4 ? "config.json" : "model.safetensors"}`,
+      ),
+    }),
+  },
+  // Phase 3's ranged arm (§13): the large file is one cache entry, read by
+  // `HEAD` then 1 MiB closed ranges at 64 fixed offsets (the cached-file path,
+  // after a fill the first one waits for) and open `bytes=N-` tails of at most
+  // 1 MiB. A `200` is a range served whole and fails `verify`.
+  {
+    op: "hf_big_head",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [200],
+    doc: "HEAD of the large LFS file: its size from the tree index",
+    request: () => ({ method: "HEAD", url: hfBig() }),
+    verify: (res) => res.headers["X-Linked-Size"] === String(HF_BIG_BYTES),
+  },
+  {
+    op: "hf_big_range",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 2,
+    expect: [206],
+    space: 64,
+    doc: "a closed 1 MiB range of the large file, from storage",
+    request: (n) => {
+      const start = (n % (HF_BIG_BYTES / MIB)) * MIB;
+      return { url: hfBig(), headers: { Range: `bytes=${start}-${start + MIB - 1}` } };
+    },
+    verify: (res, req) => {
+      const [start, end] = req.headers.Range.slice(6).split("-").map(Number);
+      return hfRange(res, start, end);
+    },
+  },
+  {
+    op: "hf_big_tail",
+    kind: "huggingface",
+    registry: HUGGINGFACE_REGISTRY,
+    weight: 1,
+    expect: [206],
+    space: 16,
+    doc: "an open `bytes=N-` read of the large file's last MiB",
+    request: (n) => ({
+      url: hfBig(),
+      headers: { Range: `bytes=${HF_BIG_BYTES - ((n % 16) + 1) * 64 * 1024}-` },
+    }),
+    verify: (res, req) => hfRange(res, Number(req.headers.Range.slice(6, -1)), HF_BIG_BYTES - 1),
+  },
+
+  // Phase 7's Xet arms (§15 row 7): the token, a reconstruction, a xorb range.
+  {
+    op: "hf_xet_token",
+    kind: "huggingface",
+    registry: HUGGINGFACE_XET_REGISTRY,
+    weight: 1,
+    expect: [200],
+    doc: "xet-read-token: a CAS token of this instance, issued after the grants",
+    request: () => ({ url: xetTokenUrl() }),
+    verify: (res) =>
+      res.json("casUrl") === `${xetBase()}/_xet` &&
+      typeof res.json("accessToken") === "string" &&
+      res.headers["X-Xet-Access-Token"] === res.json("accessToken"),
+  },
+  {
+    op: "hf_xet_reconstruction",
+    kind: "huggingface",
+    registry: HUGGINGFACE_XET_REGISTRY,
+    weight: 1,
+    expect: [200],
+    doc: "v2/reconstructions: the whole file's terms, every xorb URL on this instance",
+    request: () => {
+      const s = xetSession();
+      return {
+        url: `${xetBase()}/_xet/v2/reconstructions/${s.hash}`,
+        headers: { Authorization: `Bearer ${s.access}` },
+      };
+    },
+    verify: (res) => {
+      const xorbs = Object.values(res.json("xorbs") || {}).flat();
+      return (
+        res.json("terms").length > 0 &&
+        xorbs.length > 0 &&
+        xorbs.every((f) => f.url.startsWith(`${xetBase()}/_xet/xorbs/`))
+      );
+    },
+  },
+  {
+    op: "hf_xet_xorb",
+    kind: "huggingface",
+    registry: HUGGINGFACE_XET_REGISTRY,
+    weight: 2,
+    expect: [206],
+    space: 64,
+    doc: "a xorb range on its signed URL, from the range cache once held",
+    request: (n) => {
+      const urls = xetSession().urls;
+      // No reconstruction: a URL that cannot be signed, refused 403 and caught.
+      return { url: urls.length ? urls[n % urls.length] : `${xetBase()}/_xet/xorbs/none/0-0` };
+    },
+    verify: (res, req) =>
+      res.headers["Content-Length"] === String(xorbLength(req.url)) &&
+      /^bytes \d+-\d+\/\*$/.test(res.headers["Content-Range"] || ""),
   },
 
   // ── Node.js distributions ─────────────────────────────────────────────────

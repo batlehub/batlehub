@@ -15,6 +15,12 @@
 //! * **Bare hex** — Cargo's sparse-index `cksum` (SHA-256), npm's legacy
 //!   `shasum` (SHA-1), and PyPI's `digests.sha256` (SHA-256). The algorithm is
 //!   inferred from the hex length (40 → SHA-1, 64 → SHA-256, 128 → SHA-512).
+//!
+//! One SRI prefix is this proxy's own: `gitsha1-<base64>`, a git blob id — the
+//! SHA-1 of `blob {len}\0` followed by the body — which the Hugging Face Hub
+//! gives for a file stored in git (RFC 0058 §6.1). It needs the length before
+//! the first byte, so only [`StreamingVerifier::with_len`] and [`verify`] check
+//! it. Never written as bare hex: 40 hex characters read as a plain SHA-1.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -27,6 +33,8 @@ pub enum ChecksumAlgo {
     Sha1,
     Sha256,
     Sha512,
+    /// A git blob id: SHA-1 over `blob {len}\0` and the body.
+    GitSha1,
 }
 
 impl ChecksumAlgo {
@@ -36,13 +44,14 @@ impl ChecksumAlgo {
             ChecksumAlgo::Sha1 => "sha1",
             ChecksumAlgo::Sha256 => "sha256",
             ChecksumAlgo::Sha512 => "sha512",
+            ChecksumAlgo::GitSha1 => "gitsha1",
         }
     }
 
     /// Digest length in bytes.
     fn digest_len(self) -> usize {
         match self {
-            ChecksumAlgo::Sha1 => 20,
+            ChecksumAlgo::Sha1 | ChecksumAlgo::GitSha1 => 20,
             ChecksumAlgo::Sha256 => 32,
             ChecksumAlgo::Sha512 => 64,
         }
@@ -87,6 +96,7 @@ fn parse_expected_token(token: &str) -> Option<(ChecksumAlgo, Vec<u8>)> {
             "sha1" => ChecksumAlgo::Sha1,
             "sha256" => ChecksumAlgo::Sha256,
             "sha512" => ChecksumAlgo::Sha512,
+            "gitsha1" => ChecksumAlgo::GitSha1,
             _ => return None,
         };
         let bytes = STANDARD.decode(b64).ok()?;
@@ -162,12 +172,37 @@ impl StreamingVerifier {
     /// Build a verifier for the algorithm implied by `expected`, or `None` when
     /// the checksum is unparseable (the caller should treat that exactly like
     /// [`IntegrityOutcome::Unparseable`] from [`verify`]).
+    ///
+    /// A `gitsha1-` checksum is `None` here: its digest starts with the
+    /// length, which only [`with_len`](Self::with_len) is told.
     pub fn new(expected: &str) -> Option<Self> {
         let (algo, expected) = parse_expected(expected)?;
+        Self::new_parsed(algo, expected)
+    }
+
+    /// [`new`](Self::new), told the artifact's length up front (the Hub's
+    /// `X-Linked-Size`), which a `gitsha1-` checksum needs: its digest is over
+    /// `blob {len}\0` and then the body. Any other algorithm ignores `len`.
+    pub fn with_len(expected: &str, len: u64) -> Option<Self> {
+        let (algo, expected) = parse_expected(expected)?;
+        if algo != ChecksumAlgo::GitSha1 {
+            return Self::new_parsed(algo, expected);
+        }
+        let mut hasher = Sha1::new();
+        hasher.update(git_blob_header(len));
+        Some(Self {
+            hasher: Hasher::Sha1(hasher),
+            algo,
+            expected,
+        })
+    }
+
+    fn new_parsed(algo: ChecksumAlgo, expected: Vec<u8>) -> Option<Self> {
         let hasher = match algo {
             ChecksumAlgo::Sha1 => Hasher::Sha1(Sha1::new()),
             ChecksumAlgo::Sha256 => Hasher::Sha256(Sha256::new()),
             ChecksumAlgo::Sha512 => Hasher::Sha512(Sha512::new()),
+            ChecksumAlgo::GitSha1 => return None,
         };
         Some(Self {
             hasher,
@@ -214,6 +249,12 @@ pub fn verify(expected: &str, data: &[u8]) -> IntegrityOutcome {
         ChecksumAlgo::Sha1 => Sha1::digest(data).to_vec(),
         ChecksumAlgo::Sha256 => Sha256::digest(data).to_vec(),
         ChecksumAlgo::Sha512 => Sha512::digest(data).to_vec(),
+        ChecksumAlgo::GitSha1 => {
+            let mut h = Sha1::new();
+            h.update(git_blob_header(data.len() as u64));
+            h.update(data);
+            h.finalize().to_vec()
+        }
     };
     if actual == expected_bytes {
         IntegrityOutcome::Verified { algo }
@@ -224,6 +265,11 @@ pub fn verify(expected: &str, data: &[u8]) -> IntegrityOutcome {
             actual: hex::encode(&actual),
         }
     }
+}
+
+/// The header git hashes before a blob's body: `blob {len}\0`.
+fn git_blob_header(len: u64) -> Vec<u8> {
+    format!("blob {len}\0").into_bytes()
 }
 
 /// Wrap `stream` so a digest mismatch against `expected` ends it with an
@@ -296,6 +342,7 @@ mod tests {
             ChecksumAlgo::Sha1 => Sha1::digest(HELLO).to_vec(),
             ChecksumAlgo::Sha256 => Sha256::digest(HELLO).to_vec(),
             ChecksumAlgo::Sha512 => Sha512::digest(HELLO).to_vec(),
+            ChecksumAlgo::GitSha1 => unreachable!("plain digests only"),
         };
         format!("{}-{}", algo.as_str(), STANDARD.encode(digest))
     }
@@ -477,5 +524,78 @@ mod tests {
         // sha512 prefix but a short (sha256-length) base64 payload.
         let bad = format!("sha512-{}", STANDARD.encode([0u8; 32]));
         assert_eq!(parse_expected(&bad), None);
+    }
+
+    // `printf 'hello\n' | git hash-object --stdin`
+    const HELLO_LF_GIT_BLOB: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+
+    fn git_sri(hex_id: &str) -> String {
+        format!(
+            "gitsha1-{}",
+            STANDARD.encode(hex::decode(hex_id).expect("hex"))
+        )
+    }
+
+    #[test]
+    fn a_gitsha1_token_round_trips_through_parse() {
+        let sri = git_sri(HELLO_LF_GIT_BLOB);
+        let (algo, bytes) = parse_expected(&sri).expect("parses");
+        assert_eq!(algo, ChecksumAlgo::GitSha1);
+        assert_eq!(hex::encode(&bytes), HELLO_LF_GIT_BLOB);
+        assert_eq!(
+            format!("{}-{}", algo.as_str(), STANDARD.encode(&bytes)),
+            sri
+        );
+    }
+
+    #[test]
+    fn a_git_blob_id_verifies_with_its_length_streamed_and_whole() {
+        let sri = git_sri(HELLO_LF_GIT_BLOB);
+        let mut v = StreamingVerifier::with_len(&sri, 6).expect("parses");
+        v.update(b"hel");
+        v.update(b"lo\n");
+        assert_eq!(
+            v.finish(),
+            IntegrityOutcome::Verified {
+                algo: ChecksumAlgo::GitSha1
+            }
+        );
+        assert_eq!(
+            verify(&sri, b"hello\n"),
+            IntegrityOutcome::Verified {
+                algo: ChecksumAlgo::GitSha1
+            }
+        );
+
+        let mut wrong_len = StreamingVerifier::with_len(&sri, 7).expect("parses");
+        wrong_len.update(b"hello\n");
+        assert!(matches!(
+            wrong_len.finish(),
+            IntegrityOutcome::Mismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn a_gitsha1_token_needs_the_length_and_bare_hex_stays_plain_sha1() {
+        // Without the length the header cannot be hashed: no verifier, as for an
+        // unparseable checksum.
+        assert!(StreamingVerifier::new(&git_sri(HELLO_LF_GIT_BLOB)).is_none());
+        // The same id as bare hex is a plain SHA-1 of the body, and fails: the
+        // reason the kind must emit the SRI form.
+        let (algo, _) = parse_expected(HELLO_LF_GIT_BLOB).expect("parses");
+        assert_eq!(algo, ChecksumAlgo::Sha1);
+        assert!(matches!(
+            verify(HELLO_LF_GIT_BLOB, b"hello\n"),
+            IntegrityOutcome::Mismatch { .. }
+        ));
+        // `with_len` changes nothing for any other algorithm.
+        let mut v = StreamingVerifier::with_len(HELLO_SHA256_HEX, 999).expect("parses");
+        v.update(HELLO);
+        assert_eq!(
+            v.finish(),
+            IntegrityOutcome::Verified {
+                algo: ChecksumAlgo::Sha256
+            }
+        );
     }
 }

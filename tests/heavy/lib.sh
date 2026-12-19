@@ -190,7 +190,11 @@ heavy_start_second_server() {
   (
     export PROXY_CACHE__SERVER__PORT="$port"
     export PROXY_CACHE__STORAGE__PATH="$storage"
-    setsid cargo run -p batlehub-server "${features[@]}" -- \
+    # The first server's build too: under COVERAGE=1 a plain `cargo run` is a
+    # second, uninstrumented build from scratch, which outlasts the wait below.
+    local -a run=(cargo run)
+    [[ "$COVERAGE" == "1" ]] && run=(cargo llvm-cov run --no-report)
+    setsid "${run[@]}" -p batlehub-server "${features[@]}" -- \
       --config "$config" >"$HEAVY_WORK/server2.log" 2>&1 &
     echo $! > "$HEAVY_WORK/server2.pid"
   )

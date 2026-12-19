@@ -52,7 +52,7 @@ pub struct ForgeRefsResponse {
     responses(
         (status = 200, description = "The remembered refs, newest resolution first", body = ForgeRefsResponse),
         (status = 403, description = "`catalogue:browse` required on the registry"),
-        (status = 404, description = "Not a forge registry"),
+        (status = 404, description = "Not a forge registry, or a repository the caller may not read"),
     ),
     security(("bearer_token" = [])),
 )]
@@ -61,6 +61,7 @@ pub async fn explore_forge_refs(
     path: web::Path<(String, String)>,
     identity: AuthIdentity,
     svc: web::Data<Arc<ProxyService>>,
+    local_svc: web::Data<Arc<batlehub_core::services::LocalRegistryService>>,
     hot: web::Data<batlehub_core::services::hot_config::HotConfigLock>,
 ) -> Result<impl Responder, AppError> {
     let (registry, name) = path.into_inner();
@@ -74,7 +75,7 @@ pub async fn explore_forge_refs(
             "this endpoint requires the 'catalogue:browse' permission",
         ));
     }
-    let (is_forge, store) = {
+    let (kind, store) = {
         let hot = svc.hot.read().await;
         (
             hot.registries
@@ -84,15 +85,19 @@ pub async fn explore_forge_refs(
                         .parse::<batlehub_core::entities::RegistryKind>()
                         .ok()
                 })
-                .is_some_and(|k| k.is_forge()),
+                .filter(|k| k.speaks_refs()),
             hot.ref_resolutions.clone(),
         )
     };
-    if !is_forge {
+    let Some(kind) = kind else {
         return Err(AppError::not_found(format!(
             "registry '{registry}' is not a git forge"
         )));
-    }
+    };
+    let name = kind.canonical_package_name(&name).into_owned();
+    // What the package page refuses, so a sealed, private or team repository
+    // does not disclose its refs here either.
+    super::detail::enforce_detail_gates(&hot, &local_svc, &registry, &name, &identity).await?;
     let refs = match &store {
         Some(store) => store
             .list_for_repo(&registry, &name)

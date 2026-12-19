@@ -237,6 +237,14 @@ pub(super) struct ForgeStores {
     /// coordinate, which is what `ASSET_REPLACED` compares the forge's
     /// advertised digest against. `None` disables that one detection.
     pub artifact_meta: Option<Arc<dyn batlehub_core::ports::ArtifactCacheMeta>>,
+    /// RFC 0058 §5.2 — the proxied tree index's walker, one per process:
+    /// every reload carries the same one. `None` gives each build a fresh
+    /// in-memory index, which only a fixture wants.
+    pub huggingface_tree_index:
+        Option<Arc<batlehub_core::services::protocols::huggingface::tree_index::TreeIndex>>,
+    /// RFC 0058 §5.6 — the hosted repositories of `local` registries.
+    /// `None` keeps them in memory, which only a fixture wants.
+    pub huggingface_hosted: Option<Arc<dyn batlehub_core::ports::HuggingfaceRepoStore>>,
 }
 
 /// The store RFC 0008 keeps in the database: what this instance was asked
@@ -792,6 +800,38 @@ fn build_hot_bundle(
                 ))
             })
             .collect(),
+        // huggingface only, read per request (RFC 0058 §6.1); every registry
+        // of the kind gets its resolved defaults, table or not.
+        huggingface: cfg
+            .registries
+            .iter()
+            .filter(|r| r.registry_type == batlehub_core::entities::RegistryKind::Huggingface)
+            .map(|r| {
+                let policy = r
+                    .huggingface
+                    .clone()
+                    .unwrap_or_default()
+                    .resolve(r.security.is_some(), &r.path_allow);
+                (r.name.clone(), policy)
+            })
+            .collect(),
+        huggingface_tree_index: forge_stores
+            .huggingface_tree_index
+            .clone()
+            .unwrap_or_else(|| HotConfig::default().huggingface_tree_index),
+        huggingface_hosted: forge_stores
+            .huggingface_hosted
+            .clone()
+            .unwrap_or_else(|| HotConfig::default().huggingface_hosted),
+        huggingface_hybrid: cfg
+            .registries
+            .iter()
+            .filter(|r| {
+                r.registry_type == batlehub_core::entities::RegistryKind::Huggingface
+                    && r.mode == batlehub_config::schema::RegistryMode::Hybrid
+            })
+            .map(|r| r.name.clone())
+            .collect(),
         grant_repo: grant_repo.clone(),
         user_providers: cfg.user_id_providers(),
         static_token_principals: cfg.static_token_principals(),
@@ -887,6 +927,14 @@ fn build_hot_bundle(
             .collect(),
         signed_url: build_signed_url_service(cfg),
         max_artifact_size_bytes: cfg.limits.max_artifact_size_bytes,
+        s3_registries: cfg
+            .registries
+            .iter()
+            .filter(|r| cfg.registry_routes_to_s3(r))
+            .map(|r| r.name.clone())
+            .collect(),
+        no_store_buffer_bytes: cfg.limits.no_store_buffer_bytes,
+        scan_max_bytes: cfg.effective_scan_max_bytes(),
         versions_per_page: cfg.limits.versions_per_page,
         packages_per_page: cfg.limits.packages_per_page,
         ..Default::default()

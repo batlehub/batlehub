@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use actix_web::dev::{fn_service, ServiceResponse};
 use actix_web::http::Method;
-use actix_web::{get, http::header, web, Error, HttpResponse, Responder};
+use actix_web::{get, http::header, web, Error, HttpRequest, HttpResponse, Responder};
 use batlehub_core::services::LocalRegistryService;
 
 use crate::error::AppError;
@@ -336,6 +336,31 @@ async fn spa_fallback(req: actix_web::dev::ServiceRequest) -> Result<ServiceResp
     Ok(ServiceResponse::new(http_req, response))
 }
 
+/// A deep link whose path carries an encoded slash: the canonical address of
+/// a namespaced package (`/packages/npm/@babel%2Fcore`,
+/// `/packages/hf/openai-community%2Fgpt2`). `Files` answers such a path `400`
+/// itself, before `default_handler` is asked (actix-files 0.7
+/// `service.rs:253`, `PathBufWrap::parse_path` refusing a `/` in a segment),
+/// so it never reached [`spa_fallback`]: found by a real browser opening the
+/// Hugging Face Explorer (RFC 0058, `tests/heavy/hf_explorer.sh`).
+async fn spa_encoded_slash(
+    req: HttpRequest,
+    dir: web::Data<SpaDir>,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+) -> HttpResponse {
+    if !is_console_route(req.path()) {
+        return HttpResponse::NotFound().finish();
+    }
+    match serve_index(dir, local_svc).await {
+        Ok(ok) => ok.respond_to(&req).map_into_boxed_body(),
+        Err(e) => HttpResponse::from_error(e).map_into_boxed_body(),
+    }
+}
+
+fn has_encoded_slash(path: &str) -> bool {
+    path.to_ascii_lowercase().contains("%2f")
+}
+
 /// Register the console: its document, then the static files, then the deep-link
 /// fallback behind them.
 ///
@@ -347,6 +372,14 @@ pub fn configure_spa(cfg: &mut web::ServiceConfig, dir: PathBuf) {
     cfg.app_data(web::Data::new(SpaDir(dir.clone())))
         .service(spa_root)
         .service(spa_index_html)
+        .service(
+            web::resource("/{tail:.*}")
+                .guard(actix_web::guard::Get())
+                .guard(actix_web::guard::fn_guard(|ctx| {
+                    has_encoded_slash(ctx.head().uri.path())
+                }))
+                .to(spa_encoded_slash),
+        )
         .service(
             actix_files::Files::new("/", dir)
                 .index_file(SPA_INDEX)

@@ -304,6 +304,12 @@ impl ProxyService {
         let Some(found) = crate::entities::MetadataReadme::from_extra(&meta.extra) else {
             return Ok(None);
         };
+        if self
+            .hf_withholds_readme(registry, &meta.id.name, &meta.extra)
+            .await
+        {
+            return Ok(None);
+        }
         let freshness = if was_cached {
             Freshness::Cached
         } else {

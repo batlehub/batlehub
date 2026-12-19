@@ -90,6 +90,7 @@ fn disabled_svc() -> WarmingService {
         concurrency: 0,
         coordinator: Arc::new(crate::ports::NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(crate::services::metrics::ProxyMetrics::new(&[
             "test".into(),
             "test-reg".into(),
@@ -385,6 +386,7 @@ fn active_svc(client: Arc<dyn RegistryClient>, storage: Arc<dyn StorageBackend>)
         concurrency: 4,
         coordinator: Arc::new(crate::ports::NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(crate::services::metrics::ProxyMetrics::new(&[
             "test".into(),
             "test-reg".into(),
@@ -456,6 +458,7 @@ async fn warm_package_unpinned_scoped_npm_name() {
         concurrency: 4,
         coordinator: Arc::new(crate::ports::NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(crate::services::metrics::ProxyMetrics::new(&[
             "test".into(),
             "test-reg".into(),
@@ -499,6 +502,7 @@ async fn warm_package_lists_versions_and_warms_latest_n() {
         concurrency: 4,
         coordinator: Arc::new(crate::ports::NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(crate::services::metrics::ProxyMetrics::new(&[
             "test".into(),
             "test-reg".into(),
@@ -654,6 +658,7 @@ async fn warm_package_succeeds_despite_record_artifact_failure() {
         concurrency: 4,
         coordinator: Arc::new(crate::ports::NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(crate::services::metrics::ProxyMetrics::new(&[
             "test".into(),
             "test-reg".into(),
@@ -678,6 +683,7 @@ async fn warm_package_latest_n_larger_than_available_versions() {
         concurrency: 4,
         coordinator: Arc::new(crate::ports::NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(crate::services::metrics::ProxyMetrics::new(&[
             "test".into(),
             "test-reg".into(),

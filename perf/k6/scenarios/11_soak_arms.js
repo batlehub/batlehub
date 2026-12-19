@@ -52,7 +52,7 @@ export function everyArm() {
     }
 
     const statusOk = arm.expect.includes(res.status);
-    const ok = statusOk && (!arm.verify || arm.verify(res));
+    const ok = statusOk && (!arm.verify || arm.verify(res, req));
     check(res, { [`${arm.op} → ${arm.expect.join("|")}`]: () => ok });
     if (!ok) {
       const why = statusOk ? `${res.status}, body refused by verify` : `${res.status}`;

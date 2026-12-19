@@ -51,6 +51,14 @@ regexes = [
     # real key merely containing either run of hex is still a finding.
     '''^abcdef0123456789$''',
     '''^0123456789abcdef$''',
+    # The same run doubled, the `[server.signed_urls] secret` of a config
+    # schema test (`crates/config/src/schema/huggingface.rs`).
+    '''^0123456789abcdef0123456789abcdef$''',
+    # Not secrets: `generic-api-key` reads the word after "token" in the Xet
+    # tests (`crates/web/tests/huggingface_xet.rs`) — a route and a Range
+    # header, `v2/reconstructions` and `bytes=0-453863`.
+    '''^v2/reconstructions$''',
+    '''^bytes=[0-9]+-[0-9]*$''',
     # base64 of "extension.vsixmanifest" — the entry key vsce-sign writes into
     # a `.signature.manifest`, asserted literally in `vsx_signature.rs` so the
     # shape stays measured off the real signer. `generic-api-key` reads the

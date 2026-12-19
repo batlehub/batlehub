@@ -75,6 +75,12 @@ pub enum CoreError {
     #[error("Quota exceeded: {0}")]
     QuotaExceeded(String),
 
+    /// The process-wide transfer budget had no permit within its wait
+    /// (RFC 0058 §5.3 L5): a refusal the client retries, never a failure of
+    /// the transfer it would have joined.
+    #[error("Transfer budget saturated: {0}")]
+    TransferBusy(String),
+
     #[error("Invalid version: {0}")]
     InvalidVersion(String),
 

@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: da465e7d5c9f1b73
+sourceHash: 6c64357208153f56
 ---
 
 # Référence de configuration
@@ -369,6 +369,11 @@ Absent, la fonctionnalité est indisponible. Elle est *globale* plutôt que
 propre à chaque registre, parce que la clé est une propriété de l'instance ;
 l'interrupteur qui s'en sert est
 [`signed_downloads`](#registry-signed-downloads), sur chaque registre.
+
+Un registre `huggingface` en mode `proxy` ou `hybrid` en a besoin quel que soit
+son `signed_downloads` : chaque URL de morceau Xet qu'il remet à `hf_xet` est
+signée avec cette clé, donc une configuration avec un tel registre et sans
+`[server.signed_urls]` est refusée au chargement.
 
 ```toml
 [server.signed_urls]
@@ -1179,7 +1184,7 @@ deny_missing_timestamp = false   # true pour refuser les paquets sans horodatage
 | `type` | chaîne | oui | `"github"`, `"forgejo"`, `"gitlab"`, `"npm"`, `"cargo"`, `"nuget"`, `"openvsx"`, `"vscode-marketplace"`, `"goproxy"`, `"maven"`, `"terraform"`, `"rubygems"`, `"composer"`, `"pypi"`, `"conda"`, `"deb"`, `"rpm"`, `"pacman"`, `"jetbrains"`, `"jetbrains-marketplace"`, `"generic"`, `"nodedist"`, `"sdkman"`, `"rustup"`, `"apk"`, `"galaxy"`, `"nix"` |
 | `name` | chaîne | oui | Identifiant unique ; employé dans les chemins d'URL du proxy |
 | `mode` | chaîne | non | `"proxy"` (défaut), `"local"` ou `"hybrid"`. Pris en charge par `cargo`, `npm`, `nuget`, `openvsx`, `vscode-marketplace`, `jetbrains-marketplace`, `goproxy`, `maven`, `terraform`, `rubygems`, `composer`, `pypi`, `conda`, `deb`, `rpm`, `pacman`, `apk`, `galaxy` et `nix`. Voir [les modes de registre](#registry-modes). |
-| `upstreams` | chaîne[] | non | Les URL amont essayées dans l'ordre en cas de défaut de cache ; un 404 de l'une passe à la suivante. Vaut par défaut l'URL intégrée du registre. Obligatoire en mode `hybrid`. |
+| `upstreams` | chaîne[] | non | Les URL amont essayées dans l'ordre en cas de défaut de cache ; un 404 de l'une passe à la suivante. Vaut par défaut l'URL intégrée du registre. Obligatoire en mode `hybrid`, sauf pour un registre `huggingface`, qui vaut le Hub par défaut comme en mode `proxy`. |
 | `index_url` | chaîne | non | Cargo uniquement : l'URL de l'index sparse. Vaut `https://index.crates.io` par défaut. Obligatoire en mode `hybrid` et pour les registres Gitea ou Forgejo auto-hébergés. |
 | `broker_url` | chaîne | non | **sdkman uniquement.** Le courtier de téléchargement, second hôte de l'unique protocole. Vaut `https://broker.sdkman.io` par défaut ; `upstreams` est l'API des candidats (`https://api.sdkman.io/2`). Une URL http(s) absolue ; rejetée sur tout autre type ([RFC 0010](/rfc/0010-toolchain-managers) §4.5). |
 | `metadata_url` | chaîne | non | **godist uniquement.** Le document de publication de Go, lu pour savoir quelles publications et quels fichiers existent, et le `sha256` de chacun. Vaut `https://go.dev/dl/?mode=json&include=all` par défaut ; `upstreams` est l'arborescence des archives (`https://dl.google.com/go`). Une URL http(s) absolue ; rejetée sur tout autre type ([RFC 0048](/rfc/0048-mise-core-toolchains) §4.1). |
@@ -1222,7 +1227,7 @@ publication.
 |------|-------------|
 | `proxy` | Le défaut. BatleHub se contente de transmettre les requêtes aux registres amont. La publication est refusée. |
 | `local` | BatleHub est le registre qui fait autorité. Aucun amont nécessaire. Les clients publient directement sur BatleHub. |
-| `hybrid` | Le local d'abord. Sert directement les paquets publiés localement ; se rabat sur l'amont configuré pour tout ce qui ne l'est pas. Exige `upstreams` (et `index_url` pour Cargo). |
+| `hybrid` | Le local d'abord. Sert directement les paquets publiés localement ; se rabat sur l'amont configuré pour tout ce qui ne l'est pas. Exige `upstreams` (et `index_url` pour Cargo), sauf `huggingface`, dont le défaut est le Hub. |
 
 Publier exige au moins le rôle `user`. Le champ `published_by` est renseigné
 depuis le `user_id` de l'utilisateur authentifié.
@@ -1918,6 +1923,45 @@ pour tous les registres. Un téléchargement à froid est diffusé au client
 pendant sa mise en cache : sa taille ne fait plus la course avec le délai de
 lecture du client ([Cache](/fr/guide/caching#cold-fill)).
 
+**`huggingface`** — mandate les modèles et les jeux de données du Hub Hugging
+Face pour `hf`, `huggingface_hub` et `transformers` (RFC 0058), en mode `proxy`,
+ou en mode `local`, où il héberge les dépôts que publie `hf upload` sans joindre
+aucun Hub ([Publication](/fr/registries/huggingface#publication)), ou en mode `hybrid`,
+où un dépôt créé ici est servi d'ici et tout autre nom depuis le Hub, et où
+créer un nom que le Hub possède demande `huggingface:repo:claim`
+([Hybride](/fr/registries/huggingface#hybride-a-qui-appartient-un-nom)). `max_artifact_size_bytes` est **obligatoire** sur ce type : les
+500 Mio par défaut refusent les poids de presque tous les modèles. Il monte
+jusqu'à 500 Go, le plus gros fichier du Hub : une valeur au-delà de
+`xet_above_bytes` (50 Go par défaut) admet des fichiers que seul un client avec
+`hf_xet` peut télécharger, ce que dit l'avertissement
+`huggingface.xet-only-above-ceiling`. En mode `proxy` et `hybrid`, il demande
+aussi `[server.signed_urls]`, qui signe les URL Xet des fichiers au-delà de
+`xet_above_bytes` ; sans elle, la configuration est refusée au chargement.
+`[registries.huggingface]` décide de ce qui est servi du Hub ; ses clés
+(`repo_types`, `gated`, `private`, `pickle`, `remote_code`, `xet_above_bytes`)
+sont décrites sur la page [Hugging Face Hub](/fr/registries/huggingface#configuration-du-serveur).
+
+```toml
+[[registries]]
+type = "huggingface"
+name = "hf"
+mode = "proxy"                         # upstream defaults to https://huggingface.co
+max_artifact_size_bytes = 50000000000
+
+[registries.huggingface]
+repo_types = ["model", "dataset"]      # default ["model"]
+pickle = "deny"
+```
+
+`[registries.refs]` s'y applique comme à une forge, et `warm_packages` prend
+des entrées `depot@rev` (un nom seul vaut `@main`, un jeu de données s'écrit
+`datasets/org/nom`). Sur un registre `local`, `max_artifact_size_bytes` borne
+aussi un commit : son corps peut se décoder en au plus ¾ de sa longueur en
+fichiers ordinaires, et c'est cette borne qui est comparée à la limite.
+`[registries.versioning] enforce_semver = true` est refusé sur ce type au
+chargement, car ses versions sont des identifiants de commit et il refuserait
+chaque commit ; épinglez les publications par des étiquettes.
+
 ---
 
 **Les champs de `[registries.cache]` :**
@@ -2033,8 +2077,8 @@ demandent aucune configuration.
 | `admin` | chaîne[] | `[]` | Permissions accordées aux admins (hérite de celles des utilisateurs et des anonymes) |
 | `groups` | table | `{}` | Permissions dynamiques par groupe (voir la [section 4](#_4-permissions-reference)) |
 
-**`[registries.refs]` — la résolution de ref d'une forge git (`github`, `gitlab`
-et `forgejo` uniquement ; RFC 0019) :**
+**`[registries.refs]` — la résolution de ref git (`github`, `gitlab`,
+`forgejo` et `huggingface` uniquement ; RFC 0019) :**
 
 | Champ | Type | Défaut | Notes |
 |---|---|---|---|
@@ -2456,7 +2500,11 @@ La comparaison est insensible à la casse et ignore les espaces autour. Elle est
 littérale par ailleurs : `allow = ["MIT"]` ne correspond **pas** à un paquet qui
 déclare `MIT OR Apache-2.0`, parce qu'une expression composée est une autre
 déclaration — l'accepter permettrait à n'importe quel paquet de sortir du
-garde-fou en ajoutant une alternative.
+garde-fou en ajoutant une alternative. La liste de refus lit l'expression
+à l'inverse : une licence qu'elle nomme refuse toute expression `OR` ou `AND`
+qui la contient, donc `deny = ["GPL-3.0"]` refuse `MIT OR GPL-3.0` (une
+licence avec une exception `WITH`, comme `GPL-3.0 WITH GCC-exception-3.1`, est
+une entrée à part).
 
 La règle filtre la licence du paquet lui-même, pas celle de ses dépendances :
 BatleHub ne résout pas de graphe de dépendances, il ne peut donc pas répondre à

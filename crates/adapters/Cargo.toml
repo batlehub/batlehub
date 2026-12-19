@@ -172,6 +172,7 @@ default = [
   "registry-devfile",
   "registry-helm",
   "registry-caffeine",
+  "registry-huggingface",
   "sbom",
   "storage-fs",
   "vuln-scan"
@@ -237,6 +238,8 @@ registry-helm = ["dep:flate2", "dep:tar"]
 # `.tar.gz` repacked on import.
 registry-caffeine = ["dep:zstd", "dep:tar", "dep:flate2"]
 registry-pypi = []
+# The Hugging Face Hub (RFC 0058).
+registry-huggingface = []
 # JetBrains IDE-archive proxy cache. Reuses the generic `PathProxyRegistryClient`
 # (shared with deb/rpm), so it needs no extra dependencies.
 registry-jetbrains = []

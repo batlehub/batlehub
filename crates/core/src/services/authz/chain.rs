@@ -461,6 +461,36 @@ pub async fn holds_anywhere_in_registry(
     false
 }
 
+/// The namespaces of `registry` where `subject` holds `action`, as their
+/// configured prefixes without a trailing `/` or `*`: what `whoami-v2` names
+/// as the caller's `orgs` for `releases:publish` (RFC 0058 §14 q41). A grant
+/// held only at the registry tier names no namespace, so it adds none.
+pub async fn namespaces_holding(
+    hot: &HotConfigLock,
+    registry: &str,
+    subject: &Identity,
+    action: Action,
+) -> Vec<String> {
+    let Some(grants) = hot.read().await.grants.get(registry).cloned() else {
+        return Vec::new();
+    };
+    let subject = crate::entities::Subject::Identity(subject.clone());
+    let mut registry_path = instance_prefix(hot).await;
+    registry_path.push(grants.registry.clone());
+    grants
+        .namespaces
+        .iter()
+        .filter_map(|(prefix, node)| {
+            let mut path = registry_path.clone();
+            path.push(node.clone());
+            crate::entities::resolve(&path, &subject)
+                .holds(action)
+                .then(|| prefix.trim_end_matches(['*', '/']).to_owned())
+        })
+        .filter(|ns| !ns.is_empty())
+        .collect()
+}
+
 /// The instance node, as a one-element path prefix.
 ///
 /// RFC 0015 §4.1's tier above `registry`. Prepended to every resolution so a

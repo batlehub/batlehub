@@ -199,6 +199,51 @@ async fn concurrent_deletes_of_one_key_decrement_the_shared_blob_once() {
     assert!(!router.exists(&c).await.unwrap());
 }
 
+// RFC 0058 §5.3 L4: a key linked onto a held blob is one more reference to
+// it, so deleting the key it came from keeps it; a blob not held, held only by
+// another registry's keys, or held at another size links nothing.
+#[tokio::test]
+async fn link_content_maps_a_key_onto_a_held_blob_with_its_own_reference() {
+    let Some(url) = db_url() else { return };
+    let router = single_backend_router(make_fs("link").await, pool(&url).await);
+    let data = upayload("link-content-shared");
+    let hash = hex::encode(Sha256::digest(&data));
+    let (a, b, c) = (ukey("hf", "a"), ukey("hf", "b"), ukey("hf", "c"));
+
+    let absent = hex::encode(Sha256::digest(upayload("link-content-absent")));
+    assert!(!router.link_content(&b, &absent, 1).await.unwrap());
+    assert!(!router.link_content(&b, "not-a-hash", 1).await.unwrap());
+    assert!(!router.exists(&b).await.unwrap(), "nothing written");
+
+    router
+        .store(&a, data.clone(), StorageMeta::default())
+        .await
+        .unwrap();
+    assert!(!router
+        .link_content(&ukey("other", "b"), &hash, data.len() as u64)
+        .await
+        .unwrap());
+    assert!(!router
+        .link_content(&b, &hash, data.len() as u64 + 1)
+        .await
+        .unwrap());
+    assert!(router
+        .link_content(&b, &hash, data.len() as u64)
+        .await
+        .unwrap());
+    assert_eq!(router.size(&b).await.unwrap(), Some(data.len() as u64));
+
+    router.delete(&a).await.unwrap();
+    let linked = router.retrieve(&b).await.unwrap().expect("b still held");
+    assert_eq!(collect(linked).await, data.as_ref());
+
+    router.delete(&b).await.unwrap();
+    assert!(!router
+        .link_content(&c, &hash, data.len() as u64)
+        .await
+        .unwrap());
+}
+
 #[tokio::test]
 async fn delete_missing_key_is_ok() {
     let Some(url) = db_url() else { return };

@@ -1470,3 +1470,52 @@ async fn a_registry_tier_audit_under_an_estate_wide_block_leaves_that_registry_a
         .blocked_by(&PackageId::new(REG, "left-pad", "1.3.1"))
         .is_none());
 }
+
+/// Lists only a branch tip; answers any commit by SHA, as the Hub does.
+struct TipsOnlyHub;
+
+#[async_trait]
+impl RegistryClient for TipsOnlyHub {
+    fn registry_type(&self) -> &str {
+        "huggingface"
+    }
+    async fn resolve_metadata(&self, pkg: &PackageId) -> Result<PackageMetadata, CoreError> {
+        Ok(PackageMetadata::minimal(
+            pkg.clone(),
+            serde_json::Value::Null,
+        ))
+    }
+    async fn fetch_artifact(&self, _: &PackageId) -> Result<FetchedArtifact, CoreError> {
+        Err(CoreError::NotFound("no bytes in this fake".into()))
+    }
+    async fn list_versions(&self, _: &str) -> Result<Vec<String>, CoreError> {
+        Ok(vec!["tip".into()])
+    }
+}
+
+#[tokio::test]
+async fn a_huggingface_commit_a_branch_moved_past_is_probed_by_sha_and_present() {
+    let (outcome, _) = probe_package(
+        &TipsOnlyHub,
+        RegistryKind::Huggingface,
+        REG,
+        "o/r",
+        &["old".into()],
+    )
+    .await;
+    assert_eq!(outcome, ProbeOutcome::Present);
+}
+
+#[test]
+fn a_huggingface_xet_range_row_is_never_probed() {
+    let row = ArtifactMeta {
+        artifact_key: format!("{REG}/xet:abc/0-1"),
+        registry: REG.into(),
+        package_name: "xet:abc".into(),
+        version: "0-1".into(),
+        size_bytes: None,
+        cached_at: long_ago(),
+        last_accessed_at: long_ago(),
+    };
+    assert_eq!(held_version(RegistryKind::Huggingface, &row), None);
+}

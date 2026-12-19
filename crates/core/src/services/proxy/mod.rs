@@ -1,10 +1,17 @@
 mod cache;
 mod discovery;
+mod huggingface;
+pub use huggingface::{HfCommit, HfPresence, HfWarning};
+mod huggingface_xet;
+mod huggingface_xet_pass;
+pub use huggingface_xet::{XetError, XetToken};
 mod fill;
 pub use fill::{sweep_fills, FillCoordinator, FILL_SWEEP_LEADER_KEY};
 mod attestations;
 pub(crate) mod handle;
 mod passthrough;
+mod range;
+pub use range::ByteRange;
 mod resolve;
 
 pub use discovery::DiscoveryOutcome;

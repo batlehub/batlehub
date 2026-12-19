@@ -544,6 +544,52 @@ impl LocalRegistryBackend for InMemoryLocalRegistry {
             .await
     }
 
+    async fn record_tombstone(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        deleted_by: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let mut map = self.inner.write().await;
+        let versions = map.entry(self.pkg_key(registry, name)).or_default();
+        if versions.contains_key(version) {
+            return Ok(false);
+        }
+        let now = Utc::now();
+        versions.insert(
+            version.to_owned(),
+            Record {
+                pkg: PublishedPackage {
+                    registry: registry.to_owned(),
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                    checksum: String::new(),
+                    yanked: false,
+                    yank_reason: None,
+                    deprecated: false,
+                    deprecation_message: None,
+                    unlisted: false,
+                    index_metadata: serde_json::json!({}),
+                    published_at: now,
+                    published_by: None,
+                    signature_bytes: None,
+                    signature_type: None,
+                    visibility: Default::default(),
+                    retention_keep: false,
+                },
+                status: RecordStatus::Deleted,
+                inserted_at: now,
+                deletion: Some(DeletionMark {
+                    deleted_at: now,
+                    deleted_by: deleted_by.map(str::to_owned),
+                    detail_compacted_at: None,
+                }),
+            },
+        );
+        Ok(true)
+    }
+
     async fn find_tombstone(
         &self,
         registry: &str,

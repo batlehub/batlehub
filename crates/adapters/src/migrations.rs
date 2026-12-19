@@ -333,6 +333,51 @@ pub fn embedded_migrator() -> Migrator {
             "package access stats",
             "../migrations/083_package_access_stats.sql"
         ),
+        mig!(
+            84,
+            "huggingface tree index",
+            "../migrations/084_huggingface_tree_index.sql"
+        ),
+        mig!(
+            85,
+            "huggingface repos",
+            "../migrations/085_huggingface_repos.sql"
+        ),
+        mig!(
+            86,
+            "huggingface cas tokens",
+            "../migrations/086_huggingface_cas_tokens.sql"
+        ),
+        mig!(
+            87,
+            "huggingface file passes",
+            "../migrations/087_huggingface_file_passes.sql"
+        ),
+        mig!(
+            88,
+            "huggingface deleted repositories",
+            "../migrations/088_huggingface_deleted_repos.sql"
+        ),
+        mig!(
+            89,
+            "huggingface file audit",
+            "../migrations/089_huggingface_file_audit.sql"
+        ),
+        mig!(
+            90,
+            "huggingface pass origin",
+            "../migrations/090_huggingface_pass_origin.sql"
+        ),
+        mig!(
+            91,
+            "huggingface trees per repository",
+            "../migrations/091_huggingface_trees_per_repository.sql"
+        ),
+        mig!(
+            92,
+            "huggingface xet chunk hashes",
+            "../migrations/092_huggingface_xet_chunk_hashes.sql"
+        ),
     ])
 }
 

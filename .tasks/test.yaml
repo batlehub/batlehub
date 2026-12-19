@@ -356,6 +356,16 @@ tasks:
     cmds:
       - bash tests/heavy/soak.sh
 
+  test:huggingface-heavy:
+    desc: "Heavy Hugging Face Hub suite (RFC 0058 §6.8 cases 11–34, 36, 37): the real huggingface_hub and hf_xet against the mock Hub (perf/mock-upstream) — large files resumed and joined, a no-store CDN, a 1 000 000-file dataset, the Xet read side, local and hybrid publishing (needs DATABASE_URL + uv; PyPI only). Parts: large many xet local hybrid; HEAVY_HF_BIG_BYTES / HEAVY_HF_XET_HP_BYTES size the files"
+    cmds:
+      - bash tests/heavy/huggingface.sh {{.CLI_ARGS}}
+
+  test:hf-explorer-heavy:
+    desc: "Heavy Hugging Face Explorer suite (RFC 0058 phase 4): two commits of openai-community/gpt2 read through the instance, then the console's package page read in a real browser — one row per commit, short SHA, ref, licence, gated, cached files (needs DATABASE_URL, a browser, ui/node_modules; network to huggingface.co)"
+    cmds:
+      - bash tests/heavy/hf_explorer.sh
+
   test:pypi-heavy:
     desc: "Heavy PyPI integration: `twine upload` then `pip install`, and the PEP 658 `.metadata` sibling pip refuses to do without (needs DATABASE_URL + network)"
     cmds:

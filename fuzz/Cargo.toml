@@ -294,6 +294,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "fuzz_xet_chunk"
+path = "fuzz_targets/fuzz_xet_chunk.rs"
+test = false
+doc = false
+bench = false
+
 # The workspace root's stubs, mirrored: this is a separate workspace, so the
 # root's [patch.crates-io] does not reach it, and without these the fuzz lock
 # carried sqlx-mysql and libsqlite3-sys (RUSTSEC-2026-0459) the root removed.

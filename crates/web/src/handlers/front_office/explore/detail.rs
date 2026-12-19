@@ -388,6 +388,26 @@ pub struct ExploreVersionDto {
     /// `quarantine:read` alike.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan_status: Option<crate::handlers::security::ScanStatusDto>,
+    /// What a `huggingface` registry holds of this commit (RFC 0058 §4.5).
+    /// Absent on every other kind and on an upstream-only row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubCommitDto>,
+}
+
+/// A Hugging Face commit's Explorer columns (RFC 0058 §4.5).
+#[derive(Clone, Serialize, ToSchema)]
+pub struct HubCommitDto {
+    /// The repository was gated on the Hub when this commit was read; null
+    /// when its metadata is no longer in the cache.
+    pub gated: Option<bool>,
+    /// Files of this commit held here.
+    pub cached_files: u64,
+    /// Their total size in bytes, files of unknown size counted as zero.
+    pub cached_bytes: u64,
+    /// The integrity check of the commit's Xet files (§14 q61); absent when
+    /// none was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<super::integrity::IntegrityDto>,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -508,7 +528,12 @@ pub async fn explore_package_detail(
         selected_version,
         subject_version,
         subject_row,
-    } = sort_and_page(versions, &query, versions_per_page);
+    } = sort_and_page(
+        versions,
+        &query,
+        versions_per_page,
+        hub_opening_commit(&hot, kind, registry, name).await,
+    );
 
     let (versions, selected, scan_status_unavailable) = enrich_rows(
         versions,
@@ -522,6 +547,17 @@ pub async fn explore_package_detail(
         &badge_for,
     )
     .await;
+
+    let (mut versions, mut selected) = (versions, selected);
+    if kind == Some(RegistryKind::Huggingface) {
+        hub_columns(
+            &proxy_svc,
+            registry,
+            name,
+            versions.iter_mut().chain(selected.as_mut()),
+        )
+        .await;
+    }
 
     // The row the reader is actually looking at, which is what its links should
     // describe: npm carries `repository` per version, and a package that changed
@@ -664,20 +700,10 @@ async fn held_rows(
     name: &String,
     kind: Option<batlehub_core::entities::RegistryKind>,
 ) -> HeldRows {
-    // Proxied versions from package_statuses
-    let proxied_filter = PackageFilter {
-        readable: vec![],
-        registry: Some(registry.clone()),
-        registries: vec![],
-        name_exact: Some(name.clone()),
-        name_contains: None,
-        blocked_only: false,
-        limit: 500,
-        offset: 0,
-        viewer: None,
-    };
+    // Proxied versions from package_statuses, 500 versions however many
+    // files each holds.
     let (proxied_summaries, upstream_unavailable) =
-        match admin_svc.list_packages(proxied_filter).await {
+        match admin_svc.version_summaries(registry, name, 500).await {
             Ok(summaries) => (summaries, false),
             Err(_) => (vec![], true),
         };
@@ -777,6 +803,7 @@ fn sort_and_page(
     mut versions: Vec<ExploreVersionDto>,
     query: &PackageDetailQuery,
     versions_per_page: u64,
+    first: Option<String>,
 ) -> VersionPage {
     // Sort: stable versions first, then pre-release; within each group newest
     // first.
@@ -800,7 +827,35 @@ fn sort_and_page(
             .cmp(&b.is_prerelease)
             .then_with(|| super::newest_first(&a.version, &b.version))
     });
+    // Commits have no order: the one a ref names leads, so the page opens on it.
+    if let Some(i) = first.and_then(|f| versions.iter().position(|v| v.version == f)) {
+        versions[..=i].rotate_right(1);
+    }
     paginate_versions(versions, query, versions_per_page)
+}
+
+/// RFC 0058 §16.4: the commit a Hugging Face package page opens on — `main`'s,
+/// else the newest-resolved branch's, else the newest-resolved ref's.
+async fn hub_opening_commit(
+    hot: &batlehub_core::services::hot_config::HotConfigLock,
+    kind: Option<RegistryKind>,
+    registry: &str,
+    name: &str,
+) -> Option<String> {
+    if kind != Some(RegistryKind::Huggingface) {
+        return None;
+    }
+    let store = hot.read().await.ref_resolutions.clone()?;
+    // Newest resolution first.
+    let refs = store.list_for_repo(registry, name).await.ok()?;
+    refs.iter()
+        .find(|(r, _)| r == "main")
+        .or_else(|| {
+            refs.iter()
+                .find(|(_, s)| s.kind == batlehub_core::entities::RefKind::Branch)
+        })
+        .or_else(|| refs.first())
+        .map(|(_, s)| s.sha.clone())
 }
 
 /// Fill the page's (and the subject row's) vulnerabilities, licence, badge and
@@ -922,10 +977,42 @@ fn held_version_rows(
     // Track which versions came from local to avoid duplicating proxied entries.
     let local_version_set: std::collections::HashSet<&str> =
         local_versions.iter().map(|v| v.version.as_str()).collect();
+    // Version → index in `versions`, so merging per-file rows stays linear.
+    let mut row_of: HashMap<&str, usize> = HashMap::new();
 
     for summary in &proxied_summaries {
         // Skip versions also present in local (they'll appear as "local").
         if local_version_set.contains(summary.package_id.version.as_str()) {
+            continue;
+        }
+        // A status row is per file on a multi-file kind (a Hugging Face commit,
+        // a Maven version): one version row, a block kept. Every file row
+        // carries the version's counter, so it is taken once, not summed.
+        if let Some(row) = row_of
+            .get(summary.package_id.version.as_str())
+            .and_then(|&i| versions.get_mut(i))
+        {
+            row.download_count = row.download_count.max(Some(summary.access_count));
+            row.download_count_capped |= summary.access_count_capped;
+            // UTC RFC 3339 strings order as the instants they name.
+            let last = summary.last_accessed.map(format_dt);
+            if last > row.last_accessed {
+                row.last_accessed = last;
+            }
+            if let PackageStatus::Blocked {
+                reason,
+                blocked_by,
+                blocked_at,
+            } = &summary.status
+            {
+                if matches!(row.firewall, FirewallDto::Clear) {
+                    row.firewall = FirewallDto::Blocked {
+                        reason: reason.clone(),
+                        blocked_by: blocked_by.clone(),
+                        blocked_at: blocked_at.to_rfc3339(),
+                    };
+                }
+            }
             continue;
         }
         let firewall = match &summary.status {
@@ -940,6 +1027,7 @@ fn held_version_rows(
                 blocked_at: blocked_at.to_rfc3339(),
             },
         };
+        row_of.insert(summary.package_id.version.as_str(), versions.len());
         versions.push(ExploreVersionDto {
             readme: readme_state(&summary.package_id.version),
             // Every version in this list is one this instance has pulled
@@ -974,6 +1062,7 @@ fn held_version_rows(
             deprecated: false,
             deprecation_message: None,
             unlisted: false,
+            hub: None,
         });
     }
 
@@ -1024,6 +1113,7 @@ fn held_version_rows(
             deprecated: pkg.deprecated,
             deprecation_message: pkg.deprecation_message,
             unlisted: pkg.unlisted,
+            hub: None,
         });
     }
 
@@ -1098,6 +1188,7 @@ fn merge_upstream_rows(
                 deprecated: candidate.deprecated.is_some(),
                 deprecation_message: candidate.deprecated.clone(),
                 unlisted: false,
+                hub: None,
             }
         })
         .collect();
@@ -1268,7 +1359,7 @@ fn paginate_versions(
 /// Both answer `404`, never `403`: a 403 confirms the package exists, which is
 /// the fact a non-public package is trying not to disclose. Denied and absent
 /// look identical from outside.
-async fn enforce_detail_gates(
+pub(super) async fn enforce_detail_gates(
     // The lock, passed rather than taken from `local_svc.hot`.
     //
     // They are not always the same lock: `cli/tests/integration.rs` builds one
@@ -1605,6 +1696,52 @@ async fn enrich_page(
             .and_then(|f| f.get(&row.version))
             .and_then(|f| f.license.clone());
         row.sbom = sbom_state_for(sbom_svc, facts.as_ref(), &row.version);
+    }
+}
+
+/// RFC 0058 §4.5: a Hugging Face commit's licence, gated flag and cached
+/// size — one artifact-meta read for the package, one metadata cache read
+/// per row, nothing upstream.
+async fn hub_columns<'a>(
+    proxy_svc: &ProxyService,
+    registry: &str,
+    name: &str,
+    rows: impl Iterator<Item = &'a mut ExploreVersionDto>,
+) {
+    let mut held: HashMap<String, (u64, u64)> = HashMap::new();
+    let artifacts = proxy_svc
+        .artifact_meta
+        .list_package_artifacts(registry, name)
+        .await
+        .unwrap_or_default();
+    for artifact in artifacts {
+        let (files, bytes) = held.entry(artifact.version).or_default();
+        *files += 1;
+        *bytes = bytes.saturating_add(artifact.size_bytes.unwrap_or(0));
+    }
+    let checks = super::integrity::rows(&proxy_svc.hot, registry, &[name.to_owned()]).await;
+    let integrity = super::integrity::badges_by(&checks, |r| r.origin.commit.clone());
+    for row in rows {
+        if row.source == "upstream" {
+            continue;
+        }
+        // The commit's own metadata, where the client put the model card's
+        // licence and the repository's `gated` flag (phase 2).
+        let extra = proxy_svc
+            .cached_metadata_for(&PackageId::new(registry, name, &row.version))
+            .await
+            .map(|m| m.extra);
+        let field = |key: &str| extra.as_ref().and_then(|e| e.get(key)).cloned();
+        if row.license.is_none() {
+            row.license = field("license").and_then(|l| l.as_str().map(str::to_owned));
+        }
+        let (cached_files, cached_bytes) = held.get(&row.version).copied().unwrap_or_default();
+        row.hub = Some(HubCommitDto {
+            gated: field("gated").and_then(|g| g.as_bool()),
+            cached_files,
+            cached_bytes,
+            integrity: integrity.get(&row.version).cloned(),
+        });
     }
 }
 

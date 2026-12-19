@@ -75,6 +75,13 @@ pub mod air_gap;
 
 #[cfg(feature = "db-postgres")]
 pub mod housekeeping;
+
+#[cfg(feature = "db-postgres")]
+pub mod huggingface;
+#[cfg(feature = "db-postgres")]
+mod huggingface_hosted;
+#[cfg(feature = "db-postgres")]
+pub use huggingface::PgHuggingfaceRepoStore;
 pub mod release_import;
 
 // ── Domain subfolders, mirroring `batlehub_core::ports`'s auth/governance/ops/storage split ──
@@ -129,7 +136,7 @@ pub use ops::quota::PgQuotaRepository;
 pub use packages::PgPackageRepository;
 
 #[cfg(feature = "db-postgres")]
-pub use packages::audit_trail::PgAdvisoryLeader;
+pub use packages::audit_trail::{lead_once, PgAdvisoryLeader};
 
 pub use ops::upstream_status::PgUpstreamStatusStore;
 #[cfg(feature = "db-postgres")]

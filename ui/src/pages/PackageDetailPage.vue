@@ -3,7 +3,7 @@ import { useI18n } from "vue-i18n";
 import { ref, computed, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { exploreForgeRefs, getUpstreamStatus, listRegistries } from "@/client/sdk.gen";
-import type { RegistryInfo } from "@/client/types.gen";
+import type { ForgeRefDto, RegistryInfo } from "@/client/types.gen";
 import { useAuth } from "@/composables/useAuth";
 import ReadmePanel from "@/components/package/ReadmePanel.vue";
 import ScanBadge from "@/components/package/ScanBadge.vue";
@@ -231,20 +231,31 @@ watch([registry, name, canReadUpstream], loadUpstreamStatus, { immediate: true }
  * answer puts the short SHA beside each version row that names a ref.
  */
 const refShas = ref<Record<string, string>>({});
-const FORGE_TYPES = new Set(["github", "gitlab", "forgejo"]);
+/** RFC 0058 §4.5: on the Hub a version is a commit; the refs that resolved to it. */
+const commitRefs = ref<Record<string, ForgeRefDto[]>>({});
+const REF_TYPES = new Set(["github", "gitlab", "forgejo", "huggingface"]);
 async function loadRefShas() {
   refShas.value = {};
-  if (!registryType.value || !FORGE_TYPES.has(registryType.value)) return;
+  commitRefs.value = {};
+  if (!registryType.value || !REF_TYPES.has(registryType.value)) return;
   try {
     const { data } = await exploreForgeRefs({
       path: { registry: registry.value, name: name.value },
     });
     if (!data) return;
     const map: Record<string, string> = {};
-    for (const r of data.refs ?? []) map[r.git_ref] = r.sha;
+    const bySha: Record<string, ForgeRefDto[]> = {};
+    for (const r of data.refs ?? []) {
+      map[r.git_ref] = r.sha;
+      const refs = bySha[r.sha] ?? [];
+      refs.push(r);
+      bySha[r.sha] = refs;
+    }
     refShas.value = map;
+    commitRefs.value = bySha;
   } catch {
     refShas.value = {};
+    commitRefs.value = {};
   }
 }
 watch([registry, name, registryType], loadRefShas, { immediate: true });
@@ -458,6 +469,8 @@ const { stopped: pollStopped, restart: restartPoll } = usePoll(
             :version-page="versionPage"
             :version-total-pages="versionTotalPages"
             :ref-shas="refShas"
+            :commit-refs="commitRefs"
+            :hub="registryType === 'huggingface'"
             :scan-unavailable="data.scan_status_unavailable === true"
             @toggle-prereleases="togglePrereleases()"
             @filter="filterVersions"

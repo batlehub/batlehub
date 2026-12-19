@@ -332,6 +332,8 @@ pub fn render_registry(
             // whose own store dir differs refuses the cache outright.
             "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 30\n".to_owned(),
         ),
+        // No synthesised huggingface listing until its air-gap RFC (RFC 0058 §14 q9).
+        (RegistryKind::Huggingface, _) => return None,
         _ => return None,
     };
     Some(VersionDocument {
@@ -678,6 +680,8 @@ pub fn render(
         // an air-gapped instance carries in the bundle, never from proxy-cache
         // `meta:` entries, so there is nothing to synthesise (RFC 0055 §6.1).
         (RegistryKind::Caffeine, _) => return None,
+        // No synthesised huggingface listing until its air-gap RFC (RFC 0058 §14 q9).
+        (RegistryKind::Huggingface, _) => return None,
         _ => return None,
     };
     Some(VersionDocument {
@@ -717,6 +721,8 @@ pub fn render_release(
             }
             (gitlab_release(owner_repo, tag, &links, base), links.len())
         }
+        // No synthesised huggingface listing until its air-gap RFC (RFC 0058 §14 q9).
+        RegistryKind::Huggingface => return None,
         _ => return None,
     };
     let mut doc = VersionDocument::json(doc);
@@ -747,6 +753,8 @@ pub fn render_artifact_document(
             doc.synthesised = Some(1);
             Some(doc)
         }
+        // No synthesised huggingface listing until its air-gap RFC (RFC 0058 §14 q9).
+        RegistryKind::Huggingface => None,
         _ => None,
     }
 }

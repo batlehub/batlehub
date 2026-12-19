@@ -670,6 +670,14 @@ impl ImportCtx<'_> {
                 entry.key, entry.registry
             ));
         }
+        if let Some(why) = self
+            .kinds
+            .get(&entry.registry)
+            .and_then(|t| t.parse().ok())
+            .and_then(|kind| batlehub_core::services::bundle::unbundlable(kind, &entry.registry))
+        {
+            return Some(format!("{}: {why}", entry.key));
+        }
         if let (Some(name), Some(version)) = (&entry.package_name, &entry.version) {
             if let Err(e) = batlehub_core::services::validate_coordinate(name, version, None) {
                 return Some(format!("{}: {e}", entry.key));

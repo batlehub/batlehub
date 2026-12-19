@@ -5,11 +5,12 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { RefreshCw } from "@lucide/vue";
 
-import { listRegistries, listScans, rescanVerdict } from "@/client/sdk.gen";
-import type { ScanJobRow, ScanQueuePage } from "@/client/types.gen";
+import { listIntegrity, listRegistries, listScans, rescanVerdict } from "@/client/sdk.gen";
+import type { IntegrityPassRow, ScanJobRow, ScanQueuePage } from "@/client/types.gen";
+import IntegrityBadge from "@/components/package/IntegrityBadge.vue";
 import ScanBadge from "@/components/package/ScanBadge.vue";
 import { usePoll } from "@/composables/usePoll";
-import { formatDate, formatRelative } from "@/lib/format";
+import { formatBytes, formatDate, formatRelative } from "@/lib/format";
 import { PageHeader } from "@/components/ui/page-header";
 import { AsyncState } from "@/components/ui/async-state";
 import { Alert } from "@/components/ui/alert";
@@ -41,7 +42,7 @@ const route = useRoute();
 const router = useRouter();
 
 const PER_PAGE = 50;
-const TABS = ["queue", "failures"] as const;
+const TABS = ["queue", "failures", "integrity"] as const;
 type Tab = (typeof TABS)[number];
 
 const activeTab = computed<Tab>({
@@ -63,6 +64,12 @@ const queuePage = ref(0);
 const failPage = ref(0);
 const queue = ref<ScanQueuePage | null>(null);
 const failures = ref<ScanQueuePage | null>(null);
+/** RFC 0058 §4.5: Hugging Face Xet files being checked, or failed this week. */
+const integrity = ref<IntegrityPassRow[] | null>(null);
+/** Bytes per second of each running check, from the last two reads. */
+const integrityRate = ref<Record<string, number>>({});
+/** Per stage, the read at which its progress last moved. */
+let integrityLast: Record<string, { at: number; hashed: number }> = {};
 const loading = ref(false);
 const loadError = ref<string | null>(null);
 const announcement = ref("");
@@ -95,14 +102,62 @@ async function fetchPage(state: string | undefined, page: number): Promise<ScanQ
   return data;
 }
 
-/** Both lists, so both tab counts are right whichever tab is open. Throws for the poll. */
+const integrityKey = (r: IntegrityPassRow) => `${r.registry}/${r.repository}@${r.commit}/${r.file}`;
+const integrityRunning = (r: IntegrityPassRow) => r.state === "verifying" || r.state === "auditing";
+
+async function fetchIntegrity(): Promise<IntegrityPassRow[]> {
+  const { data, error, response } = await listIntegrity({
+    query: { registry: registry.value || undefined },
+  });
+  if (error || !data) {
+    const status = response ? `${response.status} ${response.statusText}`.trim() : "—";
+    throw Object.assign(new Error(t("adminScans.loadError", { status })), { response });
+  }
+  return data.items;
+}
+
+/**
+ * A check's rate is its progress between the two reads where it moved, over
+ * the time between them: a pass checkpoints less often than the page polls,
+ * so the reads in between see no progress. A restarted stage reads none.
+ */
+function rateIntegrity(rows: IntegrityPassRow[]) {
+  const at = Date.now();
+  const last: typeof integrityLast = {};
+  const rates: Record<string, number> = {};
+  for (const r of rows.filter(integrityRunning)) {
+    const k = `${integrityKey(r)}:${r.state}`;
+    const before = integrityLast[k];
+    if (before && r.hashed_bytes === before.hashed) {
+      last[k] = before;
+      const kept = integrityRate.value[integrityKey(r)];
+      if (kept !== undefined) rates[integrityKey(r)] = kept;
+      continue;
+    }
+    last[k] = { at, hashed: r.hashed_bytes };
+    const secs = before ? (at - before.at) / 1000 : 0;
+    if (before && secs > 0 && r.hashed_bytes > before.hashed) {
+      rates[integrityKey(r)] = (r.hashed_bytes - before.hashed) / secs;
+    }
+  }
+  integrityLast = last;
+  integrityRate.value = rates;
+}
+
+const percent = (r: IntegrityPassRow) =>
+  r.size > 0 ? Math.min(100, Math.floor((r.hashed_bytes * 100) / r.size)) : 0;
+
+/** Every list, so every tab count is right whichever tab is open. Throws for the poll. */
 async function refresh() {
-  const [q, f] = await Promise.all([
+  const [q, f, i] = await Promise.all([
     fetchPage(queueState.value || undefined, queuePage.value),
     fetchPage("failed", failPage.value),
+    fetchIntegrity(),
   ]);
   queue.value = q;
   failures.value = f;
+  rateIntegrity(i);
+  integrity.value = i;
   loadError.value = null;
 }
 
@@ -117,8 +172,11 @@ async function load() {
   }
 }
 
-// §4.2: poll only while the queue shows a queued or scanning row.
-const transient = computed(() => (queue.value?.items.length ?? 0) > 0);
+// §4.2: poll only while the queue shows a queued or scanning row, or a
+// file's integrity check runs (RFC 0058 §4.5).
+const transient = computed(
+  () => (queue.value?.items.length ?? 0) > 0 || (integrity.value ?? []).some(integrityRunning),
+);
 const { stopped, restart } = usePoll(refresh, transient);
 
 function onRefresh() {
@@ -209,6 +267,9 @@ onMounted(async () => {
         }}</TabsTrigger>
         <TabsTrigger value="failures">{{
           t("adminScans.failuresTab", { n: failures?.total ?? 0 })
+        }}</TabsTrigger>
+        <TabsTrigger value="integrity">{{
+          t("adminScans.integrityTab", { n: integrity?.length ?? 0 })
         }}</TabsTrigger>
       </TabsList>
 
@@ -324,6 +385,64 @@ onMounted(async () => {
             v-model:page="failPage"
             :total-pages="totalPages(failures)"
           />
+        </AsyncState>
+      </TabsContent>
+
+      <TabsContent value="integrity" class="space-y-4">
+        <p class="text-sm text-muted-foreground">{{ t("adminScans.integrityIntro") }}</p>
+        <AsyncState
+          :loading="loading && !integrity"
+          :empty="!!integrity && integrity.length === 0"
+          :empty-message="t('adminScans.integrityEmpty')"
+        >
+          <Card>
+            <CardContent class="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{{ t("adminScans.integrityFile") }}</TableHead>
+                    <TableHead>{{ t("adminScans.integrityCommit") }}</TableHead>
+                    <TableHead>{{ t("adminScans.state") }}</TableHead>
+                    <TableHead>{{ t("adminScans.integrityRate") }}</TableHead>
+                    <TableHead>{{ t("adminScans.since") }}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow
+                    v-for="row in integrity ?? []"
+                    :key="integrityKey(row)"
+                    data-testid="integrity-row"
+                  >
+                    <TableCell class="font-mono text-xs [overflow-wrap:anywhere]">
+                      {{ row.registry }}/{{ row.repository }} · {{ row.file }}
+                    </TableCell>
+                    <TableCell class="font-mono text-xs" :title="row.commit">{{
+                      row.commit.slice(0, 7)
+                    }}</TableCell>
+                    <TableCell>
+                      <IntegrityBadge
+                        :integrity="{
+                          state: row.state,
+                          file: row.file,
+                          progress: integrityRunning(row) ? percent(row) : undefined,
+                        }"
+                      />
+                    </TableCell>
+                    <TableCell class="tabular-nums">{{
+                      integrityRate[integrityKey(row)] !== undefined
+                        ? t("adminScans.integrityPerSecond", {
+                            size: formatBytes(integrityRate[integrityKey(row)]),
+                          })
+                        : "—"
+                    }}</TableCell>
+                    <TableCell :title="formatDate(row.updated_at)">{{
+                      formatRelative(row.updated_at)
+                    }}</TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
         </AsyncState>
       </TabsContent>
     </Tabs>

@@ -31,6 +31,12 @@ roles = ["proxy"]
 # or it advertises `http://` URLs inside documents Terraform fetched over TLS.
 trusted_proxies = ["127.0.0.1/32"]
 
+# RFC 0058 §4.3: a huggingface registry that reads the Hub signs its xorb
+# URLs with this key. A throwaway literal, as config.quarantine.toml's: the
+# server it configures lives for one run.
+[server.signed_urls]
+secret = "heavy-xet-url-signing-secret-not-a-real-key-0123456789"
+
 [database]
 type = "postgresql"
 url = "${DATABASE_URL}"
@@ -60,6 +66,18 @@ user_id = "ci-admin"
 value = "cw-aw-denied-token"
 role = "user"
 user_id = "cw-aw-denied"
+
+# RFC 0058 phase 6, the `huggingface` phase's hybrid registry: a publisher
+# without huggingface:repo:claim, and the one caller holding it.
+[[auth.tokens]]
+value = "cw-hf-publisher-token"
+role = "user"
+user_id = "cw-hf-publisher"
+
+[[auth.tokens]]
+value = "cw-hf-claimer-token"
+role = "user"
+user_id = "cw-hf-claimer"
 
 [storage]
 type = "filesystem"
@@ -814,3 +832,132 @@ admin = ["*"]
 [registries.git]
 enabled = true
 repos = ["rust-lang/cfg-if"]
+
+# ── RFC 0058 phase 1: Hugging Face Hub, the `huggingface` phase ──────────────
+#
+# Three registries on huggingface.co, anonymous upstream (the phase reads only
+# public repositories, and a gated one's `revision` answers without a token):
+# `hf` at the kind's defaults (gated and private refused, `main` warned) with
+# pickle refused, `hf-allow` whose allowlist leaves `openai-community`
+# out (case 4), and `hf-oc` whose allowlist names only `openai-community/*`,
+# which the legacy `gpt2` canonicalises into (case 9). 1 GB per file: case 5's
+# `model.safetensors` is 548 MB.
+[[registries]]
+type = "huggingface"
+name = "hf-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.cache]
+max_size_bytes = 10000000000
+
+# No `[registries.security]` here, so `pickle` would default to `warn`; case 5
+# is the refusal. Datasets served for case 10.
+[registries.huggingface]
+pickle = "deny"
+repo_types = ["model", "dataset"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries]]
+type = "huggingface"
+name = "hf-allow-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.cache]
+max_size_bytes = 10000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries.rules]]
+kind = "package_allowlist"
+packages = ["hf-internal-testing/*"]
+
+[[registries]]
+type = "huggingface"
+name = "hf-oc-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.cache]
+max_size_bytes = 10000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[[registries.rules]]
+kind = "package_allowlist"
+packages = ["openai-community/*"]
+
+# ── RFC 0058 phase 7: `hf-xet`, the Xet read side against the real Hub ────────
+#
+# `xet_above_bytes` lowered under `hf-internal-testing/tiny-random-gpt2`'s
+# `model.safetensors` (453 864 B, Xet-backed on the Hub), so a real `hf_xet`
+# reconstructs it from this instance — token, reconstruction, xorb ranges —
+# as it would a file above the 50 GB default. Lowered here only.
+[[registries]]
+type = "huggingface"
+name = "hf-xet-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.huggingface]
+xet_above_bytes = 100000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+# ── RFC 0058 phase 6: `hf-hyb`, hybrid over the real Hub ──────────────────────
+#
+# No `upstreams` (the Hub by default) and no upstream token: the Hub answers a
+# name it does not have `401`, and `whoami-v2` cannot vouch for an absent
+# token, so only the claim creates a new name here (§16.6).
+[[registries]]
+type = "huggingface"
+name = "hf-hyb-${HEAVY_RUN}"
+mode = "hybrid"
+max_artifact_size_bytes = 1000000000
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+
+[registries.grants]
+"user:cw-hf-claimer" = ["releases:read", "releases:list", "huggingface:repo:claim"]
+
+# ── RFC 0058 phase 4: `hf-stale`, cases 8 and 10 ──────────────────────────────
+#
+# Case 8 cuts this registry's egress by a reload pointing `upstreams` at a
+# closed port, so the other three keep the Hub. The branch TTL is the floor,
+# so the ref is past it by the time the cut client asks. Its `repo_types` is
+# the default `["model"]`: case 10's refusal, with no allowlist to refuse first.
+[[registries]]
+type = "huggingface"
+name = "hf-stale-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 1000000000
+
+[registries.refs]
+branch_ttl_secs = 10
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]

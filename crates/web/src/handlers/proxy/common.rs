@@ -612,6 +612,19 @@ pub async fn proxy_stream(
         user_agent: net.user_agent,
     };
     let response = svc.handle(req).await.map_err(AppError::from)?;
+    proxy_answer(&svc, coordinate, &identity, response, content_type).await
+}
+
+/// The HTTP answer for what [`ProxyService::handle`] returned for
+/// `coordinate`: [`proxy_stream`]'s second half, shared with the
+/// huggingface handler's ranged read (RFC 0058 §5.3 L3).
+pub(crate) async fn proxy_answer(
+    svc: &ProxyService,
+    coordinate: PackageId,
+    identity: &batlehub_core::entities::Identity,
+    response: ProxyResponse,
+    content_type: Option<&str>,
+) -> Result<HttpResponse, AppError> {
     // RFC 0018 §4.2: a `warned` artifact is the same bytes with the verdict's
     // headers on them.
     let (response, warned) = match response {
@@ -625,13 +638,12 @@ pub async fn proxy_stream(
         ProxyResponse::Denied {
             verdict: Some(verdict),
             ..
-        } => Ok(crate::handlers::security::hold_http_response(
-            &svc,
-            &coordinate,
-            &identity,
-            &verdict,
-        )
-        .await),
+        } => {
+            Ok(
+                crate::handlers::security::hold_http_response(svc, &coordinate, identity, &verdict)
+                    .await,
+            )
+        }
         ProxyResponse::Denied {
             reason, credential, ..
         } => Err(AppError {
@@ -683,7 +695,7 @@ pub async fn proxy_stream(
 
 /// RFC 0019 §4.2 *Response headers*: which kind of ref was asked for and which
 /// commit answered. Spelled like the existing `X-BatleHub-Cache`.
-fn forge_ref_headers(
+pub(crate) fn forge_ref_headers(
     builder: &mut actix_web::HttpResponseBuilder,
     resolved: &batlehub_core::entities::ResolvedRef,
 ) {

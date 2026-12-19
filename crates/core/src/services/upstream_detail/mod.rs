@@ -203,7 +203,9 @@ pub fn listing_carries_readmes(kind: RegistryKind) -> bool {
         // A version list and nothing else (RFC 0043).
         | RegistryKind::MiseVersions
         // Local only: no upstream listing at all (RFC 0055).
-        | RegistryKind::Caffeine => false,
+        | RegistryKind::Caffeine
+        // The model card is its own file, `README.md` at the commit (RFC 0058).
+        | RegistryKind::Huggingface => false,
     }
 }
 
@@ -274,7 +276,9 @@ pub fn listing_carries_links(kind: RegistryKind) -> bool {
         // `release_url` is a release page per version, not the project's.
         | RegistryKind::MiseVersions
         // Local only: no upstream listing at all (RFC 0055).
-        | RegistryKind::Caffeine => false,
+        | RegistryKind::Caffeine
+        // `list_versions` names commits and nothing else.
+        | RegistryKind::Huggingface => false,
     }
 }
 

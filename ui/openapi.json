@@ -1929,6 +1929,46 @@
         ]
       }
     },
+    "/api/v1/admin/integrity": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "The integrity checks of Hugging Face Xet files (RFC 0058 §4.5). The\npermission of `/admin/scans`: `quarantine:read` at the instance tier, then\nonly registries where the caller holds it, each row re-checked at its\nnamespace.",
+        "operationId": "list_integrity",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "query",
+            "description": "Only this registry. A filter, not a scope: one the caller may not\nread answers an empty list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The running and recently failed checks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrityPassList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`quarantine:read` at the instance tier required"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/ip-blocks": {
       "get": {
         "tags": [
@@ -7729,7 +7769,7 @@
             "description": "`catalogue:browse` required on the registry"
           },
           "404": {
-            "description": "Not a forge registry"
+            "description": "Not a forge registry, or a repository the caller may not read"
           }
         },
         "security": [
@@ -10165,6 +10205,363 @@
         }
       }
     },
+    "/proxy/{registry}/_upload": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A multipart upload's completion (§5.6 P2): every part listed with its\nETag, the digest checked against the `oid`, the object promoted to its\ncontent key. Idempotent: a retry after success answers `200`.",
+        "operationId": "hf_upload_complete",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "The upload token the batch issued",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`{oid, parts: [{partNumber, etag}]}`",
+          "content": {
+            "application/vnd.git-lfs+json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Assembled, verified and promoted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Parts missing, out of order, or with another ETag"
+          },
+          "404": {
+            "description": "Unknown or expired token"
+          },
+          "422": {
+            "description": "The bytes are not the declared `oid`; nothing was kept"
+          },
+          "503": {
+            "description": "A part or completion of this token is in flight; `Retry-After`"
+          }
+        }
+      }
+    },
+    "/proxy/{registry}/_upload/{part}": {
+      "put": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One part, to segment `part − 1` of the token's staging key (§5.6 P1).\nThe token, the part number and `Content-Length` are checked before any\nbyte is read; one transfer-budget permit is held while it is received.\nThe `basic` transfer is this request alone: its one part completes it.",
+        "operationId": "hf_upload_part",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "part",
+            "in": "path",
+            "description": "The part, from 1",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "The upload token the batch issued",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "8 MiB, the last part the remainder",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Received, or a `basic` upload's one part sent again after it completed; `ETag` names the part in the completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A part number or `Content-Length` this upload does not have"
+          },
+          "404": {
+            "description": "Unknown or expired token"
+          },
+          "409": {
+            "description": "A multipart upload is complete, or a part arrived before the one expected"
+          },
+          "411": {
+            "description": "No `Content-Length`, or chunked"
+          },
+          "422": {
+            "description": "One part only, and its bytes are not the declared `oid`"
+          },
+          "503": {
+            "description": "Another part of this token is in flight, or the transfer budget is full; `Retry-After`"
+          }
+        }
+      }
+    },
+    "/proxy/{registry}/_xet/v1/reconstructions/{file_hash}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "The v1 reconstruction API: `404`, so `hf_xet` stays on v2.",
+        "operationId": "hf_xet_reconstruction_v1",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_hash",
+            "in": "path",
+            "description": "The file's Xet hash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "Only v2 is served"
+          }
+        }
+      }
+    },
+    "/proxy/{registry}/_xet/v2/reconstructions/{file_hash}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One block of a file's reconstruction, for the holder of a CAS token.",
+        "operationId": "hf_xet_reconstruction",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_hash",
+            "in": "path",
+            "description": "The file's Xet hash, 64 hex",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reconstruction of the asked block, every xorb URL on this instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A `Range` other than `bytes=S-E`"
+          },
+          "401": {
+            "description": "No CAS token, or an expired one"
+          },
+          "403": {
+            "description": "Out of the token's scope, refused by the registry's policy, or served over HTTP; never `404`, which pins the client to v1"
+          },
+          "416": {
+            "description": "The block starts past the end of the file"
+          },
+          "503": {
+            "description": "The commit's tree is being indexed; `Retry-After`"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/_xet/xorbs/{xorb}/{start}-{end}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One xorb range a reconstruction handed out, from the range cache.",
+        "operationId": "hf_xet_xorb",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "xorb",
+            "in": "path",
+            "description": "The xorb's hash, 64 hex",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "path",
+            "description": "First byte of the range in the xorb",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "end",
+            "in": "path",
+            "description": "Last byte of the range in the xorb",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "The CAS token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exp",
+            "in": "query",
+            "description": "The URL's expiry, seconds",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "sig",
+            "in": "query",
+            "description": "This instance's signature of the URL",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "description": "On a range of a file's final block: the file whose verification it waits for",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "206": {
+            "description": "The range, every chunk checked; `Content-Range`",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not signed here, expired, or the upstream URL expired: ask the reconstruction again"
+          },
+          "416": {
+            "description": "`Range` outside the signed range"
+          },
+          "502": {
+            "description": "Upstream sent a malformed range (nothing was stored), or the file does not hash to its published SHA-256"
+          },
+          "503": {
+            "description": "The transfer budget is full, or the file is still being verified after 240 s; `Retry-After`"
+          }
+        }
+      }
+    },
     "/proxy/{registry}/api/-/namespace/create": {
       "post": {
         "tags": [
@@ -10772,6 +11169,130 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/repos/create": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Create a repository, with its initial commit on `main`.",
+        "operationId": "hf_create_repo",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HfCreateRepo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created; `url` is the repository's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfRepoUrl"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No organisation, or `create_pr`"
+          },
+          "403": {
+            "description": "No `releases:publish` on the name, a type the registry does not serve, or (hybrid) a name the Hub has without `huggingface:repo:claim`"
+          },
+          "405": {
+            "description": "A proxy registry"
+          },
+          "409": {
+            "description": "The repository exists; `url` names it, as `create_repo(exist_ok=True)` reads it"
+          },
+          "410": {
+            "description": "The name was deleted here (RFC 0016) and is spent for good"
+          },
+          "503": {
+            "description": "Hybrid: the Hub cannot tell whether it has the name, and the caller holds no `huggingface:repo:claim`"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/repos/delete": {
+      "delete": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Delete a repository created here, whole (RFC 0016, RFC 0058 §5.7): the\nsame deletion as the admin bulk delete of `<name>@*`, so its name stays\nspent, a hybrid registry never asks the Hub for it, and its content is\nleft to the unreferenced sweep.",
+        "operationId": "hf_delete_repo",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HfDeleteRepo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Deleted; the name can never be created again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No organisation"
+          },
+          "403": {
+            "description": "No `releases:delete` on the name, not an owner of it, or (hybrid) a name the Hub owns"
+          },
+          "404": {
+            "description": "No such repository, or deleted already (`X-Error-Code: RepoNotFound`)"
+          },
+          "405": {
+            "description": "A proxy registry"
           }
         },
         "security": [
@@ -12241,6 +12762,69 @@
         ]
       }
     },
+    "/proxy/{registry}/api/validate-yaml": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Check a model card's front matter, as `create_commit` asks before any\nupload of a commit holding `README.md`. Reads and writes nothing of a\nrepository; a `local` registry only, like every write.",
+        "operationId": "hf_validate_yaml",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HfValidateYaml"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The front matter is a mapping, or absent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfYamlVerdict"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "It is not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfYamlVerdict"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A proxy registry"
+          },
+          "413": {
+            "description": "A card above 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/api/version": {
       "get": {
         "tags": [
@@ -12275,6 +12859,46 @@
             "description": "Unknown or non-extension registry"
           }
         }
+      }
+    },
+    "/proxy/{registry}/api/whoami-v2": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "The caller's identity on this instance, as `hf auth whoami` reads it.",
+        "operationId": "hf_whoami",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller, and the namespaces it may publish to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfWhoami"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No instance token"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
       }
     },
     "/proxy/{registry}/api/{namespace}": {
@@ -12526,6 +13150,1138 @@
           },
           "404": {
             "description": "No such file"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A repository's `revision` document at `main` (the Hub's `model_info`\nwithout a revision).",
+        "operationId": "hf_info",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's document at `main`, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/branch/{branch}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Create a branch, at `startingPoint` or `main`.",
+        "operationId": "hf_create_branch",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "path",
+            "description": "The branch, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`{\"startingPoint\": rev}`, optional",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a valid ref name, or `create_pr`"
+          },
+          "403": {
+            "description": "No `releases:publish` on the repository"
+          },
+          "404": {
+            "description": "No such repository or starting point"
+          },
+          "405": {
+            "description": "A proxy registry"
+          },
+          "409": {
+            "description": "The name is a branch or a tag already"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/commit/{rev}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Commit to a branch of a hosted repository.",
+        "operationId": "hf_commit",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "The branch, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "A `header` line, then `file`, `lfsFile`, `deletedFile` and `deletedFolder` lines",
+          "content": {
+            "application/x-ndjson": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Committed, or this very commit sent again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfCommitAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed line, a bad path, no operation after the header, a tag or commit id as `rev`, or `create_pr`"
+          },
+          "403": {
+            "description": "No `releases:publish`, a path the policy refuses, an `lfsFile` not uploaded by the caller nor readable, or the quota"
+          },
+          "404": {
+            "description": "No such repository or branch"
+          },
+          "405": {
+            "description": "A proxy registry"
+          },
+          "409": {
+            "description": "A spent name, or an object's content gone"
+          },
+          "411": {
+            "description": "No Content-Length"
+          },
+          "412": {
+            "description": "`parentCommit` is not the branch's head"
+          },
+          "413": {
+            "description": "A line above 1.5 MiB, a path above 1 024 bytes, more than 100 000 operations or directories, or more than 1 GiB of regular files"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/paths-info/{rev}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "The entries of some paths of a commit (a form body, `paths` repeated).",
+        "operationId": "hf_paths_info",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`paths=…` repeated, at most 1 000; `expand`",
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The Hub's entries, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpstreamDocument"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 1 000 paths, or traversal in one"
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "413": {
+            "description": "Body above 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/preupload/{rev}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Each file's upload mode, or the refusal of a path the registry would\nnever serve (`path_allow`, `pickle`, `remote_code`).",
+        "operationId": "hf_preupload",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "The branch, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`{files: [{path, sample, size}]}`, at most 256",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Each file's upload mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfPreuploadAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 256 files, a bad path, or `create_pr`"
+          },
+          "403": {
+            "description": "No `releases:publish`, or a path the policy refuses (reason in `X-Error-Message`)"
+          },
+          "404": {
+            "description": "No such repository"
+          },
+          "405": {
+            "description": "A proxy registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/refs": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A repository's branches, tags and pull requests, blocked commits removed.",
+        "operationId": "hf_refs",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's refs, blocked commits removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `releases:list` grant, or a gated or private repository the registry refuses"
+          },
+          "404": {
+            "description": "No such repository"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/revision/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A repository's `revision` document at a branch, tag or commit.",
+        "operationId": "hf_revision",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's document, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository or revision"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/super-squash/{branch}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Squashing a branch's history: refused, it would rewrite commits readers\npinned.",
+        "operationId": "hf_super_squash",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "path",
+            "description": "The branch",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "405": {
+            "description": "History is never rewritten here"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/tag/{revision}": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Tag `revision` (`main` when the client names none) with the body's `tag`.\nThe client puts the revision in the path and the tag in the body\n(`hf_api.py` `create_tag`); a tag's `message` is not kept.",
+        "operationId": "hf_create_tag",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "The branch, tag or commit tagged, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`{\"tag\": name, \"message\": …}`",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No `tag`, not a valid ref name, or `create_pr`"
+          },
+          "403": {
+            "description": "No `releases:publish` on the repository"
+          },
+          "404": {
+            "description": "No such repository or revision"
+          },
+          "405": {
+            "description": "A proxy registry"
+          },
+          "409": {
+            "description": "The name is a branch or a tag already"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/tree/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One page of a commit's tree at its root.",
+        "operationId": "hf_tree",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recursive",
+            "in": "query",
+            "description": "Every level",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "description": "Last commit and security status",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The next page, from `Link`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's page, refused files removed; `Link: rel=\"next\"` points here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpstreamDocument"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository or revision"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "One page of a directory of a commit's tree.",
+        "operationId": "hf_tree_path",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "A directory of the commit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recursive",
+            "in": "query",
+            "description": "Every level",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "description": "Last commit and security status",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The next page, from `Link`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Hub's page, refused files removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpstreamDocument"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Traversal in the path"
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository, revision or directory"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A CAS token for `rev` of a repository: what `hf_xet` reads files above\n`xet_above_bytes` with (§5.4.2 row 2). It opens nothing by itself: each\nreconstruction checks its file against the commit's filtered tree.",
+        "operationId": "hf_xet_read_token",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The CAS URL, a token for this commit, its expiry; also in `X-Xet-Cas-Url`, `X-Xet-Access-Token`, `X-Xet-Token-Expiration`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HfXetToken"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: grant, policy or ref rule"
+          },
+          "404": {
+            "description": "No such repository or revision, or a repository hosted here, which has no Xet file"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/xet-write-token/{rev}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A Xet write token: refused with the instruction that makes the client\nupload over LFS instead (§5.6 P5).",
+        "operationId": "hf_xet_write_token",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "403": {
+            "description": "Xet uploads are not accepted; set HF_HUB_DISABLE_XET=1"
+          },
+          "405": {
+            "description": "A proxy registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/api/{rt}/{repo}/{what}/{name}": {
+      "delete": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "Deleting a branch or a tag: refused, a ref here only ever moves forward\n(a branch) or never (a tag), and a tag's name stays spent.",
+        "operationId": "hf_delete_ref",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rt",
+            "in": "path",
+            "description": "`models` or `datasets`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "what",
+            "in": "path",
+            "description": "`branch` or `tag`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "405": {
+            "description": "Refs are never deleted here"
           }
         },
         "security": [
@@ -21758,6 +23514,51 @@
         ]
       }
     },
+    "/proxy/{registry}/v1/telemetry": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "[`hf_xet_telemetry`] as a registry host sends it: the host-routing\nmiddleware rewrites the host root to the registry's path.",
+        "operationId": "hf_xet_telemetry_routed",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Discarded unread, at most 64 KiB",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Absorbed: nothing stored, nothing forwarded"
+          },
+          "404": {
+            "description": "No huggingface registry is configured"
+          },
+          "413": {
+            "description": "Above 64 KiB"
+          },
+          "429": {
+            "description": "Too many posts from this address"
+          }
+        }
+      }
+    },
     "/proxy/{registry}/v2/": {
       "get": {
         "tags": [
@@ -25165,6 +26966,153 @@
         ]
       }
     },
+    "/proxy/{registry}/{repo}.git/info/lfs/objects/batch": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "The LFS batch (§5.6 P1, P2): held objects get no `actions`; the others a\ntoken, one part URL (`basic`, up to 8 MiB) or one per 8 MiB part and a\ncompletion URL (`multipart`), and `verify`.",
+        "operationId": "hf_lfs_batch",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name` or `datasets/org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`{operation: \"upload\", transfers, objects: [{oid, size}], hash_algo}`, at most 256 objects",
+          "content": {
+            "application/vnd.git-lfs+json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The Git LFS batch answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an upload, more than 256 objects, or not a SHA-256"
+          },
+          "403": {
+            "description": "No `releases:publish`, above `xet_above_bytes`, the quota, or 64 open uploads"
+          },
+          "404": {
+            "description": "No such repository"
+          },
+          "405": {
+            "description": "A proxy registry"
+          },
+          "413": {
+            "description": "An object above the registry's size limit"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/proxy/{registry}/{repo}.git/info/lfs/objects/verify": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "`verify` (§4.4): `200` when the object is held in a repository the caller\nmay read, or was completed by the caller's own token for this repository,\nwhich is the case between the upload and the commit.",
+        "operationId": "hf_lfs_verify",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name` or `datasets/org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "The upload token the batch put in the URL",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`{oid, size}`",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The object is there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `releases:publish`"
+          },
+          "404": {
+            "description": "Not held, nor uploaded by the caller"
+          },
+          "405": {
+            "description": "A proxy registry"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/{repo}/git-receive-pack": {
       "post": {
         "tags": [
@@ -25343,6 +27291,95 @@
         ]
       }
     },
+    "/proxy/{registry}/{repo}/resolve/{rev}/{path}": {
+      "get": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "A file of a commit: `HEAD` answers its headers from the tree index, no\nbody; `GET` streams it through the cache.",
+        "operationId": "hf_resolve",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "`org/name`, or `datasets/org/name`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Branch, tag or commit, `%2F`-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "The file's path in the commit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, with `X-Repo-Commit`, `X-Linked-Etag`, `X-Linked-Size`",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "`Range: bytes=N-` or `bytes=N-M`: those bytes, with `Content-Range`; a closed range once the file is verified",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactBytes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Traversal in the revision or the path"
+          },
+          "403": {
+            "description": "Refused: grant, policy, format or ref rule (`X-Error-Message`)"
+          },
+          "404": {
+            "description": "No such repository, revision or file (upstream's `X-Error-Code`)"
+          },
+          "416": {
+            "description": "`Range` starts at or past the end; `Content-Range: bytes */<size>`"
+          },
+          "429": {
+            "description": "The transfer budget is full; `Retry-After`"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/proxy/{registry}/{scope}/{package}/-/{file}": {
       "get": {
         "tags": [
@@ -25411,6 +27448,40 @@
             "bearer_token": []
           }
         ]
+      }
+    },
+    "/v1/telemetry": {
+      "post": {
+        "tags": [
+          "proxy/huggingface"
+        ],
+        "summary": "`hf_xet`'s transfer telemetry, at the host root: absorbed, forwarded\nnowhere.",
+        "operationId": "hf_xet_telemetry",
+        "requestBody": {
+          "description": "Discarded unread, at most 64 KiB",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Absorbed: nothing stored, nothing forwarded"
+          },
+          "404": {
+            "description": "No huggingface registry is configured"
+          },
+          "413": {
+            "description": "Above 64 KiB"
+          },
+          "429": {
+            "description": "Too many posts from this address"
+          }
+        }
       }
     }
   },
@@ -28624,6 +30695,17 @@
             "type": "boolean",
             "description": "An owner has yanked at least one locally published version.\n\nPreviously reported inside `has_blocked`, which conflated an operator's\nrefusal with an owner's withdrawal."
           },
+          "integrity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntegrityDto",
+                "description": "A `huggingface` repository's integrity badge (RFC 0058 §14 q61): its\nleast advanced Xet file, present while a check runs or after one\nfailed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "last_accessed": {
             "type": [
               "string",
@@ -28920,6 +31002,17 @@
           },
           "firewall": {
             "$ref": "#/components/schemas/FirewallDto"
+          },
+          "hub": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HubCommitDto",
+                "description": "What a `huggingface` registry holds of this commit (RFC 0058 §4.5).\nAbsent on every other kind and on an upstream-only row."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "is_prerelease": {
             "type": "boolean"
@@ -30427,6 +32520,248 @@
           }
         }
       },
+      "HfCommitAnswer": {
+        "type": "object",
+        "description": "What `create_commit` reads back (`_commit_api.py:_send_commit`).",
+        "required": [
+          "commitUrl",
+          "commitOid"
+        ],
+        "properties": {
+          "commitOid": {
+            "type": "string"
+          },
+          "commitUrl": {
+            "type": "string",
+            "description": "`{endpoint}/{prefix}{repo}/commit/{oid}`: the client parses the\nrepository out of it against `HF_ENDPOINT` (`CommitInfo.__post_init__`),\nso it is the Hub-shaped URL on this registry."
+          }
+        }
+      },
+      "HfCreateRepo": {
+        "type": "object",
+        "description": "`create_repo`'s body (`hf_api.py`): `organization` is null when the\nclient was given a name with no `/`.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "private": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Older clients send this instead of `visibility`."
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`model` (when absent) or `dataset`."
+          },
+          "visibility": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`public` or `private`."
+          }
+        }
+      },
+      "HfDeleteRepo": {
+        "type": "object",
+        "description": "`delete_repo`'s body (`hf_api.py`): `organization` is null when the\nclient was given a name with no `/`.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`model` (when absent) or `dataset`."
+          }
+        }
+      },
+      "HfPreuploadAnswer": {
+        "type": "object",
+        "description": "What `preupload` answers (`_commit_api.py:_validate_preupload_info`).",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HfPreuploadFile"
+            }
+          }
+        }
+      },
+      "HfPreuploadFile": {
+        "type": "object",
+        "description": "One file of a `preupload` answer.",
+        "required": [
+          "path",
+          "uploadMode",
+          "shouldIgnore"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "shouldIgnore": {
+            "type": "boolean",
+            "description": "Always `false`: this registry ignores no path."
+          },
+          "uploadMode": {
+            "type": "string",
+            "description": "`regular` (at most 1 MiB, or empty) or `lfs`."
+          }
+        }
+      },
+      "HfRepoUrl": {
+        "type": "object",
+        "description": "What `create_repo` reads back: `url`, parsed against `HF_ENDPOINT`.",
+        "required": [
+          "url",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "HfValidateYaml": {
+        "type": "object",
+        "description": "`_validate_yaml`'s body (`hf_api.py`).",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "repoType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HfWhoami": {
+        "type": "object",
+        "description": "The `whoami-v2` answer: the caller's instance identity in the Hub's shape.",
+        "required": [
+          "type",
+          "name",
+          "fullname",
+          "orgs"
+        ],
+        "properties": {
+          "fullname": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "orgs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HfWhoamiOrg"
+            },
+            "description": "The namespaces where the caller holds `releases:publish` (§14 q41)."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "HfWhoamiOrg": {
+        "type": "object",
+        "required": [
+          "type",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "HfXetToken": {
+        "type": "object",
+        "description": "The CAS token answer, as `hf_xet`'s refresher reads it\n(`hub_client/types.rs:9-15`); the same three values go in `X-Xet-*`.",
+        "required": [
+          "casUrl",
+          "accessToken",
+          "exp"
+        ],
+        "properties": {
+          "accessToken": {
+            "type": "string"
+          },
+          "casUrl": {
+            "type": "string"
+          },
+          "exp": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Expiry, seconds since the epoch."
+          }
+        }
+      },
+      "HfYamlMessage": {
+        "type": "object",
+        "description": "One finding of [`HfYamlVerdict`].",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "HfYamlVerdict": {
+        "type": "object",
+        "description": "What `_validate_yaml` reads: `warnings` it prints, `errors` it raises on\na `400`.",
+        "required": [
+          "errors",
+          "warnings"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HfYamlMessage"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HfYamlMessage"
+            }
+          }
+        }
+      },
       "HoldsBlock": {
         "type": "object",
         "description": "The *Holds* line.",
@@ -30488,6 +32823,46 @@
             "format": "int64",
             "description": "Quarantined only for `MIN_AGE_NOT_MET` or `SCAN_PENDING`.",
             "minimum": 0
+          }
+        }
+      },
+      "HubCommitDto": {
+        "type": "object",
+        "description": "A Hugging Face commit's Explorer columns (RFC 0058 §4.5).",
+        "required": [
+          "cached_files",
+          "cached_bytes"
+        ],
+        "properties": {
+          "cached_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their total size in bytes, files of unknown size counted as zero.",
+            "minimum": 0
+          },
+          "cached_files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Files of this commit held here.",
+            "minimum": 0
+          },
+          "gated": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The repository was gated on the Hub when this commit was read; null\nwhen its metadata is no longer in the cache."
+          },
+          "integrity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntegrityDto",
+                "description": "The integrity check of the commit's Xet files (§14 q61); absent when\nnone was read."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -30745,6 +33120,106 @@
             "minimum": 0
           }
         }
+      },
+      "IntegrityDto": {
+        "type": "object",
+        "description": "The badge of a commit or a repository: its least advanced Xet file, a\nfailure first.",
+        "required": [
+          "state",
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The file's path in its repository."
+          },
+          "progress": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Percent of the running stage hashed, as of its last checkpoint;\nabsent once the check has ended.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/IntegrityStateDto"
+          }
+        }
+      },
+      "IntegrityPassList": {
+        "type": "object",
+        "description": "The integrity tab: every check still running, then every failure of the\nlast 7 days, most recently updated first, at most 200.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IntegrityPassRow"
+            }
+          }
+        }
+      },
+      "IntegrityPassRow": {
+        "type": "object",
+        "description": "One Xet file's integrity check.",
+        "required": [
+          "registry",
+          "repository",
+          "file",
+          "commit",
+          "state",
+          "hashed_bytes",
+          "size",
+          "updated_at"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "The file's path, as the latest read that took the pass asked it."
+          },
+          "hashed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes the running stage has hashed, as of its last checkpoint; 0\nonce the check has ended. The tab derives a rate from two reads.",
+            "minimum": 0
+          },
+          "registry": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/IntegrityStateDto"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The last checkpoint, or the verdict's time."
+          }
+        }
+      },
+      "IntegrityStateDto": {
+        "type": "string",
+        "description": "Where a file's integrity check is, in the order a file goes through it,\nthe two failures apart.",
+        "enum": [
+          "verifying",
+          "auditing",
+          "verified",
+          "xet_hash_mismatch",
+          "sha256_mismatch"
+        ]
       },
       "InvalidateRequest": {
         "type": "object",
@@ -36927,6 +39402,10 @@
     {
       "name": "proxy/caffeine",
       "description": "Caffeine pack registries (RFC 0055) — local only: a pack's versions and latest, each version's metadata (sha256, size, requires, yank reason, quarantine, provenance), the .tar.zst archive, and publish with server-side pack validation"
+    },
+    {
+      "name": "proxy/huggingface",
+      "description": "Hugging Face Hub (RFC 0058) — this instance as `HF_ENDPOINT`: the repository documents filtered by the registry's policy, files resolved at a commit through the cache, `whoami-v2`"
     },
     {
       "name": "proxy/helm",

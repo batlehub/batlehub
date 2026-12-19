@@ -81,6 +81,48 @@ struct Args {
     /// mirror's, because the index is not what the soak is measuring.
     #[arg(long, default_value = "64")]
     apk_packages: usize,
+
+    /// Size in bytes of the large LFS file `soak-hf/big/model.safetensors`
+    /// (RFC 0058 §13 cases 11–13). Streamed, never held: its SHA-256 is
+    /// computed once at startup by streaming it: ~6 s/GiB in a release build
+    /// (38 s for 6 GiB measured), during which `/health` does not answer yet.
+    /// The default is the size `perf/k6/soak_arms.js` expects, so every
+    /// script running the soak arms (soak, breaking point, profile) agrees.
+    #[arg(long, default_value = "67108864")]
+    hf_big_bytes: u64,
+
+    /// Lifetime of the signed CDN URL `resolve` hands out for the large file;
+    /// past it the CDN route answers `403`.
+    #[arg(long, default_value = "3600")]
+    hf_url_ttl_secs: u64,
+
+    /// Lifetime of the CAS token and the signed xorb URLs a reconstruction
+    /// hands out, the Hub's hour by default: kept apart from
+    /// `--hf-url-ttl-secs`, which a suite shortens for the CDN, because a
+    /// 16 GB block cannot be fetched inside that.
+    #[arg(long, default_value = "3600")]
+    hf_xet_url_ttl_secs: u64,
+
+    /// Reset the connection after this many bytes of a full-body (non-ranged)
+    /// CDN answer for the large file. Once, unless `--hf-reset-every`.
+    #[arg(long)]
+    hf_reset_after_bytes: Option<u64>,
+
+    /// Cut every full-body answer, not only the first.
+    #[arg(long)]
+    hf_reset_every: bool,
+
+    /// Size in bytes of `soak-hf/xet/model.safetensors`, served over the
+    /// mock CAS (RFC 0058 §5.4.2, heavy cases 20–27). Hashed at startup like
+    /// `--hf-big-bytes`; xorbs are encoded per request, never held.
+    #[arg(long, default_value = "9000001")]
+    hf_xet_bytes: u64,
+
+    /// Size in bytes of `soak-hf/xet-hp/model.safetensors`, heavy case 26's
+    /// file (§6.8: 20 GB), so the other Xet cases keep `--hf-xet-bytes`.
+    /// Defaults to `--hf-xet-bytes`.
+    #[arg(long)]
+    hf_xet_hp_bytes: Option<u64>,
 }
 
 #[actix_web::main]
@@ -97,11 +139,23 @@ async fn main() -> std::io::Result<()> {
     // a channel-sized index is seconds of CPU to generate and the whole point
     // is that generating it is not what gets measured.
     let repodata = web::Data::new(protocols::conda::RepodataCache::default());
+    let started = std::time::Instant::now();
+    let hf_big = web::Data::new(protocols::huggingface::Big::new(
+        args.hf_big_bytes,
+        args.hf_xet_bytes,
+        args.hf_xet_hp_bytes.unwrap_or(args.hf_xet_bytes),
+    ));
+    println!(
+        "hf big file: {} bytes, sha256 in {:.1}s",
+        args.hf_big_bytes,
+        started.elapsed().as_secs_f64()
+    );
 
     HttpServer::new(move || {
         App::new()
             .app_data(args.clone())
             .app_data(repodata.clone())
+            .app_data(hf_big.clone())
             .service(health)
             .configure(protocols::configure)
     })

@@ -377,7 +377,8 @@ impl LocalRegistryService {
             let hot = self.hot.read().await;
             let versioning = hot.versioning.get(req.registry).cloned();
             let signing = hot.signing.get(req.registry).cloned();
-            let limit = hot.max_artifact_size_bytes.unwrap_or(500 * 1024 * 1024);
+            // The registry's own limit first (RFC 0048 §15 Q11), as the proxy reads it.
+            let limit = crate::services::proxy::handle::artifact_limit(&hot, req.registry);
             (versioning, signing, limit)
         };
 
@@ -704,7 +705,7 @@ impl LocalRegistryService {
     /// the package tier — a per-version quota would limit a thing published
     /// exactly once — and the port refuses to store one, so there is no version
     /// tier to consider here.
-    fn tier_quota(
+    pub(super) fn tier_quota(
         resolved: &crate::entities::ResolvedPolicy,
     ) -> Option<crate::services::quota::RegistryQuotaConfig> {
         use crate::services::quota::{QuotaEnforcement, RegistryQuotaConfig};
@@ -873,7 +874,7 @@ impl LocalRegistryService {
         // — from the moment it is stored, and a `FirstSeen` job is queued, so
         // the seconds between publish and first pull are not a window in
         // which an unscanned version is listed.
-        self.first_sight_after_publish(&req)
+        self.first_sight_after_publish(&PackageId::new(&req.registry, &req.name, &req.version))
             .instrument(stage("publish_first_sight"))
             .await;
 
@@ -903,10 +904,10 @@ impl LocalRegistryService {
     /// Record the just-published version's first sight on a `[security]`
     /// registry. A store error is logged, not returned: the publish is
     /// committed, and the version's first *read* creates the same hold.
-    async fn first_sight_after_publish(&self, req: &PublishRequest) {
+    pub(super) async fn first_sight_after_publish(&self, package: &PackageId) {
         let (policy, verdicts, queue) = {
             let hot = self.hot.read().await;
-            let Some(policy) = hot.security.get(&req.registry).cloned() else {
+            let Some(policy) = hot.security.get(&package.registry).cloned() else {
                 return;
             };
             (policy, hot.verdicts.clone(), hot.scan_queue.clone())
@@ -915,9 +916,8 @@ impl LocalRegistryService {
             return;
         };
         let service = crate::services::VerdictService::new(verdicts, queue);
-        let package = PackageId::new(&req.registry, &req.name, &req.version);
         if let Err(e) = service
-            .first_sight_local(&package, &policy, chrono::Utc::now())
+            .first_sight_local(package, &policy, chrono::Utc::now())
             .await
         {
             tracing::warn!(
@@ -1151,7 +1151,7 @@ impl LocalRegistryService {
     /// any estate. Adding a fifth copy of the write here would have been the
     /// convention this document exists to replace; wrapping the port instead
     /// means every door gets it because there is no other port to call.
-    async fn register_initial_owner(
+    pub(super) async fn register_initial_owner(
         &self,
         is_new_package: bool,
         registry: &str,

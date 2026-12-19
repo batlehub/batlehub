@@ -70,6 +70,7 @@ impl ArtifactScanner for OsvArtifactScanner {
                 | RegistryKind::Openvsx
                 | RegistryKind::VscodeMarketplace
                 | RegistryKind::Terraform
+                | RegistryKind::Huggingface
         )
     }
 

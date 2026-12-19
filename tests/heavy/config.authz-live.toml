@@ -38,6 +38,12 @@
 host = "127.0.0.1"
 port = 8160
 
+# RFC 0058 §4.3: a huggingface registry that reads the Hub signs its xorb
+# URLs with this key. A throwaway literal, as config.quarantine.toml's: the
+# server it configures lives for one run.
+[server.signed_urls]
+secret = "heavy-xet-url-signing-secret-not-a-real-key-0123456789"
+
 [database]
 type = "postgresql"
 url = "${DATABASE_URL}"
@@ -331,3 +337,25 @@ match = "asdf-vm"
 [registries.git]
 enabled = true
 repos = ["asdf-vm/asdf-nodejs", "rbenv/ruby-build"]
+
+# ── huggingface: `hf download` with the instance's token (RFC 0058 §6.8) ────
+#
+# Proxy-only until RFC 0058 phase 5, so a live target: the reader's download
+# has to succeed, and only a real upstream has the repository it asks for.
+[[registries]]
+type = "huggingface"
+name = "live-hf-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://huggingface.co"]
+max_artifact_size_bytes = 100000000
+
+[registries.cache]
+max_size_bytes = 1000000000
+
+[registries.rbac]
+anonymous = []
+user = []
+admin = ["*"]
+
+[registries.grants]
+"user:authz-reader" = ["releases:read", "releases:list", "source:read"]

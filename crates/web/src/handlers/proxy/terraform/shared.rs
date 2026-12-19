@@ -318,7 +318,10 @@ pub async fn identity_for_artifact(
 /// A repository error is a refusal, not a pass — unlike the middleware, which
 /// fails open on the same question (`user_block.rs`): a signed URL is a bearer
 /// credential whose only revocation channel this is.
-async fn reject_blocked_user(req: &HttpRequest, identity: &Identity) -> Result<(), AppError> {
+pub(crate) async fn reject_blocked_user(
+    req: &HttpRequest,
+    identity: &Identity,
+) -> Result<(), AppError> {
     let Some(user_id) = identity.user_id.as_deref() else {
         return Ok(());
     };
@@ -328,13 +331,13 @@ async fn reject_blocked_user(req: &HttpRequest, identity: &Identity) -> Result<(
     match repo.is_blocked(user_id).await {
         Ok(false) => Ok(()),
         Ok(true) => Err(AppError::forbidden(format!(
-            "user '{user_id}' is blocked; the signed URL minted for them is no longer redeemable"
+            "user '{user_id}' is blocked; the signed URL or token issued to them is no longer redeemable"
         ))
         .coded("user.blocked")),
         Err(e) => {
-            tracing::warn!(error = %e, user_id, "user-block lookup failed for a signed URL");
+            tracing::warn!(error = %e, user_id, "user-block lookup failed for a signed URL or CAS token");
             Err(AppError::forbidden(
-                "cannot verify the block status of the user this URL was minted for".to_owned(),
+                "cannot verify the block status of the user this credential was issued to".to_owned(),
             )
             .coded("user.blocked"))
         }

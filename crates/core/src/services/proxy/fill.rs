@@ -45,6 +45,7 @@ use crate::ports::{
     heartbeat_every, ByteStream, FillError, FillId, FillLeases, InMemoryFillLeases, LeaseState,
     Phase, StorageBackend, StoreOutcome, Taken, FILL_SEGMENT_BYTES,
 };
+use crate::services::transfer_budget::{permits_for, TransferBudget, TransferPermit};
 
 /// A lease call that takes longer is treated as the lease store being down
 /// (R10): the fill goes on rather than waiting out a pool's acquire timeout.
@@ -84,6 +85,15 @@ pub struct FillCoordinator {
     leases: Arc<dyn FillLeases>,
     /// This replica's name in a lease, for logs only.
     holder: String,
+    /// The process's transfer budget (RFC 0058 §5.3 L5), which the fills of
+    /// the kinds that take permits draw from.
+    budget: Arc<TransferBudget>,
+    /// The Xet file passes this process runs and the requests it holds for
+    /// them (RFC 0058 §5.4.2 I2): counted per replica, never shared.
+    xet: super::huggingface_xet_pass::XetLocal,
+    /// The Hub documents this process put in the metadata cache (RFC 0058
+    /// §14 q45), bounded in bytes.
+    hf_docs: std::sync::Mutex<super::huggingface::HfDocBudget>,
 }
 
 impl Default for FillCoordinator {
@@ -108,7 +118,52 @@ impl FillCoordinator {
             inflight: Mutex::default(),
             leases,
             holder,
+            budget: TransferBudget::new(permits_for(None, None)),
+            xet: super::huggingface_xet_pass::XetLocal::default(),
+            hf_docs: std::sync::Mutex::default(),
         }
+    }
+
+    /// The same coordinator drawing from `budget`, the one the process built.
+    #[must_use]
+    pub fn with_budget(mut self, budget: Arc<TransferBudget>) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    pub fn budget(&self) -> &Arc<TransferBudget> {
+        &self.budget
+    }
+
+    /// The lease a xorb range's staging takes, as a fill's (RFC 0058 §5.4.2).
+    pub(super) fn leases(&self) -> &Arc<dyn FillLeases> {
+        &self.leases
+    }
+
+    pub(super) fn holder(&self) -> &str {
+        &self.holder
+    }
+
+    pub(super) fn xet(&self) -> &super::huggingface_xet_pass::XetLocal {
+        &self.xet
+    }
+
+    /// Count `key`'s `bytes` against the Hub document budget; the keys it
+    /// pushes out, for the caller to invalidate.
+    pub(super) fn hf_doc_kept(&self, key: &str, bytes: usize) -> Vec<String> {
+        self.hf_docs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(key, bytes)
+    }
+
+    /// Whether a fill for `key` runs in this process: a request that would
+    /// join it takes no permit.
+    pub(super) fn is_running(&self, key: &str) -> bool {
+        self.inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(key)
     }
 
     pub(super) fn join_or_start(
@@ -149,6 +204,7 @@ impl FillCoordinator {
             lost: Arc::new(AtomicBool::new(false)),
             beat: None,
             ended: false,
+            permit: None,
         }))
     }
 
@@ -262,12 +318,15 @@ pub(super) struct FillWriter {
     /// The heartbeat task, stopped when the fill ends.
     beat: Option<tokio::task::AbortHandle>,
     ended: bool,
+    /// The transfer-budget permit this fill's open segment holds, returned
+    /// after the last `put_segment` or, as a field, on every other way out.
+    permit: Option<TransferPermit>,
 }
 
 /// Extend `fill`'s lease every [`heartbeat_every`] until aborted, whatever
 /// the upstream and the assembly are doing; a lease found taken over sets
 /// `lost` and stops.
-fn spawn_heartbeat(
+pub(super) fn spawn_heartbeat(
     leases: Arc<dyn FillLeases>,
     key: String,
     fill: FillId,
@@ -307,6 +366,16 @@ impl FillWriter {
         Arc::clone(&self.fill)
     }
 
+    /// Hold `permit` until the last segment is put.
+    pub(super) fn hold(&mut self, permit: Option<TransferPermit>) {
+        self.permit = permit;
+    }
+
+    /// Whether this fill holds a transfer-budget permit.
+    pub(super) fn holds_permit(&self) -> bool {
+        self.permit.is_some()
+    }
+
     /// The staging key the segments are written under.
     pub(super) fn staged(&self) -> &str {
         &self.staged
@@ -330,7 +399,8 @@ impl FillWriter {
                     Arc::clone(&self.lost),
                 ));
                 self.active = true;
-                metrics::gauge!("batlehub_proxy_fill_active").increment(1.0);
+                metrics::gauge!("batlehub_proxy_fill_active", "registry" => Arc::clone(&self.registry))
+                    .increment(1.0);
                 if let Some((old, written)) = previous {
                     // R4: restart from zero; nothing of the dead fill is read again.
                     let old_staged = fill_staging_key(old, &key);
@@ -346,7 +416,10 @@ impl FillWriter {
                 // request's storage miss and its lease left the artifact.
                 if leases.shared() && !refresh {
                     match self.fill.storage.exists(&key).await {
-                        Ok(true) => return Start::Cached,
+                        Ok(true) => {
+                            self.permit = None;
+                            return Start::Cached;
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             tracing::warn!(%key, error = %e, "storage check under the fill lease failed; filling")
@@ -355,7 +428,11 @@ impl FillWriter {
                 }
                 fill
             }
-            Ok(Taken::Running(state)) => return Start::Follow(state),
+            Ok(Taken::Running(state)) => {
+                // Another replica won the lease: this one holds no bytes.
+                self.permit = None;
+                return Start::Follow(state);
+            }
             Err(e) => {
                 metrics::counter!("batlehub_proxy_fill_lease_errors_total").increment(1);
                 tracing::warn!(%key, error = %e, "fill lease unavailable; filling without it");
@@ -475,6 +552,8 @@ impl FillWriter {
     /// readable. Returns the segment count and what was written.
     pub(super) async fn seal(&mut self) -> Result<(u32, StoreOutcome), CoreError> {
         let count = self.put_open().await? + 1;
+        // The last segment is in storage; promotion holds no memory.
+        self.permit = None;
         let total = self.size;
         self.lease_call(LeaseCall::Finish(Phase::Verified { total }))
             .await?;
@@ -590,7 +669,8 @@ impl FillWriter {
 
     fn deactivate(&mut self) {
         if std::mem::take(&mut self.active) {
-            metrics::gauge!("batlehub_proxy_fill_active").decrement(1.0);
+            metrics::gauge!("batlehub_proxy_fill_active", "registry" => Arc::clone(&self.registry))
+                .decrement(1.0);
         }
     }
 }
@@ -656,11 +736,31 @@ impl Fill {
         self.remote.load(Ordering::Relaxed)
     }
 
+    /// [`Self::serve_from`] byte 0.
+    #[cfg(test)]
+    pub(super) async fn serve(self: Arc<Self>, wait_for_end: bool) -> Result<Served, CoreError> {
+        self.serve_from(wait_for_end, 0).await
+    }
+
+    /// The bytes the fill has received so far, committed or open.
+    pub(super) fn received(&self) -> u64 {
+        let p = self.progress.borrow();
+        u64::from(p.committed) * FILL_SEGMENT_BYTES as u64
+            + p.open.iter().map(|b| b.len() as u64).sum::<u64>()
+    }
+
     /// Wait until there is something to serve, then say how to serve it.
     ///
     /// `wait_for_end` is the quarantine case: a registry that holds artifacts
     /// before serving them never streams a byte the policy has not seen.
-    pub(super) async fn serve(self: Arc<Self>, wait_for_end: bool) -> Result<Served, CoreError> {
+    /// A stream starts at byte `from` (RFC 0058 §5.3 L3, `Range: bytes=N-`):
+    /// it joins at the segment holding `from`, so it still ends on the
+    /// withheld last segment.
+    pub(super) async fn serve_from(
+        self: Arc<Self>,
+        wait_for_end: bool,
+        from: u64,
+    ) -> Result<Served, CoreError> {
         let mut rx = self.progress.subscribe();
         loop {
             let stream = {
@@ -675,7 +775,7 @@ impl Fill {
                 }
             };
             if stream {
-                return Ok(Served::Stream(self.stream(rx)));
+                return Ok(Served::Stream(self.stream(rx, from)));
             }
             if rx.changed().await.is_err() {
                 return Err(CoreError::Registry("the cold fill vanished".to_owned()));
@@ -683,12 +783,16 @@ impl Fill {
         }
     }
 
-    fn stream(self: Arc<Self>, rx: watch::Receiver<Progress>) -> ByteStream {
+    fn stream(self: Arc<Self>, rx: watch::Receiver<Progress>, from: u64) -> ByteStream {
+        let seg_bytes = FILL_SEGMENT_BYTES as u64;
+        // `from % seg_bytes` is below `FILL_SEGMENT_BYTES`, a `usize`.
+        let within = (from % seg_bytes) as usize;
         let reader = Reader {
             fill: self,
             rx,
-            seg: 0,
-            off: 0,
+            seg: u32::try_from(from / seg_bytes).unwrap_or(u32::MAX),
+            off: within,
+            skip: within,
             chunk: 0,
             source: None,
             tail: false,
@@ -716,6 +820,9 @@ struct Reader {
     rx: watch::Receiver<Progress>,
     seg: u32,
     off: usize,
+    /// Bytes of the open segment still to drop before the first one served:
+    /// a ranged join that starts inside it (`off` already counts them).
+    skip: usize,
     /// The next chunk of the open segment, while `seg` is the open one.
     chunk: usize,
     /// A segment read from storage, or (`tail`) the promoted artifact.
@@ -769,24 +876,33 @@ impl Reader {
                         "the cold fill was not stored".to_owned(),
                     )),
                     // Every chunk of the open segment but the newest (R6).
-                    Phase::Filling => match p.open.get(self.chunk) {
+                    Phase::Filling if self.seg == p.committed => match p.open.get(self.chunk) {
                         Some(b) if self.chunk + 1 < p.open.len() => Step::Chunk(b.clone()),
                         _ => Step::Wait,
                     },
+                    // A ranged join ahead of the open segment.
+                    Phase::Filling => Step::Wait,
                 }
             };
             match step {
-                Step::Chunk(b) => {
+                Step::Chunk(mut b) => {
                     self.chunk += 1;
+                    if self.skip >= b.len() {
+                        self.skip -= b.len();
+                        continue;
+                    }
+                    b = b.slice(std::mem::take(&mut self.skip)..);
                     self.off += b.len();
                     return Some(Ok(b));
                 }
                 Step::Segment => {
+                    self.skip = 0;
                     if let Err(e) = self.open_segment().await {
                         return Some(Err(e));
                     }
                 }
                 Step::Tail => {
+                    self.skip = 0;
                     if let Err(e) = self.open_artifact().await {
                         return Some(Err(e));
                     }
@@ -927,6 +1043,49 @@ mod tests {
         let mem = Arc::new(Mem::default());
         let storage: Arc<dyn StorageBackend> = mem.clone();
         (Arc::new(FillCoordinator::default()), mem, storage)
+    }
+
+    /// RFC 0058 §5.3 L5: the permit is a field of the writer, so a fill
+    /// task that panics returns it; one that completes returns it at `seal`.
+    #[tokio::test]
+    async fn a_fill_returns_its_permit_when_it_panics_and_after_its_last_segment() {
+        use crate::services::transfer_budget::TransferClass;
+        let budget = TransferBudget::new(4);
+        let mem = Arc::new(Mem::default());
+        let storage: Arc<dyn StorageBackend> = mem.clone();
+        let coordinator = Arc::new(FillCoordinator::default().with_budget(Arc::clone(&budget)));
+        let mut writer = started(&coordinator, &storage).await;
+        writer.hold(Some(
+            coordinator
+                .budget()
+                .acquire(TransferClass::Download, "a")
+                .await
+                .unwrap(),
+        ));
+        assert_eq!(budget.held(), 1);
+        let task = tokio::spawn(async move {
+            let _writer = writer;
+            panic!("the fill panicked");
+        });
+        assert!(task.await.is_err());
+        assert_eq!(budget.held(), 0, "the panicking fill returned its permit");
+
+        let mut writer = started(&coordinator, &storage).await;
+        writer.hold(Some(
+            coordinator
+                .budget()
+                .acquire(TransferClass::Download, "a")
+                .await
+                .unwrap(),
+        ));
+        writer.push(Bytes::from_static(b"body")).await.unwrap();
+        writer.seal().await.unwrap();
+        assert_eq!(
+            budget.held(),
+            0,
+            "returned after the last segment, before promotion"
+        );
+        writer.finish(Phase::Done).await;
     }
 
     async fn started(
@@ -1397,5 +1556,54 @@ mod tests {
             reading.await.unwrap().is_err(),
             "reset, never a short clean body"
         );
+    }
+
+    /// RFC 0058 §5.3 L3: a ranged join reads exactly bytes `from..` of the
+    /// body, starting in a committed segment, on a segment boundary, inside
+    /// the open segment (mid-chunk and on a chunk boundary), and ahead of it.
+    #[tokio::test]
+    async fn a_ranged_join_yields_exactly_the_bytes_from_its_offset() {
+        let (coordinator, _, storage) = setup();
+        let mut writer = started(&coordinator, &storage).await;
+        let seg = FILL_SEGMENT_BYTES;
+        let body: Vec<u8> = (0..seg + 400).map(|i| (i % 251) as u8).collect();
+        let fill = writer.fill();
+        let reader = |from: usize| {
+            let fill = Arc::clone(&fill);
+            tokio::spawn(async move {
+                let Served::Stream(s) = fill.serve_from(false, from as u64).await.unwrap() else {
+                    panic!("a running fill streams")
+                };
+                read_all(s).await.unwrap()
+            })
+        };
+        for half in body[..seg].chunks(seg / 2) {
+            writer.push(Bytes::copy_from_slice(half)).await.unwrap();
+        }
+        // Ahead of the open segment: it must not read segment 0's chunks.
+        let ahead = reader(seg + 150);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        for part in body[seg..].chunks(100) {
+            writer.push(Bytes::copy_from_slice(part)).await.unwrap();
+        }
+        assert_eq!(fill.progress.borrow().committed, 1);
+        assert_eq!(fill.received(), body.len() as u64);
+        let mut offsets = vec![seg + 150];
+        let mut readers = vec![ahead];
+        for from in [10, seg, seg + 150, seg + 100, seg + 399] {
+            offsets.push(from);
+            readers.push(reader(from));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let (count, outcome) = writer.seal().await.unwrap();
+        storage
+            .promote_segments(writer.staged(), count, "k", &outcome)
+            .await
+            .unwrap();
+        writer.finish(Phase::Done).await;
+        for (from, reader) in offsets.iter().zip(readers) {
+            let got = reader.await.unwrap();
+            assert!(got == body[*from..], "from {from}: {} bytes", got.len());
+        }
     }
 }

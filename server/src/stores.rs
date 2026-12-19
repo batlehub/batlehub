@@ -41,6 +41,23 @@ pub(super) fn cache_is_shared(config: &AppConfig) -> bool {
     !matches!(config.cache.cache_type, CacheBackend::Memory)
 }
 
+/// The huggingface tree index (RFC 0058 §5.2, §14 q45): rows in Postgres,
+/// whatever `[cache]` is. The process's own map held every entry of a commit
+/// in memory — 322 MiB more for a 1 000 000-file dataset under a `memory`
+/// cache (heavy case 32) — and a commit's tree is immutable, so replicas
+/// sharing its rows is harmless.
+pub(super) fn huggingface_tree_index(
+    repo: &Arc<batlehub_adapters::db::PgPackageRepository>,
+    replica: String,
+) -> Arc<batlehub_core::services::protocols::huggingface::tree_index::TreeIndex> {
+    let store: Arc<dyn batlehub_core::ports::HuggingfaceRepoStore> = Arc::new(
+        batlehub_adapters::db::PgHuggingfaceRepoStore::new(repo.pool()),
+    );
+    Arc::new(
+        batlehub_core::services::protocols::huggingface::tree_index::TreeIndex::new(store, replica),
+    )
+}
+
 /// The lease of a cold fill (RFC 0048-bis §6.5): a Postgres row every replica
 /// sees when `[cache]` is shared, else the process's own map — a `memory`
 /// cache means one replica, and adds no statement to a cold miss.
@@ -87,6 +104,36 @@ pub(super) fn spawn_fill_sweep(
                 }
                 Ok(false) => {}
                 Err(e) => tracing::warn!(error = %e, "fill sweep: leader election failed"),
+            }
+        }
+    });
+}
+
+/// How often the elected replica sweeps hosted Hugging Face content.
+const HF_SWEEP_INTERVAL_SECS: u64 = 3600;
+
+/// RFC 0058 §5.6 P3: drop expired uploads and hosted content no commit
+/// references after a day, hourly, on the one replica holding the lock.
+///
+/// The lock is taken for one pass and given back, not held as
+/// `PgAdvisoryLeader` holds its own: a leader pins a pooled connection for
+/// the life of the process, and on a 5-connection pool this one more starved
+/// the commit transaction (`tests/heavy/huggingface.sh`, RFC 0058 §16.5).
+pub(super) fn spawn_hf_sweep(
+    local: Arc<batlehub_core::services::LocalRegistryService>,
+    pool: sqlx::PgPool,
+) {
+    let key = batlehub_core::services::HF_SWEEP_LEADER_KEY;
+    tokio::spawn(async move {
+        let mut ticker =
+            tokio::time::interval(std::time::Duration::from_secs(HF_SWEEP_INTERVAL_SECS));
+        loop {
+            ticker.tick().await;
+            let pass = async {
+                local.hf_sweep_all().await;
+            };
+            if let Err(e) = batlehub_adapters::db::lead_once(&pool, key, pass).await {
+                tracing::warn!(error = %e, "huggingface sweep: leader election failed");
             }
         }
     });
@@ -587,6 +634,13 @@ pub(super) async fn build_stores(
         artifact_meta: Some(
             Arc::clone(&artifact_meta) as Arc<dyn batlehub_core::ports::ArtifactCacheMeta>
         ),
+        // Set by `main`, which knows the replica's name.
+        huggingface_tree_index: None,
+        // Hosted commits are published data, not a cache: always the
+        // database, unlike the tree index above.
+        huggingface_hosted: Some(Arc::new(
+            batlehub_adapters::db::PgHuggingfaceRepoStore::new(repo.pool()),
+        )),
     };
     // RFC 0018 §6.3 — verdicts, the leased scan queue and worker heartbeats,
     // all in PostgreSQL: the one store every deployment has, and the only

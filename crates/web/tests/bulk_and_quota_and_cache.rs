@@ -502,6 +502,7 @@ fn npm_warming_service(storage: Arc<dyn StorageBackend>) -> Arc<WarmingService> 
         concurrency: 4,
         coordinator: Arc::new(NoopWarmCoordinator),
         platforms: Vec::new(),
+        proxy: None,
         metrics: Arc::new(ProxyMetrics::new(&["npm".to_owned()])),
     })
 }

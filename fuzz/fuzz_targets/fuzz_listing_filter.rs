@@ -547,6 +547,9 @@ fuzz_target!(|data: &[u8]| {
         document,
         package: "pkg",
         public_base: "https://proxy.example",
+        // Without a policy the huggingface arm judges no path, so an empty
+        // block set still changes nothing, which the first check asserts.
+        huggingface: None,
     };
 
     // 1. An empty block set changes nothing.

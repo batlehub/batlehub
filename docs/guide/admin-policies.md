@@ -309,6 +309,10 @@ protocol has one and editing it is safe:
 | mise-versions | `python-precompiled-<triple>.gz` | yes |
 | caffeine | pack versions (`-/packs/{name}`) | yes |
 | caffeine | search (`-/search`) | yes |
+| huggingface | `revision` (`siblings`) | yes |
+| huggingface | `tree` | yes |
+| huggingface | `paths-info` | yes |
+| huggingface | `refs` | yes |
 <!-- END listing-coverage -->
 
 Filtering is invisible when it works, which is exactly when you want evidence

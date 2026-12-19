@@ -219,6 +219,21 @@ impl BundleManifest {
     }
 }
 
+/// Why a registry of `kind` cannot be carried in a bundle, or `None` when it
+/// can. A `huggingface` registry is refused **by name** rather than written
+/// as an empty section an import would accept and serve nothing from: its
+/// bundle is RFC 0008-ter (RFC 0058 §6.7, §14 q9). Both ends ask — the
+/// export before it fetches, the import before it writes.
+pub fn unbundlable(kind: crate::entities::RegistryKind, registry: &str) -> Option<String> {
+    (kind == crate::entities::RegistryKind::Huggingface).then(|| {
+        format!(
+            "registry '{registry}' is a huggingface registry, which a bundle does not carry \
+             yet: inside the gap, publish the models to a local huggingface registry with \
+             `hf upload` instead"
+        )
+    })
+}
+
 pub fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -252,6 +267,19 @@ pub fn verify_manifest_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huggingface_registry_is_refused_by_name_and_no_other_kind_is() {
+        use crate::entities::RegistryKind;
+        let why = unbundlable(RegistryKind::Huggingface, "hf").expect("refused");
+        assert!(why.contains("'hf'") && why.contains("hf upload"), "{why}");
+        for kind in RegistryKind::ALL
+            .iter()
+            .filter(|k| **k != RegistryKind::Huggingface)
+        {
+            assert_eq!(unbundlable(*kind, "r"), None, "{kind}");
+        }
+    }
 
     fn entry(key: &str, digest: &str) -> BundleEntry {
         BundleEntry {

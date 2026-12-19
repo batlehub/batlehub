@@ -245,6 +245,11 @@ pub enum Action {
     /// every user of the instance, so the first publish of one is its own act
     /// rather than a side effect of `releases:publish`.
     DevfileStackClaim,
+    /// Hugging Face: creating a repository the Hub also has, on a hybrid
+    /// registry (RFC 0058 §5.7). The created repository replaces the Hub's
+    /// for every user of the registry, so it is its own act, as
+    /// `devfile:stack:claim` is.
+    HuggingfaceRepoClaim,
 }
 
 /// The verbs a legacy `[registries.rbac]` `"*"` expands to.
@@ -339,6 +344,7 @@ impl Action {
         Action::TerraformSigningKeysWrite,
         Action::JetbrainsChannelAssign,
         Action::DevfileStackClaim,
+        Action::HuggingfaceRepoClaim,
     ];
 
     /// The wire form: what a config file, an API body and a log line spell.
@@ -388,6 +394,7 @@ impl Action {
             Action::TerraformSigningKeysWrite => "terraform:signing-keys:write",
             Action::JetbrainsChannelAssign => "jetbrains:channel:assign",
             Action::DevfileStackClaim => "devfile:stack:claim",
+            Action::HuggingfaceRepoClaim => "huggingface:repo:claim",
         }
     }
 
@@ -418,6 +425,7 @@ impl Action {
                 Some(&[RegistryKind::Jetbrains, RegistryKind::JetbrainsMarketplace])
             }
             Action::DevfileStackClaim => Some(&[RegistryKind::Devfile]),
+            Action::HuggingfaceRepoClaim => Some(&[RegistryKind::Huggingface]),
             _ => None,
         }
     }

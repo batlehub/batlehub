@@ -394,6 +394,10 @@ enum BlobSource {
     /// into the content key — never into a staging object copied a second
     /// time — and only on a first reference.
     Segments { staged: String, count: u32 },
+    /// Nothing to write: the blob is another key's already
+    /// ([`link_content`](StorageBackend::link_content)). Reaching
+    /// `materialize` means it went away, which is an error.
+    Present,
 }
 
 impl BlobSource {
@@ -417,13 +421,16 @@ impl BlobSource {
                 self.discard_staged(backend).await;
                 Ok(())
             }
+            BlobSource::Present => Err(CoreError::Storage(format!(
+                "blob {content_key} is no longer there to link"
+            ))),
         }
     }
 
     /// Best-effort removal of a staged blob that won't be promoted.
     async fn discard_staged(&self, backend: &Arc<dyn StorageBackend>) {
         match self {
-            BlobSource::Inline(..) => {}
+            BlobSource::Inline(..) | BlobSource::Present => {}
             BlobSource::Staged(staging_key) => {
                 if let Err(e) = backend.delete(staging_key).await {
                     tracing::warn!(key = %staging_key, error = %e, "failed to delete staged blob");
@@ -550,6 +557,61 @@ impl StorageBackend for StorageRouter {
         self.segment_leaf(staged)?
             .delete_segments(staged, upto)
             .await
+    }
+
+    /// Maps `key` onto `blob/<content_hash>` through the same dedup
+    /// transaction as a store, when that blob is already on the backend `key`
+    /// routes to, referenced by a key of `key`'s own space (`artifact:hf/…`
+    /// links only onto what `artifact:hf/…` holds: never another registry's
+    /// or a hosted repository's content, which the caller has no right to),
+    /// and recorded at `size` bytes. `commit_new_hash` re-checks the blob
+    /// under the index row lock, so a concurrent delete of its last reference
+    /// cannot leave `key` pointing at nothing.
+    async fn link_content(
+        &self,
+        key: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> Result<bool, CoreError> {
+        let is_sha256 = content_hash.len() == 64
+            && content_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let Some((space, _)) = key.split_once('/') else {
+            return Ok(false);
+        };
+        if !is_sha256 || self.staging_leaf(key).is_some() {
+            return Ok(false);
+        }
+        let held: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT di.size_bytes FROM artifact_dedup_refs dr
+             JOIN artifact_dedup_index di USING (content_hash)
+             WHERE dr.content_hash = $1 AND dr.logical_key LIKE $2 ESCAPE '\\'
+             LIMIT 1",
+        )
+        .bind(content_hash)
+        .bind(like_prefix_pattern(&format!("{space}/")))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+        if held != Some(i64::try_from(size).ok()) {
+            return Ok(false);
+        }
+        let backend_name = self.backend_name_for_key(key).to_owned();
+        let backend = self.resolve_backend(&backend_name).clone();
+        let content_key = format!("blob/{content_hash}");
+        if !backend.exists(&content_key).await? {
+            return Ok(false);
+        }
+        let target = DedupTarget {
+            key,
+            content_hash,
+            content_key: &content_key,
+            size: Some(size),
+        };
+        self.finalize_dedup(&target, &backend_name, &backend, BlobSource::Present)
+            .await?;
+        Ok(true)
     }
 
     // `assemble_segments` keeps the trait default: re-streamed through this

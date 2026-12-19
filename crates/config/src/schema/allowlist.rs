@@ -96,10 +96,11 @@ fn check_rule_list(kind: RegistryKind, rules: &[RuleConfig], at: &str) -> Result
                      versions out to allow every version"
                 );
             }
-            if kind.is_forge() {
+            if kind.speaks_refs() {
                 bail!(
-                    "{at}: package_allowlist: entry '{name}': versions do not apply on a forge, \
-                     whose archives are keyed by commit, so a range would refuse every download"
+                    "{at}: package_allowlist: entry '{name}': versions do not apply on a forge or \
+                     a huggingface registry, whose files are keyed by commit, so a range would \
+                     refuse every download"
                 );
             }
             if let Some(bad) = versions.iter().find(|v| is_malformed_range(v)) {

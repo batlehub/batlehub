@@ -188,6 +188,7 @@ const groupLabel = computed<Record<RegistryGroup, string>>(() => ({
   ide: t("setupGuide.groups.ide"),
   infra: t("setupGuide.groups.infra"),
   forges: t("setupGuide.groups.forges"),
+  ai: t("setupGuide.groups.ai"),
 }));
 
 /** The visible tools folded into their families, empty families dropped. */

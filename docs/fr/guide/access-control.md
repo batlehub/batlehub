@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: guide/access-control.md
-sourceHash: 60f4fe4522593993
+sourceHash: c602258f04dce135
 ---
 
 # Contrôle d'accès
@@ -114,7 +114,7 @@ sujet par une autorisation.
 | `orgs:create` | créer une organisation, au niveau de l'instance ; son créateur en devient le premier propriétaire |
 | `namespaces:claim` | rattacher un préfixe à une organisation dont vous êtes propriétaire, par registre ; `openvsx:namespace:claim` l'implique |
 
-Cinq sont **rapportés à un écosystème** et ne s'accordent que sur les types de
+Six sont **rapportés à un écosystème** et ne s'accordent que sur les types de
 registre qui les définissent :
 
 | Verbe | Type de registre | Ce qu'il autorise |
@@ -123,10 +123,11 @@ registre qui les définissent :
 | `terraform:signing-keys:write` | `terraform` | enregistrer la clé GPG dont sont signés les providers d'un namespace |
 | `jetbrains:channel:assign` | `jetbrains-marketplace` | déplacer un build publié d'un canal de publication à l'autre |
 | `devfile:stack:claim` | `devfile` | en mode `hybrid`, publier la première version d'un nom de pile que l'amont liste aussi — ce qui remplace la pile de l'amont pour chaque utilisateur ([RFC 0039](/rfc/0039-devfile-local-mode) §4.5) |
+| `huggingface:repo:claim` | `huggingface` | en mode `hybrid`, créer un dépôt dont le Hub a aussi le nom — ce qui remplace le dépôt du Hub pour chaque utilisateur du registre ([RFC 0058](/rfc/0058-huggingface-hub) §5.7) |
 | `npm:dist-tags:write` | `npm` | *réservé* — les dist-tags sont dérivés ici, donc rien ne le demande (l'argument est en [RFC 0015](/rfc/0015-grants-on-the-resource-hierarchy) §4.2) |
 
 ::: tip La liste ci-dessus est tout le vocabulaire
-Les 43 verbes, confrontés à l'énumération par un test plutôt que maintenus à la
+Les 44 verbes, confrontés à l'énumération par un test plutôt que maintenus à la
 main — une version antérieure de cette table listait trois verbes qui
 n'existaient pas, et en copier un dans un fichier de configuration faisait
 échouer le serveur au démarrage.

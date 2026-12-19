@@ -23,6 +23,9 @@ mod galaxy;
 mod godist;
 mod goproxy;
 mod helm;
+mod hf_many;
+mod hf_xet;
+pub mod huggingface;
 mod marketplaces;
 mod maven;
 mod mise_java;
@@ -37,6 +40,7 @@ mod rubygems;
 mod rustup;
 mod sdkman;
 mod terraform;
+mod xet_hash;
 
 /// Mount every protocol. One call site, so a module that is written and not
 /// wired is a compile error rather than a route that 404s under load.
@@ -50,6 +54,7 @@ pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
     galaxy::configure(cfg);
     goproxy::configure(cfg);
     helm::configure(cfg);
+    huggingface::configure(cfg);
     marketplaces::configure(cfg);
     maven::configure(cfg);
     mise_versions::configure(cfg);

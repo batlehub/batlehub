@@ -3,7 +3,10 @@
 # to. Every entry carries an expiry, so the gate reopens on its own and the
 # entry has to be re-justified rather than quietly outliving its reason.
 #
-# One entry since 2026-12-11, against the distroless base's glibc (below).
+# One entry since 2026-12-11, against the distroless base's glibc (below), and
+# five since 2026-12-16 against Trivy v0.77.0's own Go toolchain (`x/net`
+# v0.62.0, Go 1.27.4): the fixes are `x/net` v0.64.0 and Go 1.27.5, already on
+# Trivy's main, in no release yet.
 # Trivy v0.77.0 (2026-12-01), built with Go 1.27.4 against klauspost/compress
 # v1.20.3, cleared CVE-2026-97054 (held here since #405) and CVE-2026-116591.
 # Trivy v0.76.2 (2026-11-07) had cleared go-jose/v4 4.1.6 (CVE-2026-116587)
@@ -31,3 +34,40 @@ vulnerabilities:
       - "pkg:deb/debian/libc6@2.36-9%2Bdeb12u14"
     expired_at: 2026-12-24
     statement: glibc AT_SECURE env bug in the distroless base; no rebuilt base-nossl-debian12 yet, and the image has no setuid program.
+
+  # Trivy v0.77.0 (TRIVY_VERSION in Containerfile.worker) is the latest
+  # release on 2026-12-16; it is built with Go 1.27.4 and `x/net` v0.62.0.
+  # These are client-side bugs too, and the worker is a client of the Trivy
+  # server and the vulnerability DB: they are held, not dismissed. Bump
+  # TRIVY_VERSION to the first release built with Go >= 1.27.5 and `x/net`
+  # >= v0.64.0, and drop these five with their VEX statements.
+  - id: CVE-2026-97044
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (Unicode hostname to ASCII conversion with no size limit); no Trivy release built with the fix yet.
+  - id: CVE-2026-97047
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (unbounded HTTP trailers from a malicious backend); no Trivy release built with the fix yet.
+  - id: CVE-2026-97048
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (crafted Content-Type or Content-Disposition header); no Trivy release built with the fix yet.
+  - id: CVE-2026-97049
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (small Content-Disposition field or file name); no Trivy release built with the fix yet.
+  - id: CVE-2026-97050
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (the ReportErrorsWithLegacySemantics(true) option); no Trivy release built with the fix yet.
+  - id: CVE-2026-97053
+    paths:
+      - "usr/local/bin/trivy"
+    expired_at: 2027-01-08
+    statement: Go bug in the Trivy CLI binary (an HTTPS proxy could observe content); no Trivy release built with the fix yet.

@@ -443,6 +443,67 @@ describe("PackageDetailPage forge short SHA", () => {
     // rows are what this test is about.)
     expect(w.findAll('[data-testid="ref-sha"]')).toHaveLength(0);
   });
+
+  it("names an upstream-only Hub commit by its short SHA and its refs too", async () => {
+    const sha = "1d2e3f4ccccccccccccccccccccccccccccccccc";
+    listRegistriesMock
+      .mockReset()
+      .mockResolvedValue({ data: [{ name: "npm1", type: "huggingface" }] });
+    explorePackageDetailMock
+      .mockReset()
+      .mockImplementation(serve({ versions: [version({ version: sha, source: "upstream" })] }));
+    upstreamApiMock.mockImplementation((endpoint: string) =>
+      Promise.resolve(
+        endpoint === "refs"
+          ? ok({ refs: [{ git_ref: "main", ref_kind: "branch", sha }], remembered: true })
+          : NOT_FOUND,
+      ),
+    );
+    try {
+      const w = await mountPage();
+      expect(w.find('[data-testid="commit-sha"]').text()).toBe("1d2e3f4");
+      expect(w.find('[data-testid="commit-refs"]').text()).toBe("main (branch)");
+    } finally {
+      upstreamApiMock.mockReset().mockResolvedValue(OFF);
+    }
+  });
+
+  it("names a Hub commit by its short SHA, its refs, licence, gate and cached size", async () => {
+    const sha = "9c1f0a2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    listRegistriesMock
+      .mockReset()
+      .mockResolvedValue({ data: [{ name: "npm1", type: "huggingface" }] });
+    explorePackageDetailMock.mockReset().mockImplementation(
+      serve({
+        versions: [
+          version({
+            version: sha,
+            source: "proxied",
+            license: "apache-2.0",
+            hub: { gated: false, cached_files: 2, cached_bytes: 2048 },
+          }),
+        ],
+      }),
+    );
+    upstreamApiMock.mockImplementation((endpoint: string) =>
+      Promise.resolve(
+        endpoint === "refs"
+          ? ok({ refs: [{ git_ref: "main", ref_kind: "branch", sha }], remembered: true })
+          : NOT_FOUND,
+      ),
+    );
+    try {
+      const w = await mountPage();
+      expect(w.find('[data-testid="commit-sha"]').text()).toBe("9c1f0a2");
+      expect(w.find('[data-testid="commit-refs"]').text()).toBe("main (branch)");
+      const table = w.find('[aria-labelledby="versions-heading"]').text();
+      expect(table).toMatch(/apache-2\.0\s*·\s*not gated/);
+      expect(w.find('[data-testid="hub-cached"]').text()).toBe("2 files, 2.0 KiB cached");
+    } finally {
+      // The refs answer would otherwise draw the moving-refs table in later suites.
+      upstreamApiMock.mockReset().mockResolvedValue(OFF);
+    }
+  });
 });
 
 describe("PackageDetailPage fetch button", () => {

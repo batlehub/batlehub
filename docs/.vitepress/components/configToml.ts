@@ -37,6 +37,7 @@ export type RegistryType =
   | "rustup"
   | "devfile"
   | "helm"
+  | "huggingface"
   | "caffeine"
   | "generic";
 export type AuthRole = "admin" | "user" | "anonymous";
@@ -509,6 +510,7 @@ export const defaultUpstream: Record<RegistryType, string> = {
   // No public default chart repository: a registry is the one the operator
   // names, and config validation refuses proxy/hybrid without it (RFC 0029 §4.1).
   helm: "",
+  huggingface: "https://huggingface.co",
   // Local only: packs are published here and nowhere upstream (RFC 0055).
   caffeine: "",
   generic: "",
@@ -858,6 +860,7 @@ export const ECOSYSTEM_VERBS: Record<string, RegistryType[]> = {
   "terraform:signing-keys:write": ["terraform"],
   "jetbrains:channel:assign": ["jetbrains", "jetbrains-marketplace"],
   "devfile:stack:claim": ["devfile"],
+  "huggingface:repo:claim": ["huggingface"],
 };
 
 /// Verbs in `csv` that this registry type does not define — the §4.2 rule 2

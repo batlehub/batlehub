@@ -14,6 +14,7 @@ pub mod gitlab;
 pub mod godist;
 pub mod goproxy;
 pub mod helm;
+pub mod huggingface;
 pub mod jetbrains;
 pub mod jetbrains_marketplace;
 pub mod maven;

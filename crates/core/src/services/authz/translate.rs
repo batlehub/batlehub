@@ -440,6 +440,8 @@ pub fn instance_node(explicit: Option<&GrantMap>) -> Node {
             // RFC 0039 §4.5, for the same reason: new, and no translation rule
             // produces it.
             Action::DevfileStackClaim,
+            // RFC 0058 §5.7, the same reasoning.
+            Action::HuggingfaceRepoClaim,
             // `gates:exempt` is **deliberately absent**. §4.5: it "goes to
             // nobody: it is new, and §4.2's shadow release is how an estate
             // discovers it needs one", and §13.6 records the exemption endpoint

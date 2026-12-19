@@ -107,7 +107,7 @@ both are closed by default: an administrator holds them, anyone else by a grant.
 | `orgs:create` | create an organisation, at the instance tier; the creator becomes its first owner |
 | `namespaces:claim` | attach a prefix to an organisation you own, per registry; `openvsx:namespace:claim` implies it |
 
-Five are **ecosystem-scoped** and only grantable on the registry types that
+Six are **ecosystem-scoped** and only grantable on the registry types that
 define them:
 
 | Verb | Registry type | What it authorises |
@@ -116,10 +116,11 @@ define them:
 | `terraform:signing-keys:write` | `terraform` | register the GPG key a namespace's providers are signed with |
 | `jetbrains:channel:assign` | `jetbrains-marketplace` | move a published build between release channels |
 | `devfile:stack:claim` | `devfile` | in `hybrid` mode, publish the first version of a stack name upstream also lists — which replaces upstream's stack for every user ([RFC 0039](/rfc/0039-devfile-local-mode) §4.5) |
+| `huggingface:repo:claim` | `huggingface` | in `hybrid` mode, create a repository whose name the Hub also has — which replaces the Hub's repository for every user of the registry ([RFC 0058](/rfc/0058-huggingface-hub) §5.7) |
 | `npm:dist-tags:write` | `npm` | *reserved* — dist-tags are derived here, so nothing requests it ([RFC 0015](/rfc/0015-grants-on-the-resource-hierarchy) §4.2 has the argument) |
 
 ::: tip The list above is the whole vocabulary
-All 43 verbs, checked against the enum by a test rather than maintained by hand
+All 44 verbs, checked against the enum by a test rather than maintained by hand
 — an earlier version of this table listed three verbs that did not exist, and
 copying one into a config file failed the server at startup.
 :::

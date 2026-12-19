@@ -84,6 +84,14 @@ impl RegistryClient for OfflineRegistryClient {
         Err(self.refuse(pkg.cache_key()))
     }
 
+    async fn fetch_artifact_from(
+        &self,
+        pkg: &PackageId,
+        _offset: u64,
+    ) -> Result<FetchedArtifact, CoreError> {
+        Err(self.refuse(pkg.cache_key()))
+    }
+
     async fn fetch_version_document(
         &self,
         package: &str,
@@ -126,6 +134,13 @@ mod tests {
         async fn fetch_artifact(&self, _: &PackageId) -> Result<FetchedArtifact, CoreError> {
             panic!("an air-gapped instance dialled out");
         }
+        async fn fetch_artifact_from(
+            &self,
+            _: &PackageId,
+            _: u64,
+        ) -> Result<FetchedArtifact, CoreError> {
+            panic!("an air-gapped instance dialled out");
+        }
     }
 
     fn offline() -> OfflineRegistryClient {
@@ -142,9 +157,14 @@ mod tests {
             Ok(_) => panic!("an air-gapped client returned an artifact"),
             Err(e) => e,
         };
+        let ranged_err = match c.fetch_artifact_from(&pkg, 7).await {
+            Ok(_) => panic!("an air-gapped client returned a ranged artifact"),
+            Err(e) => e,
+        };
         for err in [
             c.resolve_metadata(&pkg).await.unwrap_err(),
             artifact_err,
+            ranged_err,
             c.fetch_version_document("left-pad", DocumentKind::Versions)
                 .await
                 .unwrap_err(),

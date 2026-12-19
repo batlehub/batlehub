@@ -542,7 +542,7 @@ impl LocalRegistryService {
     /// has always carried it (`with_artifact` in the Maven and NuGet handlers).
     /// Without it every file of a version collapsed onto one coordinate, and
     /// `allowed_read` could not see that a `.sha1` is not a download.
-    async fn record_download(
+    pub(super) async fn record_download(
         &self,
         pkg: PackageId,
         identity: &Identity,
@@ -729,7 +729,8 @@ impl LocalRegistryService {
     ) -> Result<(), CoreError> {
         self.authorizer()
             .check_visibility(registry, package, identity)
-            .await
+            .await?;
+        self.hf_check_private(registry, package, identity).await
     }
 
     /// The read set of [`Self::readable_packages`], for a listing outside this

@@ -87,6 +87,10 @@ fn configure(kind: RegistryKind) -> Cell {
         K::Caffeine => NotApplicable(
             "caffeine reads `packs.hub` and `CAFFEINE_HUB_TOKEN`; no file for the CLI to write",
         ),
+        K::Huggingface => NotApplicable(
+            "`huggingface_hub` reads `HF_ENDPOINT` from the environment; no file for the CLI \
+             to write",
+        ),
     }
 }
 
@@ -122,6 +126,7 @@ fn publish(kind: RegistryKind) -> Cell {
         K::Caffeine => Done(
             "`caffeine import` from a forge registry; a `.tar.zst` is `caffeine pack publish`'s",
         ),
+        K::Huggingface => NotApplicable("a commit is pushed by `hf upload`"),
     }
 }
 
@@ -160,6 +165,7 @@ fn consult(kind: RegistryKind) -> Cell {
         | K::Rustup
         | K::MiseVersions
         | K::Caffeine => Done("`package versions`, `package readme`"),
+        K::Huggingface => NotApplicable("a repository is read through `hf download` for now"),
     }
 }
 
@@ -194,6 +200,7 @@ fn lifecycle(kind: RegistryKind) -> Cell {
         }
         K::MiseVersions => NotApplicable("a version list: nothing published here to yank"),
         K::Caffeine => Done("the generic lifecycle endpoint; `package yank --reason`"),
+        K::Huggingface => NotApplicable("a commit is immutable; refs move through `hf`"),
     }
 }
 
@@ -231,6 +238,7 @@ fn check(kind: RegistryKind) -> Cell {
             NotApplicable("the system's package manager keeps no lockfile")
         }
         K::Caffeine => NotApplicable("caffeine's lock is caffeine's to read; `check` does not yet"),
+        K::Huggingface => NotApplicable("`huggingface_hub` keeps no lockfile"),
     }
 }
 

@@ -72,8 +72,9 @@ pub use chain::{
     authorize_read, authorize_read_against, authorize_read_against_coded, authorize_unheld_read,
     authorize_unheld_read_coded, authorize_unpinned, browsable_registries, config_tier_holds,
     effective_verbs, evaluate_chain, evaluate_chain_all, exempt_gates_in, explicit_write_path,
-    holds_anywhere_in_registry, installable_registries, judge_name_in, policy_in, resolution_path,
-    resolution_path_for_coordinate, synthetic_metadata, EffectiveVerbs, RegistryAccess,
+    holds_anywhere_in_registry, installable_registries, judge_name_in, namespaces_holding,
+    policy_in, resolution_path, resolution_path_for_coordinate, synthetic_metadata, EffectiveVerbs,
+    RegistryAccess,
 };
 
 /// Everything RFC 0015 §4.1 says applies to one coordinate, composed.
@@ -367,7 +368,7 @@ impl Authorizer {
     /// precisely to *not* see the path, so the registry and namespace nodes are
     /// excluded rather than resolved and discarded — resolving them would union
     /// in the inherited read this value exists to drop.
-    async fn subject_holds_local_read_grant(
+    pub(crate) async fn subject_holds_local_read_grant(
         &self,
         registry: &str,
         package: &str,

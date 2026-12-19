@@ -143,6 +143,21 @@ impl SignedUrlError {
     }
 }
 
+/// What a xorb range URL of the Xet read side is bound to (RFC 0058 §14
+/// q59): the registry, the CAS token's id (its SHA-256), the range, the
+/// expiry, and the file whose pass it waits for when it was handed out in the
+/// file's final block (I2; empty otherwise).
+#[derive(Debug, Clone, Copy)]
+pub struct XorbUrl<'a> {
+    pub registry: &'a str,
+    pub token_id: &'a str,
+    pub xorb: &'a str,
+    pub start: u64,
+    pub end: u64,
+    pub exp: i64,
+    pub held_for: &'a str,
+}
+
 /// Mints and verifies signed download URLs for one instance.
 ///
 /// Stateless: verification needs only the configured secrets, so it holds
@@ -301,6 +316,47 @@ impl SignedUrlService {
         let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC accepts keys of any length");
         mac.update(Self::canonical(coord, sub, role, groups, exp).as_bytes());
         mac.finalize().into_bytes().to_vec()
+    }
+
+    /// The MAC of a xorb range URL (RFC 0058 §5.4.2, §14 q59), in its own
+    /// domain: every field length-prefixed, as [`Self::canonical`] does.
+    fn xorb_mac(secret: &[u8], x: &XorbUrl<'_>) -> Hmac<Sha256> {
+        let key = Self::subkey(secret, x.registry);
+        let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC accepts keys of any length");
+        let mut out = String::from("bh-hf-xorb:v1\n");
+        for field in [
+            "GET",
+            x.registry,
+            x.token_id,
+            x.xorb,
+            &x.start.to_string(),
+            &x.end.to_string(),
+            &x.exp.to_string(),
+            x.held_for,
+        ] {
+            out.push_str(&field.len().to_string());
+            out.push(':');
+            out.push_str(field);
+        }
+        mac.update(out.as_bytes());
+        mac
+    }
+
+    /// The signature a xorb URL carries, base64url.
+    pub fn sign_xorb(&self, x: &XorbUrl<'_>) -> String {
+        URL_SAFE_NO_PAD.encode(Self::xorb_mac(&self.secret, x).finalize().into_bytes())
+    }
+
+    /// Whether `sig` signs `x` under the current or a previous secret, and
+    /// `x.exp` is not past (no skew: the expiry is the CAS token's own).
+    pub fn verify_xorb(&self, x: &XorbUrl<'_>, sig: &str, now: DateTime<Utc>) -> bool {
+        let Ok(presented) = URL_SAFE_NO_PAD.decode(sig) else {
+            return false;
+        };
+        let signed = std::iter::once(&self.secret)
+            .chain(self.previous_secrets.iter())
+            .any(|secret| Self::xorb_mac(secret, x).verify_slice(&presented).is_ok());
+        signed && now.timestamp() <= x.exp
     }
 
     /// Mint a signature for `coord` carrying `identity`, valid for `ttl_seconds`.
@@ -504,6 +560,41 @@ mod tests {
 
     fn now() -> DateTime<Utc> {
         DateTime::from_timestamp(1_767_225_600, 0).unwrap()
+    }
+
+    #[test]
+    fn a_xorb_signature_binds_every_field_and_expires() {
+        let x = XorbUrl {
+            registry: "hf",
+            token_id: "t",
+            xorb: "x",
+            start: 0,
+            end: 9,
+            exp: now().timestamp(),
+            held_for: "",
+        };
+        let sig = svc().sign_xorb(&x);
+        assert!(svc().verify_xorb(&x, &sig, now()));
+        let later = now() + chrono::Duration::seconds(1);
+        assert!(!svc().verify_xorb(&x, &sig, later));
+        for edited in [
+            XorbUrl { end: 10, ..x },
+            XorbUrl {
+                registry: "hg",
+                ..x
+            },
+            XorbUrl { token_id: "u", ..x },
+            XorbUrl { held_for: "f", ..x },
+            XorbUrl {
+                exp: x.exp + 60,
+                ..x
+            },
+        ] {
+            assert!(!svc().verify_xorb(&edited, &sig, now()));
+        }
+        let rotated = SignedUrlService::new(OTHER, vec![SECRET.to_vec()], 60);
+        assert!(rotated.verify_xorb(&x, &sig, now()));
+        assert!(!svc().verify_xorb(&x, "not base64!", now()));
     }
 
     // ── Round trip ───────────────────────────────────────────────────────────

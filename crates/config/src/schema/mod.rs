@@ -4,6 +4,8 @@ pub mod audit;
 pub mod auth;
 pub mod flag_sources;
 pub mod forge;
+mod huggingface;
+mod memory;
 pub mod mise_auto_wire;
 pub mod network;
 pub mod notifications;
@@ -49,7 +51,8 @@ pub use notifications::{
 };
 pub use registry::{
     default_true, BetaChannelConfig, CachePolicy, CaffeineConfig, DirectGit, FeatureFlagsConfig,
-    GalaxyRoleMode, GrantsShadowConfig, HelmHybridMerge, HelmOciEntries, Immutable,
+    FormatAction, GalaxyRoleMode, GrantsShadowConfig, HelmHybridMerge, HelmOciEntries,
+    HuggingfaceAccess, HuggingfaceConfig, HuggingfacePolicy, HuggingfaceRepoType, Immutable,
     IntegrityConfig, NamespaceConfig, QuotaConfig, QuotaEnforcement, ReadmeConfig, RegistryConfig,
     RegistryMode, RepoSigningConfig, RetentionConfig, SbomConfig, SigningConfig,
     UpstreamDetailConfig, VersioningPolicy,
@@ -595,6 +598,7 @@ pub struct CacheCoherenceConfig {
 /// max_artifact_size_bytes = 524288000  # 500 MiB
 /// versions_per_page       = 100        # rows in one package-detail answer
 /// packages_per_page       = 20         # rows in one catalog answer
+/// no_store_buffer_bytes   = 33554432   # 32 MiB, the largest `no-store` body served
 /// ```
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -631,14 +635,20 @@ pub struct LimitsConfig {
     /// the catalog *is* the list, so the operator's number is the right one, and
     /// the console reads it back out of the answer to size its pager.
     pub packages_per_page: u64,
+    /// The most bytes of a `Cache-Control: no-store` artifact read into
+    /// memory to be verified and served; a larger one answers `502`. Counted
+    /// on the bytes read, whatever the upstream declared (RFC 0058 §5.3 L7).
+    /// Default 32 MiB.
+    pub no_store_buffer_bytes: u64,
 }
 
 /// Re-exported from `core`, which owns it because `HotConfig` has to answer with
 /// the same number when a test or an embedder builds one without a config file.
 /// A second literal here would be a second source of truth for one default.
 pub use batlehub_core::services::hot_config::{
-    DEFAULT_PACKAGES_PER_PAGE, DEFAULT_VERSIONS_PER_PAGE,
+    DEFAULT_NO_STORE_BUFFER_BYTES, DEFAULT_PACKAGES_PER_PAGE, DEFAULT_VERSIONS_PER_PAGE,
 };
+pub use memory::set_detected_memory_limit;
 
 impl Default for LimitsConfig {
     fn default() -> Self {
@@ -646,6 +656,7 @@ impl Default for LimitsConfig {
             max_artifact_size_bytes: None,
             versions_per_page: DEFAULT_VERSIONS_PER_PAGE,
             packages_per_page: DEFAULT_PACKAGES_PER_PAGE,
+            no_store_buffer_bytes: DEFAULT_NO_STORE_BUFFER_BYTES,
         }
     }
 }
@@ -830,6 +841,8 @@ impl AppConfig {
         self.sdkman_warnings(&mut out);
         self.devfile_warnings(&mut out);
         self.caffeine_warnings(&mut out);
+        self.huggingface_warnings(&mut out);
+        self.memory_warnings(&mut out);
         self.flag_source_warnings(&mut out);
         self.air_gap_warnings(&mut out);
         self.audit_warnings(&mut out);
@@ -1700,7 +1713,11 @@ impl AppConfig {
     /// nothing. Neither is an error — both are legal, and both are almost
     /// always a migration that stopped halfway.
     fn signed_url_warnings(&self, out: &mut Vec<ConfigWarning>) {
-        let any_signed = self.registries.iter().any(|r| r.signed_downloads);
+        // A huggingface registry signs its xorb URLs with the key (RFC 0058 §5.4.2).
+        let any_signed = self.registries.iter().any(|r| {
+            r.signed_downloads
+                || r.registry_type == batlehub_core::entities::RegistryKind::Huggingface
+        });
 
         if self.server.signed_urls.is_some() && !any_signed {
             out.push(ConfigWarning::new(
@@ -2783,6 +2800,7 @@ impl AppConfig {
     /// must answer with that process's environment, not its own (RFC 0037 §4.2).
     pub fn validate_with(&self, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
         self.validate_config_version()?;
+        self.validate_memory()?;
         // Reject malformed proxy-trust entries up front: a typo here silently
         // widens or narrows which peers may set `X-Forwarded-*`, and the
         // consequence (a spoofable routing header, or generated URLs pointing at
@@ -3022,6 +3040,7 @@ impl AppConfig {
             Self::validate_registry_deny_components(registry, kind)?;
             Self::validate_registry_roles(registry, kind)?;
             self.validate_registry_caffeine(registry, kind)?;
+            self.validate_registry_huggingface(registry, kind)?;
             Self::validate_registry_oci_entries(registry, kind)?;
             Self::validate_registry_hybrid_merge(registry, kind)?;
             Self::validate_registry_warm_platforms(registry, kind)?;
@@ -3103,7 +3122,12 @@ impl AppConfig {
                 kind
             );
         }
-        if registry.mode == RegistryMode::Hybrid && registry.upstreams.is_empty() {
+        // A hybrid huggingface registry defaults to the Hub, as its proxy mode
+        // does (RFC 0058 §4.1): its upstream is never a guess.
+        if registry.mode == RegistryMode::Hybrid
+            && registry.upstreams.is_empty()
+            && kind != batlehub_core::entities::RegistryKind::Huggingface
+        {
             bail!(
                 "registry '{}': hybrid mode requires at least one upstream URL",
                 registry.name
@@ -3267,10 +3291,10 @@ impl AppConfig {
         // `path_allow` gates a raw upstream path passthrough, so it only means
         // anything for the path-addressed kinds. Accepting it silently elsewhere
         // would read as a working restriction while gating nothing.
-        if !registry.path_allow.is_empty() && !kind.is_path_addressed() {
+        if !registry.path_allow.is_empty() && !kind.admits_path_allow() {
             bail!(
                 "registry '{}': 'path_allow' is only supported for path-addressed registry types \
-                 (deb, rpm, pacman, jetbrains, generic), not {}",
+                 (deb, rpm, pacman, apk, jetbrains, generic) and huggingface, not {}",
                 registry.name,
                 kind
             );
@@ -4790,10 +4814,10 @@ impl AppConfig {
         let Some(refs) = &registry.refs else {
             return Ok(());
         };
-        if !kind.is_forge() {
+        if !kind.speaks_refs() {
             bail!(
-                "registry '{}': '[registries.refs]' is only meaningful on a git-forge registry \
-                 (github, gitlab, forgejo), not {}",
+                "registry '{}': '[registries.refs]' is only meaningful on a registry that speaks \
+                 git refs (github, gitlab, forgejo, huggingface), not {}",
                 registry.name,
                 kind
             );

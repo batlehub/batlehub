@@ -47,6 +47,7 @@ ammonia.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 hmac.workspace = true
+blake3.workspace = true
 # The RubyGems compact index identifies each `/info/{gem}` document by the MD5
 # of its bytes, and Bundler compares that against what it fetched. Not a
 # security use — a wire format that names the algorithm.
@@ -74,12 +75,19 @@ serde-saphyr = { version = "3.0", default-features = false, features = ["seriali
 # RFC 0040 §6.5 — the TOML lockfiles `check` reads (`Cargo.lock`, `uv.lock`,
 # `poetry.lock`, `rust-toolchain.toml`); already in the tree through config.
 toml.workspace = true
+# RFC 0058 §8 — the Xet chunk decoder (`services/protocols/huggingface/chunk.rs`)
+# decompresses LZ4 frames for I1/I2. Pure Rust; `safe-*` keep it free of
+# `unsafe`, `checked-decode` makes a malformed block an error, not a panic.
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "frame", "safe-decode", "safe-encode", "checked-decode"] }
 
 [dev-dependencies]
 # Only in tests, and only to assert that a *filtered* channel manifest still
 # parses: the read path indexes the manifest by section and never builds a
 # value tree from it (RFC 0024 §6.2).
 toml.workspace = true
+# Paused time, so the transfer budget's 5 s wait and 120 s cut are tested
+# without waiting them out. A feature of a dependency already in the tree.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

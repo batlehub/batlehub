@@ -434,7 +434,14 @@
     "tabsLabel": "Scan views",
     "trigger": "Trigger",
     "verdict": "Verdict",
-    "worker": "Worker"
+    "worker": "Worker",
+    "integrityTab": "Integrity ({n})",
+    "integrityIntro": "Hugging Face Xet files: each is verified by its Xet hash before its last bytes are served, then audited against its SHA-256. Checks still running, and failures of the last 7 days.",
+    "integrityEmpty": "No integrity check running or failed this week.",
+    "integrityFile": "File",
+    "integrityCommit": "Commit",
+    "integrityRate": "Rate",
+    "integrityPerSecond": "{size}/s"
   },
   "adminNotifications": {
     "configuredChannels": "Configured Channels",
@@ -1037,6 +1044,10 @@
     "fixedIn": "Fixed in:",
     "hidePrereleases": "Hide {count} pre-release | Hide {count} pre-releases",
     "homepage": "Project site",
+    "hubCached": "{count} file, {size} cached | {count} files, {size} cached",
+    "hubGated": "gated on the Hub",
+    "hubGatedUnknown": "gating not recorded",
+    "hubNotGated": "not gated",
     "installAssumesSetup": "Assumes this registry is already configured for your tool —",
     "knownVersions": "{count} known version | {count} known versions",
     "licenseUnknown": "licence unknown",
@@ -1057,6 +1068,8 @@
     "notScannedHelp": "Nothing has opened this version's bytes here, so no scan has run. An empty list would read as “clear”, which we cannot claim.",
     "nothingHasBeenPulledThrough": "Nothing has been pulled through or published to this registry under this name.",
     "prerelease": "pre-release",
+    "refBranch": "{ref} (branch)",
+    "refTag": "{ref} (tag)",
     "sbomFailed": "The SBOM could not be downloaded: {reason}",
     "sbomPending": "No SBOM yet — one is generated when this instance holds the version",
     "setupGuide": "setup guide",
@@ -1251,7 +1264,8 @@
       "system": "Systems",
       "ide": "Editors",
       "infra": "Infrastructure",
-      "forges": "Forges"
+      "forges": "Forges",
+      "ai": "AI models"
     },
     "hideToken": "Hide token",
     "manualTitle": "By hand, one tool at a time",
@@ -1429,6 +1443,14 @@
     "notScannedHelp": "No scan has run for this version yet",
     "asLastRecorded": "as last recorded",
     "unavailable": "Scan status could not be read; the list is otherwise current."
+  },
+  "integrityBadge": {
+    "verifying": "verifying {progress} %",
+    "auditing": "verified · auditing SHA-256 {progress} %",
+    "verified": "verified",
+    "xetHashMismatch": "Xet hash mismatch",
+    "sha256Mismatch": "SHA-256 mismatch",
+    "file": "File: {file}"
   },
   "adminRegistry": {
     "back": "Registries",

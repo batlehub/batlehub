@@ -9,6 +9,27 @@ use crate::rules::{RuleContext, RuleDecision};
 use crate::services::authz::evaluate_chain;
 
 use super::{ProxyRequest, ProxyResponse, ProxyService, RequestTiming, StreamedIndex};
+
+/// The largest artifact `registry` fills: its own limit, else the instance's
+/// (RFC 0048 §15 Q11), capped on S3 where a fill above 10 000 segments
+/// cannot be assembled (RFC 0058 §4.3).
+pub(crate) fn artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
+    let limit = configured_artifact_limit(hot, registry);
+    match hot.s3_registries.contains(registry) {
+        true => limit.min(crate::services::hot_config::S3_PART_CEILING_BYTES),
+        false => limit,
+    }
+}
+
+/// [`artifact_limit`] before the S3 ceiling: what a file never assembled
+/// whole (a Hub file read over Xet, stored as xorb ranges) is held to.
+pub(crate) fn configured_artifact_limit(hot: &crate::services::HotConfig, registry: &str) -> u64 {
+    hot.registry_artifact_limits
+        .get(registry)
+        .copied()
+        .or(hot.max_artifact_size_bytes)
+        .unwrap_or(500 * 1024 * 1024)
+}
 use crate::entities::Action;
 
 /// Largest artifact that re-serve verification (`verify_on_serve`) will retain in
@@ -52,7 +73,7 @@ fn is_raw_coordinate(pkg: &crate::entities::PackageId) -> bool {
 /// committer date the resolution carried. Keys the client already wrote under
 /// `forge` (a commit's `committed_at`, its `committer`) are kept; the
 /// resolution adds the ref kind and the two SHAs beside them.
-fn overlay_forge_metadata(
+pub(super) fn overlay_forge_metadata(
     mut metadata: crate::entities::PackageMetadata,
     resolved: &crate::entities::ResolvedRef,
 ) -> crate::entities::PackageMetadata {
@@ -149,13 +170,7 @@ impl ProxyService {
                 .get(registry_name)
                 .cloned()
                 .unwrap_or_default();
-            // RFC 0048 §15 Q11: the registry's own limit, else the instance's.
-            let limit = hot
-                .registry_artifact_limits
-                .get(registry_name)
-                .copied()
-                .or(hot.max_artifact_size_bytes)
-                .unwrap_or(500 * 1024 * 1024);
+            let limit = artifact_limit(&hot, registry_name);
             let revalidate = hot
                 .generic_revalidate
                 .get(registry_name)
@@ -731,6 +746,12 @@ impl ProxyService {
                 p
             })
         };
+        // A huggingface file path is not a forge selector (`raw/…`,
+        // `tarball/…` would be read as one), and its handler resolved the ref
+        // and pinned the commit before calling (RFC 0058 §5.2).
+        if client.registry_type() == crate::entities::RegistryKind::Huggingface.as_str() {
+            return Ok(None);
+        }
         let Some(forge) = client.forge() else {
             return Ok(None);
         };
@@ -1457,12 +1478,19 @@ impl ProxyService {
         // platform (`java/linuxx64`), and a block on a JDK must cover all of
         // them (RFC 0010 §6.2). Every other kind returns `name` unchanged.
         let blocking_name = kind.blocking_package_name(name);
+        let hf_policy = match kind {
+            crate::entities::RegistryKind::Huggingface => {
+                self.huggingface_policy(&req.package_id.registry).await
+            }
+            _ => None,
+        };
         let ctx = crate::services::blocking::ListingContext {
             registry: &req.package_id.registry,
             kind,
             document: doc_kind,
             package: blocking_name,
             public_base,
+            huggingface: hf_policy.as_ref(),
         };
 
         let mut blocked = self
@@ -1720,6 +1748,15 @@ impl ProxyService {
             .get(registry)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// A `huggingface` registry's resolved policy (RFC 0058 §6.1), read per
+    /// request — `deny_components`' rule. `None` for any other kind.
+    pub async fn huggingface_policy(
+        &self,
+        registry: &str,
+    ) -> Option<crate::entities::HuggingfacePolicy> {
+        self.hot.read().await.huggingface.get(registry).cloned()
     }
 
     /// When this package's newest block was written (RFC 0031 §4.4).
@@ -2321,6 +2358,8 @@ impl ProxyService {
             document: doc_kind,
             package: name,
             public_base,
+            // A whole-registry index: no huggingface document is one.
+            huggingface: None,
         };
 
         let blocked = self

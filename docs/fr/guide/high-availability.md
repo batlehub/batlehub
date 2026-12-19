@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/high-availability.md
-sourceHash: ad544b988802d363
+sourceHash: 1b966ea3ba97524c
 ---
 
 # Haute disponibilité
@@ -568,7 +568,8 @@ rapide avec Jaeger.
 
 | Métrique | Ce qu'elle indique |
 | --- | --- |
-| `batlehub_proxy_fill_active` | Remplissages en cours sur ce réplica |
+| `batlehub_proxy_fill_active{registry}` | Remplissages en cours sur ce réplica |
+| `batlehub_proxy_fill_bytes_in_flight{registry}` | Octets reçus jusqu'ici par les remplissages en cours sur ce réplica |
 | `batlehub_proxy_fill_joined_total{registry,scope}` | Requêtes qui ont rejoint un remplissage, sur ce réplica (`local`) ou un autre (`remote`) |
 | `batlehub_proxy_fill_first_byte_seconds{scope}` | Délai jusqu'au premier octet d'une requête jointe |
 | `batlehub_proxy_fill_segments_total{registry}` | Segments validés dans le stockage |

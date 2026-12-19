@@ -507,7 +507,8 @@ Each replica emits its own spans; the collector stitches them into complete trac
 
 | Metric | What it says |
 | --- | --- |
-| `batlehub_proxy_fill_active` | Fills running on this replica |
+| `batlehub_proxy_fill_active{registry}` | Fills running on this replica |
+| `batlehub_proxy_fill_bytes_in_flight{registry}` | Bytes received so far by the fills running on this replica |
 | `batlehub_proxy_fill_joined_total{registry,scope}` | Requests that joined a fill, on this replica (`local`) or another one (`remote`) |
 | `batlehub_proxy_fill_first_byte_seconds{scope}` | Time to a joiner's first byte |
 | `batlehub_proxy_fill_segments_total{registry}` | Segments committed to storage |

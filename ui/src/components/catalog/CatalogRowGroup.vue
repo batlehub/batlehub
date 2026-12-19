@@ -15,6 +15,7 @@ import {
   type UpstreamRow,
 } from "@/lib/catalogRow";
 import { Resolution } from "@/components/ui/resolution";
+import IntegrityBadge from "@/components/package/IntegrityBadge.vue";
 import ScanBadge from "@/components/package/ScanBadge.vue";
 import { Button } from "@/components/ui/button";
 import { RuleNote } from "@/components/ui/rule-note";
@@ -73,6 +74,9 @@ function canFetch(row: ExploreRow): boolean {
           :unavailable="scanUnavailable === true && !!row.newest_version"
           in-list
         />
+      </div>
+      <div v-if="row.kind === 'cached' && row.integrity" class="mt-1">
+        <IntegrityBadge :integrity="row.integrity" />
       </div>
     </TableCell>
     <!-- `aria-describedby` is what ties a denial to the package it is

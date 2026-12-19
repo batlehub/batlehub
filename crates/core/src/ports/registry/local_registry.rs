@@ -317,6 +317,24 @@ pub trait LocalRegistryBackend: Send + Sync {
         }
     }
 
+    /// Write a tombstone for a coordinate that never had a published row: a
+    /// hosted Hugging Face repository, whose versions are commits in its own
+    /// tables (RFC 0058 §5.7). `false` when the coordinate already has a row.
+    ///
+    /// The default refuses, as [`Self::tombstone_version`]'s does.
+    async fn record_tombstone(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        _deleted_by: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        Err(CoreError::Config(format!(
+            "this local-registry backend cannot tombstone {name}@{version} in \
+             registry '{registry}'; refusing to delete rather than free the name"
+        )))
+    }
+
     /// Return the tombstone for an exact coordinate, if the coordinate is spent.
     ///
     /// Consulted by the publish path on every publish. The default `None` is

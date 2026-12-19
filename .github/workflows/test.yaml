@@ -779,7 +779,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/batlehub-heavy
-          key: heavy-browser-${{ hashFiles('tests/heavy/vsx_login.sh', 'tests/heavy/vsx_view.sh', 'tests/heavy/console_fetch.sh') }}
+          key: heavy-browser-${{ hashFiles('tests/heavy/vsx_login.sh', 'tests/heavy/vsx_view.sh', 'tests/heavy/console_fetch.sh', 'tests/heavy/hf_explorer.sh') }}
       - name: Start a headless browser
         uses: ./.github/actions/headless-chrome
       - name: Clean previous coverage data
@@ -795,6 +795,13 @@ jobs:
           CDP_URL: http://127.0.0.1:9222
       - name: console_fetch heavy suite
         run: bash tests/heavy/console_fetch.sh
+        env:
+          COVERAGE: "1"
+          CDP_URL: http://127.0.0.1:9222
+      # RFC 0058 phase 4: the Explorer's Hugging Face columns, against
+      # huggingface.co (two commits of openai-community/gpt2's config.json).
+      - name: hf_explorer heavy suite
+        run: bash tests/heavy/hf_explorer.sh
         env:
           COVERAGE: "1"
           CDP_URL: http://127.0.0.1:9222
@@ -1029,6 +1036,16 @@ jobs:
           # and .NET and Terraform for RFC 0040's kinds; pnpm, yarn 4,
           # micromamba, php + composer and ansible-core are installed by the suite.
           - suite: client_setup
+          # huggingface: RFC 0058 §6.8 cases 11–34, 36, 37 — huggingface_hub and
+          # hf_xet in a run-local virtualenv built with uv (installed below),
+          # against the mock Hub of perf/mock-upstream (built by the suite in
+          # release) at §6.8's sizes: a 6 GiB file (11–13, 34), a 1 000 000-file
+          # dataset (32), 5 000 files in one commit (33) and, with `CI` set,
+          # case 26's 20 GB Xet file. ~45 GB of disk at the peak (case 26: the
+          # instance's ranges and the client's copy, beside case 12's 6 GiB
+          # blob), more than / has free on the runner, so the step below moves
+          # TMPDIR — the run's whole work dir — to /mnt.
+          - suite: huggingface
     services:
       postgres:
         image: postgres:17-alpine
@@ -1109,7 +1126,7 @@ jobs:
           mise --version
       - name: Install uv
         # db_calls: psycopg, to mint the PAT its token-auth scenarios present.
-        if: matrix.suite == 'galaxy' || matrix.suite == 'db_calls' || matrix.suite == 'client_setup'
+        if: matrix.suite == 'galaxy' || matrix.suite == 'db_calls' || matrix.suite == 'client_setup' || matrix.suite == 'huggingface'
         run: |
           # From the release archive rather than the `curl | sh` installer:
           # one URL, one version, and nothing else enters the runner. The
@@ -1201,6 +1218,16 @@ jobs:
           # build when they do not, so this step only reports which it will use.
           php --version || echo "no php on PATH — the suite will download a static build"
           composer --version || echo "no composer on PATH — the suite will download composer.phar"
+      - name: Put the huggingface suite's files on the larger disk
+        if: matrix.suite == 'huggingface'
+        run: |
+          df -h / /mnt
+          sudo mkdir -p /mnt/heavy-tmp
+          sudo chown "$(id -u):$(id -g)" /mnt/heavy-tmp
+          echo "TMPDIR=/mnt/heavy-tmp" >> "$GITHUB_ENV"
+          # Case 26 at 20 GB needs ~45 GB; refuse early rather than at 90 %.
+          avail=$(df --output=avail -B1G /mnt | tail -1)
+          [ "$avail" -ge 50 ] || { echo "only ${avail} GB free on /mnt; case 26 needs ~45 GB"; exit 1; }
       - name: Cache heavy client downloads
         # conda downloads micromamba; Composer may download a static PHP and
         # composer.phar; nvm downloads its own release tarball. The versions
@@ -1308,6 +1335,9 @@ jobs:
           # RFC 0055: caffeine packs, curl as the client until caffeine's
           # own exists. Hermetic: publishes its own pack and reads it back.
           - target: caffeine
+          # RFC 0058 phase 5: `hf upload` and `hf download` on a local
+          # huggingface registry. Hermetic: publishes and reads back its own.
+          - target: huggingface
           # RFC 0015-bis §6.P: organisations through npm, mvn and the CLI.
           # Hermetic: two local registries; Maven's plugins come from the
           # warm cache like the `maven` target's.
@@ -1372,7 +1402,7 @@ jobs:
           sudo unzip -o -q /tmp/terraform.zip -d /usr/local/bin
           terraform version
       - name: Install uv
-        if: matrix.target == 'galaxy' || matrix.target == 'audit'
+        if: matrix.target == 'galaxy' || matrix.target == 'audit' || matrix.target == 'huggingface'
         run: |
           curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/uv.tar.gz \
             "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
@@ -1456,6 +1486,9 @@ jobs:
           # RFC 0056: git clone through a forge's [git] facet, the credential
           # from a store helper after the 401 (git is on the runner image).
           - kind: git
+          # RFC 0058: `hf download` with the instance's token in HF_TOKEN,
+          # huggingface_hub pinned into a virtualenv by the uv step below.
+          - kind: huggingface
     services:
       postgres:
         image: postgres:17-alpine
@@ -1470,6 +1503,7 @@ jobs:
       # A pg_* suite fails rather than skipping green without a database.
       BATLEHUB_REQUIRE_DB: "1"
       MISE_VERSION: "2026.11.3"
+      UV_VERSION: "0.9.7"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -1484,6 +1518,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - name: Install uv
+        if: matrix.kind == 'huggingface'
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/uv.tar.gz \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf /tmp/uv.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
+          uv --version
 
       # mise is the client for all three forge kinds — one binary, three
       # backends — and it is the client whose `netrc` setting the phases rely on.
@@ -1630,6 +1672,10 @@ jobs:
           # RFC 0056: a git clone (git CLI, v2) and a cargo build of a `git =`
           # dependency (libgit2, v0) through a github registry's [git] facet.
           - phase: git
+          # RFC 0058 phase 1: `hf` and `huggingface_hub` (with `hf_xet`) against
+          # huggingface.co, pinned into a run-local virtualenv by the uv step
+          # below before egress is denied, as `ansible` is.
+          - phase: huggingface
     services:
       postgres:
         image: postgres:17-alpine
@@ -1713,7 +1759,7 @@ jobs:
       # the runner's system Python is untouched because the phase builds its
       # own virtualenv.
       - name: Install uv
-        if: matrix.phase == 'ansible'
+        if: matrix.phase == 'ansible' || matrix.phase == 'huggingface'
         run: |
           curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/uv.tar.gz \
             "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"

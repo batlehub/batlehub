@@ -209,6 +209,12 @@ pub(super) fn default_upstreams(kind: RegistryKind, reg: &RegistryConfig) -> Vec
         RegistryKind::Rubygems => resolve_urls(&reg.upstreams, "https://rubygems.org"),
         RegistryKind::Composer => resolve_urls(&reg.upstreams, "https://repo.packagist.org"),
         RegistryKind::Pypi => resolve_urls(&reg.upstreams, "https://pypi.org"),
+        // A local registry never asks the Hub (RFC 0058 §4.2): its client
+        // names no host, so nothing it is built for can reach one.
+        RegistryKind::Huggingface if reg.mode == batlehub_config::schema::RegistryMode::Local => {
+            vec!["https://example.invalid/huggingface".to_owned()]
+        }
+        RegistryKind::Huggingface => resolve_urls(&reg.upstreams, "https://huggingface.co"),
         // A conda registry serves one channel (`{upstream}/{subdir}/…`); the bare
         // host is no channel and answers 404 for every subdir.
         RegistryKind::Conda => {
@@ -414,6 +420,9 @@ fn make_one(
         RegistryKind::Helm => Arc::new(batlehub_adapters::registry::HelmRegistryClient::new(
             url, opts,
         )?),
+        RegistryKind::Huggingface => Arc::new(
+            batlehub_adapters::registry::HuggingfaceRegistryClient::new(url, registry_name, opts)?,
+        ),
         // No upstream client: a caffeine registry is local only (RFC 0055
         // §6.5). The kind still needs a client for `registry_type`, so it gets
         // one that refuses every call that would dial out.
@@ -890,13 +899,14 @@ fn push_flags_rule(
     rules.push(Box::new(rule));
 }
 
-/// The two rules every forge registry carries: the ref gate, and the raw-path
-/// gate.
+/// The ref gate every ref-speaking registry carries, and the raw-path gate
+/// every forge carries.
 ///
 /// RFC 0019 §4.2 *Raw content*, phase 3 — raw is off unless `[registries.raw]`
 /// says otherwise, and bounded when on. Pushed for every forge registry,
 /// because the rule's first job is to refuse a path that was implicitly served
-/// before the section existed.
+/// before the section existed. Not on huggingface: a repository file under
+/// `raw/` is an ordinary file there, and `[registries.raw]` is refused on it.
 fn push_forge_rules(
     rules: &mut Vec<Box<dyn batlehub_core::rules::Rule>>,
     reg: &RegistryConfig,
@@ -912,6 +922,9 @@ fn push_forge_rules(
     }
     rules.push(Box::new(rule));
 
+    if !reg.registry_type.is_forge() {
+        return;
+    }
     let mut raw = batlehub_core::rules::RawPolicyRule::new(forge_raw_policy(reg));
     if quarantined {
         raw = raw.carrying_verdict();
@@ -1012,7 +1025,7 @@ fn build_policy_with_rules(
     // two ref kinds. With `[security]` its findings ride the request's
     // verdict; without one, `deny` is a plain `403` and `warn` is the ref
     // headers alone (§6.1's honest degradation).
-    if registry_kind.is_some_and(|k| k.is_forge()) {
+    if registry_kind.is_some_and(|k| k.speaks_refs()) {
         push_forge_rules(&mut rules, reg, &stores, quarantined);
     }
     for rule_cfg in rule_configs {
@@ -1600,6 +1613,30 @@ mod tests {
                 "deny_latest"
             ]
         );
+    }
+
+    #[test]
+    fn huggingface_carries_the_ref_gate_but_not_the_raw_gate() {
+        let names_for = |kind: &str| {
+            let policy = build_policy(
+                &make_registry(kind, "reg", ""),
+                InMemoryPackageRepository::new(),
+                InMemoryVulnerabilityRepository::arc(),
+                NoopSbomRepository::arc(),
+                GateStores::default(),
+            )
+            .unwrap();
+            policy
+                .rules
+                .iter()
+                .map(|rule| rule.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let hf = names_for("huggingface");
+        assert!(hf.iter().any(|n| n == batlehub_core::rules::FORGE_REF_GATE));
+        assert!(!hf.iter().any(|n| n == batlehub_core::rules::RAW_GATE));
+        let gh = names_for("github");
+        assert!(gh.iter().any(|n| n == batlehub_core::rules::RAW_GATE));
     }
 
     /// RFC 0051 §15 decision 16: namespace prefixes are canonical, as grants'

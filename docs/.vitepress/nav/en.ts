@@ -151,6 +151,10 @@ export const sidebar = {
       text: "Pipeline packs",
       items: [{ text: "Caffeine packs", link: "/registries/caffeine" }],
     },
+    {
+      text: "AI models",
+      items: [{ text: "Hugging Face Hub", link: "/registries/huggingface" }],
+    },
   ],
   // I am installing it, by one method. The hub page that chooses between them
   // stays in `/guide/` — listing it here too would file one page under two
@@ -345,6 +349,18 @@ export const sidebar = {
         {
           text: "TD-0007 — The shortcut: ledger, ranked",
           link: "/techdebt/0007-shortcut-ledger",
+        },
+        {
+          text: "TD-0008 — Range on every kind",
+          link: "/techdebt/0008-range-on-every-kind",
+        },
+        {
+          text: "TD-0009 — Fill resume after takeover",
+          link: "/techdebt/0009-fill-resume-after-takeover",
+        },
+        {
+          text: "TD-0010 — Xet pass bound by one core",
+          link: "/techdebt/0010-xet-pass-bound-by-one-core",
         },
       ],
     },
@@ -653,6 +669,10 @@ export const sidebar = {
         {
           text: "0056 — Git smart HTTP proxy",
           link: "/rfc/0056-git-smart-http-mirrors",
+        },
+        {
+          text: "0058 — Hugging Face Hub",
+          link: "/rfc/0058-huggingface-hub",
         },
       ],
     },

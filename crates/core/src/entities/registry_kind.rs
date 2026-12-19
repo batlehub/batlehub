@@ -285,6 +285,11 @@ pub enum RegistryKind {
     /// from a declared forge registry. Local mode only — there is no public
     /// hub to mirror (RFC 0055).
     Caffeine,
+    /// The Hugging Face Hub (`huggingface.co`): a model or dataset repository
+    /// is the package (`org/repo`, `datasets/org/repo`), a commit the version
+    /// and a file path in it the artifact. Refs resolve to commits as on a
+    /// forge (RFC 0058).
+    Huggingface,
 }
 
 impl RegistryKind {
@@ -324,6 +329,7 @@ impl RegistryKind {
         Self::Helm,
         Self::MiseVersions,
         Self::Caffeine,
+        Self::Huggingface,
     ];
 
     /// The kebab-case wire string for this kind (matches TOML `type = "..."`).
@@ -362,6 +368,7 @@ impl RegistryKind {
             Self::Helm => "helm",
             Self::MiseVersions => "mise-versions",
             Self::Caffeine => "caffeine",
+            Self::Huggingface => "huggingface",
         }
     }
 
@@ -454,6 +461,24 @@ impl RegistryKind {
         matches!(self, Self::Github | Self::Gitlab | Self::Forgejo)
     }
 
+    /// Whether a version of this kind is reached through a git ref — a branch
+    /// or a tag resolved to a commit: the forges and `huggingface`
+    /// (RFC 0058 §14 q23). The kinds `[registries.refs]`, the ref rules and
+    /// the Explorer's refs view mean something on. The forge-only surfaces
+    /// (raw files, git mirroring, release documents) stay on [`Self::is_forge`].
+    pub fn speaks_refs(&self) -> bool {
+        self.is_forge() || matches!(self, Self::Huggingface)
+    }
+
+    /// Whether `path_allow` is meaningful for this kind: the path-addressed
+    /// kinds, and `huggingface`, whose files are paths in a commit
+    /// (RFC 0058 §4.1). Separate from [`Self::is_path_addressed`] so that
+    /// predicate's other readers (upstream audit, `mise_wire`, the
+    /// missing-timestamp hold) do not change meaning.
+    pub fn admits_path_allow(&self) -> bool {
+        self.is_path_addressed() || matches!(self, Self::Huggingface)
+    }
+
     /// The package a coordinate names, for a kind whose listing coordinates
     /// compose more than the package name (RFC 0051 §17).
     ///
@@ -513,7 +538,9 @@ impl RegistryKind {
             | Self::Devfile
             | Self::Helm
             | Self::MiseVersions
-            | Self::Caffeine => true,
+            | Self::Caffeine
+            // `org/repo`, `datasets/org/repo` (RFC 0058 §4.2).
+            | Self::Huggingface => true,
         }
     }
 
@@ -773,6 +800,16 @@ impl RegistryKind {
             ListingDocument::filtered("search (`-/search`)", &[]),
         ];
 
+        // A path the policy refuses (`path_allow`, `pickle`, `remote_code`) is
+        // absent from every listing of a commit (RFC 0058 §4.2, §5.5); a
+        // blocked commit leaves `refs`.
+        const HUGGINGFACE: &[ListingDocument] = &[
+            ListingDocument::filtered("`revision` (`siblings`)", &["hf-revision"]),
+            ListingDocument::filtered("`tree`", &["hf-tree"]),
+            ListingDocument::filtered("`paths-info`", &["hf-paths-info"]),
+            ListingDocument::filtered("`refs`", &["hf-refs"]),
+        ];
+
         match self {
             Self::Npm => NPM,
             Self::Nuget => NUGET,
@@ -799,6 +836,7 @@ impl RegistryKind {
             Self::Helm => HELM,
             Self::MiseVersions => MISE_VERSIONS,
             Self::Caffeine => CAFFEINE,
+            Self::Huggingface => HUGGINGFACE,
             // `generic` and `jetbrains` mirror an arbitrary file tree by path —
             // there is no listing document in the protocol at all, so there is
             // nothing to say beyond that. (JetBrains *plugins* are the separate
@@ -912,6 +950,9 @@ impl RegistryKind {
             Self::Helm => ReadmeSupport::Archive,
             // `README.md` at the pack root, as caffeine shows it (RFC 0055 §6.1).
             Self::Caffeine => ReadmeSupport::Archive,
+            // The model card is the repository's own `README.md` at the commit,
+            // a file fetched through the kind's `resolve` route (RFC 0058 §6.1).
+            Self::Huggingface => ReadmeSupport::MetadataLinked,
             Self::Nix => ReadmeSupport::None(
                 "a store path is a NAR and its narinfo; the protocol carries no prose, and the \
                  NAR is a filesystem image rather than a package with a manifest",
@@ -1008,6 +1049,10 @@ impl RegistryKind {
             Self::Caffeine => UpstreamDetailSupport::None(
                 "a caffeine registry is local only: there is no upstream to ask",
             ),
+            // The repository's refs, each resolved to its commit, through the
+            // client's `list_versions`: a README is linked per commit, so the
+            // `MetadataLinked` promise needs a way to name the commits (RFC 0058).
+            Self::Huggingface => UpstreamDetailSupport::ListVersions,
             Self::Nix => UpstreamDetailSupport::None(
                 "a binary cache has no index: it answers one store path at a time, and the path \
                  is computed by the client rather than listed by the cache",
@@ -1056,6 +1101,7 @@ impl RegistryKind {
             | Self::Devfile
             | Self::Helm
             | Self::MiseVersions
+            | Self::Huggingface
             // No native owner route: yank and the rest are the admin routes
             // (RFC 0055 §4.2).
             | Self::Caffeine => &[],
@@ -1197,6 +1243,12 @@ impl RegistryKind {
             Self::Caffeine => FetchSupport::None(
                 "a caffeine registry is local only: there is no upstream to fetch a version from",
             ),
+            // A commit is the version and a file path in it the artifact; the
+            // path is not a constant, so a version names no single file.
+            Self::Huggingface => FetchSupport::None(
+                "a commit is a tree of files, each addressed by its own path, so \
+                 \"fetch this version\" has no single meaning",
+            ),
             Self::Nix => FetchSupport::None(
                 "a version is one or more store paths, each a separate build with its own \
                  32-character hash, and the hash is not derivable from the version",
@@ -1279,7 +1331,10 @@ impl RegistryKind {
             | Self::Devfile
             | Self::Helm
             // `-/packs/…` is `releases:list`, the archive `releases:read`.
-            | Self::Caffeine => &[ReleasesList, ReleasesRead],
+            | Self::Caffeine
+            // The API documents are `releases:list`, `resolve` `releases:read`
+            // (RFC 0058 §4.1).
+            | Self::Huggingface => &[ReleasesList, ReleasesRead],
             Self::Deb | Self::Rpm | Self::Pacman | Self::Apk | Self::Jetbrains | Self::Generic => {
                 &[ReleasesRead]
             }
@@ -1384,8 +1439,9 @@ impl RegistryKind {
 
     /// The spelling this instance stores and reads `name` under.
     ///
-    /// Three kinds answer to more than one spelling of the same package and
-    /// their read paths pick one: NuGet lower-cases the id (the flat and
+    /// Four kinds answer to more than one spelling of the same package and
+    /// their read paths pick one: Hugging Face lower-cases the repository id,
+    /// NuGet lower-cases the id (the flat and
     /// registration handlers, the client, and [`FetchArtifact::NugetFlat`] all
     /// do), PyPI applies PEP 503, and a Go module path reaches the proxy from
     /// the `go` client with every upper-case letter escaped as `!` followed by
@@ -1404,6 +1460,8 @@ impl RegistryKind {
     pub fn canonical_package_name<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
         let canonical = match self {
             Self::Nuget => name.to_lowercase(),
+            // The Hub resolves a repository id whatever its case (RFC 0058 §16).
+            Self::Huggingface => name.to_ascii_lowercase(),
             Self::Pypi => pep503_name(name),
             Self::Goproxy => go_module_escape(name),
             _ => return std::borrow::Cow::Borrowed(name),
@@ -1906,6 +1964,11 @@ mod tests {
         for (kind, display, stored) in [
             (RegistryKind::Nuget, "Newtonsoft.Json", "newtonsoft.json"),
             (RegistryKind::Pypi, "Pillow", "pillow"),
+            (
+                RegistryKind::Huggingface,
+                "Qwen/Qwen2.5-0.5B",
+                "qwen/qwen2.5-0.5b",
+            ),
             (RegistryKind::Pypi, "My_Package.Name", "my-package-name"),
             (
                 RegistryKind::Goproxy,
@@ -1947,7 +2010,10 @@ mod tests {
         for kind in RegistryKind::ALL {
             if matches!(
                 kind,
-                RegistryKind::Nuget | RegistryKind::Pypi | RegistryKind::Goproxy
+                RegistryKind::Nuget
+                    | RegistryKind::Pypi
+                    | RegistryKind::Goproxy
+                    | RegistryKind::Huggingface
             ) {
                 continue;
             }

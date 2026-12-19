@@ -335,6 +335,7 @@ pub(super) fn build_warming_map(
     pool: sqlx::PgPool,
     coordinator: Arc<dyn batlehub_core::ports::WarmCoordinator>,
     proxy_metrics: Arc<batlehub_core::services::ProxyMetrics>,
+    proxy: &Arc<batlehub_core::services::ProxyService>,
 ) -> batlehub_web::handlers::back_office::ops::warming::WarmingServiceMap {
     use batlehub_adapters::db::PgArtifactMetaRepository;
     use batlehub_core::services::WarmingService;
@@ -355,6 +356,7 @@ pub(super) fn build_warming_map(
                 coordinator: Arc::clone(&coordinator),
                 metrics: Arc::clone(&proxy_metrics),
                 platforms: reg.cache.warm_platforms.clone(),
+                proxy: Some(Arc::clone(proxy)),
             });
             warming_map.insert(reg.name.clone(), warming_svc);
         }
@@ -372,6 +374,11 @@ pub(super) fn build_eviction_map(
     // RFC 0014 §5.3: the eviction hold, when `[upstream_audit]` is enabled
     // with `retain_disappeared`. `None` is byte-identical to before.
     upstream_status: Option<Arc<dyn batlehub_core::ports::UpstreamStatusPort>>,
+    // RFC 0058 §14 q57: a `huggingface` registry's idle pass also forgets its
+    // idle tree-index commits.
+    hf_tree_index: Option<
+        Arc<batlehub_core::services::protocols::huggingface::tree_index::TreeIndex>,
+    >,
 ) -> batlehub_web::handlers::back_office::ops::eviction::EvictionServiceMap {
     use batlehub_adapters::db::PgArtifactMetaRepository;
     use batlehub_core::services::{EvictionConfig, EvictionService};
@@ -409,6 +416,12 @@ pub(super) fn build_eviction_map(
             if reg.mode != batlehub_config::schema::RegistryMode::Local {
                 eviction_svc = eviction_svc.with_upstream_status(Arc::clone(status));
             }
+        }
+        if let Some(index) = hf_tree_index
+            .as_ref()
+            .filter(|_| reg.registry_type == batlehub_core::entities::RegistryKind::Huggingface)
+        {
+            eviction_svc = eviction_svc.with_huggingface_tree_index(Arc::clone(index));
         }
         let eviction_svc = Arc::new(eviction_svc);
         eviction_map.insert(reg.name.clone(), eviction_svc);

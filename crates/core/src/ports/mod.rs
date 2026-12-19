@@ -8,6 +8,7 @@ pub mod config_change;
 pub mod forge;
 pub mod git_mirror;
 pub mod governance;
+pub mod huggingface;
 pub mod notification;
 pub mod ops;
 pub mod pack_archiver;
@@ -49,6 +50,17 @@ pub use governance::{
     version_node_key, BetaChannelEntry, BetaChannelPort, GrantRepository, NodeKind, OrgDump,
     OrganisationPort, OwnerEntry, OwnershipPort, PolicyRepository, SigningKeyPort, StoredGrant,
     StoredPolicy, TeamNamespacePort, UserBlock, UserBlockRepository,
+};
+pub use huggingface::{
+    chunk_hashes_in, hash_upload_token, is_xet_hash, new_pseudonym, new_secret_token,
+    reservation_packages, HfCasToken, HfCommit, HfCommitOutcome, HfCommitWrite, HfError,
+    HfFilePass, HfGitEntry, HfGitFile, HfGitTree, HfHeldObject, HfHostedRef, HfIntegrityRow,
+    HfIntegrityState, HfPassOrigin, HfPassVerdict, HfRef, HfRefKind, HfRefs, HfRepository,
+    HfRevision, HfSweepItem, HfTreeEntry, HfTreePage, HfTreeQuery, HfTreeWalk, HfUploadIssue,
+    HfUploadLease, HfUploadToken, HfUpstreamRefusal, HubOf, HuggingfaceRepoStore,
+    HuggingfaceUpstream, InMemoryHuggingfaceRepoStore, XetChunkRange, XetHttpRange,
+    XetMultiRangeFetch, XetRangeDescriptor, XetReconstruction, XetTerm, CAS_TOKEN_TTL,
+    MAX_TERM_BLOCKS, MAX_XORB_BYTES, UPLOAD_TOKEN_IDLE, UPLOAD_TOKEN_MAX_AGE, XORB_URL_TTL,
 };
 pub use notification::{NotificationPort, NotificationSink};
 pub use ops::{

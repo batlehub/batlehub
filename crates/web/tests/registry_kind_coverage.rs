@@ -170,6 +170,9 @@ const COVERAGE: &[(&str, Live, AirGap)] = &[
     // of tool mise lists through this host; the air-gap case asserts the `404`.
     ("mise-versions", Live::ClosedWorld("mise-versions"), AirGap::Case),
     ("caffeine", Live::ClosedWorld("caffeine"), AirGap::Case),
+    // RFC 0058 §6.7, §14 q9: the case is the refusal — an export naming a
+    // huggingface registry refuses it by name; the bundle is RFC 0008-ter.
+    ("huggingface", Live::ClosedWorld("huggingface"), AirGap::Case),
 ];
 
 fn repo_root() -> PathBuf {

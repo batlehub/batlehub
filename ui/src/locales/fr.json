@@ -434,7 +434,14 @@
     "tabsLabel": "Vues des analyses",
     "trigger": "Déclencheur",
     "verdict": "Verdict",
-    "worker": "Worker"
+    "worker": "Worker",
+    "integrityTab": "Intégrité ({n})",
+    "integrityIntro": "Fichiers Xet de Hugging Face : chacun est vérifié par son hash Xet avant que ses derniers octets soient servis, puis audité contre son SHA-256. Vérifications en cours et échecs des 7 derniers jours.",
+    "integrityEmpty": "Aucune vérification d’intégrité en cours ni en échec cette semaine.",
+    "integrityFile": "Fichier",
+    "integrityCommit": "Commit",
+    "integrityRate": "Débit",
+    "integrityPerSecond": "{size}/s"
   },
   "adminNotifications": {
     "configuredChannels": "Canaux configurés",
@@ -1037,6 +1044,10 @@
     "fixedIn": "Corrigé dans :",
     "hidePrereleases": "Masquer {count} préversion | Masquer les {count} préversions",
     "homepage": "Site du projet",
+    "hubCached": "{count} fichier, {size} en cache | {count} fichiers, {size} en cache",
+    "hubGated": "accès contrôlé sur le Hub",
+    "hubGatedUnknown": "accès non relevé",
+    "hubNotGated": "accès libre",
     "installAssumesSetup": "Suppose que ce registry est déjà configuré pour votre outil —",
     "knownVersions": "{count} version connue | {count} versions connues",
     "licenseUnknown": "licence inconnue",
@@ -1057,6 +1068,8 @@
     "notScannedHelp": "Rien n'a ouvert les octets de cette version ici : aucune analyse n'a eu lieu. Une liste vide se lirait « aucune vulnérabilité », ce que nous ne pouvons pas affirmer.",
     "nothingHasBeenPulledThrough": "Rien n'a été récupéré ni publié dans ce registre sous ce nom.",
     "prerelease": "pré-version",
+    "refBranch": "{ref} (branche)",
+    "refTag": "{ref} (étiquette)",
     "sbomFailed": "Le SBOM n'a pas pu être téléchargé : {reason}",
     "sbomPending": "Pas encore de SBOM — il est généré lorsque cette instance détient la version",
     "setupGuide": "guide de configuration",
@@ -1251,7 +1264,8 @@
       "system": "Systèmes",
       "ide": "Éditeurs",
       "infra": "Infrastructure",
-      "forges": "Forges"
+      "forges": "Forges",
+      "ai": "Modèles d’IA"
     },
     "hideToken": "Masquer le jeton",
     "manualTitle": "À la main, outil par outil",
@@ -1429,6 +1443,14 @@
     "notScannedHelp": "Aucune analyse n'a encore porté sur cette version",
     "asLastRecorded": "tel que dernièrement enregistré",
     "unavailable": "L'état d'analyse n'a pas pu être lu ; la liste est par ailleurs à jour."
+  },
+  "integrityBadge": {
+    "verifying": "vérification {progress} %",
+    "auditing": "vérifié · audit SHA-256 {progress} %",
+    "verified": "vérifié",
+    "xetHashMismatch": "hash Xet incorrect",
+    "sha256Mismatch": "SHA-256 incorrect",
+    "file": "Fichier : {file}"
   },
   "adminRegistry": {
     "back": "Registres",

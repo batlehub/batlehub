@@ -229,33 +229,44 @@ impl LocalRegistryService {
                 .await?;
         }
 
-        // Read before the tombstone: afterwards the row and the bytes are gone.
-        let refund = self.quota_refund(registry, name, version).await;
-        let deleted_by = identity.user_id.as_deref();
-        let tombstoned = match audit_as {
-            // A pin set since the run judged its snapshot must still win.
-            AccessAction::RetentionReclaim => {
-                self.backend
-                    .tombstone_unpinned_version(registry, name, version, deleted_by)
-                    .await?
+        // A hosted Hugging Face repository is deleted whole (RFC 0058 §5.7):
+        // its versions are commits in its own tables, not rows of the backend.
+        if self.hot.read().await.huggingface.contains_key(registry) {
+            if !self
+                .hf_delete_repository(registry, name, version, identity)
+                .await?
+            {
+                return Ok(false);
             }
-            _ => {
-                self.backend
-                    .tombstone_version(registry, name, version, deleted_by)
-                    .await?
+        } else {
+            // Read before the tombstone: afterwards the row and the bytes are gone.
+            let refund = self.quota_refund(registry, name, version).await;
+            let deleted_by = identity.user_id.as_deref();
+            let tombstoned = match audit_as {
+                // A pin set since the run judged its snapshot must still win.
+                AccessAction::RetentionReclaim => {
+                    self.backend
+                        .tombstone_unpinned_version(registry, name, version, deleted_by)
+                        .await?
+                }
+                _ => {
+                    self.backend
+                        .tombstone_version(registry, name, version, deleted_by)
+                        .await?
+                }
+            };
+            if !tombstoned {
+                return Ok(false);
             }
-        };
-        if !tombstoned {
-            return Ok(false);
-        }
 
-        // Only after *this* call tombstoned the row, so a version is refunded once.
-        for (publisher, bytes) in refund {
-            self.revoke_quota(&publisher, registry, bytes).await;
+            // Only after *this* call tombstoned the row, so a version is refunded once.
+            for (publisher, bytes) in refund {
+                self.revoke_quota(&publisher, registry, bytes).await;
+            }
+            self.drop_version_bytes(registry, name, version).await;
+            self.delete_readme_for_version(registry, name, version)
+                .await;
         }
-        self.drop_version_bytes(registry, name, version).await;
-        self.delete_readme_for_version(registry, name, version)
-            .await;
         self.release_name_if_last_version(registry, name).await;
         if let Some(ref cache) = self.explore_cache {
             cache.invalidate(Some(registry)).await;
@@ -1040,6 +1051,9 @@ pub fn stores_files_under_version(kind: RegistryKind) -> bool {
         // (`artifact_storage_key`), nothing under it (RFC 0055 §4.3).
         | RegistryKind::Caffeine
         // No local mode, nothing stored (RFC 0043).
-        | RegistryKind::MiseVersions => false,
+        | RegistryKind::MiseVersions
+        // Hosted files are content-addressed, shared across commits, never under
+        // a version key (RFC 0058 §6.6); its names nest (`datasets/org/repo`).
+        | RegistryKind::Huggingface => false,
     }
 }

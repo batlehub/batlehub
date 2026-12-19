@@ -74,9 +74,7 @@ async fn make_rate_limited_app(
     auth_providers: Vec<Arc<dyn AuthProvider>>,
 ) -> impl actix_web::dev::Service<
     actix_http::Request,
-    Response = actix_web::dev::ServiceResponse<
-        actix_web::body::EitherBody<actix_web::body::BoxBody>,
-    >,
+    Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,
     Error = actix_web::Error,
 > {
     let repo_dyn: Arc<dyn PackageRepository> = InMemoryRepo::new();

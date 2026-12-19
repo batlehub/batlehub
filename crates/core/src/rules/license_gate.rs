@@ -16,6 +16,10 @@ use crate::rules::{Rule, RuleContext, RuleDecision};
 /// rule that claimed to gate on transitive licences would be claiming more than
 /// it can see.
 ///
+/// A kind whose metadata already declares the licence (a Hub model card's
+/// `cardData.license`, RFC 0058 §5.5) puts it in `extra.license`; the rule
+/// reads it when nothing is recorded, so that kind is never "unknown" first.
+///
 /// # The unknown case is the whole design
 ///
 /// The manifest lives inside the archive, which means the licence is recorded
@@ -68,6 +72,25 @@ fn matches(candidate: &str, list: &[String]) -> bool {
         .any(|entry| entry.trim().eq_ignore_ascii_case(candidate.trim()))
 }
 
+/// The licences an `OR`/`AND` expression names (`(MIT OR GPL-3.0)` gives
+/// `MIT` and `GPL-3.0`; a `WITH` exception stays on its licence): one denied
+/// alternative refuses the whole, as the deny list must not be opted out of
+/// by adding one.
+fn licence_terms(expr: &str) -> impl Iterator<Item = String> {
+    let mut terms = vec![String::new()];
+    for token in expr.split(['(', ')', ' ']).filter(|t| !t.is_empty()) {
+        if token.eq_ignore_ascii_case("OR") || token.eq_ignore_ascii_case("AND") {
+            terms.push(String::new());
+        } else if let Some(term) = terms.last_mut() {
+            if !term.is_empty() {
+                term.push(' ');
+            }
+            term.push_str(token);
+        }
+    }
+    terms.into_iter().filter(|t| !t.is_empty())
+}
+
 #[async_trait]
 impl Rule for LicenseGateRule {
     fn name(&self) -> &str {
@@ -111,6 +134,15 @@ impl Rule for LicenseGateRule {
             }
         };
 
+        // A kind whose metadata declares the licence before any byte (a Hub
+        // model card, RFC 0058 §5.5) is known on the first request too.
+        let license = license.or_else(|| {
+            ctx.package
+                .extra
+                .get("license")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
         let Some(license) = license else {
             return if self.allow_unknown {
                 RuleDecision::Allow
@@ -125,7 +157,8 @@ impl Rule for LicenseGateRule {
 
         // Deny is checked first so an entry in both lists is a refusal: a
         // policy that contradicts itself should fail safe.
-        if matches(&license, &self.deny) {
+        if matches(&license, &self.deny) || licence_terms(&license).any(|t| matches(&t, &self.deny))
+        {
             return RuleDecision::Deny {
                 reason: format!("blocked: licence '{license}' is on the deny list"),
             };
@@ -308,6 +341,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_licence_the_metadata_declares_is_known_on_the_first_request() {
+        let mut m = meta();
+        m.extra = serde_json::json!({ "license": "other" });
+        let id = identity(Role::Anonymous);
+        fn ctx<'a>(id: &'a Identity, m: &'a PackageMetadata) -> RuleContext<'a> {
+            RuleContext {
+                identity: id,
+                package: m,
+                action: Action::ReleasesRead,
+                cache_entry: None,
+                requested_version: None,
+            }
+        }
+        let empty: Arc<dyn SbomRepository> = Arc::new(MemSbomRepo::default());
+        let mut r = rule(Arc::clone(&empty), &["mit"], &[]);
+        r.allow_unknown = true;
+        match r.evaluate(&ctx(&id, &m)).await {
+            RuleDecision::Deny { reason } => assert!(reason.contains("'other'"), "{reason}"),
+            other => panic!("a declared licence off the allow list passed: {other:?}"),
+        }
+        m.extra = serde_json::json!({ "license": "MIT" });
+        assert!(matches!(
+            r.evaluate(&ctx(&id, &m)).await,
+            RuleDecision::Allow
+        ));
+        // A recorded licence still wins over the metadata's.
+        let recorded = MemSbomRepo::with("npm", "left-pad", "1.3.0", "AGPL-3.0");
+        let r = rule(recorded, &["mit"], &[]);
+        assert!(matches!(
+            r.evaluate(&ctx(&id, &m)).await,
+            RuleDecision::Deny { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn warn_only_allows_even_with_a_denied_license() {
         let repo = MemSbomRepo::with("npm", "left-pad", "1.3.0", "AGPL-3.0");
         let mut r = rule(repo, &[], &["AGPL-3.0"]);
@@ -381,6 +449,32 @@ mod tests {
             eval(&r, &identity(Role::Anonymous)).await,
             RuleDecision::Deny { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn one_denied_alternative_refuses_the_whole_expression() {
+        for expr in ["mit OR gpl-3.0", "(GPL-3.0 AND MIT)", "GPL-3.0"] {
+            let repo = MemSbomRepo::with("npm", "left-pad", "1.3.0", expr);
+            let r = rule(repo, &[], &["GPL-3.0"]);
+            assert!(
+                matches!(
+                    eval(&r, &identity(Role::Anonymous)).await,
+                    RuleDecision::Deny { .. }
+                ),
+                "{expr}"
+            );
+        }
+        for expr in ["MIT OR Apache-2.0", "GPL-3.0 WITH GCC-exception-3.1"] {
+            let repo = MemSbomRepo::with("npm", "left-pad", "1.3.0", expr);
+            let r = rule(repo, &[], &["GPL-3.0"]);
+            assert!(
+                matches!(
+                    eval(&r, &identity(Role::Anonymous)).await,
+                    RuleDecision::Allow
+                ),
+                "{expr}"
+            );
+        }
     }
 
     /// A licence in both lists is a policy that contradicts itself; it fails safe.

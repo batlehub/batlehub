@@ -523,6 +523,49 @@ pub const CAFFEINE_GIT_OPEN_WITH_IMPORTS: &str = "caffeine.git-open-with-imports
 /// served with no first-sight hold (RFC 0055 §4.4).
 pub const CAFFEINE_NO_SECURITY: &str = "caffeine.no-security";
 
+/// A `huggingface` registry with no `upstream_auth`: gated and private
+/// repositories answer `401`, and the anonymous budget is the site's
+/// (RFC 0058 §4.3).
+pub const HUGGINGFACE_ANONYMOUS_UPSTREAM: &str = "huggingface.anonymous-upstream";
+
+/// `max_artifact_size_bytes` above `xet_above_bytes` on a `huggingface`
+/// registry: the files between them reach only clients with `hf_xet`
+/// (RFC 0058 §4.3).
+pub const HUGGINGFACE_XET_ONLY_ABOVE_CEILING: &str = "huggingface.xet-only-above-ceiling";
+
+/// A `huggingface` registry with neither `cache.max_size_bytes` nor
+/// `cache.idle_days`: the cache grows until the disk is full (RFC 0058 §4.3).
+pub const HUGGINGFACE_UNBOUNDED_CACHE: &str = "huggingface.unbounded-cache";
+
+/// `warm_packages` on a `huggingface` registry with no `path_allow`: every
+/// file of each repository is warmed (RFC 0058 §4.3).
+pub const HUGGINGFACE_UNBOUNDED_WARM: &str = "huggingface.unbounded-warm";
+
+/// `private = "allow"`: every read grant reads what the upstream token can
+/// (RFC 0058 §4.3).
+pub const HUGGINGFACE_PRIVATE_REDISTRIBUTION: &str = "huggingface.private-redistribution";
+
+/// `gated = "allow"`: gated models redistributed under the token's terms
+/// (RFC 0058 §4.3, §7.2).
+pub const HUGGINGFACE_GATED_REDISTRIBUTION: &str = "huggingface.gated-redistribution";
+
+/// A `local` or `hybrid` `huggingface` registry with no quota on the registry
+/// or any of its namespaces: one `upload_folder` of a large checkpoint is
+/// hundreds of GB (RFC 0058 §4.3).
+pub const HUGGINGFACE_PUBLISH_WITHOUT_QUOTA: &str = "huggingface.publish-without-quota";
+
+/// A byte-reading scanner in a worker process whose `scan_max_bytes` ×
+/// `max_concurrent` is above a quarter of the memory limit (RFC 0058 §4.3).
+pub const SECURITY_SCAN_BUFFER: &str = "security.scan-buffer";
+
+/// A `huggingface` registry with no cgroup limit and no `[server]
+/// memory_limit_bytes`: the transfer budget assumes 1 GiB (RFC 0058 §4.3).
+pub const SERVER_MEMORY_LIMIT_UNKNOWN: &str = "server.memory-limit-unknown";
+
+/// An effective `max_artifact_size_bytes` above S3's 10 000-part ceiling on
+/// a registry stored on S3 (RFC 0058 §4.3). An error from the next release.
+pub const STORAGE_S3_PART_CEILING: &str = "storage.s3-part-ceiling";
+
 /// A `warning:<code>` in `[console].accepted` names no code of this release.
 /// Not refused: during a rolling upgrade or a rollback the shared config may
 /// name a code only the other release raises.
@@ -612,5 +655,15 @@ pub const ALL: &[&str] = &[
     STATS_MONITORING_URL_HTTP,
     CAFFEINE_GIT_OPEN_WITH_IMPORTS,
     CAFFEINE_NO_SECURITY,
+    HUGGINGFACE_ANONYMOUS_UPSTREAM,
+    HUGGINGFACE_XET_ONLY_ABOVE_CEILING,
+    HUGGINGFACE_UNBOUNDED_CACHE,
+    HUGGINGFACE_UNBOUNDED_WARM,
+    HUGGINGFACE_PRIVATE_REDISTRIBUTION,
+    HUGGINGFACE_GATED_REDISTRIBUTION,
+    HUGGINGFACE_PUBLISH_WITHOUT_QUOTA,
+    SECURITY_SCAN_BUFFER,
+    SERVER_MEMORY_LIMIT_UNKNOWN,
+    STORAGE_S3_PART_CEILING,
     CONSOLE_UNKNOWN_WARNING,
 ];

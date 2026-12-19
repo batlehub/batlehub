@@ -98,6 +98,12 @@ Typed, so a release can be *blocked* rather than merely cached — the identity 
 |----------|--------|-----------------|-------|:-------:|------------------|
 | [Caffeine packs](./caffeine) | `caffeine` | caffeine's pack hub: each version's metadata, search, the `.tar.zst` archives and a git policy for clients; every publish validated server-side | local | yes | none — packs are published here |
 
+### AI models <Badge type="tip" text="RFC 0058" />
+
+| Registry | `type` | What it proxies | Modes | Publish | Default upstream |
+|----------|--------|-----------------|-------|:-------:|------------------|
+| [Hugging Face Hub](./huggingface) | `huggingface` | Model repositories for `hf`, `huggingface_hub` and `transformers`: the revision and tree documents (filtered), each file at a commit; a branch resolved and warned, gated, private and pickle files refused by default | proxy-only | no | `huggingface.co` |
+
 ## Feature matrix
 
 Every registry and how its capabilities map across BatleHub's features. The
@@ -215,6 +221,7 @@ any of them. The page says which rather than showing a disabled button — see
 | helm | a file inside the artifact | yes | versions only | yes |
 | mise-versions | a version list carries no prose about a tool, and the tool's own documents are served by the registry that serves its bytes | — | versions only | no |
 | caffeine | a file inside the artifact | yes | neither | no |
+| huggingface | a URL in the metadata, read separately | yes | versions + README | no |
 <!-- END readme-coverage -->
 
 Configured per registry with

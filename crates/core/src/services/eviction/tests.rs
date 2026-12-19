@@ -433,6 +433,43 @@ async fn run_idle_evicts_unaccessed_artifacts() {
     assert!(storage.contains(&active.artifact_key));
 }
 
+/// RFC 0058 §14 q57: the idle pass forgets a `huggingface` registry's
+/// tree-index commits unread for `idle_days`, and a dry run forgets none.
+#[tokio::test]
+async fn run_idle_evicts_idle_huggingface_tree_index_commits() {
+    use crate::ports::{HuggingfaceRepoStore, InMemoryHuggingfaceRepoStore};
+    use crate::services::protocols::huggingface::tree_index::TreeIndex;
+    let store = Arc::new(InMemoryHuggingfaceRepoStore::default());
+    // A walk whose lease has already run out: not being walked.
+    store
+        .acquire_walk("hf", "o/r", "c", "a", std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    let index = Arc::new(TreeIndex::new(
+        Arc::clone(&store) as Arc<dyn HuggingfaceRepoStore>,
+        "test",
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let svc = |idle_days| {
+        svc(
+            InMemArtifactMeta::arc(),
+            InMemStorage::arc(),
+            EvictionConfig {
+                idle_days: Some(idle_days),
+                registry: "hf".to_owned(),
+                ..Default::default()
+            },
+        )
+        .with_huggingface_tree_index(Arc::clone(&index))
+    };
+    svc(0).run_idle(&mut EvictionReport::dry()).await.unwrap();
+    assert!(store.state("hf", "o/r", "c").await.unwrap().is_some());
+    svc(7).run_idle(&mut EvictionReport::live()).await.unwrap();
+    assert!(store.state("hf", "o/r", "c").await.unwrap().is_some());
+    svc(0).run_idle(&mut EvictionReport::live()).await.unwrap();
+    assert!(store.state("hf", "o/r", "c").await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn run_idle_noop_when_not_configured() {
     let meta = InMemArtifactMeta::arc();

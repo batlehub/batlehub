@@ -847,6 +847,7 @@ pub fn suggest(root: &Path, depth: usize) -> (Vec<SuggestedRegistry>, Vec<String
     collect_from_ansible_files(root, &mut acc);
     collect_from_helm_chart(root, &mut acc);
     collect_from_flake(root, &mut acc);
+    collect_from_huggingface_deps(root, &mut acc);
 
     let unroutable = std::mem::take(&mut acc.unroutable);
     (acc.finish(), unroutable)
@@ -1227,6 +1228,127 @@ fn collect_from_flake(root: &Path, acc: &mut Accumulator) {
              with `[registries.cache] warm_paths`, which takes /nix/store entries. Every \
              machine also needs cache.nixos.org's key in trusted-public-keys: this proxy \
              relays upstream signatures and signs nothing it proxied"
+                .to_owned(),
+        ),
+    });
+}
+
+// ── transformers / huggingface_hub (RFC 0058 §6.5) ──────────────────────────
+
+/// The Python distributions that read `HF_ENDPOINT`.
+const HF_CLIENTS: &[&str] = &["transformers", "huggingface_hub"];
+
+/// The distribution a dependency line names, PEP 503-normalised to `_`:
+/// `huggingface-hub[cli]>=1.0` → `huggingface_hub`. Reads a requirements line
+/// (its comment dropped), a PEP 508 string or a Poetry key.
+fn python_dependency_name(line: &str) -> Option<String> {
+    let line = line
+        .split('#')
+        .next()?
+        .trim()
+        .trim_start_matches(['"', '\'']);
+    let end = line
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .unwrap_or(line.len());
+    let name = &line[..end];
+    (!name.is_empty()).then(|| name.to_ascii_lowercase().replace(['-', '.'], "_"))
+}
+
+/// The distributions a `pyproject.toml` depends on: PEP 621's
+/// `dependencies` and `optional-dependencies`, PEP 735's `dependency-groups`,
+/// and Poetry's dependency tables. Nothing else (`keywords` names no
+/// dependency).
+fn pyproject_dependency_names(text: &str) -> Vec<String> {
+    let Ok(doc) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let mut specs: Vec<&str> = Vec::new();
+    fn strings(v: Option<&toml::Value>) -> Vec<&str> {
+        v.and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect()
+    }
+    let project = doc.get("project");
+    specs.extend(strings(project.and_then(|p| p.get("dependencies"))));
+    for table in [
+        project.and_then(|p| p.get("optional-dependencies")),
+        doc.get("dependency-groups"),
+    ] {
+        for group in table.and_then(toml::Value::as_table).into_iter().flatten() {
+            specs.extend(strings(Some(group.1)));
+        }
+    }
+    let poetry = doc.get("tool").and_then(|t| t.get("poetry"));
+    let groups = poetry
+        .and_then(|p| p.get("group"))
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .map(|(_, g)| g.get("dependencies"));
+    for deps in std::iter::once(poetry.and_then(|p| p.get("dependencies"))).chain(groups) {
+        specs.extend(
+            deps.and_then(toml::Value::as_table)
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.as_str()),
+        );
+    }
+    specs
+        .into_iter()
+        .filter_map(python_dependency_name)
+        .collect()
+}
+
+/// A `huggingface` registry when `pyproject.toml` or a `requirements*.txt`
+/// at the root depends on a Hugging Face client.
+fn collect_from_huggingface_deps(root: &Path, acc: &mut Accumulator) {
+    let mut files: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n == "pyproject.toml" || (n.starts_with("requirements") && n.ends_with(".txt")))
+        .collect();
+    files.sort();
+    let sources: Vec<String> = files
+        .into_iter()
+        .filter(|f| {
+            std::fs::read_to_string(root.join(f)).is_ok_and(|text| {
+                let names = if f == "pyproject.toml" {
+                    pyproject_dependency_names(&text)
+                } else {
+                    text.lines().filter_map(python_dependency_name).collect()
+                };
+                names.iter().any(|n| HF_CLIENTS.contains(&n.as_str()))
+            })
+        })
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    acc.add(SuggestedRegistry {
+        name: "huggingface".to_owned(),
+        registry_type: "huggingface".to_owned(),
+        upstreams: Vec::new(),
+        path_allow: Vec::new(),
+        sources,
+        client_env: vec![
+            ("HF_ENDPOINT".to_owned(), "{proxy}".to_owned()),
+            (
+                "HF_TOKEN".to_owned(),
+                "$(batlehub-cli auth token)".to_owned(),
+            ),
+        ],
+        warm_packages: Vec::new(),
+        revalidate: Vec::new(),
+        // Required for the kind, and at most the Hub's own HTTP ceiling.
+        max_artifact_size_bytes: Some(50_000_000_000),
+        note: Some(
+            "set HF_HUB_DOWNLOAD_TIMEOUT=60 beside HF_ENDPOINT: a first download is fetched \
+             upstream while the client waits. Add [registries.cache] max_size_bytes: model \
+             weights fill a disk quickly"
                 .to_owned(),
         ),
     });
@@ -2119,6 +2241,14 @@ pub fn render_toml(regs: &[SuggestedRegistry], unroutable: &[String]) -> String 
         out.push('\n');
         push_registry_block(&mut out, reg);
     }
+    if regs.iter().any(|r| r.registry_type == "huggingface") {
+        out.push_str(
+            "\n# A huggingface registry signs the Xet URLs it hands out; one secret\n\
+             # serves every registry, so skip this table if the config has one.\n\
+             [server.signed_urls]\n\
+             secret = \"${BATLEHUB_URL_SIGNING_SECRET}\"  # at least 32 bytes\n",
+        );
+    }
     // Where the operator is already reading, not only in `mise plan`.
     if !unroutable.is_empty() {
         out.push_str("\n# Not routable through BatleHub:\n");
@@ -2183,7 +2313,10 @@ fn push_registry_block(out: &mut String, reg: &SuggestedRegistry) {
     }
     out.push_str("\n[registries.rbac]\n");
     // The toolchain kinds read their listings with a verb of their own.
-    if matches!(reg.registry_type.as_str(), "nodedist" | "sdkman") {
+    if matches!(
+        reg.registry_type.as_str(),
+        "nodedist" | "sdkman" | "huggingface"
+    ) {
         out.push_str("anonymous = [\"releases:read\", \"releases:list\"]\n");
     } else {
         out.push_str("anonymous = [\"releases:read\"]\n");
@@ -2842,6 +2975,89 @@ mod tests {
         let (host, path) = split_url(other).unwrap();
         assert!(registry_kinds_for_host(host, path).is_empty());
         assert!(registry_for_backend("core:unknown-thing", "x").is_empty());
+    }
+
+    // ── transformers / huggingface_hub (RFC 0058 §6.5) ───────────────────────
+
+    #[test]
+    fn a_huggingface_client_dependency_suggests_a_huggingface_registry() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("pyproject.toml"),
+            "[project]\nname = \"app\"\ndependencies = [\"numpy\", \"huggingface-hub[cli]>=1.0\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("requirements-dev.txt"),
+            "transformers==5.27.1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("requirements.txt"),
+            "# transformers\nrequests\n",
+        )
+        .unwrap();
+        let regs = suggest_registries(dir.path(), 0);
+        let hf = find(&regs, "huggingface");
+        assert_eq!(hf.sources, ["pyproject.toml", "requirements-dev.txt"]);
+        assert!(hf
+            .max_artifact_size_bytes
+            .is_some_and(|b| b <= 50_000_000_000));
+        let env = render_client_env(&regs, "https://hub.example");
+        assert!(
+            env.contains("export HF_ENDPOINT=\"https://hub.example/proxy/huggingface\""),
+            "{env}"
+        );
+        assert!(
+            env.contains("export HF_TOKEN=\"$(batlehub-cli auth token)\""),
+            "{env}"
+        );
+        let toml = render_toml(&regs, &[]);
+        assert!(toml.contains("type       = \"huggingface\""), "{toml}");
+        assert!(
+            toml.contains("max_artifact_size_bytes = 50000000000"),
+            "{toml}"
+        );
+        let config = format!(
+            "[server]\nhost = \"127.0.0.1\"\nport = 8080\n[database]\ntype = \"postgresql\"\n\
+             url = \"postgresql://u:p@localhost/db\"\n[storage]\ntype = \"filesystem\"\n\
+             path = \"./tmp\"\n{}",
+            toml.replace("${BATLEHUB_URL_SIGNING_SECRET}", &"s".repeat(32))
+        );
+        batlehub_config::load_from_str(&config).unwrap_or_else(|e| panic!("{e:#}\n{config}"));
+
+        // A project with neither client gets no such registry.
+        let other = TempDir::new().unwrap();
+        std::fs::write(
+            other.path().join("requirements.txt"),
+            "transformers-stream-generator\n",
+        )
+        .unwrap();
+        assert!(suggest_registries(other.path(), 0)
+            .iter()
+            .all(|r| r.registry_type != "huggingface"));
+    }
+
+    #[test]
+    fn only_a_declared_dependency_suggests_a_huggingface_registry() {
+        let suggests = |file: &str, text: &str| {
+            let dir = TempDir::new().unwrap();
+            std::fs::write(dir.path().join(file), text).unwrap();
+            suggest_registries(dir.path(), 0)
+                .iter()
+                .any(|r| r.registry_type == "huggingface")
+        };
+        let first = "[project]\nname = \"app\"\ndependencies = [\"transformers>=5\", \"numpy\"]\n";
+        assert!(suggests("pyproject.toml", first), "the first entry");
+        let poetry = "[tool.poetry.group.ml.dependencies]\nhuggingface-hub = \"^1.0\"\n";
+        assert!(suggests("pyproject.toml", poetry));
+        let keywords =
+            "[project]\nname = \"app\"\nkeywords = [\"nlp\", \"transformers\"]\ndependencies = []\n";
+        assert!(!suggests("pyproject.toml", keywords), "a keyword");
+        assert!(
+            !suggests("requirements.txt", "requests  # http, transformers\n"),
+            "a comment"
+        );
     }
 
     // ── requirements.yml and galaxy.yml (RFC 0031 §6.9) ──────────────────────

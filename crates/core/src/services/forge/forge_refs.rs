@@ -240,6 +240,48 @@ pub async fn resolve_ref(
     })
 }
 
+/// [`resolve_ref`], and when the forge cannot be reached (a
+/// `CoreError::Registry`: transport, `5xx`, `429` — the classification
+/// `serve_stale` already makes for metadata) the last resolution on record,
+/// however old, flagged stale with `true` (RFC 0058 §4.2 *When the Hub is
+/// down*). A refusal (`NotFound`, `AccessDenied`) is never masked: the forge
+/// answered, and its answer stands.
+pub async fn resolve_ref_or_stale(
+    registry: &str,
+    forge: &dyn ForgeRegistry,
+    store: Option<&Arc<dyn RefResolutionRepository>>,
+    policy: ForgeRefsPolicy,
+    owner_repo: &str,
+    git_ref: &str,
+    serve_stale: bool,
+) -> Result<(ResolvedRef, bool), CoreError> {
+    match resolve_ref(registry, forge, store, policy, owner_repo, git_ref).await {
+        Err(CoreError::Registry(e)) if serve_stale => {
+            let held = match store {
+                Some(s) => s.get(registry, owner_repo, git_ref).await.ok().flatten(),
+                None => None,
+            };
+            let Some(prev) = held else {
+                return Err(CoreError::Registry(e));
+            };
+            tracing::warn!(registry, owner_repo, git_ref, error = %e, "forge unreachable; serving the ref at its last resolution");
+            Ok((
+                ResolvedRef {
+                    requested: git_ref.to_owned(),
+                    kind: prev.kind,
+                    sha: prev.sha,
+                    resolved_at: prev.resolved_at,
+                    previous: prev.previous,
+                    object_date: None,
+                    publisher: None,
+                },
+                true,
+            ))
+        }
+        other => other.map(|r| (r, false)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,12 +296,17 @@ mod tests {
         tags: HashMap<&'static str, &'static str>,
         branches: Mutex<HashMap<&'static str, String>>,
         calls: Mutex<usize>,
+        /// Answer every call as an unreachable forge would.
+        down: Mutex<bool>,
     }
 
     #[async_trait]
     impl ForgeRegistry for FakeForge {
         async fn resolve_ref(&self, _: &str, git_ref: &str) -> Result<ResolvedTarget, CoreError> {
             *self.calls.lock().unwrap() += 1;
+            if *self.down.lock().unwrap() {
+                return Err(CoreError::Registry("connection refused".into()));
+            }
             if let Some(sha) = self.tags.get(git_ref) {
                 return Ok(ResolvedTarget {
                     kind: RefKind::Tag,
@@ -332,6 +379,7 @@ mod tests {
                 ("v1", B.to_owned()),
             ])),
             calls: Mutex::new(0),
+            down: Mutex::new(false),
         }
     }
 
@@ -457,6 +505,60 @@ mod tests {
         assert!(resolve_ref("gh", &f, Some(&s), frozen, "o/r", "never-seen")
             .await
             .is_err());
+    }
+
+    fn expired() -> ForgeRefsPolicy {
+        ForgeRefsPolicy {
+            branch_ttl: Duration::ZERO,
+            tag_ttl: Duration::ZERO,
+            ..ForgeRefsPolicy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_forge_serves_the_last_resolution_flagged_stale() {
+        let f = forge();
+        let s = store();
+        let (first, stale) =
+            resolve_ref_or_stale("hf", &f, Some(&s), expired(), "o/r", "main", true)
+                .await
+                .unwrap();
+        assert!(!stale);
+        *f.down.lock().unwrap() = true;
+        let (again, stale) =
+            resolve_ref_or_stale("hf", &f, Some(&s), expired(), "o/r", "main", true)
+                .await
+                .unwrap();
+        assert!(stale);
+        assert_eq!(again.sha, first.sha);
+        assert_eq!(again.kind, RefKind::Branch);
+        // `serve_stale` off: the forge's error, as is.
+        let off = resolve_ref_or_stale("hf", &f, Some(&s), expired(), "o/r", "main", false).await;
+        assert!(matches!(off, Err(CoreError::Registry(_))));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_forge_with_nothing_on_record_is_an_error() {
+        let f = forge();
+        *f.down.lock().unwrap() = true;
+        let err = resolve_ref_or_stale("hf", &f, Some(&store()), expired(), "o/r", "main", true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Registry(_)));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_not_masked_by_a_stale_row() {
+        let f = forge();
+        let s = store();
+        resolve_ref_or_stale("hf", &f, Some(&s), expired(), "o/r", "main", true)
+            .await
+            .unwrap();
+        f.branches.lock().unwrap().remove("main");
+        let err = resolve_ref_or_stale("hf", &f, Some(&s), expired(), "o/r", "main", true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::NotFound(_)));
     }
 
     #[tokio::test]

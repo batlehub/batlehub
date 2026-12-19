@@ -1,6 +1,6 @@
 ---
 sourcePath: operations/weak-hashes.md
-sourceHash: f12c408dbf3205ee
+sourceHash: 9da1b004f221a287
 ---
 
 # MD5 et SHA-1
@@ -51,6 +51,7 @@ ont pas survécu.
 | 10 | `adapters/repo/apk.rs` — le champ `C:` de l'index | SHA-1 | Imposé par apk-tools, et vérifié à l'installation |
 | 11 | `cli/src/api/publish.rs` — `with_maven_checksums` | MD5, SHA-1 | Les fichiers annexes de l'entrée 9, téléversés par `batlehub-cli publish` |
 | 12 | `core/services/openpgp/mod.rs` — empreinte | SHA-1 | L'empreinte de l'entrée 7, calculée pour retrouver la clé d'une signature |
+| 13 | `core/services/protocols/huggingface/git.rs` — identifiants d'un commit hébergé | SHA-1 | Imposé par git, le modèle d'objets du Hub ; voir [§13](#hf-git-ids) |
 
 Les entrées 4, 5 et 6 sont barrées parce que le code ne les calcule plus. L'entrée 4
 est en gras parce que c'est un choix de compatibilité plutôt qu'une exigence, et
@@ -316,6 +317,22 @@ SHA-256](https://github.com/rubygems/guides/blob/main/rubygems-org-compact-index
 du gem — faux sur le protocole autant que faible — et il émet désormais un
 SHA-256. Seul le `dist.shasum` de npm y est épinglé.
 
+## 13. Les identifiants git d'un commit Hugging Face hébergé {#hf-git-ids}
+
+Un commit publié sur un registre Hugging Face en mode `local` ou `hybrid`
+(RFC 0058 §5.6 P4) reçoit des identifiants de blob, d'arbre et de commit
+calculés exactement comme `git hash-object` le ferait : un SHA-1 sur
+`<type> <longueur>\0<contenu>`. Un dépôt du Hub *est* un dépôt git, et
+`huggingface_hub` traite une révision comme un identifiant de commit de 40
+caractères hexadécimaux et l'`oid` d'un petit fichier comme son identifiant de
+blob git : un identifiant d'une autre forme est une révision qu'aucun client
+n'accepte.
+
+Ce n'est pas une frontière de sécurité : un gros fichier est nommé et vérifié
+par son SHA-256 (`lfs.oid`), et les identifiants git ne font que nommer les
+objets de l'historique du commit. Elle se traite dans le scanner, jamais dans le
+code.
+
 ## Comment le scanner les traite
 
 Chacun a une entrée `rust:S4790` (ou `shell:S4790`) dans
@@ -324,10 +341,10 @@ avec son raisonnement en ligne. Ce sont des exclusions configurées plutôt que 
 résolutions par constat dans le tableau de bord, pour que la justification soit
 versionnée et relisible.
 
-Douze fichiers sont épinglés : les sept du registre qui relèvent du code produit,
+Treize fichiers sont épinglés : les huit du registre qui relèvent du code produit,
 et les cinq ci-dessus. La portée est délibérée — une empreinte faible *en dehors*
 d'eux est un vrai constat. N'élargissez pas une `resourceKey` à un répertoire, et
-n'ajoutez pas une treizième entrée sans un argument de même nature, ce qui, comme
+n'ajoutez pas une quatorzième entrée sans un argument de même nature, ce qui, comme
 cette page le montre, veut dire vérifier la spécification plutôt que répéter ce
 que disait le commentaire précédent.
 

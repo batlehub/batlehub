@@ -15,6 +15,7 @@ use crate::{error::AppError, extractors::AuthIdentity};
 pub mod detail;
 pub mod fetch;
 pub mod image;
+pub mod integrity;
 pub mod list;
 pub mod readme;
 pub mod refs;

@@ -196,6 +196,15 @@ async fn export_one(
         skipped.push(format!("{} [{}]: no mirror", entry.tool, entry.platform));
         return None;
     };
+    if let Some(why) = registry
+        .registry_type
+        .parse()
+        .ok()
+        .and_then(|kind| batlehub_core::services::bundle::unbundlable(kind, &registry.name))
+    {
+        skipped.push(format!("{} [{}]: {why}", entry.tool, entry.platform));
+        return None;
+    }
     let fetched = match client.fetch_for_bundle(path).await {
         Ok(b) => b,
         Err(e) => {

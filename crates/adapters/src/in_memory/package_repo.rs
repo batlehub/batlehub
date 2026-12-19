@@ -269,6 +269,29 @@ impl PackageRepository for InMemoryPackageRepository {
             })
             .cloned()
             .collect();
+        // Postgres reads the counters per version (`package_access_stats`),
+        // so every file row of a multi-file version carries the version's.
+        let mut per_version: std::collections::HashMap<
+            (&str, &str, &str),
+            (u64, Option<DateTime<Utc>>),
+        > = std::collections::HashMap::new();
+        for s in sums.values() {
+            let id = &s.package_id;
+            let v = per_version
+                .entry((&id.registry, &id.name, &id.version))
+                .or_default();
+            v.0 += s.access_count;
+            v.1 = v.1.max(s.last_accessed);
+        }
+        for s in &mut result {
+            let id = &s.package_id;
+            if let Some(&(count, last)) =
+                per_version.get(&(id.registry.as_str(), id.name.as_str(), id.version.as_str()))
+            {
+                s.access_count = count;
+                s.last_accessed = last;
+            }
+        }
 
         result.sort_by(|a, b| {
             b.last_accessed

@@ -632,6 +632,88 @@ pub struct RegistryConfig {
     /// no import. Refused on any other kind.
     #[serde(default)]
     pub caffeine: Option<CaffeineConfig>,
+    /// `[registries.huggingface]` — what a huggingface registry serves of the
+    /// Hub (RFC 0058 §4.1). Absent: models only, gated and private refused,
+    /// `pickle`/`remote_code` per `[registries.security]`. Refused on any
+    /// other kind.
+    #[serde(default)]
+    pub huggingface: Option<HuggingfaceConfig>,
+}
+
+// ── Hugging Face ──────────────────────────────────────────────────────────────
+
+pub use batlehub_core::entities::{
+    FormatAction, HuggingfaceAccess, HuggingfacePolicy, HuggingfaceRepoType,
+};
+
+/// `[registries.huggingface]` (RFC 0058 §4.1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HuggingfaceConfig {
+    /// The repository types served: `model`, `dataset`. Default `["model"]`.
+    #[serde(default = "default_hf_repo_types")]
+    pub repo_types: Vec<HuggingfaceRepoType>,
+    /// `deny` (default) or `allow`: serve repositories the Hub reports gated.
+    #[serde(default)]
+    pub gated: HuggingfaceAccess,
+    /// `deny` (default) or `allow`: serve private repositories the upstream
+    /// token can read, to every read grant on the registry.
+    #[serde(default)]
+    pub private: HuggingfaceAccess,
+    /// `deny`, `warn` or `ignore` for pickle weights (`.bin`, `.pt`, `.pth`,
+    /// `.pkl`, `.pickle`, `.ckpt`, `.joblib`). Absent: `deny` with
+    /// `[registries.security]`, `warn` without.
+    #[serde(default)]
+    pub pickle: Option<FormatAction>,
+    /// The same vocabulary and default, for a repository's `.py` files.
+    #[serde(default)]
+    pub remote_code: Option<FormatAction>,
+    /// Files larger than this are served over Xet. At most, and by default,
+    /// 50 000 000 000: the client refuses a larger file over HTTP.
+    #[serde(default = "default_hf_xet_above_bytes")]
+    pub xet_above_bytes: u64,
+}
+
+impl Default for HuggingfaceConfig {
+    fn default() -> Self {
+        Self {
+            repo_types: default_hf_repo_types(),
+            gated: HuggingfaceAccess::default(),
+            private: HuggingfaceAccess::default(),
+            pickle: None,
+            remote_code: None,
+            xet_above_bytes: default_hf_xet_above_bytes(),
+        }
+    }
+}
+
+impl HuggingfaceConfig {
+    /// The policy every reader sees, with the absent format actions decided
+    /// once, here (RFC 0058 §4.2): `quarantined` is whether the registry has
+    /// `[registries.security]`; `path_allow` the registry's, already
+    /// validated as globs (an uncompilable one is refused at load).
+    pub fn resolve(&self, quarantined: bool, path_allow: &[String]) -> HuggingfacePolicy {
+        HuggingfacePolicy {
+            path_allow: path_allow
+                .iter()
+                .filter_map(|p| glob::Pattern::new(p).ok())
+                .collect(),
+            repo_types: self.repo_types.clone(),
+            gated: self.gated,
+            private: self.private,
+            pickle: FormatAction::resolve(self.pickle, quarantined),
+            remote_code: FormatAction::resolve(self.remote_code, quarantined),
+            xet_above_bytes: self.xet_above_bytes,
+        }
+    }
+}
+
+fn default_hf_repo_types() -> Vec<HuggingfaceRepoType> {
+    vec![HuggingfaceRepoType::Model]
+}
+
+fn default_hf_xet_above_bytes() -> u64 {
+    HuggingfacePolicy::HTTP_CEILING_BYTES
 }
 
 // ── Caffeine ──────────────────────────────────────────────────────────────────

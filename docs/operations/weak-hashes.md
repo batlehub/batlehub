@@ -43,6 +43,7 @@ survive it.
 | 10 | `adapters/repo/apk.rs` — the index's `C:` field | SHA-1 | Mandated by apk-tools, and checked at install |
 | 11 | `cli/src/api/publish.rs` — `with_maven_checksums` | MD5, SHA-1 | The sidecars of entry 9, uploaded by `batlehub-cli publish` |
 | 12 | `core/services/openpgp/mod.rs` — fingerprint | SHA-1 | Entry 7's fingerprint, computed to find a signature's key |
+| 13 | `core/services/protocols/huggingface/git.rs` — hosted commit ids | SHA-1 | Mandated by git, the Hub's object model; see [§13](#hf-git-ids) |
 
 Entries 4, 5 and 6 are struck through because the code no longer computes them.
 Entry 4 was the one the 2026-08-31 recheck left standing as "a compatibility
@@ -303,6 +304,19 @@ SHA-256](https://github.com/rubygems/guides/blob/main/rubygems-org-compact-index
 of the gem — wrong about the protocol as well as weak — and it emits SHA-256
 there now. Only the npm `dist.shasum` is pinned.
 
+## 13. The git ids of a hosted Hugging Face commit {#hf-git-ids}
+
+A commit published to a `local` or `hybrid` Hugging Face registry (RFC 0058
+§5.6 P4) is given blob, tree and commit ids computed exactly as `git
+hash-object` would: SHA-1 over `<kind> <len>\0<body>`. A Hub repository *is* a
+git repository, and `huggingface_hub` treats a revision as a 40-hex commit id
+and a small file's `oid` as its git blob id, so an id of any other shape is one
+no client accepts as a revision.
+
+It is not a security boundary: a large file is named and checked by its
+SHA-256 (`lfs.oid`), and the git ids only name the objects of the commit's
+history. Resolve it in the scanner, never in the code.
+
 ## How these are handled in the scanner
 
 Each has a `rust:S4790` (or `shell:S4790`) entry in `sonar-project.properties`,
@@ -310,9 +324,9 @@ pinned to the single file that speaks the protocol, with its reasoning inline.
 They are configured ignores rather than per-issue dashboard resolutions so that
 the justification is version-controlled and reviewable.
 
-Twelve files are pinned: the seven of the register that are product code, and
+Thirteen files are pinned: the eight of the register that are product code, and
 the five above. The scoping is deliberate — a weak hash *outside* them is a real
-finding. Do not widen a `resourceKey` to a directory, and do not add a thirteenth
+finding. Do not widen a `resourceKey` to a directory, and do not add a fourteenth
 entry without an argument of the same kind, which, as this page shows, means
 checking the specification rather than repeating what the last comment said.
 

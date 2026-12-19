@@ -3,6 +3,7 @@ use actix_web::HttpResponse;
 use serde::Serialize;
 
 use batlehub_core::error::CoreError;
+use batlehub_core::services::transfer_budget;
 
 #[derive(Debug, Serialize)]
 pub struct ErrorBody {
@@ -46,7 +47,7 @@ impl AppError {
     /// private funnel rather than eleven copies of the same three fields, so a
     /// field added to `AppError` is added in one place and cannot be forgotten
     /// on the eleventh.
-    fn with_status(status: StatusCode, msg: impl Into<String>) -> Self {
+    pub(crate) fn with_status(status: StatusCode, msg: impl Into<String>) -> Self {
         Self {
             status,
             message: msg.into(),
@@ -165,14 +166,21 @@ impl actix_web::ResponseError for AppError {
         // The extra fields are merged into the same object rather than
         // nested, so a client that reads `message` is unaffected and one
         // that reads `registry` does not have to know which refusal it is.
+        let mut builder = HttpResponse::build(self.status);
+        if self.code.as_deref() == Some(transfer_budget::REFUSAL_CODE) {
+            builder.insert_header((
+                actix_web::http::header::RETRY_AFTER,
+                transfer_budget::retry_after_secs(),
+            ));
+        }
         match (&self.details, serde_json::to_value(&body)) {
             (Some(serde_json::Value::Object(extra)), Ok(serde_json::Value::Object(mut base))) => {
                 for (k, v) in extra {
                     base.insert(k.clone(), v.clone());
                 }
-                HttpResponse::build(self.status).json(serde_json::Value::Object(base))
+                builder.json(serde_json::Value::Object(base))
             }
-            _ => HttpResponse::build(self.status).json(body),
+            _ => builder.json(body),
         }
     }
 }
@@ -225,6 +233,12 @@ impl From<CoreError> for AppError {
                 Self::with_status(StatusCode::PAYLOAD_TOO_LARGE, msg)
             }
             CoreError::QuotaExceeded(msg) => Self::with_status(StatusCode::TOO_MANY_REQUESTS, msg),
+            // RFC 0058 §5.3 L5: `429` because `huggingface_hub`'s `http_get`
+            // retries only `408` and `429`; `error_response` adds the
+            // jittered `Retry-After`.
+            CoreError::TransferBusy(msg) => {
+                Self::too_many_requests(msg).coded(transfer_budget::REFUSAL_CODE)
+            }
             CoreError::InvalidVersion(msg) => Self::unprocessable(msg),
             CoreError::InvalidInput(msg) => Self::bad_request(msg),
             CoreError::Unprocessable(msg) => Self::unprocessable(msg),
@@ -404,6 +418,20 @@ mod tests {
         let e = AppError::forbidden("you shall not pass");
         let resp = e.error_response();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn a_transfer_budget_refusal_is_a_429_with_a_jittered_retry_after() {
+        use actix_web::ResponseError;
+        let resp = AppError::from(CoreError::TransferBusy("full".into())).error_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let secs: u64 = resp
+            .headers()
+            .get("Retry-After")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap();
+        assert!((2..=10).contains(&secs));
     }
 
     #[test]

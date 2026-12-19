@@ -12,6 +12,7 @@
 
 GET /.well-known/terraform.json	skip: no arm yet
 GET /_air-gap/unmirrored/{tail}	skip: no arm yet
+POST /v1/telemetry	skip: the one unauthenticated route with no registry: hf_xet's telemetry, absorbed, forwarded nowhere (RFC 0058 §5.4.2)
 POST /api/v1/admin/access-check	skip: no arm yet
 DELETE /api/v1/admin/air-gap/missing	skip: no arm yet
 GET /api/v1/admin/air-gap/missing	skip: no arm yet
@@ -121,6 +122,7 @@ POST /api/v1/admin/registries/{registry}/undeprecate	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/unlist	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/warm	skip: no arm yet
 GET /api/v1/admin/scans	skip: no arm yet
+GET /api/v1/admin/integrity	skip: no arm yet
 GET /api/v1/admin/security/coverage	skip: a config read and the overview's cached sources
 GET /api/v1/admin/security/coverage/{registry}	skip: one row of the coverage list
 GET /api/v1/admin/security/overview	profiled
@@ -213,6 +215,32 @@ GET /proxy/{registry}/api/-/public-key/{key_id}	skip: no arm yet
 POST /proxy/{registry}/api/-/publish	skip: no arm yet
 GET /proxy/{registry}/api/-/query	skip: no arm yet
 GET /proxy/{registry}/api/-/search	skip: no arm yet
+GET /proxy/{registry}/api/whoami-v2	skip: echoes the caller's identity; no arm yet
+GET /proxy/{registry}/api/{rt}/{repo}	profiled
+POST /proxy/{registry}/api/{rt}/{repo}/paths-info/{rev}	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/refs	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/revision/{rev}	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/tree/{rev}	profiled
+GET /proxy/{registry}/api/{rt}/{repo}/tree/{rev}/{path}	skip: the soak mock's repositories have no directory to page
+GET /proxy/{registry}/api/{rt}/{repo}/xet-write-token/{rev}	skip: a refusal for every caller
+POST /proxy/{registry}/api/repos/create	skip: no publish arm yet (RFC 0058 phase 5)
+DELETE /proxy/{registry}/api/repos/delete	skip: destroys the repository, no publish arm yet
+POST /proxy/{registry}/api/validate-yaml	skip: no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/api/{rt}/{repo}/branch/{branch}	skip: no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/api/{rt}/{repo}/tag/{revision}	skip: no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/api/{rt}/{repo}/preupload/{rev}	skip: no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/{repo}.git/info/lfs/objects/batch	skip: no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/{repo}.git/info/lfs/objects/verify	skip: no publish arm yet (RFC 0058 phase 5)
+PUT /proxy/{registry}/_upload/{part}	skip: token-scoped, no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/_upload	skip: token-scoped, no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/api/{rt}/{repo}/commit/{rev}	skip: no publish arm yet (RFC 0058 phase 5)
+POST /proxy/{registry}/api/{rt}/{repo}/super-squash/{branch}	skip: a 405 for every caller
+DELETE /proxy/{registry}/api/{rt}/{repo}/{what}/{name}	skip: a 405 for every caller
+GET /proxy/{registry}/api/{rt}/{repo}/xet-read-token/{rev}	profiled
+GET /proxy/{registry}/_xet/v2/reconstructions/{file_hash}	profiled
+GET /proxy/{registry}/_xet/v1/reconstructions/{file_hash}	skip: a 404 for every caller
+GET /proxy/{registry}/_xet/xorbs/{xorb}/{start}-{end}	profiled
+POST /proxy/{registry}/v1/telemetry	skip: hf_xet's telemetry on a registry host, absorbed and forwarded nowhere; nothing to measure
 GET /proxy/{registry}/api/packages/{path}	skip: no arm yet
 DELETE /proxy/{registry}/api/packages/{vendor}/{package}/versions/{version}	skip: no arm yet
 GET /proxy/{registry}/api/plugins/{id}	profiled
@@ -458,5 +486,6 @@ GET /proxy/{registry}/{project}/-/releases	profiled
 GET /proxy/{registry}/{project}/-/releases/{tag}	skip: no arm yet
 GET /proxy/{registry}/{project}/-/releases/{tag}/downloads/{name}	profiled
 GET /proxy/{registry}/{repo}/info/refs	profiled
+GET /proxy/{registry}/{repo}/resolve/{rev}/{path}	profiled
 POST /proxy/{registry}/{repo}/git-upload-pack	profiled
 POST /proxy/{registry}/{repo}/git-receive-pack	skip: no arm yet

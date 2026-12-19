@@ -27,14 +27,14 @@ impl FanoutRegistryClient {
     }
 
     /// The first upstream that does not answer `NotFound`.
-    async fn first_found<'a, F, Fut>(
+    async fn first_found<'a, T, F, Fut>(
         &'a self,
         pkg: &PackageId,
         resolve: F,
-    ) -> Result<PackageMetadata, CoreError>
+    ) -> Result<T, CoreError>
     where
         F: Fn(&'a Arc<dyn RegistryClient>) -> Fut,
-        Fut: std::future::Future<Output = Result<PackageMetadata, CoreError>>,
+        Fut: std::future::Future<Output = Result<T, CoreError>>,
     {
         let mut last = CoreError::NotFound(format!("{} not found in any upstream", pkg.name));
         for client in &self.clients {
@@ -93,6 +93,16 @@ impl RegistryClient for FanoutRegistryClient {
             }
         }
         Err(last)
+    }
+
+    /// The upstream `fetch_artifact` would pick: the first that has it.
+    async fn fetch_artifact_from(
+        &self,
+        pkg: &PackageId,
+        offset: u64,
+    ) -> Result<FetchedArtifact, CoreError> {
+        self.first_found(pkg, |c| c.fetch_artifact_from(pkg, offset))
+            .await
     }
 
     async fn search_packages(
@@ -204,6 +214,14 @@ mod tests {
                 ))),
             }
         }
+
+        async fn fetch_artifact_from(
+            &self,
+            pkg: &PackageId,
+            _: u64,
+        ) -> Result<FetchedArtifact, CoreError> {
+            self.fetch_artifact(pkg).await
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -297,6 +315,20 @@ mod tests {
             MockRegistry::new("public", MockOutcome::Miss, MockOutcome::Hit),
         ]);
         assert!(f.fetch_artifact(&pkg()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_ranged_fetch_reaches_the_upstream_that_has_the_artifact() {
+        let f = fanout(vec![
+            MockRegistry::new("private", MockOutcome::Miss, MockOutcome::Miss),
+            MockRegistry::new("public", MockOutcome::Miss, MockOutcome::Hit),
+        ]);
+        let fetched = f
+            .fetch_artifact_from(&pkg(), 7)
+            .await
+            .expect("not the trait's NotSupported default");
+        let chunks: Vec<_> = fetched.stream.try_collect().await.unwrap();
+        assert_eq!(chunks, vec![Bytes::from_static(b"artifact-data")]);
     }
 
     #[tokio::test]

@@ -2451,17 +2451,17 @@ impl QuotaRepository for MockQuotaRepo {
         Ok(())
     }
 
-    async fn try_record_publish(
+    async fn try_record_usage(
         &self,
         _: &str,
         _: &str,
-        bytes: u64,
+        (bytes, packages): (u64, u32),
         max_bytes: Option<u64>,
         max_packages: Option<u32>,
     ) -> Result<QuotaOutcome, CoreError> {
         let mut g = self.usage.lock().unwrap();
         let new_bytes = g.0 + bytes;
-        let new_packages = g.1 + 1;
+        let new_packages = g.1 + packages;
         let exceeded = max_bytes.is_some_and(|max| new_bytes > max)
             || max_packages.is_some_and(|max| new_packages > max);
         if exceeded {
@@ -2478,10 +2478,15 @@ impl QuotaRepository for MockQuotaRepo {
         })
     }
 
-    async fn revoke_publish(&self, _: &str, _: &str, bytes: u64) -> Result<(), CoreError> {
+    async fn revoke_usage(
+        &self,
+        _: &str,
+        _: &str,
+        (bytes, packages): (u64, u32),
+    ) -> Result<(), CoreError> {
         let mut g = self.usage.lock().unwrap();
         g.0 = g.0.saturating_sub(bytes);
-        g.1 = g.1.saturating_sub(1);
+        g.1 = g.1.saturating_sub(packages);
         Ok(())
     }
 

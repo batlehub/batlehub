@@ -21,7 +21,8 @@ use batlehub_core::{
     error::CoreError,
     ports::{
         DocumentEncoding, DocumentKind, DocumentProbe, FetchedArtifact, ForgeRegistry,
-        ForgeReleaseSource, RegistryClient, StreamedDocument, UpstreamPackage, VersionDocument,
+        ForgeReleaseSource, HuggingfaceUpstream, RegistryClient, StreamedDocument, UpstreamPackage,
+        VersionDocument,
     },
     services::reject_url_delimiters,
 };
@@ -76,6 +77,15 @@ impl RegistryClient for CoordinateGuard {
         self.inner.fetch_artifact(pkg).await
     }
 
+    async fn fetch_artifact_from(
+        &self,
+        pkg: &PackageId,
+        offset: u64,
+    ) -> Result<FetchedArtifact, CoreError> {
+        self.check(pkg)?;
+        self.inner.fetch_artifact_from(pkg, offset).await
+    }
+
     fn resolve_metadata_from_document(
         &self,
         pkg: &PackageId,
@@ -125,6 +135,11 @@ impl RegistryClient for CoordinateGuard {
     fn forge(&self) -> Option<&dyn ForgeRegistry> {
         // Branch names may hold `#`; the forge clients encode every segment.
         self.inner.forge()
+    }
+
+    fn huggingface(&self) -> Option<&dyn HuggingfaceUpstream> {
+        // The huggingface client encodes every segment, as the forges do.
+        self.inner.huggingface()
     }
 
     async fn fetch_version_document_stream(
@@ -195,6 +210,14 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(vec!["1.0.0".into()])
         }
+        async fn fetch_artifact_from(
+            &self,
+            pkg: &PackageId,
+            _: u64,
+        ) -> Result<FetchedArtifact, CoreError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(CoreError::NotFound(pkg.to_string()))
+        }
     }
 
     #[tokio::test]
@@ -216,6 +239,10 @@ mod tests {
             ));
             assert!(matches!(
                 g.fetch_artifact(&pkg).await,
+                Err(CoreError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                g.fetch_artifact_from(&pkg, 7).await,
                 Err(CoreError::InvalidInput(_))
             ));
         }
@@ -243,7 +270,13 @@ mod tests {
         let _ = g
             .resolve_metadata(&PackageId::new("r", "left-pad", "1.0.0+build.1"))
             .await;
-        assert_eq!(inner.0.load(Ordering::SeqCst), 2);
+        // Not the trait's `NotSupported` default: the ranged fetch reaches the client.
+        assert!(matches!(
+            g.fetch_artifact_from(&PackageId::new("r", "left-pad", "1.0.0"), 7)
+                .await,
+            Err(CoreError::NotFound(_))
+        ));
+        assert_eq!(inner.0.load(Ordering::SeqCst), 3);
     }
 
     struct Forge;
