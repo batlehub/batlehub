@@ -693,8 +693,12 @@ holding the migration's advisory lock from a psql session, and the stale
 client keeps its metadata with `metadata_expire=-1`, because `--cacheonly`
 also refuses to download the package and would fail on that, not on the
 checksum. `tests/interop/verify.sh` runs 7 and 8 in dnf5 and dnf 4 on the
-`yum-badsum` and `yum-dup` repositories `repo_interop.rs` generates. The dnf
-texts and observation 8's result are recorded here after their first CI run.
+`yum-badsum` and `yum-dup` repositories `repo_interop.rs` generates.
+Observation 7, first run (2026-12-20): both refuse, exit 1. dnf5: `Downloading
+successful, but checksum doesn't match. Calculated: …`; dnf 4: `Package
+"hello-badsum-1.0-1.x86_64" from local repository "badsum" has incorrect
+checksum`. Observation 8: dnf 4 installs the duplicated NEVRA, exit 0; the dnf5
+run passed `-v`, which dnf5 does not take, so its result is still owed.
 
 **Review (2026-12-20).** A code review of PR #510 found the rule-6 retry
 racing the migration, a copy recorded under the checksum it was read with, a

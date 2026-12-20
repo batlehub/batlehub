@@ -81,9 +81,9 @@ rpm_epoch_obs() {
   echo "OBS7 exit=$?"
   grep -iE "checksum|digest|mismatch|does not match|damaged" /tmp/badsum.out | sed "s/^/OBS7 text: /"
   test -e /usr/share/hello-badsum/data.txt && echo "OBS7 INSTALLED"
-  dnf -y -v $DNFOPT --enablerepo=dup install hello-dup > /tmp/dup.out 2>&1
+  dnf -y $DNFOPT --enablerepo=dup install hello-dup > /tmp/dup.out 2>&1
   echo "OBS8 exit=$?"
-  grep -E "hello-dup-1.0-1.x86_64.rpm" /tmp/dup.out | sed "s/^/OBS8 location: /" | head -5
+  tail -n 8 /tmp/dup.out | sed "s/^/OBS8 dnf: /"
   test -e /usr/share/hello-dup/data.txt && echo "OBS8 INSTALLED"
   ' 2>&1)" || true
   printf '%s\n' "$out" | sed "s/^/[$label] /"

@@ -4829,6 +4829,7 @@ type = "token"
 [[auth.tokens]]
 value = "$ADMIN_TOKEN"
 role = "admin"
+user_id = "ci-admin"
 
 [storage]
 type = "filesystem"
