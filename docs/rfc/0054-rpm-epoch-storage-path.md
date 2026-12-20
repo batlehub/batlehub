@@ -664,6 +664,13 @@ _None._
    §6.P observations. Phases 1 and 2 are released together (§13).
 3. One release later: remove the legacy read; the migration stays.
 
+**Progress (2026-12-19).** Phase 1 and phase 2's code have landed: the
+in-process tests are `crates/web/tests/rpm_epoch.rs` (a file of their own,
+not `repo_deb_rpm_pacman.rs`), and `phase_dnf_local` runs §6.P observations
+1 to 4, unsigned. Still owed before the release: observations 5 and 6 (the
+v1.11.0 image writing the legacy objects) and the `Repo interop`
+observations 7 and 8.
+
 ## 17. References and sources
 
 All code references are to the tree at `11302218` (2026-12-19).

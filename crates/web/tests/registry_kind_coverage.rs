@@ -264,6 +264,8 @@ fn every_live_claim_names_a_phase_that_exists() {
     // kinds claimed above; it proves a rule across kinds, not a kind.
     claimed.insert("allowlist".to_owned());
     claimed.insert("git".to_owned());
+    // `dnf_local` is rpm's local mode (RFC 0054 §6.P); `dnf` claims rpm above.
+    claimed.insert("dnf_local".to_owned());
 
     // And the other direction: a phase nobody claims is a phase whose kind was
     // removed, or a row that was never written.

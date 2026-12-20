@@ -621,6 +621,18 @@ anonymous = ["releases:read", "releases:list", "source:read"]
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
 
+# RFC 0054: a `local` rpm registry, published in-phase (`phase_dnf_local`)
+# and installed by dnf 4 with egress denied.
+[[registries]]
+type = "rpm"
+name = "rpm-local-${HEAVY_RUN}"
+mode = "local"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
 # ── pacman: the Arch mirror, driven by an unprivileged `pacman --root` ──────
 #
 # **Two mirrors, and the second one is not decoration.** An Arch mirror replaces

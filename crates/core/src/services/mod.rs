@@ -87,6 +87,10 @@ pub use local_registry::{
     HF_SWEEP_LEADER_KEY, HF_UNREFERENCED_AFTER, SIGNATURE_SUFFIX, VERSION_SIBLING_SUFFIXES,
 };
 pub use metrics::ProxyMetrics;
+
+/// The advisory lock of the replica that runs one batch of the RPM epoch
+/// migration (RFC 0054 §6.3), one key for every registry.
+pub const RPM_EPOCH_MIGRATION_LEADER_KEY: i64 = 0x0054_e90c_0000;
 pub use proxy::{
     ByteRange, HfCommit, HfPresence, HfWarning, ProxyRequest, ProxyResponse, ProxyService,
     StreamedIndex, XetError, XetToken,

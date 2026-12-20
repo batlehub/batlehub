@@ -1135,6 +1135,7 @@ async fn main() -> Result<()> {
     });
 
     stores::spawn_hf_sweep(Arc::clone(&local_svc), repo.pool());
+    stores::spawn_rpm_epoch_migration(storage.clone(), routing.clone(), repo.pool());
 
     let warm_coordinator = stores::create_warm_coordinator(&config).await?;
     let warming_map = setup::build_warming_map(

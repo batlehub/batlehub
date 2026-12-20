@@ -49,6 +49,24 @@ curl -X PUT \
 
 Signing requires an Ed25519 OpenPGP key under `[registries.repo_signing]`. Consumers verify it against `…/rpm/repodata/repomd.xml.key` with `repo_gpgcheck=1`.
 
+### Epoch-bearing packages
+
+A package with a non-zero `Epoch:` is stored under its own directory, `packages/<epoch>/<name>-<version>-<release>.<arch>.rpm`; an epoch-0 package keeps `packages/<name>-<version>-<release>.<arch>.rpm`. So `ds-base` at epoch 389 and the Fedora package `389-ds-base` at epoch 0 are two files, and both publish ([RFC 0054](/rfc/0054-rpm-epoch-storage-path)).
+
+Before this layout, an epoch-bearing package was stored as `packages/<epoch>-<name>-….rpm`. After an upgrade, the server moves those objects in the background, at start and every 15 minutes, and logs `rpm epoch migration: <registry>: done, moved <n>` once a registry has nothing left to move. Until then:
+
+- publishing the epoch-0 package that shares the old file name answers `409 … still holds … at its old path; it moves within 15 minutes of the upgrade, retry then`: retry after the `done` line;
+- the old path still serves the moved package for one release, for clients whose metadata predates the move;
+- a client whose cached metadata names the old path of a package that the epoch-0 name now owns fails on the checksum, and installs nothing. Run `dnf clean metadata && dnf makecache`, and sync a mirror (`reposync`) again.
+
+The gauge `batlehub_rpm_epoch_legacy_objects{registry}` counts the objects still at the old layout; check it reads 0 before upgrading to the release that stops serving the old path. Three warnings need an operator:
+
+| Log line (after `rpm epoch migration: <registry>:`) | Remedy |
+| --- | --- |
+| `<sidecar> fails check_coordinate (…); left in place` | a name stored before v1.7.0: delete the package version through the API and publish it again |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | an older replica's publish during a rolling upgrade: compare both with the build's checksum, and delete the old pair if the new one is right |
+| `<sidecar> has no blob; left in place` | a file lost outside the migration: publish the version again |
+
 ## Authentication
 
 DNF/YUM reads `username` and `password` directly from the `.repo` file:

@@ -81,7 +81,7 @@ heavy_need python3 "python3 (the wire tap)"
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
         mise-versions godist mise-java mise-core mise-http mise-backends mise-bootstrap nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
-        dnf pacman ansible devfile allowlist caffeine git huggingface)
+        dnf dnf_local pacman ansible devfile allowlist caffeine git huggingface)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -240,6 +240,7 @@ HELM_REG="helm-$HEAVY_RUN"
 HELM_CHARTS_REG="charts-$HEAVY_RUN"
 DEB_REG="deb-$HEAVY_RUN"
 RPM_REG="rpm-$HEAVY_RUN"
+RPM_LOCAL_REG="rpm-local-$HEAVY_RUN"
 PACMAN_REG="pacman-$HEAVY_RUN"
 GALAXY_REG="galaxy-$HEAVY_RUN"
 DEVFILE_REG="devfile-$HEAVY_RUN"
@@ -4621,6 +4622,124 @@ print('CLOSED-WORLD-RAN', sorted(os.listdir(p)))" \
     || { tail -n 20 "$out" >&2; heavy_fail "huggingface: the snapshot lacks config.json or vocab.txt"; }
 
   heavy_log "CLOSED-WORLD-HUGGINGFACE-OK ($repo at $sha, through this instance only)"
+}
+
+# RFC 0054 §6.P: a `local` rpm registry, two packages published through the
+# CLI whose files were one before the epoch had its own path segment —
+# `ds-base` at epoch 389 and `389-ds-base` at epoch 0 — then both installed by
+# dnf 4 with egress denied. The fixtures are built with `rpmbuild` in the same
+# image *before* the world closes, the way the client image itself is pulled.
+#
+# Observations 5 and 6 (metadata cached before the move, the migration of
+# objects a v1.11.0 server wrote) and the interop observations 7 and 8 are not
+# run here yet.
+phase_dnf_local() {
+  if [[ "${HEAVY_CW_SKIP_RPM:-0}" == "1" ]]; then
+    heavy_log "CLOSED-WORLD-DNF-LOCAL-SKIPPED (HEAVY_CW_SKIP_RPM=1 — the rpm row is NOT measured)"
+    return 0
+  fi
+  heavy_container_engine
+  local out dir base denv build script rpms
+  out="$(cw_out dnf_local)"
+  dir="$HEAVY_WORK/dnf_local"
+  base="$HEAVY_TAP_BASE/proxy/$RPM_LOCAL_REG/rpm"
+  mkdir -p "$dir/specs"
+  mapfile -t denv < <(cw_container_deny)
+
+  heavy_log "Pulling $RPM_IMAGE (the client, before the world closes)"
+  "${CW_ENGINE[@]}" pull "$RPM_IMAGE" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_local: could not pull $RPM_IMAGE"; }
+
+  # `qqxzz` becomes `qq/zz` in the built header below (same length, so the
+  # header's bookkeeping holds): rpmbuild refuses a `/` in a name, a
+  # hand-edited upload does not.
+  local name epoch
+  for name in ds-base:389 389-ds-base:0 qqxzz:0; do
+    epoch="${name#*:}"; name="${name%%:*}"
+    {
+      printf 'Name: %s\nVersion: 1.0\nRelease: 1\n' "$name"
+      [[ "$epoch" == 0 ]] || printf 'Epoch: %s\n' "$epoch"
+      printf 'Summary: RFC 0054 fixture\nLicense: MIT\nBuildArch: noarch\n'
+      printf '%%description\nRFC 0054 fixture %s\n' "$name"
+      printf '%%install\nmkdir -p %%{buildroot}/usr/share/%s\n' "$name"
+      printf 'echo %s >%%{buildroot}/usr/share/%s/marker\n' "$name" "$name"
+      printf '%%files\n/usr/share/%s/marker\n' "$name"
+    } >"$dir/specs/$name.spec"
+  done
+  build='set -eu
+dnf -y -q install rpm-build >/dev/null
+for spec in /work/specs/*.spec; do
+  rpmbuild -bb --define "_topdir /work/rpmbuild" "$spec" >/dev/null
+done
+ls /work/rpmbuild/RPMS/noarch'
+  heavy_log "Building the RFC 0054 fixtures with rpmbuild (before the world closes)"
+  "${CW_ENGINE[@]}" run --rm --network host -v "$dir:/work:Z" "$RPM_IMAGE" \
+    bash -c "$build" >"$out.build" 2>&1 \
+    || { cat "$out.build" >&2; heavy_fail "dnf_local: rpmbuild failed"; }
+  rpms="$dir/rpmbuild/RPMS/noarch"
+  python3 - "$rpms/qqxzz-1.0-1.noarch.rpm" "$rpms/slash.rpm" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+assert b"qqxzz" in data
+open(sys.argv[2], "wb").write(data.replace(b"qqxzz", b"qq/zz"))
+PY
+
+  # Observation 1: both publish; before RFC 0054 the second answered 409.
+  local f
+  for f in ds-base-1.0-1.noarch.rpm 389-ds-base-1.0-1.noarch.rpm; do
+    heavy_cli "$ADMIN_TOKEN" publish "$rpms/$f" --registry "$RPM_LOCAL_REG"
+    [[ "$HEAVY_CLI_CODE" == 0 ]] \
+      || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: publishing $f failed"; }
+  done
+  # Observation 4: a `/` in a name is refused, and nothing lands in the
+  # segment the epoch uses.
+  heavy_cli "$ADMIN_TOKEN" publish "$rpms/slash.rpm" --registry "$RPM_LOCAL_REG"
+  [[ "$HEAVY_CLI_CODE" != 0 ]] && grep -q "400" "$HEAVY_CLI_OUT" \
+    || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: a name with '/' was not refused 400"; }
+  local status
+  status="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$base/packages/qq/zz-1.0-1.noarch.rpm")"
+  [[ "$status" == 404 ]] \
+    || heavy_fail "dnf_local: packages/qq/zz-… answered $status, not 404"
+
+  # `--disablerepo='*'` keeps the image's own repositories out of the resolve.
+  script="$(cat <<'SH'
+set -eu
+base="$1"; probe="$2"; code_fmt="$3"
+command -v curl >/dev/null 2>&1 || { echo "no curl in the image: the egress control cannot be run" >&2; exit 96; }
+probe_status="$(curl -sS --max-time 20 -w "$code_fmt" -o /tmp/egress.body "$probe")" || probe_status=unreachable
+case "$probe_status" in
+  403) grep -q "closed world" /tmp/egress.body || { echo "the container got a 403 from something other than the closed-world proxy" >&2; exit 98; } ;;
+  unreachable) ;;
+  *) echo "the container reached $probe ($probe_status) — the world is not closed in here" >&2; exit 98 ;;
+esac
+cat >/etc/yum.repos.d/closed-world-local.repo <<EOF
+[closed-world-local]
+name=closed-world-local
+baseurl=$base
+enabled=1
+gpgcheck=0
+EOF
+dnf -y --disablerepo='*' --enablerepo=closed-world-local \
+    --setopt=install_weak_deps=False install ds-base 389-ds-base
+echo "CLOSED-WORLD-RAN $(rpm -q --qf '%{EPOCH}:%{NAME} ' ds-base 389-ds-base)"
+SH
+)"
+
+  # Observations 2 and 3: dnf installs both, each from its own file.
+  heavy_mark dnf_local
+  heavy_log "dnf install ds-base 389-ds-base inside $RPM_IMAGE, with egress denied"
+  "${CW_ENGINE[@]}" run --rm --network host "${denv[@]}" "$RPM_IMAGE" \
+    bash -c "$script" _ "$base" \
+    "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/repodata/repomd.xml" \
+    "$HTTP_CODE_FMT" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_local: the install failed inside the closed world"; }
+
+  heavy_wire_re_after dnf_local "GET /proxy/$RPM_LOCAL_REG/rpm/packages/389/ds-base-1[.]0-1[.]noarch[.]rpm -> 200" \
+    "ds-base was not fetched from its epoch segment"
+  heavy_wire_re_after dnf_local "GET /proxy/$RPM_LOCAL_REG/rpm/packages/389-ds-base-1[.]0-1[.]noarch[.]rpm -> 200" \
+    "389-ds-base was not fetched from its own file"
+  cw_ran dnf_local "$out" "389:ds-base (none):389-ds-base"
+  heavy_log "CLOSED-WORLD-DNF-LOCAL-OK (both NEVRAs that shared a file installed from this instance)"
 }
 
 for phase in "${WANTED[@]}"; do

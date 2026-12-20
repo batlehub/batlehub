@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/rpm.md
-sourceHash: a0603fc9e1e4fc76
+sourceHash: ac906c40e029c249
 ---
 
 # RPM / YUM (DNF)
@@ -66,6 +66,42 @@ curl -X PUT \
 La signature exige une clé OpenPGP Ed25519 sous `[registries.repo_signing]`. Les
 consommateurs la vérifient contre `…/rpm/repodata/repomd.xml.key` avec
 `repo_gpgcheck=1`.
+
+### Paquets avec une epoch
+
+Un paquet dont l'`Epoch:` n'est pas nulle est stocké dans son propre
+répertoire, `packages/<epoch>/<nom>-<version>-<release>.<arch>.rpm` ; un
+paquet d'epoch 0 garde `packages/<nom>-<version>-<release>.<arch>.rpm`. Ainsi
+`ds-base` en epoch 389 et le paquet Fedora `389-ds-base` en epoch 0 sont deux
+fichiers, et les deux se publient
+([RFC 0054](/rfc/0054-rpm-epoch-storage-path)).
+
+Avant cette disposition, un paquet avec une epoch était stocké sous
+`packages/<epoch>-<nom>-….rpm`. Après une mise à jour, le serveur déplace ces
+objets en arrière-plan, au démarrage puis toutes les 15 minutes, et journalise
+`rpm epoch migration: <registre>: done, moved <n>` une fois qu'il ne reste
+rien à déplacer pour un registre. D'ici là :
+
+- publier le paquet d'epoch 0 qui partage l'ancien nom de fichier répond
+  `409 … still holds … at its old path; it moves within 15 minutes of the
+  upgrade, retry then` : réessayez après la ligne `done` ;
+- l'ancien chemin sert encore le paquet déplacé pendant une version, pour les
+  clients dont les métadonnées précèdent le déplacement ;
+- un client dont les métadonnées en cache désignent l'ancien chemin d'un
+  paquet que le nom d'epoch 0 occupe désormais échoue sur la somme de
+  contrôle et n'installe rien. Lancez `dnf clean metadata && dnf makecache`,
+  et resynchronisez un miroir (`reposync`).
+
+La jauge `batlehub_rpm_epoch_legacy_objects{registry}` compte les objets
+encore à l'ancienne disposition ; vérifiez qu'elle vaut 0 avant de passer à la
+version qui ne sert plus l'ancien chemin. Trois avertissements demandent un
+opérateur :
+
+| Ligne de journal (après `rpm epoch migration: <registre>:`) | Remède |
+| --- | --- |
+| `<sidecar> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0 : supprimez la version du paquet par l'API et publiez-la de nouveau |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build, et supprimez l'ancienne paire si la nouvelle est la bonne |
+| `<sidecar> has no blob; left in place` | un fichier perdu hors de la migration : publiez de nouveau la version |
 
 ## Authentification
 
