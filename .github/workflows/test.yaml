@@ -1652,6 +1652,7 @@ jobs:
           - phase: jbplugin
           - phase: dnf
           - phase: dnf_local
+          - phase: dnf_upgrade
           - phase: pacman
           # `ansible` is galaxy's closed world, and the only phase whose client
           # is a Python distribution: ansible-core is pinned into a run-local

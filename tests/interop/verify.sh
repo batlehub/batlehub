@@ -20,6 +20,7 @@ fi
 
 DEBIAN_IMAGE="${DEBIAN_IMAGE:-docker.io/library/debian:stable-slim}"
 FEDORA_IMAGE="${FEDORA_IMAGE:-docker.io/library/fedora:41}"
+ALMA_IMAGE="${ALMA_IMAGE:-quay.io/almalinuxorg/almalinux:9}"
 ARCH_IMAGE="${ARCH_IMAGE:-docker.io/library/archlinux:latest}"
 
 WORK="$(mktemp -d)"
@@ -60,6 +61,41 @@ echo "==> Verifying DNF accepts the signed repodata (makecache + install)"
   test -f /usr/share/hello-batlehub/data.txt
   echo "DNF-INTEROP-OK"
 '
+
+# RFC 0054 §6.P observations 7 and 8, in dnf5 (Fedora) and dnf 4 (AlmaLinux).
+# 7 is asserted: a file whose bytes are not the checksum primary.xml names is
+# refused. 8 is recorded only: one NEVRA listed at two locations, as an older
+# replica writes it during the migration; the RFC reads the result.
+rpm_epoch_obs() {
+  local label="$1" image="$2" out
+  out="$("$ENGINE" run --rm --user 0 -e HOME=/tmp \
+    -v "$OUT/yum-badsum:/srv/badsum:$MNT_SUFFIX" -v "$OUT/yum-dup:/srv/dup:$MNT_SUFFIX" \
+    "$image" bash -c '
+  mkdir -p /tmp/repos /tmp/dnfcache
+  for r in badsum dup; do
+    printf "[%s]\nname=%s\nbaseurl=file:///srv/%s\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=file:///srv/%s/repodata/repomd.xml.key\n" \
+      "$r" "$r" "$r" "$r" > "/tmp/repos/$r.repo"
+  done
+  DNFOPT="--setopt=reposdir=/tmp/repos --setopt=cachedir=/tmp/dnfcache --disablerepo=*"
+  dnf -y $DNFOPT --enablerepo=badsum install hello-badsum > /tmp/badsum.out 2>&1
+  echo "OBS7 exit=$?"
+  grep -iE "checksum|digest|mismatch|does not match|damaged" /tmp/badsum.out | sed "s/^/OBS7 text: /"
+  test -e /usr/share/hello-badsum/data.txt && echo "OBS7 INSTALLED"
+  dnf -y -v $DNFOPT --enablerepo=dup install hello-dup > /tmp/dup.out 2>&1
+  echo "OBS8 exit=$?"
+  grep -E "hello-dup-1.0-1.x86_64.rpm" /tmp/dup.out | sed "s/^/OBS8 location: /" | head -5
+  test -e /usr/share/hello-dup/data.txt && echo "OBS8 INSTALLED"
+  ' 2>&1)" || true
+  printf '%s\n' "$out" | sed "s/^/[$label] /"
+  grep -q '^OBS7 exit=0$' <<<"$out" && { echo "ERROR: $label installed a package whose checksum does not match" >&2; return 1; }
+  grep -q '^OBS7 exit=' <<<"$out" || { echo "ERROR: $label did not run observation 7" >&2; return 1; }
+  grep -q '^OBS7 INSTALLED' <<<"$out" && { echo "ERROR: $label left the mismatched package installed" >&2; return 1; }
+  return 0
+}
+
+echo "==> RFC 0054 observations 7 and 8 (dnf5, dnf 4)"
+rpm_epoch_obs dnf5 "$FEDORA_IMAGE"
+rpm_epoch_obs dnf4 "$ALMA_IMAGE"
 
 echo "==> Verifying pacman accepts the signed repo (sync + install)"
 "$ENGINE" run --rm --user 0 -v "$OUT/pacman:/srv/pacman:$MNT_SUFFIX" "$ARCH_IMAGE" bash -c '

@@ -686,6 +686,16 @@ not `repo_deb_rpm_pacman.rs`), and `phase_dnf_local` runs §6.P observations
 v1.11.0 image writing the legacy objects) and the `Repo interop`
 observations 7 and 8.
 
+**Observations 5 to 8 (2026-12-20).** `phase_dnf_upgrade` runs 5 and 6: the
+v1.11.0 image writes the legacy object, then the build under test starts on
+the same storage and a fresh database. The window before the pass is made by
+holding the migration's advisory lock from a psql session, and the stale
+client keeps its metadata with `metadata_expire=-1`, because `--cacheonly`
+also refuses to download the package and would fail on that, not on the
+checksum. `tests/interop/verify.sh` runs 7 and 8 in dnf5 and dnf 4 on the
+`yum-badsum` and `yum-dup` repositories `repo_interop.rs` generates. The dnf
+texts and observation 8's result are recorded here after their first CI run.
+
 **Review (2026-12-20).** A code review of PR #510 found the rule-6 retry
 racing the migration, a copy recorded under the checksum it was read with, a
 batch timeout able to cut the regeneration, the scan worker running the pass,
