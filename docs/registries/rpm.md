@@ -53,19 +53,26 @@ Signing requires an Ed25519 OpenPGP key under `[registries.repo_signing]`. Consu
 
 A package with a non-zero `Epoch:` is stored under its own directory, `packages/<epoch>/<name>-<version>-<release>.<arch>.rpm`; an epoch-0 package keeps `packages/<name>-<version>-<release>.<arch>.rpm`. So `ds-base` at epoch 389 and the Fedora package `389-ds-base` at epoch 0 are two files, and both publish ([RFC 0054](/rfc/0054-rpm-epoch-storage-path)).
 
-Before this layout, an epoch-bearing package was stored as `packages/<epoch>-<name>-….rpm`. After an upgrade, the server moves those objects in the background, at start and every 15 minutes, and logs `rpm epoch migration: <registry>: done, moved <n>` once a registry has nothing left to move. Until then:
+Before this layout, an epoch-bearing package was stored as `packages/<epoch>-<name>-….rpm`. After an upgrade, the proxies move those objects in the background, at start and every 15 minutes, and log `rpm epoch migration: <registry>: done, moved <n>` as soon as a registry has nothing left to move. Until then:
 
 - publishing the epoch-0 package that shares the old file name answers `409 … still holds … at its old path; it moves within 15 minutes of the upgrade, retry then`: retry after the `done` line;
+- when the migration has set that object aside (the table below), the `409` says `the migration cannot move it; an operator must remove it` instead, and no retry helps;
 - the old path still serves the moved package for one release, for clients whose metadata predates the move;
 - a client whose cached metadata names the old path of a package that the epoch-0 name now owns fails on the checksum, and installs nothing. Run `dnf clean metadata && dnf makecache`, and sync a mirror (`reposync`) again.
 
-The gauge `batlehub_rpm_epoch_legacy_objects{registry}` counts the objects still at the old layout; check it reads 0 before upgrading to the release that stops serving the old path. Three warnings need an operator:
+The gauge `batlehub_rpm_epoch_legacy_objects{registry,state}` counts the objects still at the old layout: `state="pending"` for those a later pass moves, `state="held"` for those set aside. Check both read 0 before upgrading to the release that stops serving the old path.
 
-| Log line (after `rpm epoch migration: <registry>:`) | Remedy |
+An object set aside is a pair of storage objects under the registry's local prefix (`local:<registry>/`): the file `packages/<epoch>-<nevra>.rpm` and its record `_index/rpm/<epoch>-<nevra>.json`. The RPM registry has no delete route, so an operator removes them in the storage backend itself, file first, then record; the next publish or migration pass rebuilds the repodata. Warnings, after `rpm epoch migration: <registry>:`:
+
+| Log line | Remedy |
 | --- | --- |
-| `<sidecar> fails check_coordinate (…); left in place` | a name stored before v1.7.0: delete the package version through the API and publish it again |
-| `<nevra> is held at both paths with different checksums (…); the new path is kept` | an older replica's publish during a rolling upgrade: compare both with the build's checksum, and delete the old pair if the new one is right |
-| `<sidecar> has no blob; left in place` | a file lost outside the migration: publish the version again |
+| `<record> fails check_coordinate (…); left in place` | a name stored before v1.7.0, which the server now refuses: remove the pair, and publish the package under a name without `/` |
+| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | a record edited or copied by hand: remove the pair, publish the package again |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | an older replica's publish during a rolling upgrade: compare both with the build's checksum; if the new one is right, remove the old pair |
+| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | a record edited by hand at the new path: remove the wrong pair |
+| `<record> has no blob; left in place` | a file lost outside the migration: publish the version again, and the next pass moves it |
+| `<record>: <error>; retried next pass` | a storage error on that object (permissions, archive tier, space); the others still move. Fix the storage, nothing else to do |
+| `<record>: the copy took longer than 300s; retried after the others` | a very large file on slow storage; it is retried once every other object has had its turn |
 
 ## Authentication
 

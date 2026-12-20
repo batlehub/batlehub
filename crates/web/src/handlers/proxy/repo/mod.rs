@@ -158,7 +158,7 @@ async fn repo_get(
 /// path reads nothing.
 ///
 /// shortcut: served for one release after the migration (RFC 0054 §13); remove
-/// it in the next one, once `batlehub_rpm_epoch_legacy_objects` reads 0.
+/// it in the next one, once `batlehub_rpm_epoch_legacy_objects` reads 0 in both states.
 async fn rpm_legacy_read(
     storage: &dyn batlehub_core::ports::StorageBackend,
     registry: &str,

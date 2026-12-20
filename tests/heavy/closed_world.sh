@@ -4677,7 +4677,7 @@ ls /work/rpmbuild/RPMS/noarch'
     bash -c "$build" >"$out.build" 2>&1 \
     || { cat "$out.build" >&2; heavy_fail "dnf_local: rpmbuild failed"; }
   rpms="$dir/rpmbuild/RPMS/noarch"
-  python3 - "$rpms/qqxzz-1.0-1.noarch.rpm" "$rpms/slash.rpm" <<'PY'
+  python3 - "$rpms/qqxzz-1.0-1.noarch.rpm" "$dir/slash.rpm" <<'PY'
 import sys
 data = open(sys.argv[1], "rb").read()
 assert b"qqxzz" in data
@@ -4694,7 +4694,7 @@ PY
   # Observation 4: a `/` in a name is refused, and nothing lands in the
   # segment the epoch uses.
   heavy_mark rpm_slash_refusal
-  heavy_cli "$ADMIN_TOKEN" publish "$rpms/slash.rpm" --registry "$RPM_LOCAL_REG"
+  heavy_cli "$ADMIN_TOKEN" publish "$dir/slash.rpm" --registry "$RPM_LOCAL_REG"
   [[ "$HEAVY_CLI_CODE" != 0 ]] \
     || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: a name with '/' was published"; }
   heavy_wire_re_after rpm_slash_refusal "PUT /proxy/$RPM_LOCAL_REG/rpm/upload -> 400" \

@@ -12,8 +12,9 @@
 //!
 //! - **One segment where the layout expects one.** The deb pool path is
 //!   `pool/{component}/{prefix}/{name}/{file}` — five segments, none empty, `.`
-//!   or `..`; the pacman file and DB directory, the apk file and the rpm
-//!   storage id carry no `/` at all. A `/` in any of them nests the file in a
+//!   or `..`; the pacman file and DB directory and the apk file carry no `/`
+//!   at all, and the rpm storage path only the one after a non-zero epoch
+//!   (RFC 0054). Any other `/` nests the file in a
 //!   directory another package's files share, or re-cuts the sidecar key
 //!   `regenerate_*` groups on.
 //! - **Injective file layout.** Two accepted coordinates that land on the same

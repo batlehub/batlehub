@@ -396,7 +396,13 @@ async fn the_migration_resumes_every_crash_state() {
                 copy_to_legacy(&storage, DS_BASE, DS_BASE_LEGACY, true).await;
                 storage.delete(&blob(DS_BASE_LEGACY)).await.unwrap();
             }
-            _ => put(&storage, &key("_migration/rpm-epoch"), b"1".to_vec()).await,
+            _ => {
+                assert!(read(&storage, &key("repodata/primary.xml.gz"))
+                    .await
+                    .is_some());
+                put(&storage, &key("repodata/primary.xml.gz"), b"stale".to_vec()).await;
+                put(&storage, &key("_migration/rpm-epoch"), b"1".to_vec()).await;
+            }
         }
         migrate(&storage).await;
         assert!(
@@ -466,7 +472,8 @@ async fn a_legacy_sidecar_with_a_slash_is_not_moved() {
     );
     to_legacy(&storage, DS_BASE, DS_BASE_LEGACY).await;
     let mut pkg = sidecar_of(&storage, DS_BASE_LEGACY).await.unwrap();
-    pkg.name = "ds/base".into();
+    pkg.name = "ds".into();
+    pkg.version = "base-1.0".into();
     put(
         &storage,
         &sidecar(DS_BASE_LEGACY),
@@ -565,4 +572,300 @@ async fn legacy_read_ignores_paths_outside_its_shape() {
     ] {
         assert_eq!(get(&app, path).await.0, 404, "{path}");
     }
+}
+
+enum Hook {
+    MigrateOnExists {
+        key: String,
+        skip: usize,
+    },
+    RewriteAfterStore {
+        trigger: String,
+        key: String,
+        bytes: Vec<u8>,
+    },
+    FailRetrieve {
+        key: String,
+    },
+}
+
+struct Hooked {
+    inner: Storage,
+    hook: std::sync::Mutex<Option<Hook>>,
+}
+
+impl Hooked {
+    fn wrap(inner: Storage, hook: Hook) -> Storage {
+        Arc::new(Self {
+            inner,
+            hook: std::sync::Mutex::new(Some(hook)),
+        })
+    }
+
+    fn take_if(&self, pick: impl Fn(&mut Hook) -> bool) -> Option<Hook> {
+        let mut slot = self.hook.lock().unwrap();
+        if slot.as_mut().is_some_and(pick) {
+            slot.take()
+        } else {
+            None
+        }
+    }
+}
+
+type R<T> = Result<T, batlehub_core::error::CoreError>;
+
+#[async_trait::async_trait]
+impl StorageBackend for Hooked {
+    async fn store(&self, key: &str, data: bytes::Bytes, meta: StorageMeta) -> R<()> {
+        self.inner.store(key, data, meta).await?;
+        if let Some(Hook::RewriteAfterStore { key, bytes, .. }) =
+            self.take_if(|h| matches!(h, Hook::RewriteAfterStore { trigger, .. } if trigger == key))
+        {
+            self.inner
+                .store(&key, bytes.into(), StorageMeta::default())
+                .await?;
+        }
+        Ok(())
+    }
+    async fn retrieve(&self, key: &str) -> R<Option<batlehub_core::ports::StoredArtifact>> {
+        if self
+            .take_if(|h| matches!(h, Hook::FailRetrieve { key: k } if k == key))
+            .is_some()
+        {
+            return Err(batlehub_core::error::CoreError::Storage("injected".into()));
+        }
+        self.inner.retrieve(key).await
+    }
+    async fn exists(&self, key: &str) -> R<bool> {
+        let fire = self.take_if(|h| match h {
+            Hook::MigrateOnExists { key: k, skip } if k == key => {
+                if *skip == 0 {
+                    return true;
+                }
+                *skip -= 1;
+                false
+            }
+            _ => false,
+        });
+        if fire.is_some() {
+            RpmEpochMigration::default()
+                .migrate_batch(self.inner.as_ref(), REG, None)
+                .await?;
+        }
+        self.inner.exists(key).await
+    }
+    async fn delete(&self, key: &str) -> R<bool> {
+        self.inner.delete(key).await
+    }
+    async fn delete_by_prefix(&self, prefix: &str) -> R<usize> {
+        self.inner.delete_by_prefix(prefix).await
+    }
+    async fn stat_by_prefix(&self, prefix: &str) -> R<(u64, u64)> {
+        self.inner.stat_by_prefix(prefix).await
+    }
+    async fn list_keys(&self, prefix: &str) -> R<Vec<String>> {
+        self.inner.list_keys(prefix).await
+    }
+}
+
+async fn legacy_ds_base<S: TestService>(app: &S, storage: &Storage, summary: &str) -> Vec<u8> {
+    let a = rpm_built("ds-base", 389, summary);
+    assert_eq!(publish(app, ADMIN_TOKEN, a.clone()).await.0, 201);
+    to_legacy(storage, DS_BASE, DS_BASE_LEGACY).await;
+    a
+}
+
+#[actix_web::test]
+async fn a_rule6_retry_overtaken_by_the_migration_is_409_and_writes_nothing() {
+    let mut parts = local_registry_app_parts(REG, "rpm", RegistryMode::Local, None);
+    let inner = parts.local_svc.storage.clone();
+    let hooked = Hooked::wrap(
+        inner.clone(),
+        Hook::MigrateOnExists {
+            key: sidecar(DS_BASE),
+            skip: 1,
+        },
+    );
+    Arc::get_mut(&mut parts.local_svc).unwrap().storage = hooked;
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    let a = rpm_built("ds-base", 389, "a");
+    let seed = local_registry_app_parts(REG, "rpm", RegistryMode::Local, None);
+    let seed_storage = seed.local_svc.storage.clone();
+    let seed_app =
+        build_local_registry_app(seed, batlehub_web::CargoIndexMap::default(), None).await;
+    assert_eq!(publish(&seed_app, ADMIN_TOKEN, a.clone()).await.0, 201);
+    for k in [blob(DS_BASE), sidecar(DS_BASE)] {
+        put(&inner, &k, read(&seed_storage, &k).await.unwrap()).await;
+    }
+    to_legacy(&inner, DS_BASE, DS_BASE_LEGACY).await;
+
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("ds-base", 389, "other")).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body.contains("moved to its new path while this publish ran"),
+        "{body}"
+    );
+    assert_eq!(read(&inner, &blob(DS_BASE)).await.unwrap(), a);
+    assert!(read(&inner, &blob(DS_BASE_LEGACY)).await.is_none());
+    assert!(read(&inner, &sidecar(DS_BASE_LEGACY)).await.is_none());
+}
+
+#[actix_web::test]
+async fn the_migration_never_records_a_checksum_the_copy_lacks() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    let a = legacy_ds_base(&app, &storage, "a").await;
+    put(
+        &storage,
+        &blob(DS_BASE_LEGACY),
+        rpm_built("ds-base", 389, "b"),
+    )
+    .await;
+    assert_eq!(migrate(&storage).await, 0);
+    assert!(read(&storage, &blob(DS_BASE)).await.is_none());
+    assert!(read(&storage, &sidecar(DS_BASE)).await.is_none());
+    assert!(read(&storage, &sidecar(DS_BASE_LEGACY)).await.is_some());
+    assert_ne!(read(&storage, &blob(DS_BASE_LEGACY)).await.unwrap(), a);
+}
+
+#[actix_web::test]
+async fn migration_never_deletes_a_publish_that_took_the_legacy_path() {
+    let (app, inner) = app_and_storage(RegistryMode::Local).await;
+    legacy_ds_base(&app, &inner, "a").await;
+    let mut republished = sidecar_of(&inner, DS_BASE_LEGACY).await.unwrap();
+    republished.sha256 = "f".repeat(64);
+    let storage = Hooked::wrap(
+        inner.clone(),
+        Hook::RewriteAfterStore {
+            trigger: key("_migration/rpm-epoch"),
+            key: sidecar(DS_BASE_LEGACY),
+            bytes: serde_json::to_vec(&republished).unwrap(),
+        },
+    );
+    assert_eq!(migrate(&storage).await, 0);
+    assert!(read(&inner, &blob(DS_BASE_LEGACY)).await.is_some());
+    assert_eq!(
+        sidecar_of(&inner, DS_BASE_LEGACY).await.unwrap().sha256,
+        "f".repeat(64)
+    );
+}
+
+#[actix_web::test]
+async fn one_failing_object_does_not_stop_the_others() {
+    let (app, inner) = app_and_storage(RegistryMode::Local).await;
+    for epoch in [1u32, 2] {
+        assert_eq!(
+            publish(&app, ADMIN_TOKEN, rpm_built("p", epoch, "s"))
+                .await
+                .0,
+            201
+        );
+        to_legacy(
+            &inner,
+            &format!("{epoch}/p-1.0-1.x86_64"),
+            &format!("{epoch}-p-1.0-1.x86_64"),
+        )
+        .await;
+    }
+    let storage = Hooked::wrap(
+        inner.clone(),
+        Hook::FailRetrieve {
+            key: blob("1-p-1.0-1.x86_64"),
+        },
+    );
+    let out = RpmEpochMigration::default()
+        .migrate_batch(storage.as_ref(), REG, None)
+        .await
+        .unwrap();
+    assert_eq!((out.moved, out.more), (1, false));
+    assert!(read(&inner, &sidecar("2/p-1.0-1.x86_64")).await.is_some());
+    assert!(read(&inner, &sidecar("1-p-1.0-1.x86_64")).await.is_some());
+    assert_eq!(migrate(&inner).await, 1);
+}
+
+#[actix_web::test]
+async fn the_rule5_409_on_an_immutable_registry_still_names_the_pending_move() {
+    let parts = local_registry_app_parts(REG, "rpm", RegistryMode::Local, None);
+    with_policy_tiers(
+        &parts,
+        REG,
+        versioning_tiers(
+            REG,
+            RegistryKind::Rpm,
+            VersioningRules {
+                enforce_semver: false,
+                allow_prerelease: true,
+                version_pattern: None,
+                immutable: Immutable::Always,
+                monotonic: false,
+                dry_run: false,
+            },
+        ),
+    )
+    .await;
+    let storage = parts.local_svc.storage.clone();
+    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
+    legacy_ds_base(&app, &storage, "a").await;
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "b")).await;
+    assert_eq!(status, 409);
+    assert!(body.contains("retry then"), "{body}");
+}
+
+#[actix_web::test]
+async fn the_rule5_409_promises_no_retry_for_an_object_set_aside() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    legacy_ds_base(&app, &storage, "a").await;
+    let mut other = sidecar_of(&storage, DS_BASE_LEGACY).await.unwrap();
+    other.location = format!("packages/{DS_BASE}.rpm");
+    other.sha256 = "0".repeat(64);
+    put(
+        &storage,
+        &sidecar(DS_BASE),
+        serde_json::to_vec(&other).unwrap(),
+    )
+    .await;
+    put(&storage, &blob(DS_BASE), rpm_built("ds-base", 389, "b")).await;
+
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "c")).await;
+    assert_eq!(status, 409);
+    assert!(body.contains("the migration cannot move it"), "{body}");
+    assert!(!body.contains("retry"), "{body}");
+}
+
+#[actix_web::test]
+async fn an_epoch_path_held_by_a_pre_slash_name_is_refused() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    let orig = rpm_built("x", 5, "orig");
+    assert_eq!(publish(&app, ADMIN_TOKEN, orig.clone()).await.0, 201);
+    let path = "5/x-1.0-1.x86_64";
+    let mut held = sidecar_of(&storage, path).await.unwrap();
+    held.name = "5/x".into();
+    held.epoch = 0;
+    put(&storage, &sidecar(path), serde_json::to_vec(&held).unwrap()).await;
+
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("x", 5, "new")).await;
+    assert_eq!(status, 409);
+    assert!(
+        body.contains("already holds 5/x-1.0-1.x86_64 (epoch 0)"),
+        "{body}"
+    );
+    assert_eq!(read(&storage, &blob(path)).await.unwrap(), orig);
+}
+
+#[actix_web::test]
+async fn a_nested_pre_slash_sidecar_is_not_moved() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    legacy_ds_base(&app, &storage, "a").await;
+    let mut pkg = sidecar_of(&storage, DS_BASE_LEGACY).await.unwrap();
+    pkg.name = "ds/base".into();
+    let nested = "389-ds/base-1.0-1.x86_64";
+    put(
+        &storage,
+        &sidecar(nested),
+        serde_json::to_vec(&pkg).unwrap(),
+    )
+    .await;
+    put(&storage, &blob(nested), b"x".to_vec()).await;
+    migrate(&storage).await;
+    assert!(read(&storage, &sidecar(nested)).await.is_some());
+    assert!(read(&storage, &blob(nested)).await.is_some());
 }

@@ -141,7 +141,7 @@ impl LocalRegistryService {
     /// matched — so removing the assertion changes no estate that reached this
     /// code through `[registries.rbac]`. It changes exactly the estates that
     /// wrote a grant saying something else, which is the point.
-    pub(super) async fn authorize_write(
+    pub async fn authorize_write(
         &self,
         registry: &str,
         name: &str,

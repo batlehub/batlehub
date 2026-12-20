@@ -305,9 +305,13 @@ the pass on the same tick without a lock.
 
 `lead_once` holds a pooled connection for its transaction, and the pass does
 storage I/O inside it. So a pass is bounded three ways: at most 100 objects,
-at most 1 GiB copied, and `tokio::time::timeout` of 5 minutes around it.
-Dropping the future rolls the transaction back, and the steps below resume
-from any point. While legacy objects remain, the next batch starts right
+at most 1 GiB copied, and no object started after 5 minutes. One object's
+copy is cut after 5 minutes and skipped until every other object of the
+registry has had its turn; an error on one object is a `WARN` and the pass
+goes on to the next. The regeneration of step 8 is never cut: a cut between
+`primary.xml.gz` and `repomd.xml` would leave the whole repository failing its
+checksums. Only the proxies run the pass, since a scan worker may hold a stale
+signer for the repodata it would sign; the steps below resume from any point. While legacy objects remain, the next batch starts right
 away, under a new `lead_once`, instead of waiting for the next tick; the
 15-minute tick is what notices new legacy objects once none remain. On each
 pass the task reads the RPM registries and their signers from the current
@@ -450,8 +454,8 @@ flowchart LR
 | Tampering | A publisher crafts a name that lands on another package's file | No field may contain `/`, so a name cannot enter an epoch directory | `check_coordinate` → `validate_path_segment`; §6.P obs. 4 | names stored before v1.7.0 (§5.1): refused by the guard, never moved (§6.3 step 1); test `a_legacy_sidecar_with_a_slash_is_not_moved` |
 | Tampering | The legacy read serves another package's bytes | It fires only on a local miss, before any upstream fall-through; dnf verifies the checksum from `primary.xml` | `repo_get` (§6.2); tests `a_legacy_path_serves_only_its_own_epoch`, `hybrid_legacy_read_never_goes_upstream` | one release of a fallback path; a stale client, or a digit-led name the registry lacks (`12-foo`), gets another package's bytes: dnf refuses them (§6.P obs. 5), a client that checks nothing (`rpm -i <url>`, `curl`) does not |
 | Denial of service | First publisher of a colliding name blocks the other | The collision no longer exists for new objects | §5.1; test of §14 replacing `rpm_publish_refuses_an_epoch_that_collides_with_a_name` | legacy objects until a pass moves them (§10.3) |
-| Tampering | The migration deletes bytes another replica just published at the legacy path | Blob deleted before sidecar, the sidecar guard refuses an epoch-0 publish while it stands, and the sidecar is re-read before any delete | §6.3 steps 6 and 7; test `migration_never_deletes_a_publish_that_took_the_legacy_path` | a same-NEVRA republish with other bytes between steps 6 and 7 is lost and the earlier bytes stay served (§6.3); it needs `releases:overwrite` and is refused on an immutable registry; accepted by the author for one window of two storage calls |
-| Elevation of privilege | A rule-6 republish replaces bytes at the legacy path without the overwrite grant, or on an `immutable` registry | The policy reads the key rule 6 writes to | `rpm_publish` (§6.1, §15 q5); test `rule6_republish_with_other_bytes_on_immutable_registry_is_409`, `rule6_republish_without_overwrite_grant_is_403` | none known |
+| Tampering | The migration deletes bytes another replica just published at the legacy path | Blob deleted before sidecar, the sidecar guard refuses an epoch-0 publish while it stands, and the sidecar is re-read before any delete | §6.3 steps 6 and 7; test `migration_never_deletes_a_publish_that_took_the_legacy_path` | a same-NEVRA republish with other bytes between steps 6 and 7 is lost and the earlier bytes stay served (§6.3); it needs `releases:overwrite` and is refused on an immutable registry; accepted by the author for one window of two storage calls. A copy whose bytes no longer match the sidecar it was read with is dropped, never recorded under that checksum (test `the_migration_never_records_a_checksum_the_copy_lacks`) |
+| Elevation of privilege | A rule-6 republish replaces bytes at the legacy path without the overwrite grant, or on an `immutable` registry | The policy reads the key rule 6 writes to | `rpm_publish` (§6.1, §15 q5), which chooses the path again just before writing and answers a retryable `409` when the migration moved the object meanwhile; tests `rule6_republish_with_other_bytes_on_immutable_registry_is_409`, `rule6_republish_without_overwrite_grant_is_403`, `a_rule6_retry_overtaken_by_the_migration_is_409_and_writes_nothing` | a move landing between that second choice and the write: two storage calls, with no lock shared between publish and migration |
 | Tampering | The legacy read becomes a general path rewrite | It fires only on `packages/<u32 ≥ 1>-<one segment>.rpm` | `repo_get` (§6.2); test `legacy_read_ignores_paths_outside_its_shape` (`packages/1-a/b.rpm`, `packages/0-x.rpm`: `404`, no sidecar read) | none known |
 | Tampering | The migration overwrites published bytes at the new path | A new sidecar with another checksum stops the move; the new path is never written over | §6.3 step 3; test `migration_never_overwrites_the_new_path` | the legacy copy stays until an operator removes it (`WARN`) |
 
@@ -492,27 +496,31 @@ No new datum: the sidecar already records the epoch and location.
 
 ### 10.1 Observability
 
-- `INFO`, once per registry, when a pass finds nothing left to move after
-  having moved something: `rpm epoch migration: <registry>: done, moved <n>`.
+- `INFO`, once per registry, by the pass that leaves nothing movable after
+  this process moved something: `rpm epoch migration: <registry>: done,
+  moved <n>`.
   It is the line that tells the operator the migration is finished; a
   registry with nothing to move logs nothing.
-- `WARN`, once per object per process (not every pass), for the two states
-  only an operator resolves; `docs/registries/rpm.md` gives each remedy:
+- `WARN`, once per object per process (not every pass), for the states only
+  an operator resolves and for per-object storage errors;
+  `docs/registries/rpm.md` gives each remedy. The RPM registry has no delete
+  route, so removing a pair means deleting its two storage objects:
   - `rpm epoch migration: <registry>: <sidecar key> fails check_coordinate
-    (<reason>); left in place` — a name stored before v1.7.0. Remedy: delete
-    the package version through the API and publish it again;
+    (<reason>); left in place` — a name stored before v1.7.0, top-level or
+    nested. Remedy: remove the pair and publish under a name without `/`;
   - `rpm epoch migration: <registry>: <nevra> is held at both paths with
     different checksums (<legacy>, <new>); the new path is kept` — an older
     replica's publish. Remedy: compare both with the build's own checksum and
-    delete the legacy pair if the new one is right;
+    remove the legacy pair if the new one is right;
   - `rpm epoch migration: <registry>: <sidecar key> has no blob; left in
     place` — a blob lost outside the migration. Remedy: publish the version
     again.
-- A transient failure (storage error, timeout) is a `DEBUG` line and is
-  retried by the next batch.
-- A gauge `batlehub_rpm_epoch_legacy_objects{registry}`, the legacy-shaped
-  non-zero-epoch sidecars a pass saw, so an operator can see the migration
-  reach zero before the release that removes the legacy read (§13).
+- A failed batch is a `WARN` and is retried by the next pass.
+- A gauge `batlehub_rpm_epoch_legacy_objects{registry,state}`, the
+  legacy-shaped non-zero-epoch sidecars a full pass saw: `pending` for those a
+  later pass moves, `held` for those set aside, so an operator can see both
+  reach zero before the release that removes the legacy read (§13). The rule-5
+  `409` promises a retry only for a `pending` object.
 
 ### 10.2 Failure modes
 
@@ -526,7 +534,9 @@ leaves the marker, and the next pass regenerates whether or not it moves
 anything; the legacy read covers the old `location` until then. Both
 directions keep every package installable. The lock is transaction-scoped: a
 replica that dies mid-pass releases it with its connection. A storage call
-that hangs is cut by the pass's 5-minute timeout, which rolls the lock back.
+that hangs in a copy is cut after 5 minutes and the pass goes on; the
+regeneration is not cut, and a hang there holds the lock until the storage
+call returns.
 If Postgres ends the session instead (failover, `idle_in_transaction`
 timeout), the lock is gone while the pass runs on, and a second replica can
 start one: every step is idempotent (§6.3 steps 3 and 5), so two overlapping
@@ -624,8 +634,13 @@ the release notes say.
   one entry in `primary.xml` and no marker. A legacy sidecar whose blob is
   gone with no new sidecar is left in place
   (`a_legacy_sidecar_without_blob_is_not_deleted`). A batch stops after 100
-  objects and the next one continues; a registry added by reload is migrated;
+  objects and the next one continues; one failing object does not stop the
+  others; a registry added by reload is migrated, by construction (the task
+  reads the live routing map on every tick, and `server/src/stores.rs` has no
+  in-process test);
   `migration_never_deletes_a_publish_that_took_the_legacy_path`,
+  `the_migration_never_records_a_checksum_the_copy_lacks`,
+  `a_rule6_retry_overtaken_by_the_migration_is_409_and_writes_nothing`,
   `migration_never_overwrites_the_new_path`,
   `a_legacy_sidecar_with_a_slash_is_not_moved`.
 - Lock: `lead_once`'s exclusion is already proven by
@@ -670,6 +685,12 @@ not `repo_deb_rpm_pacman.rs`), and `phase_dnf_local` runs §6.P observations
 1 to 4, unsigned. Still owed before the release: observations 5 and 6 (the
 v1.11.0 image writing the legacy objects) and the `Repo interop`
 observations 7 and 8.
+
+**Review (2026-12-20).** A code review of PR #510 found the rule-6 retry
+racing the migration, a copy recorded under the checksum it was read with, a
+batch timeout able to cut the regeneration, the scan worker running the pass,
+one failing object stopping its registry, and a `409` promising a retry for
+objects set aside. Each is fixed above, with a test that fails without it.
 
 ## 17. References and sources
 

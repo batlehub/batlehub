@@ -141,13 +141,13 @@ pub(super) fn spawn_hf_sweep(
 
 /// How often the RPM epoch migration looks for legacy objects (RFC 0054 §15 q4).
 const RPM_EPOCH_MIGRATION_INTERVAL_SECS: u64 = 15 * 60;
-/// One batch is cut after this long; dropping it rolls the lock back (§6.3).
-const RPM_EPOCH_MIGRATION_BATCH_TIMEOUT_SECS: u64 = 5 * 60;
 
 /// RFC 0054 §6.3: at start and every 15 minutes, move each RPM registry's
 /// epoch-bearing objects to their epoch segment, one bounded batch per
 /// `lead_once`, batches back to back while one reports more. Registries and
-/// signers are read from the live routing maps, so a reload is seen.
+/// signers are read from the live routing maps, so a reload is seen. A batch
+/// bounds its own moves and always finishes its regeneration, so it is not cut
+/// from outside.
 pub(super) fn spawn_rpm_epoch_migration(
     storage: Arc<dyn batlehub_core::ports::StorageBackend>,
     routing: batlehub_web::RoutingMaps,
@@ -162,31 +162,26 @@ pub(super) fn spawn_rpm_epoch_migration(
         ));
         loop {
             ticker.tick().await;
-            for (registry, kind) in routing.registry_map.entries() {
-                if kind != batlehub_core::entities::RegistryKind::Rpm {
-                    continue;
-                }
+            let registries: std::collections::HashSet<String> = routing
+                .registry_map
+                .entries()
+                .into_iter()
+                .filter(|(_, kind)| *kind == batlehub_core::entities::RegistryKind::Rpm)
+                .map(|(registry, _)| registry)
+                .collect();
+            migration.forget_registries(&registries);
+            for registry in &registries {
                 loop {
-                    let signer = routing.repo_signer_map.get(&registry);
+                    let signer = routing.repo_signer_map.get(registry);
                     let mut more = false;
                     let batch = async {
-                        let run =
-                            migration.migrate_batch(storage.as_ref(), &registry, signer.as_deref());
-                        match tokio::time::timeout(
-                            std::time::Duration::from_secs(RPM_EPOCH_MIGRATION_BATCH_TIMEOUT_SECS),
-                            run,
-                        )
-                        .await
+                        match migration
+                            .migrate_batch(storage.as_ref(), registry, signer.as_deref())
+                            .await
                         {
-                            Ok(Ok(outcome)) => more = outcome.more,
-                            Ok(Err(e)) => {
-                                tracing::debug!(registry, error = %e, "rpm epoch migration: batch failed; retried next pass");
-                            }
-                            Err(_) => {
-                                tracing::debug!(
-                                    registry,
-                                    "rpm epoch migration: batch timed out; retried next pass"
-                                );
+                            Ok(outcome) => more = outcome.more,
+                            Err(e) => {
+                                tracing::warn!(registry, error = %e, "rpm epoch migration: batch failed; retried next pass");
                             }
                         }
                     };

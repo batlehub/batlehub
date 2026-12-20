@@ -13,7 +13,7 @@ use actix_web::{put, web, HttpResponse, Responder};
 
 use batlehub_adapters::repo::{apk, deb, gzip, pacman, rpm, ApkSigner, OpenPgpSigner};
 use batlehub_core::{
-    entities::NotificationEventType,
+    entities::{Action, NotificationEventType},
     error::CoreError,
     ports::{StorageBackend, StorageMeta},
     services::{LocalRegistryService, PublishPolicyRequest},
@@ -546,6 +546,19 @@ pub async fn rpm_publish(
     batlehub_core::services::validate_path_safe("package", &id).map_err(AppError::from)?;
     let location = format!("packages/{id}.rpm");
     pkg.location = location.clone();
+    // Rule 5 ahead of the policy, whose `immutable` and overwrite checks only see
+    // that the key exists; behind the publish grant, so only a publisher learns it.
+    local_svc
+        .authorize_write(
+            &registry,
+            &pkg.name,
+            &pkg.version,
+            &identity.0,
+            Action::ReleasesPublish,
+        )
+        .await
+        .map_err(AppError::from)?;
+    rpm_refuse_collision(local_svc.storage.as_ref(), &registry, &pkg, &id).await?;
 
     // Enforce the shared publish policy before writing to the repo layout
     // (see the matching call in `deb_publish`).
@@ -577,17 +590,16 @@ pub async fn rpm_publish(
         async {
             let storage = local_svc.storage.as_ref();
             let sidecar = rpm_sidecar_key(&registry, &id);
-            // 0. The file this would write must not be another NEVRA's. With
-            //    the epoch in its own segment (RFC 0054) only a legacy object
-            //    not yet moved can hold it; kept as defence in depth (rule 5).
-            //    After the policy gate, so only a publisher learns it exists.
-            if let Some(held) = read_opt(storage, &sidecar).await? {
-                if let Ok(held) = serde_json::from_slice::<rpm::RpmPackage>(&held) {
-                    if !same_nevra(&held, &pkg) {
-                        return Err(AppError::conflict(rpm_collision_message(&pkg, &held, &id)));
-                    }
-                }
+            // 0. The migration may have moved a rule-6 legacy object since `id`
+            //    and the policy were decided (RFC 0054 §7.1); a concurrent
+            //    publish may have taken the file.
+            if rpm_publish_path(storage, &registry, &pkg).await? != id {
+                return Err(AppError::conflict(format!(
+                    "{} moved to its new path while this publish ran; retry",
+                    pkg.nevra()
+                )));
             }
+            rpm_refuse_collision(storage, &registry, &pkg, &id).await?;
             // 1. Store the .rpm (`Bytes` clone is a cheap refcount bump).
             store_bytes(storage, &rpm_key, bytes.clone()).await?;
             // 2. Record a JSON sidecar for repodata regeneration.
@@ -621,13 +633,52 @@ fn same_nevra(a: &rpm::RpmPackage, b: &rpm::RpmPackage) -> bool {
         == (&b.name, b.epoch, &b.version, &b.release, &b.arch)
 }
 
-/// The rule-5 `409`: the text names a legacy object awaiting the migration
-/// (RFC 0054 §4.5), so the publisher reads a retry and not a defect.
-fn rpm_collision_message(pkg: &rpm::RpmPackage, held: &rpm::RpmPackage, id: &str) -> String {
-    if held.epoch != 0 && held.legacy_storage_id() == id {
+/// Refuse `pkg` when `packages/{id}.rpm` holds another NEVRA (RFC 0054 rule 5).
+async fn rpm_refuse_collision(
+    storage: &dyn StorageBackend,
+    registry: &str,
+    pkg: &rpm::RpmPackage,
+    id: &str,
+) -> Result<(), AppError> {
+    let Some(held) = read_opt(storage, &rpm_sidecar_key(registry, id))
+        .await?
+        .and_then(|b| serde_json::from_slice::<rpm::RpmPackage>(&b).ok())
+    else {
+        return Ok(());
+    };
+    if same_nevra(&held, pkg) {
+        return Ok(());
+    }
+    let legacy = held.epoch != 0 && held.legacy_storage_id() == id;
+    let movable = legacy && super::rpm_migration::movable(storage, registry, &held).await?;
+    Err(AppError::conflict(rpm_collision_message(
+        pkg, &held, id, legacy, movable,
+    )))
+}
+
+/// The rule-5 `409`: a legacy object the migration will move reads as a retry
+/// (RFC 0054 §4.5); one it sets aside names the operator's remedy.
+fn rpm_collision_message(
+    pkg: &rpm::RpmPackage,
+    held: &rpm::RpmPackage,
+    id: &str,
+    legacy: bool,
+    movable: bool,
+) -> String {
+    if movable {
         format!(
             "{} (epoch {}) would be stored as '{id}.rpm', which still holds {} (epoch {}) at \
              its old path; it moves within 15 minutes of the upgrade, retry then",
+            pkg.nevra(),
+            pkg.epoch,
+            held.nevra(),
+            held.epoch
+        )
+    } else if legacy {
+        format!(
+            "{} (epoch {}) would be stored as '{id}.rpm', which still holds {} (epoch {}) at \
+             its old path, and the migration cannot move it; an operator must remove it \
+             (see the rpm registry page, epoch-bearing packages)",
             pkg.nevra(),
             pkg.epoch,
             held.nevra(),

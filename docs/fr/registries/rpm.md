@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/rpm.md
-sourceHash: ac906c40e029c249
+sourceHash: 356a5df4ee4228e6
 ---
 
 # RPM / YUM (DNF)
@@ -77,14 +77,17 @@ fichiers, et les deux se publient
 ([RFC 0054](/rfc/0054-rpm-epoch-storage-path)).
 
 Avant cette disposition, un paquet avec une epoch était stocké sous
-`packages/<epoch>-<nom>-….rpm`. Après une mise à jour, le serveur déplace ces
-objets en arrière-plan, au démarrage puis toutes les 15 minutes, et journalise
-`rpm epoch migration: <registre>: done, moved <n>` une fois qu'il ne reste
-rien à déplacer pour un registre. D'ici là :
+`packages/<epoch>-<nom>-….rpm`. Après une mise à jour, les proxies déplacent
+ces objets en arrière-plan, au démarrage puis toutes les 15 minutes, et
+journalisent `rpm epoch migration: <registre>: done, moved <n>` dès qu'il ne
+reste rien à déplacer pour un registre. D'ici là :
 
 - publier le paquet d'epoch 0 qui partage l'ancien nom de fichier répond
   `409 … still holds … at its old path; it moves within 15 minutes of the
   upgrade, retry then` : réessayez après la ligne `done` ;
+- quand la migration a mis cet objet de côté (tableau ci-dessous), le `409`
+  dit `the migration cannot move it; an operator must remove it`, et aucun
+  nouvel essai n'y change rien ;
 - l'ancien chemin sert encore le paquet déplacé pendant une version, pour les
   clients dont les métadonnées précèdent le déplacement ;
 - un client dont les métadonnées en cache désignent l'ancien chemin d'un
@@ -92,16 +95,28 @@ rien à déplacer pour un registre. D'ici là :
   contrôle et n'installe rien. Lancez `dnf clean metadata && dnf makecache`,
   et resynchronisez un miroir (`reposync`).
 
-La jauge `batlehub_rpm_epoch_legacy_objects{registry}` compte les objets
-encore à l'ancienne disposition ; vérifiez qu'elle vaut 0 avant de passer à la
-version qui ne sert plus l'ancien chemin. Trois avertissements demandent un
-opérateur :
+La jauge `batlehub_rpm_epoch_legacy_objects{registry,state}` compte les objets
+encore à l'ancienne disposition : `state="pending"` pour ceux qu'un passage
+suivant déplacera, `state="held"` pour ceux mis de côté. Vérifiez que les deux
+valent 0 avant de passer à la version qui ne sert plus l'ancien chemin.
 
-| Ligne de journal (après `rpm epoch migration: <registre>:`) | Remède |
+Un objet mis de côté est une paire d'objets de stockage sous le préfixe local
+du registre (`local:<registre>/`) : le fichier `packages/<epoch>-<nevra>.rpm`
+et son enregistrement `_index/rpm/<epoch>-<nevra>.json`. Le registre RPM n'a
+pas de route de suppression : un opérateur les retire dans le stockage
+lui-même, le fichier d'abord, puis l'enregistrement ; la publication ou le
+passage de migration suivant reconstruit les repodata. Avertissements, après
+`rpm epoch migration: <registre>:` :
+
+| Ligne de journal | Remède |
 | --- | --- |
-| `<sidecar> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0 : supprimez la version du paquet par l'API et publiez-la de nouveau |
-| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build, et supprimez l'ancienne paire si la nouvelle est la bonne |
-| `<sidecar> has no blob; left in place` | un fichier perdu hors de la migration : publiez de nouveau la version |
+| `<record> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0, que le serveur refuse désormais : retirez la paire et publiez le paquet sous un nom sans `/` |
+| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | un enregistrement modifié ou copié à la main : retirez la paire et publiez de nouveau le paquet |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build ; si la nouvelle est la bonne, retirez l'ancienne paire |
+| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | un enregistrement modifié à la main au nouveau chemin : retirez la mauvaise paire |
+| `<record> has no blob; left in place` | un fichier perdu hors de la migration : publiez de nouveau la version, le passage suivant la déplace |
+| `<record>: <error>; retried next pass` | une erreur de stockage sur cet objet (droits, classe d'archivage, espace) ; les autres se déplacent quand même. Réparez le stockage, rien d'autre à faire |
+| `<record>: the copy took longer than 300s; retried after the others` | un très gros fichier sur un stockage lent ; il est réessayé une fois que tous les autres objets sont passés |
 
 ## Authentification
 
