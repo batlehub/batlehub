@@ -1,9 +1,4 @@
-//! RFC 0054: a non-zero RPM epoch is its own path segment, the legacy
-//! `<epoch>-<nevra>` objects are moved by a background migration, and their
-//! old path is still served for one release.
-//!
-//! Legacy objects are seeded by hand from a fresh publish ([`to_legacy`]),
-//! the layout the server wrote before RFC 0054.
+//! RFC 0054 storage path, legacy read and migration; legacy objects are seeded by [`to_legacy`].
 
 use crate::common;
 #[allow(unused_imports)]
@@ -71,8 +66,6 @@ async fn sidecar_of(storage: &Storage, path: &str) -> Option<RpmPackage> {
         .map(|b| serde_json::from_slice(&b).unwrap())
 }
 
-/// Copy the pair stored at `path` to `legacy`, as the pre-RFC 0054 layout
-/// held it; `keep` leaves the new pair in place too.
 async fn copy_to_legacy(storage: &Storage, path: &str, legacy: &str, keep: bool) {
     let mut pkg = sidecar_of(storage, path).await.unwrap();
     pkg.location = format!("packages/{legacy}.rpm");
@@ -164,8 +157,6 @@ async fn migrate(storage: &Storage) -> usize {
         .moved
 }
 
-/// §2 motivation 1: the epoch-bearing `ds-base` and the real Fedora name
-/// `389-ds-base` were one file; the second publish answered `409`.
 #[actix_web::test]
 async fn an_epoch_and_a_name_that_collided_both_publish() {
     let (app, _) = app_and_storage(RegistryMode::Local).await;
@@ -190,8 +181,6 @@ async fn an_epoch_and_a_name_that_collided_both_publish() {
     );
 }
 
-/// Rule 6: a retry of a NEVRA still at its legacy path is written there and
-/// answered as today, never copied to the new path.
 #[actix_web::test]
 async fn a_retry_of_a_legacy_object_is_written_where_it_was() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -212,8 +201,6 @@ async fn a_retry_of_a_legacy_object_is_written_where_it_was() {
     );
 }
 
-/// Rule 6 and §15 q5: the publish policy reads the legacy key a retry writes
-/// to, so `immutable` still refuses other bytes there.
 #[actix_web::test]
 async fn rule6_republish_with_other_bytes_on_immutable_registry_is_409() {
     let parts = local_registry_app_parts(REG, "rpm", RegistryMode::Local, None);
@@ -246,9 +233,6 @@ async fn rule6_republish_with_other_bytes_on_immutable_registry_is_409() {
     assert!(read(&storage, &blob(DS_BASE)).await.is_none());
 }
 
-/// Rule 6 and §15 q5: replacing the legacy bytes still needs
-/// `releases:overwrite`; the new-path key, absent, would have skipped it.
-/// The same publisher both times, so no ownership gate answers in its place.
 #[actix_web::test]
 async fn rule6_republish_without_overwrite_grant_is_403() {
     use batlehub_core::entities::{
@@ -289,8 +273,6 @@ async fn rule6_republish_without_overwrite_grant_is_403() {
     assert_eq!(read(&storage, &blob(DS_BASE_LEGACY)).await.unwrap(), a);
 }
 
-/// Rule 5 and §4.5: until the migration moves `(389, ds-base)`, publishing
-/// `389-ds-base` is refused with a text that reads as a retry.
 #[actix_web::test]
 async fn the_rule5_409_names_the_pending_move() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -322,8 +304,6 @@ async fn the_rule5_409_names_the_pending_move() {
     );
 }
 
-/// §6.1: while both sidecars of one package exist, `primary.xml` lists it
-/// once, at its epoch-segment location.
 #[actix_web::test]
 async fn primary_lists_a_package_once_when_both_sidecars_exist() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -334,7 +314,6 @@ async fn primary_lists_a_package_once_when_both_sidecars_exist() {
         201
     );
     copy_to_legacy(&storage, DS_BASE, DS_BASE_LEGACY, true).await;
-    // Any publish regenerates the index.
     assert_eq!(
         publish(&app, ADMIN_TOKEN, rpm_built("hello", 0, "h"))
             .await
@@ -351,8 +330,6 @@ async fn primary_lists_a_package_once_when_both_sidecars_exist() {
     );
 }
 
-/// §6.3: a legacy object is moved, listed once at its new path, its legacy
-/// keys and the marker are gone, and a second pass moves nothing.
 #[actix_web::test]
 async fn the_migration_moves_a_legacy_object_once() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -398,8 +375,6 @@ async fn the_migration_moves_a_legacy_object_once() {
     assert_eq!(second.moved, 0);
 }
 
-/// §6.3: each state a crash can leave is resumed by one pass, ending with
-/// one `primary.xml` entry and no marker.
 #[actix_web::test]
 async fn the_migration_resumes_every_crash_state() {
     for state in [
@@ -457,8 +432,6 @@ async fn a_legacy_sidecar_without_blob_is_not_deleted() {
     assert!(read(&storage, &sidecar(DS_BASE)).await.is_none());
 }
 
-/// §6.3 step 3: other bytes already at the new path are never overwritten,
-/// and the legacy pair is left for the operator.
 #[actix_web::test]
 async fn migration_never_overwrites_the_new_path() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -482,8 +455,6 @@ async fn migration_never_overwrites_the_new_path() {
     assert_eq!(read(&storage, &blob(DS_BASE_LEGACY)).await.unwrap(), old);
 }
 
-/// §5.1: a name with a `/` stored before v1.7.0 fails `check_coordinate`
-/// and is never moved.
 #[actix_web::test]
 async fn a_legacy_sidecar_with_a_slash_is_not_moved() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -512,7 +483,6 @@ async fn a_legacy_sidecar_with_a_slash_is_not_moved() {
         .is_empty());
 }
 
-/// §6.3: a batch stops after its bound and the next one continues.
 #[actix_web::test]
 async fn a_batch_stops_at_its_bound() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -545,8 +515,6 @@ async fn a_batch_stops_at_its_bound() {
     assert_eq!(locations(&primary(&app).await).len(), total);
 }
 
-/// §6.2: after the move, the legacy path serves the moved bytes; a legacy
-/// path whose epoch segment holds nothing stays a `404`.
 #[actix_web::test]
 async fn a_legacy_path_serves_only_its_own_epoch() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
@@ -560,7 +528,6 @@ async fn a_legacy_path_serves_only_its_own_epoch() {
         get(&app, "packages/12-ds-base-1.0-1.x86_64.rpm").await.0,
         404
     );
-    // The epoch-0 owner of the legacy path wins it once published.
     let b = rpm_built("389-ds-base", 0, "b");
     assert_eq!(publish(&app, ADMIN_TOKEN, b.clone()).await.0, 201);
     assert_eq!(
@@ -570,8 +537,6 @@ async fn a_legacy_path_serves_only_its_own_epoch() {
     drop(storage);
 }
 
-/// §6.2 and §7.1 row 2: in a hybrid registry the legacy path is answered
-/// locally, before the fall-through to the upstream.
 #[actix_web::test]
 async fn hybrid_legacy_read_never_goes_upstream() {
     let (app, _) = app_and_storage(RegistryMode::Hybrid).await;
@@ -583,8 +548,6 @@ async fn hybrid_legacy_read_never_goes_upstream() {
     );
 }
 
-/// §6.2: only `packages/<epoch>-<rest>.rpm` is rewritten; nothing else reads
-/// a sidecar.
 #[actix_web::test]
 async fn legacy_read_ignores_paths_outside_its_shape() {
     let (app, _) = app_and_storage(RegistryMode::Local).await;

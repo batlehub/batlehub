@@ -4693,9 +4693,12 @@ PY
   done
   # Observation 4: a `/` in a name is refused, and nothing lands in the
   # segment the epoch uses.
+  heavy_mark rpm_slash_refusal
   heavy_cli "$ADMIN_TOKEN" publish "$rpms/slash.rpm" --registry "$RPM_LOCAL_REG"
-  [[ "$HEAVY_CLI_CODE" != 0 ]] && grep -q "400" "$HEAVY_CLI_OUT" \
-    || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: a name with '/' was not refused 400"; }
+  [[ "$HEAVY_CLI_CODE" != 0 ]] \
+    || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: a name with '/' was published"; }
+  heavy_wire_re_after rpm_slash_refusal "PUT /proxy/$RPM_LOCAL_REG/rpm/upload -> 400" \
+    "dnf_local: a name with '/' was not refused 400"
   local status
   status="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$base/packages/qq/zz-1.0-1.noarch.rpm")"
   [[ "$status" == 404 ]] \
