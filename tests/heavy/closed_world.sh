@@ -4824,7 +4824,9 @@ roles = ["proxy"]
 [database]
 type = "postgresql"
 url = "\${DATABASE_URL}"
-max_connections = 5
+# The pass holds one connection under its lock and the storage router takes
+# more for the copy, while the start-up rollups take theirs: 5 starved it.
+max_connections = 10
 
 [[auth]]
 type = "token"
