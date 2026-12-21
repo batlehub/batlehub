@@ -200,6 +200,28 @@ impl LocalRegistryService {
         .await
     }
 
+    /// The publish grant and [`Self::check_name_publishable`], asked before a
+    /// kind's own refusal that would name what the registry holds (RFC 0054
+    /// rule 5). The grant is asked evaluate-only: the publish policy asks it
+    /// again, and a shadow records that one.
+    pub async fn check_may_publish(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        publisher: &Identity,
+    ) -> Result<(), CoreError> {
+        crate::services::pulls::pullability::scoped(self.authorize_write(
+            registry,
+            name,
+            version,
+            publisher,
+            Action::ReleasesPublish,
+        ))
+        .await?;
+        self.check_name_publishable(registry, name, publisher).await
+    }
+
     /// What [`Self::publish`] refuses about `name` alone once the grant check
     /// passed, before any version exists to ask about: an unattributable
     /// caller, the namespace gate, ownership. A caffeine import asks this

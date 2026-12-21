@@ -13,7 +13,7 @@ use actix_web::{put, web, HttpResponse, Responder};
 
 use batlehub_adapters::repo::{apk, deb, gzip, pacman, rpm, ApkSigner, OpenPgpSigner};
 use batlehub_core::{
-    entities::{Action, NotificationEventType},
+    entities::NotificationEventType,
     error::CoreError,
     ports::{StorageBackend, StorageMeta},
     services::{LocalRegistryService, PublishPolicyRequest},
@@ -547,15 +547,10 @@ pub async fn rpm_publish(
     let location = format!("packages/{id}.rpm");
     pkg.location = location.clone();
     // Rule 5 ahead of the policy, whose `immutable` and overwrite checks only see
-    // that the key exists; behind the publish grant, so only a publisher learns it.
+    // that the key exists; behind the grant, namespace and ownership checks, so
+    // only a caller who may publish this name learns what the registry holds.
     local_svc
-        .authorize_write(
-            &registry,
-            &pkg.name,
-            &pkg.version,
-            &identity.0,
-            Action::ReleasesPublish,
-        )
+        .check_may_publish(&registry, &pkg.name, &pkg.version, &identity.0)
         .await
         .map_err(AppError::from)?;
     rpm_refuse_collision(local_svc.storage.as_ref(), &registry, &pkg, &id).await?;
@@ -595,7 +590,7 @@ pub async fn rpm_publish(
             //    publish may have taken the file.
             if rpm_publish_path(storage, &registry, &pkg).await? != id {
                 return Err(AppError::conflict(format!(
-                    "{} moved to its new path while this publish ran; retry",
+                    "the storage path of {} changed while this publish ran; retry",
                     pkg.nevra()
                 )));
             }

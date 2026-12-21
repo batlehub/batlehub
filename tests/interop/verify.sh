@@ -90,6 +90,7 @@ rpm_epoch_obs() {
   grep -q '^OBS7 exit=0$' <<<"$out" && { echo "ERROR: $label installed a package whose checksum does not match" >&2; return 1; }
   grep -q '^OBS7 exit=' <<<"$out" || { echo "ERROR: $label did not run observation 7" >&2; return 1; }
   grep -q '^OBS7 INSTALLED' <<<"$out" && { echo "ERROR: $label left the mismatched package installed" >&2; return 1; }
+  grep -qi '^OBS7 text: .*checksum' <<<"$out" || { echo "ERROR: $label refused, but not on the checksum" >&2; return 1; }
   return 0
 }
 

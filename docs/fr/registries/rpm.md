@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/rpm.md
-sourceHash: 356a5df4ee4228e6
+sourceHash: 016426d4058c21c6
 ---
 
 # RPM / YUM (DNF)
@@ -100,23 +100,28 @@ encore à l'ancienne disposition : `state="pending"` pour ceux qu'un passage
 suivant déplacera, `state="held"` pour ceux mis de côté. Vérifiez que les deux
 valent 0 avant de passer à la version qui ne sert plus l'ancien chemin.
 
-Un objet mis de côté est une paire d'objets de stockage sous le préfixe local
+Un objet mis de côté est une paire de clés de stockage sous le préfixe local
 du registre (`local:<registre>/`) : le fichier `packages/<epoch>-<nevra>.rpm`
-et son enregistrement `_index/rpm/<epoch>-<nevra>.json`. Le registre RPM n'a
-pas de route de suppression : un opérateur les retire dans le stockage
-lui-même, le fichier d'abord, puis l'enregistrement ; la publication ou le
-passage de migration suivant reconstruit les repodata. Avertissements, après
+et son enregistrement `_index/rpm/<epoch>-<nevra>.json`. Aucune route ne les
+retire encore ([TD-0011](/techdebt/0011-no-removal-for-local-repo-objects)),
+et on ne peut pas les supprimer dans le bucket : le routeur de stockage les
+garde comme lignes de base de données au-dessus de blobs adressés par leur
+contenu, que d'autres clés peuvent partager. Quand le remède ci-dessous est
+une nouvelle publication, publiez le même NEVRA sur un registre qui autorise
+l'écrasement ; le passage suivant le déplace. Avertissements, après
 `rpm epoch migration: <registre>:` :
 
 | Ligne de journal | Remède |
 | --- | --- |
-| `<record> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0, que le serveur refuse désormais : retirez la paire et publiez le paquet sous un nom sans `/` |
-| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | un enregistrement modifié ou copié à la main : retirez la paire et publiez de nouveau le paquet |
-| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build ; si la nouvelle est la bonne, retirez l'ancienne paire |
-| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | un enregistrement modifié à la main au nouveau chemin : retirez la mauvaise paire |
+| `<record> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0, que le serveur refuse désormais : publiez le paquet sous un nom sans `/` ; la paire attend [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects) |
+| `<record> is unreadable (…); left in place` | un enregistrement qui n'est pas du JSON, abîmé ou écrit à la main : il attend TD-0011 |
+| `the file of <nevra> hashes to <sha>, its record says <sha>; left in place` | un fichier écrasé sans son enregistrement (un écrasement échoué avant la mise à jour) : publiez de nouveau la version |
+| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | un enregistrement modifié ou copié à la main : publiez de nouveau le paquet ; la paire attend TD-0011 |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build ; si l'ancienne est la bonne, publiez-la de nouveau ; sinon l'ancienne paire attend TD-0011 |
+| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | un enregistrement modifié à la main au nouveau chemin : la mauvaise paire attend TD-0011 |
 | `<record> has no blob; left in place` | un fichier perdu hors de la migration : publiez de nouveau la version, le passage suivant la déplace |
 | `<record>: <error>; retried next pass` | une erreur de stockage sur cet objet (droits, classe d'archivage, espace) ; les autres se déplacent quand même. Réparez le stockage, rien d'autre à faire |
-| `<record>: the copy took longer than 300s; retried after the others` | un très gros fichier sur un stockage lent ; il est réessayé une fois que tous les autres objets sont passés |
+| `<record>: the copy took longer than 3600s; retried next pass` | une copie bloquée hors de sa lecture ; une lecture sans octet pendant 60 s échoue d'elle-même ; les autres objets se déplacent quand même |
 
 ## Authentification
 

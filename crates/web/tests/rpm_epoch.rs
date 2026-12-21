@@ -462,7 +462,7 @@ async fn migration_never_overwrites_the_new_path() {
 }
 
 #[actix_web::test]
-async fn a_legacy_sidecar_with_a_slash_is_not_moved() {
+async fn a_legacy_sidecar_naming_another_package_is_not_moved() {
     let (app, storage) = app_and_storage(RegistryMode::Local).await;
     assert_eq!(
         publish(&app, ADMIN_TOKEN, rpm_built("ds-base", 389, "a"))
@@ -569,6 +569,8 @@ async fn legacy_read_ignores_paths_outside_its_shape() {
         "packages/389-ds-base-1.0-1.x86_64.json",
         "x/389-ds-base-1.0-1.x86_64.rpm",
         "_index/rpm/389-ds-base-1.0-1.x86_64.json",
+        "packages/1-a/b.rpm",
+        "packages/0-ds-base-1.0-1.x86_64.rpm",
     ] {
         assert_eq!(get(&app, path).await.0, 404, "{path}");
     }
@@ -701,10 +703,7 @@ async fn a_rule6_retry_overtaken_by_the_migration_is_409_and_writes_nothing() {
 
     let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("ds-base", 389, "other")).await;
     assert_eq!(status, 409, "{body}");
-    assert!(
-        body.contains("moved to its new path while this publish ran"),
-        "{body}"
-    );
+    assert!(body.contains("changed while this publish ran"), "{body}");
     assert_eq!(read(&inner, &blob(DS_BASE)).await.unwrap(), a);
     assert!(read(&inner, &blob(DS_BASE_LEGACY)).await.is_none());
     assert!(read(&inner, &sidecar(DS_BASE_LEGACY)).await.is_none());
@@ -721,10 +720,15 @@ async fn the_migration_never_records_a_checksum_the_copy_lacks() {
     )
     .await;
     assert_eq!(migrate(&storage).await, 0);
-    assert!(read(&storage, &blob(DS_BASE)).await.is_none());
     assert!(read(&storage, &sidecar(DS_BASE)).await.is_none());
     assert!(read(&storage, &sidecar(DS_BASE_LEGACY)).await.is_some());
     assert_ne!(read(&storage, &blob(DS_BASE_LEGACY)).await.unwrap(), a);
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "c")).await;
+    assert_eq!(status, 409);
+    assert!(body.contains("the migration cannot move it"), "{body}");
+    storage.delete(&blob(DS_BASE)).await.unwrap();
+    assert_eq!(migrate(&storage).await, 0);
+    assert!(read(&storage, &blob(DS_BASE)).await.is_none());
 }
 
 #[actix_web::test]
@@ -746,6 +750,27 @@ async fn migration_never_deletes_a_publish_that_took_the_legacy_path() {
     assert_eq!(
         sidecar_of(&inner, DS_BASE_LEGACY).await.unwrap().sha256,
         "f".repeat(64)
+    );
+    assert!(read(&inner, &sidecar(DS_BASE)).await.is_none());
+    assert!(read(&inner, &blob(DS_BASE)).await.is_none());
+}
+
+#[actix_web::test]
+async fn an_interrupted_step7_still_promises_a_retry() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    legacy_ds_base(&app, &storage, "a").await;
+    copy_to_legacy(&storage, DS_BASE_LEGACY, DS_BASE, true).await;
+    storage.delete(&blob(DS_BASE_LEGACY)).await.unwrap();
+
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "b")).await;
+    assert_eq!(status, 409);
+    assert!(body.contains("retry then"), "{body}");
+    assert_eq!(migrate(&storage).await, 1);
+    assert_eq!(
+        publish(&app, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "b"))
+            .await
+            .0,
+        201
     );
 }
 
@@ -864,7 +889,8 @@ async fn a_nested_pre_slash_sidecar_is_not_moved() {
         serde_json::to_vec(&pkg).unwrap(),
     )
     .await;
-    put(&storage, &blob(nested), b"x".to_vec()).await;
+    let bytes = read(&storage, &blob(DS_BASE_LEGACY)).await.unwrap();
+    put(&storage, &blob(nested), bytes).await;
     migrate(&storage).await;
     assert!(read(&storage, &sidecar(nested)).await.is_some());
     assert!(read(&storage, &blob(nested)).await.is_some());

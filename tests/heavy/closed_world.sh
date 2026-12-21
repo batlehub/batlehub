@@ -4631,9 +4631,8 @@ print('CLOSED-WORLD-RAN', sorted(os.listdir(p)))" \
 # dnf 4 with egress denied. The fixtures are built with `rpmbuild` in the same
 # image *before* the world closes, the way the client image itself is pulled.
 #
-# Observations 5 and 6 (metadata cached before the move, the migration of
-# objects a v1.11.0 server wrote) and the interop observations 7 and 8 are not
-# run here yet.
+# Observations 5 and 6 are `phase_dnf_upgrade`'s; 7 and 8 run in
+# `tests/interop/verify.sh`.
 # cw_rpm_fixtures <dir> <out> — build the RFC 0054 fixtures in $RPM_IMAGE:
 # `ds-base` at epoch 389, `389-ds-base` at epoch 0, and `slash.rpm`, whose
 # name is `qq/zz`.
@@ -4710,6 +4709,8 @@ phase_dnf_local() {
     || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: a name with '/' was published"; }
   heavy_wire_re_after rpm_slash_refusal "PUT /proxy/$RPM_LOCAL_REG/rpm/upload -> 400" \
     "dnf_local: a name with '/' was not refused 400"
+  heavy_client_must_say "$HEAVY_CLI_OUT" "must not contain '/'" \
+    "dnf_local: the 400 for a name with '/' does not say why"
   local status
   status="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$base/packages/qq/zz-1.0-1.noarch.rpm")"
   [[ "$status" == 404 ]] \
@@ -4781,7 +4782,8 @@ phase_dnf_upgrade() {
   local old_image="${HEAVY_CW_OLD_IMAGE:-ghcr.io/batlehub/batlehub:1.11.0}"
   local pg_image="${HEAVY_CW_PG_IMAGE:-docker.io/library/postgres:17-alpine}"
   local lock_key=364687130624 # RPM_EPOCH_MIGRATION_LEADER_KEY, 0x0054_e90c_0000
-  local old="bh-v1110-$HEAVY_RUN" lock="bh-rpm-lock-$HEAVY_RUN"
+  # Fixed names: a failed run's leftovers are removed by the next one.
+  local old="bh-cw-v1110" lock="bh-cw-rpm-lock"
   out="$(cw_out dnf_upgrade)"
   dir="$HEAVY_WORK/dnf_upgrade"
   port="${HEAVY_CW_UPGRADE_PORT:-8159}"
@@ -4807,7 +4809,8 @@ phase_dnf_upgrade() {
   url="$DATABASE_URL"
   [[ "$url" == *\?* ]] && { query="?${url#*\?}"; url="${url%%\?*}"; }
   db="rpm_upgrade_${HEAVY_RUN//[^a-zA-Z0-9]/_}"
-  psql_in "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db" >"$out" 2>&1 \
+  psql_in "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" \
+    -c "CREATE DATABASE $db" >"$out" 2>&1 \
     || { cat "$out" >&2; heavy_fail "dnf_upgrade: could not create database $db"; }
   url="${url%/*}/$db$query"
 
@@ -4894,7 +4897,7 @@ $1"
   "${CW_ENGINE[@]}" rm -f "$old" >/dev/null 2>&1 || true
 
   # Observation 6, before the pass: the lock held, the build under test starts.
-  "${CW_ENGINE[@]}" run -d --name "$lock" --network host "$pg_image" \
+  "${CW_ENGINE[@]}" run -d --name "$lock" --network host -e PGAPPNAME="$lock" "$pg_image" \
     psql "$url" -c "SELECT pg_advisory_lock($lock_key)" -c "SELECT pg_sleep(3600)" >/dev/null
   local i held=""
   for i in $(seq 1 30); do
@@ -4909,7 +4912,10 @@ $1"
   ! grep -q "rpm epoch migration: $reg: done" "$log2" \
     || heavy_fail "dnf_upgrade: the pass ran while its lock was held"
   heavy_stop_second_server
+  # `docker rm -f` kills psql without closing its session, which keeps the lock.
   "${CW_ENGINE[@]}" rm -f "$lock" >/dev/null 2>&1 || true
+  psql_in "$url" -tAc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '$lock'" \
+    >/dev/null 2>&1 || true
 
   # Observation 6, the pass: it runs at start, moves the object and says so.
   DATABASE_URL="$url" heavy_start_second_server "$cfg" "$port" "$storage"
@@ -4934,8 +4940,10 @@ $1"
     && { cat "$out.stale" >&2; heavy_fail "dnf_upgrade: dnf installed ds-base from stale metadata"; }
   grep -q '^STALE-EXIT ' "$out.stale" \
     || { cat "$out.stale" >&2; heavy_fail "dnf_upgrade: the stale client did not run"; }
+  heavy_client_must_say "$out.stale" "checksum doesn't match|incorrect checksum" \
+    "dnf_upgrade: the stale client failed, but not on the checksum"
   heavy_log "dnf on stale metadata (RFC 0054 §6.P obs. 5):"
-  grep -iE 'checksum|digest|mismatch|does not match|damaged' "$out.stale" | sed 's/^/  /' || true
+  grep -iE 'checksum' "$out.stale" | sed 's/^/  /'
   stale_client "set -e
 dnf clean metadata
 dnf -y --disablerepo='*' --enablerepo=up makecache
@@ -4951,6 +4959,7 @@ echo \"CLOSED-WORLD-RAN \$(rpm -q --qf '%{EPOCH}:%{NAME}' ds-base)\"" >"$out" 2>
   ! grep -q "rpm epoch migration: $reg:" "$log2" \
     || { grep "rpm epoch migration" "$log2" >&2; heavy_fail "dnf_upgrade: the next pass logged something"; }
   heavy_stop_second_server
+  psql_in "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null 2>&1 || true
   heavy_log "CLOSED-WORLD-DNF-UPGRADE-OK (v1.11.0's legacy object moved; a stale client refused, a refreshed one installed)"
 }
 

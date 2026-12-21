@@ -362,6 +362,10 @@ export const sidebar = {
           text: "TD-0010 — Xet pass bound by one core",
           link: "/techdebt/0010-xet-pass-bound-by-one-core",
         },
+        {
+          text: "TD-0011 — No removal of a local repo object",
+          link: "/techdebt/0011-no-removal-for-local-repo-objects",
+        },
       ],
     },
   ],

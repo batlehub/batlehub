@@ -305,10 +305,13 @@ the pass on the same tick without a lock.
 
 `lead_once` holds a pooled connection for its transaction, and the pass does
 storage I/O inside it. So a pass is bounded three ways: at most 100 objects,
-at most 1 GiB copied, and no object started after 5 minutes. One object's
-copy is cut after 5 minutes and skipped until every other object of the
-registry has had its turn; an error on one object is a `WARN` and the pass
-goes on to the next. The regeneration of step 8 is never cut: a cut between
+at most 1 GiB copied, and no object started after 5 minutes. A copy that
+reads nothing for 60 seconds fails, through the backends' own error cleanup,
+and one wedged elsewhere is cut after an hour; an error on one object is a
+`WARN` and the pass goes on to the next. An object left pending is skipped by
+the rest of the round, so a batch that hits a bound has always made progress
+and the batches of a round end. The regeneration of step 8 is never cut, and
+runs once per round, not per batch: a cut between
 `primary.xml.gz` and `repomd.xml` would leave the whole repository failing its
 checksums. Only the proxies run the pass, since a scan worker may hold a stale
 signer for the repodata it would sign; the steps below resume from any point. While legacy objects remain, the next batch starts right
@@ -339,18 +342,24 @@ too). For each other one, in this order:
    `store_streaming`, so no RPM is held whole in memory). A source blob
    already gone with no new sidecar is not a state this pass can produce: the
    legacy pair is left in place with a `WARN`, and the package stays listed as
-   it is;
+   it is. A copy that does not hash to the checksum the sidecar records is
+   never recorded: when the legacy sidecar still records that checksum, the
+   file and its record disagree, the object is set aside with a `WARN` and a
+   marker `_migration/rpm-epoch-corrupt/<legacy id>` holding that checksum,
+   which later passes and the rule-5 `409` read instead of copying again; a
+   republish changes the checksum and lifts it;
 5. write the new sidecar with `store_new`; when it answers that the key
    exists, go back to step 3;
 6. write the marker `_migration/rpm-epoch` beside `_index/` in the registry's
    repo space, then re-read the legacy sidecar; if it no longer records this
-   epoch and checksum, stop here for this object (something else owns the
-   path now);
+   epoch and checksum, a rule-6 republish landed during the copy: delete the
+   new sidecar and blob this pass wrote, sidecar first, and leave the object
+   to the next pass, which copies the republished bytes;
 7. delete the legacy **blob**, then the legacy **sidecar**: while the sidecar
    is still there, `rpm_publish`'s guard refuses an epoch-0 publish of the same
    id, so no epoch-0 publish can land on the legacy path between the two
    deletes;
-8. at the end of the pass, if the marker exists, regenerate the registry's
+8. at the end of the round (the last batch), if the marker exists, regenerate the registry's
    repodata through `regenerate_until_settled` [R2] with the registry's
    signer, then delete the marker. The marker is outside `_index/rpm/`, so the
    settle loop's key comparison never sees it.
@@ -451,12 +460,12 @@ flowchart LR
 
 | STRIDE | Threat | Mitigation | Enforcement | Residual |
 | --- | --- | --- | --- | --- |
-| Tampering | A publisher crafts a name that lands on another package's file | No field may contain `/`, so a name cannot enter an epoch directory | `check_coordinate` → `validate_path_segment`; §6.P obs. 4 | names stored before v1.7.0 (§5.1): refused by the guard, never moved (§6.3 step 1); test `a_legacy_sidecar_with_a_slash_is_not_moved` |
+| Tampering | A publisher crafts a name that lands on another package's file | No field may contain `/`, so a name cannot enter an epoch directory | `check_coordinate` → `validate_path_segment`; §6.P obs. 4 | names stored before v1.7.0 (§5.1): refused by the guard, never moved (§6.3 step 1); test `a_nested_pre_slash_sidecar_is_not_moved` |
 | Tampering | The legacy read serves another package's bytes | It fires only on a local miss, before any upstream fall-through; dnf verifies the checksum from `primary.xml` | `repo_get` (§6.2); tests `a_legacy_path_serves_only_its_own_epoch`, `hybrid_legacy_read_never_goes_upstream` | one release of a fallback path; a stale client, or a digit-led name the registry lacks (`12-foo`), gets another package's bytes: dnf refuses them (§6.P obs. 5), a client that checks nothing (`rpm -i <url>`, `curl`) does not |
 | Denial of service | First publisher of a colliding name blocks the other | The collision no longer exists for new objects | §5.1; test of §14 replacing `rpm_publish_refuses_an_epoch_that_collides_with_a_name` | legacy objects until a pass moves them (§10.3) |
 | Tampering | The migration deletes bytes another replica just published at the legacy path | Blob deleted before sidecar, the sidecar guard refuses an epoch-0 publish while it stands, and the sidecar is re-read before any delete | §6.3 steps 6 and 7; test `migration_never_deletes_a_publish_that_took_the_legacy_path` | a same-NEVRA republish with other bytes between steps 6 and 7 is lost and the earlier bytes stay served (§6.3); it needs `releases:overwrite` and is refused on an immutable registry; accepted by the author for one window of two storage calls. A copy whose bytes no longer match the sidecar it was read with is dropped, never recorded under that checksum (test `the_migration_never_records_a_checksum_the_copy_lacks`) |
 | Elevation of privilege | A rule-6 republish replaces bytes at the legacy path without the overwrite grant, or on an `immutable` registry | The policy reads the key rule 6 writes to | `rpm_publish` (§6.1, §15 q5), which chooses the path again just before writing and answers a retryable `409` when the migration moved the object meanwhile; tests `rule6_republish_with_other_bytes_on_immutable_registry_is_409`, `rule6_republish_without_overwrite_grant_is_403`, `a_rule6_retry_overtaken_by_the_migration_is_409_and_writes_nothing` | a move landing between that second choice and the write: two storage calls, with no lock shared between publish and migration |
-| Tampering | The legacy read becomes a general path rewrite | It fires only on `packages/<u32 ≥ 1>-<one segment>.rpm` | `repo_get` (§6.2); test `legacy_read_ignores_paths_outside_its_shape` (`packages/1-a/b.rpm`, `packages/0-x.rpm`: `404`, no sidecar read) | none known |
+| Tampering | The legacy read becomes a general path rewrite | It fires only on `packages/<u32 ≥ 1>-<one segment>.rpm` | `repo_get` (§6.2); test `legacy_read_ignores_paths_outside_its_shape` (`packages/1-a/b.rpm`, an epoch-0 `packages/0-…rpm`: `404`) | none known |
 | Tampering | The migration overwrites published bytes at the new path | A new sidecar with another checksum stops the move; the new path is never written over | §6.3 step 3; test `migration_never_overwrites_the_new_path` | the legacy copy stays until an operator removes it (`WARN`) |
 
 ### 7.2 Authentication and authorisation
@@ -533,14 +542,17 @@ once meanwhile on a new replica (§6.1). A failed or interrupted regeneration
 leaves the marker, and the next pass regenerates whether or not it moves
 anything; the legacy read covers the old `location` until then. Both
 directions keep every package installable. The lock is transaction-scoped: a
-replica that dies mid-pass releases it with its connection. A storage call
-that hangs in a copy is cut after 5 minutes and the pass goes on; the
+replica that dies mid-pass releases it with its connection. A copy that
+reads nothing for 60 seconds fails and the pass goes on; the
 regeneration is not cut, and a hang there holds the lock until the storage
 call returns.
 If Postgres ends the session instead (failover, `idle_in_transaction`
 timeout), the lock is gone while the pass runs on, and a second replica can
 start one: every step is idempotent (§6.3 steps 3 and 5), so two overlapping
-passes move each object once.
+passes move each object once. Step 4 writes the new blob before step 5 claims
+the sidecar, so an overlapping pass can overwrite, with the same bytes, a blob
+another writer has just committed at the new path: a republish of the same
+NEVRA during the copy, under a lost lock, is the residual (§7.1).
 
 ### 10.3 Performance and capacity
 
@@ -642,7 +654,7 @@ the release notes say.
   `the_migration_never_records_a_checksum_the_copy_lacks`,
   `a_rule6_retry_overtaken_by_the_migration_is_409_and_writes_nothing`,
   `migration_never_overwrites_the_new_path`,
-  `a_legacy_sidecar_with_a_slash_is_not_moved`.
+  `a_nested_pre_slash_sidecar_is_not_moved`.
 - Lock: `lead_once`'s exclusion is already proven by
   `pg_huggingface_hosted.rs:550-566`; no new `pg_*` test.
 - Negative: `a_legacy_path_serves_only_its_own_epoch`,
@@ -682,9 +694,7 @@ _None._
 **Progress (2026-12-19).** Phase 1 and phase 2's code have landed: the
 in-process tests are `crates/web/tests/rpm_epoch.rs` (a file of their own,
 not `repo_deb_rpm_pacman.rs`), and `phase_dnf_local` runs §6.P observations
-1 to 4, unsigned. Still owed before the release: observations 5 and 6 (the
-v1.11.0 image writing the legacy objects) and the `Repo interop`
-observations 7 and 8.
+1 to 4, unsigned. Observations 5 to 8 followed the next day, below.
 
 **Observations 5 to 8 (2026-12-20).** `phase_dnf_upgrade` runs 5 and 6: the
 v1.11.0 image writes the legacy object, then the build under test starts on
@@ -697,14 +707,36 @@ checksum. `tests/interop/verify.sh` runs 7 and 8 in dnf5 and dnf 4 on the
 Observation 7, first run (2026-12-20): both refuse, exit 1. dnf5: `Downloading
 successful, but checksum doesn't match. Calculated: …`; dnf 4: `Package
 "hello-badsum-1.0-1.x86_64" from local repository "badsum" has incorrect
-checksum`. Observation 8: dnf 4 installs the duplicated NEVRA, exit 0; the dnf5
-run passed `-v`, which dnf5 does not take, so its result is still owed.
+checksum`. Observation 8: both install the duplicated NEVRA, exit 0 (dnf5 on
+the second run, the first passed `-v`, which dnf5 does not take); neither says
+which `location` it fetched over `file://`, so only the exit code is recorded,
+and §13's rolling-upgrade note stands. Observations 5 and 6, second run
+(2026-12-20, `phase_dnf_upgrade` green): the publish before the pass answers
+the `409`, the pass logs `done, moved 1`, `primary.xml` lists `ds-base` once
+at `packages/389/…`, and the next start logs nothing. The stale client
+fetches `packages/389-ds-base-1.0-1.noarch.rpm`, which now holds the epoch-0
+`389-ds-base`, and dnf 4 (AlmaLinux 9) refuses it on every mirror attempt: `[MIRROR]
+389-ds-base-1.0-1.noarch.rpm: Downloading successful, but checksum doesn't
+match. Calculated: … Expected: …`; after `dnf clean metadata && dnf
+makecache` it installs `389:ds-base`.
 
 **Review (2026-12-20).** A code review of PR #510 found the rule-6 retry
 racing the migration, a copy recorded under the checksum it was read with, a
 batch timeout able to cut the regeneration, the scan worker running the pass,
 one failing object stopping its registry, and a `409` promising a retry for
 objects set aside. Each is fixed above, with a test that fails without it.
+
+**Second review (2026-12-21).** A second review found a file that does not
+hash to its record re-copied on every pass and never set aside, batches that
+hit a bound without moving anything restarting at once forever, a rule-6
+republish during the copy leaving the old bytes listed, and the documented
+removal of an object set aside not working through the deduplicating storage
+router. The first three are fixed in §6.3 steps 4 and 6 and the bounds, with
+tests (`the_migration_never_records_a_checksum_the_copy_lacks`,
+`migration_never_deletes_a_publish_that_took_the_legacy_path`); the removal
+is [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects). The rule-5
+`409` now runs behind the namespace and ownership checks too, and the
+regeneration once per round.
 
 ## 17. References and sources
 

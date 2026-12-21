@@ -27,9 +27,11 @@ pub const BATCH_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// No new object is started once a batch has run this long (§6.3); the
 /// repodata regeneration after it is never cut.
 pub const BATCH_MAX_DURATION: Duration = Duration::from_secs(5 * 60);
-/// One object's copy is abandoned after this long, and skipped until every
-/// other object of the registry has had its turn.
-pub const COPY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// A copy that reads no byte for this long fails, through the backends' own
+/// error cleanup; a slow copy that keeps moving finishes.
+pub const COPY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Backstop for a copy wedged outside its read stream.
+pub const COPY_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// What one batch did for one registry.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -42,13 +44,14 @@ pub struct BatchOutcome {
 
 /// Per-process state of the migration: which legacy-shaped sidecars are
 /// epoch 0 (never read again), which warnings were already logged, which
-/// objects timed out this round, how many objects each registry has moved
-/// since its last `done` line, and which registries carry a gauge.
+/// objects were left pending this round (skipped until the round ends, so a
+/// batch always progresses), how many objects each registry has moved since
+/// its last `done` line, and which registries carry a gauge.
 #[derive(Default)]
 pub struct RpmEpochMigration {
     epoch_zero: Mutex<HashSet<String>>,
     warned: Mutex<HashSet<String>>,
-    slow: Mutex<HashSet<String>>,
+    deferred: Mutex<HashSet<String>>,
     moved: Mutex<HashMap<String, usize>>,
     gauged: Mutex<HashSet<String>>,
 }
@@ -71,20 +74,34 @@ pub async fn movable(
     if held.epoch == 0 || rpm::check_coordinate(held).is_err() {
         return Ok(false);
     }
+    if let Some(b) = read(storage, &rpm_sidecar_key(registry, &held.storage_path())).await? {
+        return Ok(serde_json::from_slice::<rpm::RpmPackage>(&b)
+            .is_ok_and(|moved| moved.sha256 == held.sha256));
+    }
     let blob = repo_storage_key(
         registry,
         &format!("packages/{}.rpm", held.legacy_storage_id()),
     );
-    if !storage.exists(&blob).await? {
-        return Ok(false);
-    }
-    Ok(
-        match read(storage, &rpm_sidecar_key(registry, &held.storage_path())).await? {
-            None => true,
-            Some(b) => serde_json::from_slice::<rpm::RpmPackage>(&b)
-                .is_ok_and(|moved| moved.sha256 == held.sha256),
-        },
+    Ok(storage.exists(&blob).await? && !is_corrupt(storage, registry, held).await?)
+}
+
+fn corrupt_marker(registry: &str, pkg: &rpm::RpmPackage) -> String {
+    repo_storage_key(
+        registry,
+        &format!("_migration/rpm-epoch-corrupt/{}", pkg.legacy_storage_id()),
     )
+}
+
+/// Whether a pass found `pkg`'s legacy blob not hashing to the checksum its
+/// sidecar still records; a republish changes the checksum and clears it.
+async fn is_corrupt(
+    storage: &dyn StorageBackend,
+    registry: &str,
+    pkg: &rpm::RpmPackage,
+) -> Result<bool, CoreError> {
+    Ok(read(storage, &corrupt_marker(registry, pkg))
+        .await?
+        .is_some_and(|sha| sha.eq_ignore_ascii_case(pkg.sha256.as_bytes())))
 }
 
 impl RpmEpochMigration {
@@ -120,7 +137,7 @@ impl RpmEpochMigration {
             {
                 continue;
             }
-            if self.lock(&self.slow).contains(&key) {
+            if self.lock(&self.deferred).contains(&key) {
                 pending += 1;
                 continue;
             }
@@ -139,14 +156,15 @@ impl RpmEpochMigration {
             {
                 Ok(Ok(step)) => step,
                 Ok(Err(e)) => {
-                    self.warn_once(registry, &key, || format!("{key}: {e}; retried next pass"));
+                    self.warn_transient(registry, &key, || {
+                        format!("{key}: {e}; retried next pass")
+                    });
                     Some(Step::Pending)
                 }
                 Err(_) => {
-                    self.lock(&self.slow).insert(key.clone());
-                    self.warn_once(registry, &key, || {
+                    self.warn_transient(registry, &key, || {
                         format!(
-                            "{key}: the copy took longer than {}s; retried after the others",
+                            "{key}: the copy took longer than {}s; retried next pass",
                             COPY_TIMEOUT.as_secs()
                         )
                     });
@@ -156,12 +174,15 @@ impl RpmEpochMigration {
             match step {
                 Some(Step::Moved) => out.moved += 1,
                 Some(Step::Held) => held += 1,
-                Some(Step::Pending) => pending += 1,
+                Some(Step::Pending) => {
+                    pending += 1;
+                    self.lock(&self.deferred).insert(key.clone());
+                }
                 None => {}
             }
         }
         if !out.more {
-            self.lock(&self.slow).clear();
+            self.lock(&self.deferred).clear();
         }
         let total = {
             let mut moved = self.lock(&self.moved);
@@ -169,7 +190,9 @@ impl RpmEpochMigration {
             *total += out.moved;
             *total
         };
-        if out.moved > 0 || storage.exists(&marker).await? {
+        // Once per round: every move writes the marker first, and the legacy
+        // read serves what moved until then.
+        if !out.more && storage.exists(&marker).await? {
             regenerate_until_settled(storage, &prefix, || {
                 regenerate_rpm(storage, registry, signer)
             })
@@ -227,7 +250,7 @@ impl RpmEpochMigration {
             Ok(pkg) => pkg,
             Err(e) => {
                 self.warn_once(registry, key, || {
-                    format!("{key} fails check_coordinate (unreadable sidecar: {e}); left in place")
+                    format!("{key} is unreadable ({e}); left in place")
                 });
                 return Ok(Some(Step::Held));
             }
@@ -250,6 +273,9 @@ impl RpmEpochMigration {
                     pkg.epoch
                 )
             });
+            return Ok(Some(Step::Held));
+        }
+        if is_corrupt(storage, registry, &pkg).await? {
             return Ok(Some(Step::Held));
         }
         self.move_one(storage, registry, key, marker, &pkg, bytes)
@@ -277,6 +303,7 @@ impl RpmEpochMigration {
         );
         // Steps 3–5; a lost `store_new` race goes back to step 3, a bounded number of times.
         let mut copied = false;
+        let mut created = false;
         for _ in 0..3 {
             if let Some(raw) = read(storage, &new_sidecar).await? {
                 let at_new = serde_json::from_slice::<rpm::RpmPackage>(&raw).ok();
@@ -310,14 +337,31 @@ impl RpmEpochMigration {
                 return Ok(Step::Held);
             };
             let stored = storage
-                .store_streaming(&new_blob, blob.stream, blob.meta)
+                .store_streaming(&new_blob, idle_timeout(blob.stream), blob.meta)
                 .await?;
             *copied_bytes = copied_bytes.saturating_add(stored.size);
-            // A publish replaced the legacy bytes since the sidecar was read:
-            // never record a checksum the copy does not have.
+            // Never record a checksum the copy does not have. The blob is left:
+            // no sidecar lists it, and another writer may own it by now.
             if !stored.content_hash.eq_ignore_ascii_case(&pkg.sha256) {
-                storage.delete(&new_blob).await?;
-                return Ok(Step::Pending);
+                if !self.still_ours(storage, legacy_sidecar, pkg).await? {
+                    return Ok(Step::Pending);
+                }
+                storage
+                    .store(
+                        &corrupt_marker(registry, pkg),
+                        pkg.sha256.clone().into_bytes().into(),
+                        StorageMeta::default(),
+                    )
+                    .await?;
+                self.warn_once(registry, legacy_sidecar, || {
+                    format!(
+                        "the file of {} hashes to {}, its record says {}; left in place",
+                        pkg.nevra(),
+                        stored.content_hash,
+                        pkg.sha256
+                    )
+                });
+                return Ok(Step::Held);
             }
             let moved = rpm::RpmPackage {
                 location: new_location.clone(),
@@ -329,6 +373,7 @@ impl RpmEpochMigration {
                 .await?
             {
                 copied = true;
+                created = true;
                 break;
             }
         }
@@ -343,26 +388,49 @@ impl RpmEpochMigration {
                 StorageMeta::default(),
             )
             .await?;
-        let still_ours = read(storage, legacy_sidecar)
-            .await?
-            .and_then(|b| serde_json::from_slice::<rpm::RpmPackage>(&b).ok())
-            .is_some_and(|h| h.epoch == pkg.epoch && h.sha256 == pkg.sha256);
-        if !still_ours {
+        if !self.still_ours(storage, legacy_sidecar, pkg).await? {
+            // A rule-6 republish landed during the copy: undo this call's pair,
+            // sidecar first, so the next pass copies the republished bytes.
+            if created {
+                storage.delete(&new_sidecar).await?;
+                storage.delete(&new_blob).await?;
+            }
             return Ok(Step::Pending);
         }
         // Step 7: blob before sidecar, so the sidecar keeps refusing an epoch-0
         // publish of this id until the blob is gone.
         storage.delete(&legacy_blob).await?;
         storage.delete(legacy_sidecar).await?;
+        storage.delete(&corrupt_marker(registry, pkg)).await?;
         Ok(Step::Moved)
+    }
+
+    async fn still_ours(
+        &self,
+        storage: &dyn StorageBackend,
+        legacy_sidecar: &str,
+        pkg: &rpm::RpmPackage,
+    ) -> Result<bool, CoreError> {
+        Ok(read(storage, legacy_sidecar)
+            .await?
+            .and_then(|b| serde_json::from_slice::<rpm::RpmPackage>(&b).ok())
+            .is_some_and(|h| h.epoch == pkg.epoch && h.sha256 == pkg.sha256))
     }
 
     fn is_epoch_zero(&self, key: &str) -> bool {
         self.lock(&self.epoch_zero).contains(key)
     }
 
+    /// Once per object for a verdict that holds it.
     fn warn_once(&self, registry: &str, key: &str, message: impl FnOnce() -> String) {
-        if self.lock(&self.warned).insert(key.to_owned()) {
+        if self.lock(&self.warned).insert(format!("held:{key}")) {
+            tracing::warn!("rpm epoch migration: {registry}: {}", message());
+        }
+    }
+
+    /// Once per object for a retried failure, apart from `warn_once`.
+    fn warn_transient(&self, registry: &str, key: &str, message: impl FnOnce() -> String) {
+        if self.lock(&self.warned).insert(format!("transient:{key}")) {
             tracing::warn!("rpm epoch migration: {registry}: {}", message());
         }
     }
@@ -377,6 +445,24 @@ impl RpmEpochMigration {
 fn is_pre_slash_name(stem: &str) -> bool {
     stem.split_once('/')
         .is_some_and(|(first, _)| first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn idle_timeout(stream: batlehub_core::ports::ByteStream) -> batlehub_core::ports::ByteStream {
+    use futures::StreamExt;
+    Box::pin(futures::stream::unfold(Some(stream), |s| async move {
+        let mut s = s?;
+        match tokio::time::timeout(COPY_IDLE_TIMEOUT, s.next()).await {
+            Ok(Some(chunk)) => Some((chunk, Some(s))),
+            Ok(None) => None,
+            Err(_) => Some((
+                Err(CoreError::Storage(format!(
+                    "the copy read nothing for {}s",
+                    COPY_IDLE_TIMEOUT.as_secs()
+                ))),
+                None,
+            )),
+        }
+    }))
 }
 
 async fn read(storage: &dyn StorageBackend, key: &str) -> Result<Option<Vec<u8>>, CoreError> {
