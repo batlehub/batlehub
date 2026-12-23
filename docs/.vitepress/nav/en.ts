@@ -455,10 +455,6 @@ export const sidebar = {
       text: "Ready to build",
       items: [
         {
-          text: "0054 — RPM epoch storage",
-          link: "/rfc/0054-rpm-epoch-storage-path",
-        },
-        {
           text: "0057 — Publish audit",
           link: "/rfc/0057-publish-audit-events",
         },
@@ -670,6 +666,10 @@ export const sidebar = {
         {
           text: "0053 — mise bootstrap rules",
           link: "/rfc/0053-mise-bootstrap-url-replacements",
+        },
+        {
+          text: "0054 — RPM epoch storage",
+          link: "/rfc/0054-rpm-epoch-storage-path",
         },
         {
           text: "0055 — Caffeine packs",

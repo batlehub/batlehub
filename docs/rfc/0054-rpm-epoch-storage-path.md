@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted                                                      |
+| Status      | **Implemented** — PR #510; the legacy read goes in the following release (§13) |
 | Short       | RPM epoch storage                                             |
 | Settles     | Where an RPM with a non-zero epoch is stored, so no two NEVRAs share a file |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |

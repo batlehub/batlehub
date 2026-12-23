@@ -57,7 +57,7 @@ Before this layout, an epoch-bearing package was stored as `packages/<epoch>-<na
 
 - publishing the epoch-0 package that shares the old file name answers `409 … still holds … at its old path; it moves within 15 minutes of the upgrade, retry then`: retry after the `done` line;
 - when the migration has set that object aside (the table below), the `409` says `the migration cannot move it; an operator must remove it` instead, and no retry helps;
-- the old path still serves the moved package for one release, for clients whose metadata predates the move;
+- the old path still serves the moved package for one release, for clients whose metadata predates the move; in a `hybrid` registry this is answered before the upstream, so an upstream that serves the same `packages/<digits>-<name>….rpm` path is not reached for it while the local package exists;
 - a client whose cached metadata names the old path of a package that the epoch-0 name now owns fails on the checksum, and installs nothing. Run `dnf clean metadata && dnf makecache`, and sync a mirror (`reposync`) again.
 
 The gauge `batlehub_rpm_epoch_legacy_objects{registry,state}` counts the objects still at the old layout: `state="pending"` for those a later pass moves, `state="held"` for those set aside. Check both read 0 before upgrading to the release that stops serving the old path.

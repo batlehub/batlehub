@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/rpm.md
-sourceHash: 016426d4058c21c6
+sourceHash: d40d1b8ab4597ab0
 ---
 
 # RPM / YUM (DNF)
@@ -89,7 +89,10 @@ reste rien à déplacer pour un registre. D'ici là :
   dit `the migration cannot move it; an operator must remove it`, et aucun
   nouvel essai n'y change rien ;
 - l'ancien chemin sert encore le paquet déplacé pendant une version, pour les
-  clients dont les métadonnées précèdent le déplacement ;
+  clients dont les métadonnées précèdent le déplacement ; dans un registre
+  `hybrid`, cette réponse passe avant l'amont : un amont qui sert le même
+  chemin `packages/<chiffres>-<nom>….rpm` n'est pas consulté pour lui tant que
+  le paquet local existe ;
 - un client dont les métadonnées en cache désignent l'ancien chemin d'un
   paquet que le nom d'epoch 0 occupe désormais échoue sur la somme de
   contrôle et n'installe rien. Lancez `dnf clean metadata && dnf makecache`,
