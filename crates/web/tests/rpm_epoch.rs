@@ -895,3 +895,100 @@ async fn a_nested_pre_slash_sidecar_is_not_moved() {
     assert!(read(&storage, &sidecar(nested)).await.is_some());
     assert!(read(&storage, &blob(nested)).await.is_some());
 }
+
+async fn remove<S: TestService>(app: &S, token: &str, id: &str) -> (u16, String) {
+    let resp = call_service(
+        app,
+        TestRequest::delete()
+            .uri(&format!(
+                "/api/v1/admin/registries/{REG}/rpm/set-aside/{id}"
+            ))
+            .insert_header(("Authorization", bearer(token)))
+            .to_request(),
+    )
+    .await;
+    let status = resp.status().as_u16();
+    (
+        status,
+        String::from_utf8_lossy(&read_body(resp).await).into_owned(),
+    )
+}
+
+#[actix_web::test]
+async fn a_set_aside_pair_is_removed_and_frees_its_name() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    legacy_ds_base(&app, &storage, "a").await;
+    put(
+        &storage,
+        &blob(DS_BASE_LEGACY),
+        rpm_built("ds-base", 389, "b"),
+    )
+    .await;
+    assert_eq!(migrate(&storage).await, 0);
+
+    assert_eq!(remove(&app, USER_TOKEN, DS_BASE_LEGACY).await.0, 403);
+    let (status, body) = remove(&app, ADMIN_TOKEN, DS_BASE_LEGACY).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("the migration cannot move it"), "{body}");
+    assert!(read(&storage, &blob(DS_BASE_LEGACY)).await.is_none());
+    assert!(read(&storage, &sidecar(DS_BASE_LEGACY)).await.is_none());
+    assert!(read(
+        &storage,
+        &key(&format!("_migration/rpm-epoch-corrupt/{DS_BASE_LEGACY}"))
+    )
+    .await
+    .is_none());
+    assert!(!primary(&app).await.contains(DS_BASE_LEGACY));
+    let (status, body) = publish(&app, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "c")).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(remove(&app, ADMIN_TOKEN, DS_BASE_LEGACY).await.0, 409);
+}
+
+#[actix_web::test]
+async fn a_served_or_pending_pair_is_not_removed() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    assert_eq!(
+        publish(&app, ADMIN_TOKEN, rpm_built("x", 7, "a")).await.0,
+        201
+    );
+    let (status, body) = remove(&app, ADMIN_TOKEN, "7/x-1.0-1.x86_64").await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("serves"), "{body}");
+    legacy_ds_base(&app, &storage, "a").await;
+    let (status, body) = remove(&app, ADMIN_TOKEN, DS_BASE_LEGACY).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("still moves"), "{body}");
+    assert!(read(&storage, &blob(DS_BASE_LEGACY)).await.is_some());
+    let absent = "nope-1.0-1.x86_64";
+    assert_eq!(remove(&app, ADMIN_TOKEN, absent).await.0, 404);
+    assert_eq!(remove(&app, ADMIN_TOKEN, "../x").await.0, 400);
+}
+
+#[actix_web::test]
+async fn an_unreadable_or_mismatched_record_is_removed() {
+    let (app, storage) = app_and_storage(RegistryMode::Local).await;
+    put(&storage, &sidecar("5-junk"), b"not json".to_vec()).await;
+    let (status, body) = remove(&app, ADMIN_TOKEN, "5-junk").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("unreadable"), "{body}");
+    assert!(read(&storage, &sidecar("5-junk")).await.is_none());
+
+    assert_eq!(
+        publish(&app, ADMIN_TOKEN, rpm_built("x", 5, "orig"))
+            .await
+            .0,
+        201
+    );
+    let path = "5/x-1.0-1.x86_64";
+    let mut held = sidecar_of(&storage, path).await.unwrap();
+    held.name = "5/x".into();
+    held.epoch = 0;
+    put(&storage, &sidecar(path), serde_json::to_vec(&held).unwrap()).await;
+    let (status, body) = remove(&app, ADMIN_TOKEN, path).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(read(&storage, &blob(path)).await.is_none());
+    assert_eq!(
+        publish(&app, ADMIN_TOKEN, rpm_built("x", 5, "new")).await.0,
+        201
+    );
+}

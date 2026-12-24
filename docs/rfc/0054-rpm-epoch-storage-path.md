@@ -734,7 +734,8 @@ removal of an object set aside not working through the deduplicating storage
 router. The first three are fixed in §6.3 steps 4 and 6 and the bounds, with
 tests (`the_migration_never_records_a_checksum_the_copy_lacks`,
 `migration_never_deletes_a_publish_that_took_the_legacy_path`); the removal
-is [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects). The rule-5
+is [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects), paid for rpm by
+`DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}`. The rule-5
 `409` now runs behind the namespace and ownership checks too, and the
 regeneration once per round.
 

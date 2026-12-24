@@ -308,6 +308,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
                 deb_get, pacman_get,
                 publish::{apk_publish, deb_publish, pacman_publish, rpm_publish},
                 rpm_get,
+                rpm_set_aside::delete_rpm_set_aside,
             },
             rubygems::{
                 gem_compact_info, gem_compact_names, gem_compact_versions, gem_download,
@@ -538,6 +539,7 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(evict_registry);
     cfg.service(coherence_sweep);
     cfg.service(delete_cached_artifact);
+    cfg.service(delete_rpm_set_aside);
     // More specific first: `/stats/history` before `/stats`.
     cfg.service(admin_stats_history);
     cfg.service(admin_stats);

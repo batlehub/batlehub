@@ -68,6 +68,9 @@ struct TestServer {
     /// in it — the capture paths are a proxied resolve and a publish, neither of
     /// which this harness runs.
     readme_repo: Arc<batlehub_adapters::in_memory::InMemoryReadmeRepository>,
+    /// Exposed so a test can place an object no HTTP route writes, such as an
+    /// rpm pair the RFC 0054 migration set aside.
+    storage: Arc<InMemoryStorageBackend>,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -461,6 +464,7 @@ impl TestServer {
                     .app_data(web::Data::new(user_block_repo.clone()))
                     .app_data(web::Data::new(team_namespace_store.clone()))
                     .app_data(web::Data::new(host_map.clone()))
+                    .app_data(web::Data::new(batlehub_web::RepoSignerMap::default()))
                     // RFC 0002's exposure report and RFC 0018's backfill each
                     // extract one store the rest of the fixture does not build.
                     // Absent, both answer `500 application data is not
@@ -497,6 +501,7 @@ impl TestServer {
             port,
             repo,
             readme_repo,
+            storage,
             _runtime: rt,
         }
     }
@@ -524,6 +529,23 @@ impl TestServer {
             .build()
             .unwrap()
             .block_on(async move { repo.record_access(event).await.unwrap() });
+    }
+
+    /// Store one object at `key`, as the RFC 0054 migration leaves a pair it set
+    /// aside: no HTTP route writes one.
+    fn seed_object(&self, key: &str, bytes: &[u8]) {
+        use batlehub_core::ports::StorageBackend as _;
+        let storage = self.storage.clone();
+        let (key, bytes) = (key.to_owned(), bytes.to_vec());
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                storage
+                    .store(&key, bytes.into(), Default::default())
+                    .await
+                    .unwrap()
+            });
     }
 
     /// Seed a README directly into the store, for the same reason
@@ -6964,4 +6986,46 @@ fn setup_env_only_git_numbers_after_the_count_already_set() {
     ] {
         assert!(stdout.contains(&want), "missing {want:?} in {stdout}");
     }
+}
+
+#[test]
+fn rpm_set_aside_delete_removes_the_pair_then_reports_it_gone() {
+    let srv = TestServer::start_with(&[("rpms", "rpm")]);
+    srv.seed_object("local:rpms/_index/rpm/5-junk.json", b"not json");
+    srv.seed_object("local:rpms/packages/5-junk.rpm", b"bytes");
+    let args = ["rpm-set-aside", "delete", "5-junk", "-r", "rpms", "--yes"];
+
+    let (code, stdout, stderr) = cli_exit(&args, &srv.base_url(), AUTH_TOKEN);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("Removed 5-junk from rpms (its record is unreadable)"),
+        "{stdout}"
+    );
+
+    let (code, stdout, stderr) = cli_exit(&args, &srv.base_url(), AUTH_TOKEN);
+    assert_ne!(code, 0, "{stdout}\n{stderr}");
+    assert!(stderr.contains("no rpm record at '5-junk'"), "{stderr}");
+}
+
+#[test]
+fn rpm_set_aside_delete_json_names_the_reason() {
+    let srv = TestServer::start_with(&[("rpms", "rpm")]);
+    srv.seed_object("local:rpms/_index/rpm/5-junk.json", b"not json");
+    let (code, stdout, stderr) = cli_exit(
+        &[
+            "rpm-set-aside",
+            "delete",
+            "5-junk",
+            "-r",
+            "rpms",
+            "--yes",
+            "--json",
+        ],
+        &srv.base_url(),
+        AUTH_TOKEN,
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["id"], "5-junk");
+    assert_eq!(v["reason"], "its record is unreadable");
 }

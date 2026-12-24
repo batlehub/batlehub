@@ -86,9 +86,15 @@ pub async fn movable(
 }
 
 fn corrupt_marker(registry: &str, pkg: &rpm::RpmPackage) -> String {
+    corrupt_marker_for(registry, &pkg.legacy_storage_id())
+}
+
+/// The marker a pass leaves on the legacy object `legacy_id` whose file does
+/// not hash to its record.
+pub(super) fn corrupt_marker_for(registry: &str, legacy_id: &str) -> String {
     repo_storage_key(
         registry,
-        &format!("_migration/rpm-epoch-corrupt/{}", pkg.legacy_storage_id()),
+        &format!("_migration/rpm-epoch-corrupt/{legacy_id}"),
     )
 }
 

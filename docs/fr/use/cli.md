@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: cedd604ad9e5e720
+sourceHash: 1fb80e796fd8f86f
 ---
 
 # batlehub-cli
@@ -203,6 +203,7 @@ $ echo $?
 Les commandes qui confirment : `package yank`, `delete` et `unlist`,
 `cache delete`, `cache evict` et `coherence` (pas avec `--dry-run`),
 `audit purge`, `user block`, `gdpr erase`, `retention apply`,
+`rpm-set-aside delete`,
 `notification delete`, `auth token delete`, et `download` sur un fichier
 existant. `setup apply` et `setup remove` gardent leur propre contrat : un essai
 à blanc par défaut, `--yes` écrit.
@@ -1451,6 +1452,20 @@ de l'armer.
 
 Épingler une seule version contre la rétention se fait avec
 [`package pin`](#commands-version).
+
+### Paires RPM mises de côté
+
+```
+batlehub-cli rpm-set-aside delete <id> -r <registry>
+```
+
+Supprime une paire que la migration d'epoch de la RFC 0054 a mise de côté,
+puis régénère le `repodata/` du registre. `<id>` est le chemin de
+l'enregistrement sous `_index/rpm/`, sans `.json`, tel que l'avertissement de
+la migration le nomme. Un paquet que le registre sert, ou que la migration
+déplacera encore, est refusé. La
+[page du registre rpm](/fr/registries/rpm#epoch-bearing-packages) dit quand
+s'en servir. [Destructive](#confirmation).
 
 ### Air gap
 

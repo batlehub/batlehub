@@ -176,6 +176,13 @@ pub struct CoherenceReportDto {
     pub dry_run: bool,
 }
 
+/// The server's `RemovedSetAside` (RFC 0054, TD-0011).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemovedSetAsideDto {
+    pub id: String,
+    pub reason: String,
+}
+
 /// The server's `EvictResponse`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EvictionReportDto {
@@ -505,6 +512,19 @@ impl BatleHubClient {
 
     /// Run a registry's configured eviction strategies (RFC 0016's trail, cache
     /// side).
+    /// Remove one RPM pair the epoch migration set aside.
+    pub async fn remove_rpm_set_aside(
+        &self,
+        registry: &str,
+        id: &str,
+    ) -> Result<RemovedSetAsideDto> {
+        let req = self.request(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/admin/registries/{registry}/rpm/set-aside/{id}"),
+        );
+        super::expect_ok(self.send(req).await?).await
+    }
+
     pub async fn evict_registry(&self, registry: &str, dry_run: bool) -> Result<EvictionReportDto> {
         self.post_no_body_json(&format!(
             "/api/v1/admin/registries/{registry}/evict?dry_run={dry_run}"

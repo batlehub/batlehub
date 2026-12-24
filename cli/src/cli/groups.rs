@@ -192,6 +192,16 @@ pub enum BundleCmd {
 }
 
 #[derive(Subcommand)]
+pub enum RpmSetAsideCmd {
+    /// Delete one pair from the `-r` registry (destructive: asks first) [admin]
+    ///
+    /// `id` is the record's path below `_index/rpm/`, without `.json`, as the
+    /// migration's warning names it. Refused for a package the registry
+    /// serves, or one the migration still moves.
+    Delete { id: String },
+}
+
+#[derive(Subcommand)]
 pub enum AirGapCmd {
     /// What this instance was asked for and did not hold (RFC 0008) [admin]
     Missing {
@@ -371,6 +381,7 @@ pub enum Group {
     Exposure(ExposureCmd),
     Bundle(BundleCmd),
     AirGap(AirGapCmd),
+    RpmSetAside(RpmSetAsideCmd),
     Flag(journeys::FlagCmd),
     /// `flag list`, once `run` has taken the verbs `admin flags` lacks.
     FlagList(FlagsCommand),
@@ -524,6 +535,10 @@ pub async fn run(group: Group, client: &BatleHubClient, json: bool) -> Result<()
             kind,
             page,
             per_page,
+        },
+        Group::RpmSetAside(RpmSetAsideCmd::Delete { id }) => AdminCommand::RpmSetAsideDelete {
+            registry: registry()?,
+            id,
         },
         Group::FlagList(cmd) => AdminCommand::Flags { cmd },
         Group::Flag(_) | Group::Namespace(NamespaceCmd::SigningKey { .. }) => {
