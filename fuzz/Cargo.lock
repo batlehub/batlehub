@@ -221,7 +221,7 @@ dependencies = [
  "libc",
  "lzma-rs",
  "metrics",
- "quick-xml 0.43.0",
+ "quick-xml",
  "rand",
  "reqwest",
  "rmp-serde",
@@ -262,7 +262,7 @@ dependencies = [
  "md-5",
  "metrics",
  "pulldown-cmark",
- "quick-xml 0.43.0",
+ "quick-xml",
  "regex",
  "semver",
  "serde",
@@ -300,7 +300,7 @@ dependencies = [
  "hex",
  "http",
  "libfuzzer-sys",
- "quick-xml 0.42.0",
+ "quick-xml",
  "semver",
  "serde_json",
  "tar",
@@ -2687,15 +2687,6 @@ name = "pulldown-cmark-escape"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
-
-[[package]]
-name = "quick-xml"
-version = "0.42.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "quick-xml"
