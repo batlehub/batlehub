@@ -49,6 +49,33 @@ curl -X PUT \
 
 Signing requires an Ed25519 OpenPGP key under `[registries.repo_signing]`. Consumers verify it against `…/rpm/repodata/repomd.xml.key` with `repo_gpgcheck=1`.
 
+### Epoch-bearing packages
+
+A package with a non-zero `Epoch:` is stored under its own directory, `packages/<epoch>/<name>-<version>-<release>.<arch>.rpm`; an epoch-0 package keeps `packages/<name>-<version>-<release>.<arch>.rpm`. So `ds-base` at epoch 389 and the Fedora package `389-ds-base` at epoch 0 are two files, and both publish ([RFC 0054](/rfc/0054-rpm-epoch-storage-path)).
+
+Before this layout, an epoch-bearing package was stored as `packages/<epoch>-<name>-….rpm`. After an upgrade, the proxies move those objects in the background, at start and every 15 minutes, and log `rpm epoch migration: <registry>: done, moved <n>` as soon as a registry has nothing left to move. Until then:
+
+- publishing the epoch-0 package that shares the old file name answers `409 … still holds … at its old path; it moves within 15 minutes of the upgrade, retry then`: retry after the `done` line;
+- when the migration has set that object aside (the table below), the `409` says `the migration cannot move it; an operator must remove it` instead, and no retry helps;
+- the old path still serves the moved package for one release, for clients whose metadata predates the move; in a `hybrid` registry this is answered before the upstream, so an upstream that serves the same `packages/<digits>-<name>….rpm` path is not reached for it while the local package exists;
+- a client whose cached metadata names the old path of a package that the epoch-0 name now owns fails on the checksum, and installs nothing. Run `dnf clean metadata && dnf makecache`, and sync a mirror (`reposync`) again.
+
+The gauge `batlehub_rpm_epoch_legacy_objects{registry,state}` counts the objects still at the old layout: `state="pending"` for those a later pass moves, `state="held"` for those set aside. Check both read 0 before upgrading to the release that stops serving the old path.
+
+An object set aside is a pair of storage keys under the registry's local prefix (`local:<registry>/`): the file `packages/<epoch>-<nevra>.rpm` and its record `_index/rpm/<epoch>-<nevra>.json`. No route removes them yet ([TD-0011](/techdebt/0011-no-removal-for-local-repo-objects)), and they cannot be deleted in the bucket: the storage router keeps them as database rows over content-addressed blobs other keys may share. Where the remedy below is a republish, publish the same NEVRA again on a registry that allows an overwrite; the next pass moves it. Warnings, after `rpm epoch migration: <registry>:`:
+
+| Log line | Remedy |
+| --- | --- |
+| `<record> fails check_coordinate (…); left in place` | a name stored before v1.7.0, which the server now refuses: publish the package under a name without `/`; the pair waits on [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects) |
+| `<record> is unreadable (…); left in place` | a record that is not JSON, damaged or written by hand: it waits on TD-0011 |
+| `the file of <nevra> hashes to <sha>, its record says <sha>; left in place` | a file overwritten without its record (a failed overwrite before the upgrade): republish the version |
+| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | a record edited or copied by hand: publish the package again; the pair waits on TD-0011 |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | an older replica's publish during a rolling upgrade: compare both with the build's checksum; if the old one is right, republish it; otherwise the old pair waits on TD-0011 |
+| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | a record edited by hand at the new path: the wrong pair waits on TD-0011 |
+| `<record> has no blob; left in place` | a file lost outside the migration: publish the version again, and the next pass moves it |
+| `<record>: <error>; retried next pass` | a storage error on that object (permissions, archive tier, space); the others still move. Fix the storage, nothing else to do |
+| `<record>: the copy took longer than 3600s; retried next pass` | a copy wedged outside its read, which reads nothing for 60 s fails on its own; the others still move |
+
 ## Authentication
 
 DNF/YUM reads `username` and `password` directly from the `.repo` file:

@@ -42,6 +42,17 @@ at the package, which an organisation's owners hold), and once an
 organisation's packages are handed to it, every maintainer may publish the next
 version of any of them, not only the package's first publisher.
 
+**Local RPM registries with epoch-bearing packages (RFC 0054).** A package with
+a non-zero `Epoch:` moves from `packages/<epoch>-<nevra>.rpm` to
+`packages/<epoch>/<nevra>.rpm`. The proxies (not the scan workers) move the
+stored objects in the background, at start and every 15 minutes, and log
+`rpm epoch migration: <registry>: done, moved <n>`. Until then an epoch-0
+publish that shares an old file name answers `409`, retry after the `done`
+line. Watch `batlehub_rpm_epoch_legacy_objects{state="pending"|"held"}`: the
+old path is served for this release only, so both must read 0 before the next
+upgrade. An object reported `held` has no removal route yet (TD-0011); the
+rpm registry page gives the remedy for each warning.
+
 ### Added
 
 - **Organisations** (RFC 0015-bis). An organisation owns namespaces on local and
@@ -76,6 +87,10 @@ version of any of them, not only the package's first publisher.
 
 ### Changed
 
+- **rpm: the epoch has its own storage path segment** (RFC 0054).
+  `(389, ds-base)` and the Fedora package `(0, 389-ds-base)` no longer share
+  `packages/389-ds-base-….rpm`, so both publish; the existing objects are
+  migrated in place (see the upgrade notes).
 - **Every kind: memory ceilings** (RFC 0058 §12). A `no-store` artifact above
   `[limits] no_store_buffer_bytes` (32 MiB) is refused instead of buffered
   whole; raise the setting where a registry needs more. The post-fill read for

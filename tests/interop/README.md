@@ -13,7 +13,7 @@ task test:repo-interop      # or: bash tests/interop/verify.sh
 ```
 
 Requires **podman or docker** (auto-detected; override with `CONTAINER_ENGINE`).
-Pulls `debian:stable-slim`, `fedora:41`, and `archlinux:latest`.
+Pulls `debian:stable-slim`, `fedora:41`, `almalinux:9` and `archlinux:latest`.
 
 ## What it does
 
@@ -29,6 +29,11 @@ Pulls `debian:stable-slim`, `fedora:41`, and `archlinux:latest`.
 4. An Arch container imports the key with `pacman-key --add`/`--lsign-key`, sets
    `SigLevel = Required`, then `pacman -Sy` (verifies `<repo>.db.sig`) and
    `pacman -S hello-batlehub` (verifies the package's embedded `%PGPSIG%`).
+5. RFC 0054 §6.P observations 7 and 8, in Fedora (dnf5) and AlmaLinux 9
+   (dnf 4): `yum-badsum`, whose `primary.xml` names a checksum the file does
+   not have, must be refused; `yum-dup`, one NEVRA listed at two locations
+   with identical files, is installed and its result printed (`OBS8 …`
+   lines), not asserted: the RFC records what each dnf does.
 
 Any signature or metadata defect makes `apt`/`dnf`/`pacman` fail and the script
 exits non-zero. CI runs this via `.github/workflows/repo-interop.yaml`.

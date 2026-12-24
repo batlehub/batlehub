@@ -348,7 +348,7 @@ const MAX_REGENERATE_ROUNDS: usize = 5;
 /// Re-listing after the write closes it: the last writer always sees a sidecar
 /// stored before its check, and a sidecar stored after it belongs to a publish
 /// whose own rebuild lists after storing it.
-async fn regenerate_until_settled<F, Fut>(
+pub(super) async fn regenerate_until_settled<F, Fut>(
     storage: &dyn StorageBackend,
     prefix: &str,
     mut regenerate: F,
@@ -542,11 +542,18 @@ pub async fn rpm_publish(
         ));
     }
     rpm::check_coordinate(&pkg).map_err(AppError::from)?;
-    // Epoch-aware id so two builds differing only in Epoch don't overwrite.
-    let id = pkg.storage_id();
+    let id = rpm_publish_path(local_svc.storage.as_ref(), &registry, &pkg).await?;
     batlehub_core::services::validate_path_safe("package", &id).map_err(AppError::from)?;
     let location = format!("packages/{id}.rpm");
     pkg.location = location.clone();
+    // Rule 5 ahead of the policy, whose `immutable` and overwrite checks only see
+    // that the key exists; behind the grant, namespace and ownership checks, so
+    // only a caller who may publish this name learns what the registry holds.
+    local_svc
+        .check_may_publish(&registry, &pkg.name, &pkg.version, &identity.0)
+        .await
+        .map_err(AppError::from)?;
+    rpm_refuse_collision(local_svc.storage.as_ref(), &registry, &pkg, &id).await?;
 
     // Enforce the shared publish policy before writing to the repo layout
     // (see the matching call in `deb_publish`).
@@ -577,31 +584,17 @@ pub async fn rpm_publish(
         artifact_len,
         async {
             let storage = local_svc.storage.as_ref();
-            let sidecar = format!("local:{registry}/_index/rpm/{id}.json");
-            // 0. The file this would write must not be another NEVRA's.
-            //    `storage_id` prefixes a non-zero epoch, so `(389, ds-base)` and
-            //    `(0, 389-ds-base)` are one id; the sidecar says whose it is.
-            //    After the policy gate, so only a publisher learns it exists.
-            //    shortcut: first come wins the id — `ds-base` at epoch 389 can
-            //    hold `389-ds-base`'s file; RFC 0054 moves the epoch into its
-            //    own path segment, with a migration of the stored objects.
-            if let Some(held) = read_opt(storage, &sidecar).await? {
-                if let Ok(held) = serde_json::from_slice::<rpm::RpmPackage>(&held) {
-                    fn nevra(p: &rpm::RpmPackage) -> (&str, u32, &str, &str, &str) {
-                        (&p.name, p.epoch, &p.version, &p.release, &p.arch)
-                    }
-                    if nevra(&held) != nevra(&pkg) {
-                        return Err(AppError::conflict(format!(
-                            "{} (epoch {}) would be stored as '{id}.rpm', which already holds {} \
-                             (epoch {})",
-                            pkg.nevra(),
-                            pkg.epoch,
-                            held.nevra(),
-                            held.epoch
-                        )));
-                    }
-                }
+            let sidecar = rpm_sidecar_key(&registry, &id);
+            // 0. The migration may have moved a rule-6 legacy object since `id`
+            //    and the policy were decided (RFC 0054 §7.1); a concurrent
+            //    publish may have taken the file.
+            if rpm_publish_path(storage, &registry, &pkg).await? != id {
+                return Err(AppError::conflict(format!(
+                    "the storage path of {} changed while this publish ran; retry",
+                    pkg.nevra()
+                )));
             }
+            rpm_refuse_collision(storage, &registry, &pkg, &id).await?;
             // 1. Store the .rpm (`Bytes` clone is a cheap refcount bump).
             store_bytes(storage, &rpm_key, bytes.clone()).await?;
             // 2. Record a JSON sidecar for repodata regeneration.
@@ -630,9 +623,116 @@ pub async fn rpm_publish(
     Ok(HttpResponse::Created().body(format!("published {}", pkg.nevra())))
 }
 
+fn same_nevra(a: &rpm::RpmPackage, b: &rpm::RpmPackage) -> bool {
+    (&a.name, a.epoch, &a.version, &a.release, &a.arch)
+        == (&b.name, b.epoch, &b.version, &b.release, &b.arch)
+}
+
+/// Refuse `pkg` when `packages/{id}.rpm` holds another NEVRA (RFC 0054 rule 5).
+async fn rpm_refuse_collision(
+    storage: &dyn StorageBackend,
+    registry: &str,
+    pkg: &rpm::RpmPackage,
+    id: &str,
+) -> Result<(), AppError> {
+    let Some(held) = read_opt(storage, &rpm_sidecar_key(registry, id))
+        .await?
+        .and_then(|b| serde_json::from_slice::<rpm::RpmPackage>(&b).ok())
+    else {
+        return Ok(());
+    };
+    if same_nevra(&held, pkg) {
+        return Ok(());
+    }
+    let legacy = held.epoch != 0 && held.legacy_storage_id() == id;
+    let movable = legacy && super::rpm_migration::movable(storage, registry, &held).await?;
+    Err(AppError::conflict(rpm_collision_message(
+        pkg, &held, id, legacy, movable,
+    )))
+}
+
+/// The rule-5 `409`: a legacy object the migration will move reads as a retry
+/// (RFC 0054 §4.5); one it sets aside names the operator's remedy.
+fn rpm_collision_message(
+    pkg: &rpm::RpmPackage,
+    held: &rpm::RpmPackage,
+    id: &str,
+    legacy: bool,
+    movable: bool,
+) -> String {
+    if movable {
+        format!(
+            "{} (epoch {}) would be stored as '{id}.rpm', which still holds {} (epoch {}) at \
+             its old path; it moves within 15 minutes of the upgrade, retry then",
+            pkg.nevra(),
+            pkg.epoch,
+            held.nevra(),
+            held.epoch
+        )
+    } else if legacy {
+        format!(
+            "{} (epoch {}) would be stored as '{id}.rpm', which still holds {} (epoch {}) at \
+             its old path, and the migration cannot move it; an operator must remove it \
+             (see the rpm registry page, epoch-bearing packages)",
+            pkg.nevra(),
+            pkg.epoch,
+            held.nevra(),
+            held.epoch
+        )
+    } else {
+        format!(
+            "{} (epoch {}) would be stored as '{id}.rpm', which already holds {} (epoch {})",
+            pkg.nevra(),
+            pkg.epoch,
+            held.nevra(),
+            held.epoch
+        )
+    }
+}
+
+/// Where `pkg` is written: [`rpm::RpmPackage::storage_path`], except for a
+/// non-zero epoch still held at its legacy path under the same NEVRA with no
+/// moved copy (RFC 0054 rule 6): a retry goes where the first publish went,
+/// and the publish policy is checked against that key.
+async fn rpm_publish_path(
+    storage: &dyn StorageBackend,
+    registry: &str,
+    pkg: &rpm::RpmPackage,
+) -> Result<String, AppError> {
+    let id = pkg.storage_path();
+    if pkg.epoch == 0
+        || storage
+            .exists(&rpm_sidecar_key(registry, &id))
+            .await
+            .map_err(AppError::from)?
+    {
+        return Ok(id);
+    }
+    let legacy = pkg.legacy_storage_id();
+    let held = read_opt(storage, &rpm_sidecar_key(registry, &legacy))
+        .await?
+        .and_then(|b| serde_json::from_slice::<rpm::RpmPackage>(&b).ok());
+    Ok(match held {
+        Some(held) if same_nevra(&held, pkg) => legacy,
+        _ => id,
+    })
+}
+
+/// The sidecar key of an RPM stored at `packages/{path}.rpm`.
+pub(super) fn rpm_sidecar_key(registry: &str, path: &str) -> String {
+    format!("local:{registry}/_index/rpm/{path}.json")
+}
+
+/// Whether a stored `location` carries the RFC 0054 epoch segment.
+fn has_epoch_segment(location: &str) -> bool {
+    location
+        .strip_prefix("packages/")
+        .is_some_and(|rest| rest.contains('/'))
+}
+
 /// Rebuild `repodata/` (primary/filelists/other + repomd, optionally signed) from
 /// the stored RPM sidecars.
-async fn regenerate_rpm(
+pub(super) async fn regenerate_rpm(
     storage: &dyn StorageBackend,
     registry: &str,
     signer: Option<&OpenPgpSigner>,
@@ -644,7 +744,16 @@ async fn regenerate_rpm(
         .into_iter()
         .filter_map(|bytes| serde_json::from_slice::<rpm::RpmPackage>(&bytes).ok())
         .collect();
-    packages.sort_by_key(|a| a.nevra());
+    // One entry per (epoch, NEVRA): while both sidecars of a package exist
+    // (mid-migration, an older replica's publish), list the moved one.
+    packages.sort_by(|a, b| {
+        (a.nevra(), a.epoch, !has_epoch_segment(&a.location)).cmp(&(
+            b.nevra(),
+            b.epoch,
+            !has_epoch_segment(&b.location),
+        ))
+    });
+    packages.dedup_by(|b, a| same_nevra(a, b));
 
     let primary = rpm::primary_xml(&packages).into_bytes();
     let filelists = rpm::filelists_xml(&packages).into_bytes();

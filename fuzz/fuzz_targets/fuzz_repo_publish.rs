@@ -12,8 +12,9 @@
 //!
 //! - **One segment where the layout expects one.** The deb pool path is
 //!   `pool/{component}/{prefix}/{name}/{file}` — five segments, none empty, `.`
-//!   or `..`; the pacman file and DB directory, the apk file and the rpm
-//!   storage id carry no `/` at all. A `/` in any of them nests the file in a
+//!   or `..`; the pacman file and DB directory and the apk file carry no `/`
+//!   at all, and the rpm storage path only the one after a non-zero epoch
+//!   (RFC 0054). Any other `/` nests the file in a
 //!   directory another package's files share, or re-cuts the sidecar key
 //!   `regenerate_*` groups on.
 //! - **Injective file layout.** Two accepted coordinates that land on the same
@@ -21,9 +22,9 @@
 //!   the first's bytes under its own ownership check. Deb's one exception is
 //!   the epoch, which Debian strips from pool file names; the handler refuses
 //!   the second of two such versions against the stored sidecars, so here the
-//!   property is stated modulo the epoch. Rpm's is the same: `storage_id`
-//!   prefixes a non-zero epoch, so `(389, ds-base)` and `(0, 389-ds-base)` are
-//!   one id and the handler refuses the second against the stored sidecar.
+//!   property is stated modulo the epoch. Rpm has no exception: `storage_path`
+//!   puts a non-zero epoch in its own segment (RFC 0054), so the property
+//!   holds across epochs.
 //! - **apk round trips.** The stored file name parses back (`apk_coordinate`)
 //!   to the coordinate it was stored for, and the rendered index entry parses
 //!   back (`ApkIndex::parse`) to the same `P:`/`V:`/`t:` — one block, nothing
@@ -381,12 +382,14 @@ fn rpm_arm(u: &mut Unstructured) -> Result<()> {
     let raw: Vec<u8> = u.arbitrary()?;
     if let Ok(pkg) = rpm::parse_rpm(&raw, "") {
         if rpm::check_coordinate(&pkg).is_ok() {
-            assert!(!pkg.storage_id().contains('/'));
+            assert_eq!(
+                pkg.storage_path().matches('/').count(),
+                usize::from(pkg.epoch != 0)
+            );
         }
     }
 
-    // `storage_id` is injective between packages whose epochs are both zero or
-    // both non-zero; the mixed case is the handler's sidecar check.
+    // `storage_path` is injective, epoch included (RFC 0054 §5.1).
     let mut pkgs = Vec::new();
     for _ in 0..2 {
         let m = Meta::arbitrary(u)?;
@@ -401,11 +404,16 @@ fn rpm_arm(u: &mut Unstructured) -> Result<()> {
         if rpm::check_coordinate(&p).is_err() {
             return Ok(());
         }
-        assert!(!p.storage_id().contains('/'), "{:?}", p.storage_id());
+        assert_eq!(
+            p.storage_path().matches('/').count(),
+            usize::from(p.epoch != 0),
+            "{:?}",
+            p.storage_path()
+        );
         pkgs.push(p);
     }
     let (a, b) = (&pkgs[0], &pkgs[1]);
-    if a.storage_id() == b.storage_id() && (a.epoch == 0) == (b.epoch == 0) {
+    if a.storage_path() == b.storage_path() {
         let nevra = |p: &rpm::RpmPackage| {
             (
                 p.name.clone(),
@@ -419,7 +427,7 @@ fn rpm_arm(u: &mut Unstructured) -> Result<()> {
             nevra(a),
             nevra(b),
             "two packages share {:?}",
-            a.storage_id()
+            a.storage_path()
         );
     }
     Ok(())

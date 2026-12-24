@@ -139,6 +139,64 @@ pub(super) fn spawn_hf_sweep(
     });
 }
 
+/// How often the RPM epoch migration looks for legacy objects (RFC 0054 §15 q4).
+const RPM_EPOCH_MIGRATION_INTERVAL_SECS: u64 = 15 * 60;
+
+/// RFC 0054 §6.3: at start and every 15 minutes, move each RPM registry's
+/// epoch-bearing objects to their epoch segment, one bounded batch per
+/// `lead_once`, batches back to back while one reports more. Registries and
+/// signers are read from the live routing maps, so a reload is seen. A batch
+/// bounds its own moves and always finishes its regeneration, so it is not cut
+/// from outside.
+pub(super) fn spawn_rpm_epoch_migration(
+    storage: Arc<dyn batlehub_core::ports::StorageBackend>,
+    routing: batlehub_web::RoutingMaps,
+    pool: sqlx::PgPool,
+) {
+    use batlehub_web::handlers::proxy::repo::rpm_migration::RpmEpochMigration;
+    let key = batlehub_core::services::RPM_EPOCH_MIGRATION_LEADER_KEY;
+    let migration = RpmEpochMigration::default();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
+            RPM_EPOCH_MIGRATION_INTERVAL_SECS,
+        ));
+        loop {
+            ticker.tick().await;
+            let registries: std::collections::HashSet<String> = routing
+                .registry_map
+                .entries()
+                .into_iter()
+                .filter(|(_, kind)| *kind == batlehub_core::entities::RegistryKind::Rpm)
+                .map(|(registry, _)| registry)
+                .collect();
+            migration.forget_registries(&registries);
+            for registry in &registries {
+                loop {
+                    let signer = routing.repo_signer_map.get(registry);
+                    let mut more = false;
+                    let batch = async {
+                        match migration
+                            .migrate_batch(storage.as_ref(), registry, signer.as_deref())
+                            .await
+                        {
+                            Ok(outcome) => more = outcome.more,
+                            Err(e) => {
+                                tracing::warn!(registry, error = %e, "rpm epoch migration: batch failed; retried next pass");
+                            }
+                        }
+                    };
+                    if let Err(e) = batlehub_adapters::db::lead_once(&pool, key, batch).await {
+                        tracing::warn!(error = %e, "rpm epoch migration: leader election failed");
+                    }
+                    if !more {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// How far back `prune_expired` reaches on each sweep. Generously larger than
 /// any realistic rate-limit window so a stale row is never pruned mid-window.
 const RATE_LIMIT_PRUNE_RETENTION_SECS: u64 = 24 * 60 * 60;

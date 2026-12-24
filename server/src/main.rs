@@ -1135,6 +1135,10 @@ async fn main() -> Result<()> {
     });
 
     stores::spawn_hf_sweep(Arc::clone(&local_svc), repo.pool());
+    // Proxies only: a worker may hold a stale signer for the repodata it would sign.
+    if is_proxy {
+        stores::spawn_rpm_epoch_migration(storage.clone(), routing.clone(), repo.pool());
+    }
 
     let warm_coordinator = stores::create_warm_coordinator(&config).await?;
     let warming_map = setup::build_warming_map(

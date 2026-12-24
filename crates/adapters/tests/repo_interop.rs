@@ -116,10 +116,14 @@ fn build_deb(control: &str) -> Vec<u8> {
 /// Build an installable `.rpm` with a plain (non-script) payload file, so RPM does
 /// not synthesise a `/bin/sh` dependency that offline `dnf` could not resolve.
 fn build_rpm() -> Vec<u8> {
-    let pkg = rpm::PackageBuilder::new("hello-batlehub", "1.0", "MIT", "x86_64", "interop test")
+    build_named_rpm("hello-batlehub", b"BatleHub interop test package\n")
+}
+
+fn build_named_rpm(name: &str, contents: &[u8]) -> Vec<u8> {
+    let pkg = rpm::PackageBuilder::new(name, "1.0", "MIT", "x86_64", "interop test")
         .with_file_contents(
-            b"BatleHub interop test package\n".to_vec(),
-            rpm::FileOptions::new("/usr/share/hello-batlehub/data.txt").mode(0o100644),
+            contents.to_vec(),
+            rpm::FileOptions::new(format!("/usr/share/{name}/data.txt")).mode(0o100644),
         )
         .unwrap()
         .build()
@@ -162,6 +166,42 @@ fn build_pacman_pkg(pkginfo: &str) -> Vec<u8> {
         tb.finish().unwrap();
     }
     zstd::encode_all(std::io::Cursor::new(tar_buf), 0).unwrap()
+}
+
+/// Write `repodata/` for `pkgs`, signed as `rpm_publish` signs it.
+fn write_yum_metadata(root: &Path, pkgs: &[repo_rpm::RpmPackage], signer: &OpenPgpSigner) {
+    let primary = repo_rpm::primary_xml(pkgs).into_bytes();
+    let filelists = repo_rpm::filelists_xml(pkgs).into_bytes();
+    let other = repo_rpm::other_xml(pkgs).into_bytes();
+    let mut entries = Vec::new();
+    for (kind, plain) in [
+        ("primary", &primary),
+        ("filelists", &filelists),
+        ("other", &other),
+    ] {
+        let gz = gzip(plain).unwrap();
+        let href = format!("repodata/{kind}.xml.gz");
+        write_file(root, &href, &gz);
+        entries.push(repo_rpm::RepoMdData::new(
+            kind,
+            &href,
+            &gz,
+            plain,
+            1_700_000_000,
+        ));
+    }
+    let repomd = repo_rpm::repomd_xml(&entries).into_bytes();
+    write_file(root, "repodata/repomd.xml", &repomd);
+    write_file(
+        root,
+        "repodata/repomd.xml.asc",
+        signer.detached_sign(&repomd).as_bytes(),
+    );
+    write_file(
+        root,
+        "repodata/repomd.xml.key",
+        signer.armored_public_key().as_bytes(),
+    );
 }
 
 #[test]
@@ -226,38 +266,36 @@ fn generate_signed_repos() {
     let rpkg = repo_rpm::parse_rpm(&rpm_bytes, location).unwrap();
     write_file(&yum, location, &rpm_bytes);
 
-    let primary = repo_rpm::primary_xml(std::slice::from_ref(&rpkg)).into_bytes();
-    let filelists = repo_rpm::filelists_xml(std::slice::from_ref(&rpkg)).into_bytes();
-    let other = repo_rpm::other_xml(std::slice::from_ref(&rpkg)).into_bytes();
-    let mut entries = Vec::new();
-    for (kind, plain) in [
-        ("primary", &primary),
-        ("filelists", &filelists),
-        ("other", &other),
-    ] {
-        let gz = gzip(plain).unwrap();
-        let href = format!("repodata/{kind}.xml.gz");
-        write_file(&yum, &href, &gz);
-        entries.push(repo_rpm::RepoMdData::new(
-            kind,
-            &href,
-            &gz,
-            plain,
-            1_700_000_000,
-        ));
-    }
-    let repomd = repo_rpm::repomd_xml(&entries).into_bytes();
-    write_file(&yum, "repodata/repomd.xml", &repomd);
+    write_yum_metadata(&yum, std::slice::from_ref(&rpkg), &signer);
+
+    // RFC 0054 §6.P obs. 7: `primary.xml` names one file's checksum, the
+    // file holds other bytes.
+    let badsum = out.join("yum-badsum");
+    let location = "packages/hello-badsum-1.0-1.x86_64.rpm";
+    let named =
+        repo_rpm::parse_rpm(&build_named_rpm("hello-badsum", b"named\n"), location).unwrap();
     write_file(
-        &yum,
-        "repodata/repomd.xml.asc",
-        signer.detached_sign(&repomd).as_bytes(),
+        &badsum,
+        location,
+        &build_named_rpm("hello-badsum", b"served\n"),
     );
-    write_file(
-        &yum,
-        "repodata/repomd.xml.key",
-        signer.armored_public_key().as_bytes(),
-    );
+    write_yum_metadata(&badsum, std::slice::from_ref(&named), &signer);
+
+    // RFC 0054 §6.P obs. 8: one NEVRA listed twice, at its legacy and its
+    // epoch-segment location, the two files identical.
+    let dup = out.join("yum-dup");
+    let bytes = build_named_rpm("hello-dup", b"dup\n");
+    let entries: Vec<_> = [
+        "packages/hello-dup-1.0-1.x86_64.rpm",
+        "packages/a/hello-dup-1.0-1.x86_64.rpm",
+    ]
+    .into_iter()
+    .map(|location| {
+        write_file(&dup, location, &bytes);
+        repo_rpm::parse_rpm(&bytes, location).unwrap()
+    })
+    .collect();
+    write_yum_metadata(&dup, &entries, &signer);
 
     // ── Arch Linux pacman repo ───────────────────────────────────────────────
     // Mirrors exactly what the `pacman_publish` handler writes: the package under

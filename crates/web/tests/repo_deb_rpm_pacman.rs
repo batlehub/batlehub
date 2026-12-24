@@ -313,7 +313,7 @@ async fn rpm_publish_then_read_repodata_and_package() {
 }
 
 /// rpm_publish doesn't call `validate_coordinate` like deb/pacman do — it derives
-/// its storage id from `RpmPackage::storage_id()` (name-version-release[.epoch].arch)
+/// its storage path from `RpmPackage::storage_path()` ([epoch/]name-version-release.arch)
 /// and validates that with `validate_path_safe`, so the traversal payload must be
 /// injected into the RPM header's name field rather than assumed to hit the same
 /// validation function as the other two formats.
@@ -1040,23 +1040,6 @@ fn rpm_built(name: &str, epoch: u32, summary: &str) -> Vec<u8> {
     let mut buf = Vec::new();
     pkg.write(&mut buf).unwrap();
     buf
-}
-
-/// `storage_id` prefixes a non-zero epoch, so `(389, ds-base)` and
-/// `(0, 389-ds-base)` — a real Fedora name — were one file.
-#[actix_web::test]
-async fn rpm_publish_refuses_an_epoch_that_collides_with_a_name() {
-    let parts = local_registry_app_parts("yum", "rpm", RegistryMode::Local, None);
-    let app = build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await;
-    let uri = "/proxy/yum/rpm/upload";
-    assert_eq!(
-        put_status(&app, uri, ADMIN_TOKEN, rpm_built("ds-base", 389, "s")).await,
-        201
-    );
-    assert_eq!(
-        put_status(&app, uri, ADMIN_TOKEN, rpm_built("389-ds-base", 0, "s")).await,
-        409
-    );
 }
 
 /// One control character in one summary made `primary.xml` unparseable for

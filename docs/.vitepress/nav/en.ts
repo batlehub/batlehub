@@ -362,6 +362,10 @@ export const sidebar = {
           text: "TD-0010 — Xet pass bound by one core",
           link: "/techdebt/0010-xet-pass-bound-by-one-core",
         },
+        {
+          text: "TD-0011 — No removal of a local repo object",
+          link: "/techdebt/0011-no-removal-for-local-repo-objects",
+        },
       ],
     },
   ],
@@ -445,10 +449,11 @@ export const sidebar = {
           text: "0041 — Test depth and gate scale",
           link: "/rfc/0041-test-depth-and-security-gate-scale",
         },
-        {
-          text: "0054 — RPM epoch storage",
-          link: "/rfc/0054-rpm-epoch-storage-path",
-        },
+      ],
+    },
+    {
+      text: "Ready to build",
+      items: [
         {
           text: "0057 — Publish audit",
           link: "/rfc/0057-publish-audit-events",
@@ -661,6 +666,10 @@ export const sidebar = {
         {
           text: "0053 — mise bootstrap rules",
           link: "/rfc/0053-mise-bootstrap-url-replacements",
+        },
+        {
+          text: "0054 — RPM epoch storage",
+          link: "/rfc/0054-rpm-epoch-storage-path",
         },
         {
           text: "0055 — Caffeine packs",

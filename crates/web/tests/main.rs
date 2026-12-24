@@ -104,6 +104,7 @@ mod registry_installable;
 mod registry_kind_coverage;
 mod release_import;
 mod repo_deb_rpm_pacman;
+mod rpm_epoch;
 mod sbom_and_misc;
 mod scan_visibility;
 mod search;

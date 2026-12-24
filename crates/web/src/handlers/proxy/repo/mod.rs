@@ -25,6 +25,7 @@ use batlehub_core::entities::Action;
 
 pub mod apk;
 pub mod publish;
+pub mod rpm_migration;
 
 /// Storage key for a file in a locally-hosted deb/rpm repository.
 pub fn repo_storage_key(registry: &str, path: &str) -> String {
@@ -124,7 +125,14 @@ async fn repo_get(
             .map_err(AppError::from)?;
 
         let key = repo_storage_key(registry, path);
-        match local_svc.storage.retrieve(&key).await {
+        let stored = match local_svc.storage.retrieve(&key).await {
+            // Before the hybrid fall-through, so a legacy path is never fetched upstream.
+            Ok(None) if reg_type == batlehub_core::entities::RegistryKind::Rpm => {
+                rpm_legacy_read(local_svc.storage.as_ref(), registry, path).await
+            }
+            other => other,
+        };
+        match stored {
             Ok(Some(artifact)) => {
                 let buf = collect_storage_stream(artifact.stream).await?;
                 return Ok(HttpResponse::Ok().content_type(ct).body(buf));
@@ -142,6 +150,40 @@ async fn repo_get(
 
     let pkg = PackageId::new(registry, "repo", "_").with_artifact(path);
     proxy_stream(svc, pkg, identity, Action::ReleasesRead, Some(ct)).await
+}
+
+/// RFC 0054 §6.2: a miss on a pre-move path `packages/<epoch>-<rest>.rpm` is
+/// answered from `packages/<epoch>/<rest>.rpm` when that package's sidecar
+/// exists, for a client holding repodata from before the migration. Any other
+/// path reads nothing.
+///
+/// shortcut: served for one release after the migration (RFC 0054 §13); remove
+/// it in the next one, once `batlehub_rpm_epoch_legacy_objects` reads 0 in both states.
+async fn rpm_legacy_read(
+    storage: &dyn batlehub_core::ports::StorageBackend,
+    registry: &str,
+    path: &str,
+) -> Result<Option<batlehub_core::ports::StoredArtifact>, batlehub_core::error::CoreError> {
+    let Some(moved) = path
+        .strip_prefix("packages/")
+        .and_then(|p| p.strip_suffix(".rpm"))
+        .filter(|stem| !stem.contains('/'))
+        .and_then(batlehub_adapters::repo::rpm::legacy_to_storage_path)
+    else {
+        return Ok(None);
+    };
+    if !storage
+        .exists(&publish::rpm_sidecar_key(registry, &moved))
+        .await?
+    {
+        return Ok(None);
+    }
+    storage
+        .retrieve(&repo_storage_key(
+            registry,
+            &format!("packages/{moved}.rpm"),
+        ))
+        .await
 }
 
 /// Serve a file from a Debian APT repository (`/proxy/{registry}/deb/{path}`).

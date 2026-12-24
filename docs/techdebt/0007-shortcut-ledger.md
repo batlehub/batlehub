@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Open: H1–H3, M1 (listings), M2, M3, M5, M6 Paid |
+| **Status** | Open: H1–H3, M1 (listings), M2, M3, M4, M5, M6 Paid |
 | **Found** | 2026-11-30, a sweep of every `shortcut:` / `ponytail:` comment on `main` at `248e5a6d` |
 | **Area** | registry clients, OpenPGP, auth middleware, caches, quotas, RPM publish, front office, CLI, UI |
 
@@ -170,9 +170,11 @@ wrongly, but the first name blocks the second.
 migration of the epoch-bearing objects and their sidecars, a one-release read
 fallback on the old key. Needs a short RFC. **Effort** L.
 
-**Designed in [RFC 0054](/rfc/0054-rpm-epoch-storage-path)** (Draft), which
-recommends the epoch as a path segment rather than a `:`, since no field may
-already contain a `/`.
+**Paid** by [RFC 0054](/rfc/0054-rpm-epoch-storage-path): a non-zero epoch
+is its own path segment, `packages/<epoch>/<nevra>.rpm`, which no name can
+reach since no field may contain a `/`; a background migration moves the
+legacy objects, and their old path is served for one release. Test:
+`crates/web/tests/rpm_epoch.rs`.
 
 ### M5. Duplicate fills
 
@@ -237,5 +239,4 @@ which had the same read-whole-then-cap, use it.
 
 ## Order
 
-M4 (RPM storage ids) waits on its RFC, M1b (verdict-summary counts) on the
-`quarantine:read` readable set. Low as the code is next touched.
+M1b (verdict-summary counts) waits on the `quarantine:read` readable set. Low as the code is next touched.

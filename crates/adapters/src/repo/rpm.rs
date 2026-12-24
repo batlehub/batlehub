@@ -67,39 +67,53 @@ impl RpmPackage {
         )
     }
 
-    /// Storage-unique identifier for the package file and its sidecar.
+    /// Path of the package below `packages/` and of its sidecar below
+    /// `_index/rpm/`, without extension (RFC 0054 §4.2).
     ///
-    /// Standard RPM filenames omit the epoch, so two builds that share a
-    /// name-version-release-arch but differ in `Epoch` would map to the same
-    /// storage key and silently overwrite each other (and corrupt repodata).
-    /// We disambiguate by prefixing the epoch when it is non-zero; the resulting
-    /// href is still served verbatim from `<location>` in `primary.xml`, so DNF
-    /// resolves it correctly.
-    pub fn storage_id(&self) -> String {
+    /// Standard RPM file names omit the epoch, so a non-zero one gets its own
+    /// directory: `(389, ds-base)` is `389/ds-base-…`. [`check_coordinate`]
+    /// refuses a `/` in every other field, so no name reaches that segment and
+    /// no two `(epoch, NEVRA)` pairs share a file.
+    pub fn storage_path(&self) -> String {
         if self.epoch == 0 {
             self.nevra()
         } else {
-            format!(
-                "{}-{}-{}-{}.{}",
-                self.epoch, self.name, self.version, self.release, self.arch
-            )
+            format!("{}/{}", self.epoch, self.nevra())
         }
     }
+
+    /// Where a non-zero epoch was stored before RFC 0054: `<epoch>-<nevra>`,
+    /// which `(0, <epoch>-<name>)` shares. Read by the migration and by a
+    /// publish of an object not yet moved (rule 6), never written anew.
+    pub fn legacy_storage_id(&self) -> String {
+        format!("{}-{}", self.epoch, self.nevra())
+    }
+}
+
+/// The epoch-segment path a legacy id `<epoch>-<rest>` would have been moved
+/// to, `<epoch>/<rest>`, when `stem` has that shape: a non-zero `u32` without
+/// leading zero, a `-`, then one valid path segment. `None` for anything else,
+/// so the legacy read and the migration never rewrite an arbitrary path.
+pub fn legacy_to_storage_path(stem: &str) -> Option<String> {
+    let (digits, rest) = stem.split_once('-')?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let epoch: u32 = digits.parse().ok()?;
+    batlehub_core::services::validate_path_segment("package", rest).ok()?;
+    Some(format!("{epoch}/{rest}"))
 }
 
 /// The publish-time edge checks on the identifying header fields.
 ///
-/// [`RpmPackage::storage_id`] is the stored file name and the sidecar key, and
+/// [`RpmPackage::storage_path`] is the stored file name and the sidecar key, and
 /// it is one NEVRA only if it splits back from the right: an architecture has
 /// no `.` or `-`, and rpmbuild already refuses a `-` in a version or release —
 /// a hand-built header did not, and `(a, 1-2, 3)` was `(a-1, 2, 3)`'s file.
 /// Each field is one path segment, and none carries a control character, which
 /// XML 1.0 cannot represent: one such name made `primary.xml` unparseable for
-/// every package in the repository.
-///
-/// What this cannot see is the epoch: `storage_id` prefixes a non-zero one, so
-/// `(epoch 389, ds-base)` and `(epoch 0, 389-ds-base)` — a real Fedora name —
-/// are one file. The handler refuses that against the stored sidecar.
+/// every package in the repository. Refusing `/` is also what keeps the
+/// epoch's own path segment out of reach of a name (RFC 0054 §5.1).
 pub fn check_coordinate(pkg: &RpmPackage) -> Result<(), CoreError> {
     use batlehub_core::services::validate_path_segment;
     for (kind, value) in [
@@ -475,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn check_coordinate_refuses_what_storage_id_cannot_split_back() {
+    fn check_coordinate_refuses_what_storage_path_cannot_split_back() {
         let ok = super::RpmPackage {
             name: "389-ds-base".into(),
             version: "2.4".into(),
@@ -618,13 +632,50 @@ mod tests {
     }
 
     #[test]
-    fn storage_id_includes_epoch_only_when_nonzero() {
+    fn storage_path_puts_a_nonzero_epoch_in_its_own_segment() {
         let mut p = sample();
-        assert_eq!(p.storage_id(), "hello-1.0-1.x86_64");
+        assert_eq!(p.storage_path(), "hello-1.0-1.x86_64");
         p.epoch = 2;
-        // Epoch-distinct builds get a distinct storage id (no overwrite).
-        assert_eq!(p.storage_id(), "2-hello-1.0-1.x86_64");
-        assert_ne!(p.storage_id(), sample().storage_id());
+        assert_eq!(p.storage_path(), "2/hello-1.0-1.x86_64");
+        assert_eq!(p.legacy_storage_id(), "2-hello-1.0-1.x86_64");
+        // The RFC 0054 collision: `(389, ds-base)` and `(0, 389-ds-base)`.
+        let a = RpmPackage {
+            name: "ds-base".into(),
+            epoch: 389,
+            ..sample()
+        };
+        let b = RpmPackage {
+            name: "389-ds-base".into(),
+            ..sample()
+        };
+        assert_ne!(a.storage_path(), b.storage_path());
+        assert_eq!(a.legacy_storage_id(), b.storage_path());
+    }
+
+    #[test]
+    fn legacy_to_storage_path_takes_only_its_own_shape() {
+        assert_eq!(
+            legacy_to_storage_path("389-ds-base-2.4-1.x86_64").as_deref(),
+            Some("389/ds-base-2.4-1.x86_64")
+        );
+        assert_eq!(
+            legacy_to_storage_path("4294967295-x").as_deref(),
+            Some("4294967295/x")
+        );
+        for stem in [
+            "hello-1.0-1.x86_64",
+            "0-x",
+            "01-x",
+            "-x",
+            "4294967296-x",
+            "12345678901-x",
+            "3-",
+            "3-..",
+            "3-a/b",
+            "3",
+        ] {
+            assert_eq!(legacy_to_storage_path(stem), None, "{stem}");
+        }
     }
 
     #[test]

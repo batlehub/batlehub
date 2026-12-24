@@ -63,6 +63,7 @@
 # are the twenty-two public registries in `config.closed-world.toml`.
 # Environment knobs: DATABASE_URL (required), HEAVY_PORT (8155), HEAVY_TAP_PORT
 # (8156), HEAVY_TF_TAP_PORT (8157, the TLS tap the Terraform phase needs),
+# HEAVY_CW_UPGRADE_PORT (8159, v1.11.0 then the build under test, dnf_upgrade),
 # COVERAGE, and one `HEAVY_CW_*` pin per client the suite resolves for itself —
 # declared together below, so the version a phase asserts against is in one
 # place rather than in twenty-two.
@@ -81,7 +82,7 @@ heavy_need python3 "python3 (the wire tap)"
 # `go` in a minute than by `jbplugin` after a 1.5 GB download.
 PHASES=(go node python java ruby dotnet php conda terraform mise
         mise-versions godist mise-java mise-core mise-http mise-backends mise-bootstrap nvm sdkman ovsx helm apt forgejo gitlab jbr vscode jbplugin
-        dnf pacman ansible devfile allowlist caffeine git huggingface)
+        dnf dnf_local dnf_upgrade pacman ansible devfile allowlist caffeine git huggingface)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -240,6 +241,7 @@ HELM_REG="helm-$HEAVY_RUN"
 HELM_CHARTS_REG="charts-$HEAVY_RUN"
 DEB_REG="deb-$HEAVY_RUN"
 RPM_REG="rpm-$HEAVY_RUN"
+RPM_LOCAL_REG="rpm-local-$HEAVY_RUN"
 PACMAN_REG="pacman-$HEAVY_RUN"
 GALAXY_REG="galaxy-$HEAVY_RUN"
 DEVFILE_REG="devfile-$HEAVY_RUN"
@@ -4621,6 +4623,346 @@ print('CLOSED-WORLD-RAN', sorted(os.listdir(p)))" \
     || { tail -n 20 "$out" >&2; heavy_fail "huggingface: the snapshot lacks config.json or vocab.txt"; }
 
   heavy_log "CLOSED-WORLD-HUGGINGFACE-OK ($repo at $sha, through this instance only)"
+}
+
+# RFC 0054 §6.P: a `local` rpm registry, two packages published through the
+# CLI whose files were one before the epoch had its own path segment —
+# `ds-base` at epoch 389 and `389-ds-base` at epoch 0 — then both installed by
+# dnf 4 with egress denied. The fixtures are built with `rpmbuild` in the same
+# image *before* the world closes, the way the client image itself is pulled.
+#
+# Observations 5 and 6 are `phase_dnf_upgrade`'s; 7 and 8 run in
+# `tests/interop/verify.sh`.
+# cw_rpm_fixtures <dir> <out> — build the RFC 0054 fixtures in $RPM_IMAGE:
+# `ds-base` at epoch 389, `389-ds-base` at epoch 0, and `slash.rpm`, whose
+# name is `qq/zz`.
+cw_rpm_fixtures() {
+  local dir="$1" out="$2" build
+  mkdir -p "$dir/specs"
+  # `qqxzz` becomes `qq/zz` in the built header below (same length, so the
+  # header's bookkeeping holds): rpmbuild refuses a `/` in a name, a
+  # hand-edited upload does not.
+  local name epoch
+  for name in ds-base:389 389-ds-base:0 qqxzz:0; do
+    epoch="${name#*:}"; name="${name%%:*}"
+    {
+      printf 'Name: %s\nVersion: 1.0\nRelease: 1\n' "$name"
+      [[ "$epoch" == 0 ]] || printf 'Epoch: %s\n' "$epoch"
+      printf 'Summary: RFC 0054 fixture\nLicense: MIT\nBuildArch: noarch\n'
+      printf '%%description\nRFC 0054 fixture %s\n' "$name"
+      printf '%%install\nmkdir -p %%{buildroot}/usr/share/%s\n' "$name"
+      printf 'echo %s >%%{buildroot}/usr/share/%s/marker\n' "$name" "$name"
+      printf '%%files\n/usr/share/%s/marker\n' "$name"
+    } >"$dir/specs/$name.spec"
+  done
+  build='set -eu
+dnf -y -q install rpm-build >/dev/null
+for spec in /work/specs/*.spec; do
+  rpmbuild -bb --define "_topdir /work/rpmbuild" "$spec" >/dev/null
+done
+ls /work/rpmbuild/RPMS/noarch'
+  heavy_log "Building the RFC 0054 fixtures with rpmbuild (before the world closes)"
+  "${CW_ENGINE[@]}" run --rm --network host -v "$dir:/work:Z" "$RPM_IMAGE" \
+    bash -c "$build" >"$out.build" 2>&1 \
+    || { cat "$out.build" >&2; heavy_fail "rpm fixtures: rpmbuild failed"; }
+  local rpms="$dir/rpmbuild/RPMS/noarch"
+  python3 - "$rpms/qqxzz-1.0-1.noarch.rpm" "$dir/slash.rpm" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+assert b"qqxzz" in data
+open(sys.argv[2], "wb").write(data.replace(b"qqxzz", b"qq/zz"))
+PY
+
+}
+
+phase_dnf_local() {
+  if [[ "${HEAVY_CW_SKIP_RPM:-0}" == "1" ]]; then
+    heavy_log "CLOSED-WORLD-DNF-LOCAL-SKIPPED (HEAVY_CW_SKIP_RPM=1 — the rpm row is NOT measured)"
+    return 0
+  fi
+  heavy_container_engine
+  local out dir base denv script rpms
+  out="$(cw_out dnf_local)"
+  dir="$HEAVY_WORK/dnf_local"
+  base="$HEAVY_TAP_BASE/proxy/$RPM_LOCAL_REG/rpm"
+  mapfile -t denv < <(cw_container_deny)
+
+  heavy_log "Pulling $RPM_IMAGE (the client, before the world closes)"
+  "${CW_ENGINE[@]}" pull "$RPM_IMAGE" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_local: could not pull $RPM_IMAGE"; }
+
+  cw_rpm_fixtures "$dir" "$out"
+  rpms="$dir/rpmbuild/RPMS/noarch"
+
+  # Observation 1: both publish; before RFC 0054 the second answered 409.
+  local f
+  for f in ds-base-1.0-1.noarch.rpm 389-ds-base-1.0-1.noarch.rpm; do
+    heavy_cli "$ADMIN_TOKEN" publish "$rpms/$f" --registry "$RPM_LOCAL_REG"
+    [[ "$HEAVY_CLI_CODE" == 0 ]] \
+      || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: publishing $f failed"; }
+  done
+  # Observation 4: a `/` in a name is refused, and nothing lands in the
+  # segment the epoch uses.
+  heavy_mark rpm_slash_refusal
+  heavy_cli "$ADMIN_TOKEN" publish "$dir/slash.rpm" --registry "$RPM_LOCAL_REG"
+  [[ "$HEAVY_CLI_CODE" != 0 ]] \
+    || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "dnf_local: a name with '/' was published"; }
+  heavy_wire_re_after rpm_slash_refusal "PUT /proxy/$RPM_LOCAL_REG/rpm/upload -> 400" \
+    "dnf_local: a name with '/' was not refused 400"
+  heavy_client_must_say "$HEAVY_CLI_OUT" "must not contain '/'" \
+    "dnf_local: the 400 for a name with '/' does not say why"
+  local status
+  status="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$base/packages/qq/zz-1.0-1.noarch.rpm")"
+  [[ "$status" == 404 ]] \
+    || heavy_fail "dnf_local: packages/qq/zz-… answered $status, not 404"
+
+  # `--disablerepo='*'` keeps the image's own repositories out of the resolve.
+  script="$(cat <<'SH'
+set -eu
+base="$1"; probe="$2"; code_fmt="$3"
+command -v curl >/dev/null 2>&1 || { echo "no curl in the image: the egress control cannot be run" >&2; exit 96; }
+probe_status="$(curl -sS --max-time 20 -w "$code_fmt" -o /tmp/egress.body "$probe")" || probe_status=unreachable
+case "$probe_status" in
+  403) grep -q "closed world" /tmp/egress.body || { echo "the container got a 403 from something other than the closed-world proxy" >&2; exit 98; } ;;
+  unreachable) ;;
+  *) echo "the container reached $probe ($probe_status) — the world is not closed in here" >&2; exit 98 ;;
+esac
+cat >/etc/yum.repos.d/closed-world-local.repo <<EOF
+[closed-world-local]
+name=closed-world-local
+baseurl=$base
+enabled=1
+gpgcheck=0
+EOF
+dnf -y --disablerepo='*' --enablerepo=closed-world-local \
+    --setopt=install_weak_deps=False install ds-base 389-ds-base
+echo "CLOSED-WORLD-RAN $(rpm -q --qf '%{EPOCH}:%{NAME} ' ds-base 389-ds-base)"
+SH
+)"
+
+  # Observations 2 and 3: dnf installs both, each from its own file.
+  heavy_mark dnf_local
+  heavy_log "dnf install ds-base 389-ds-base inside $RPM_IMAGE, with egress denied"
+  "${CW_ENGINE[@]}" run --rm --network host "${denv[@]}" "$RPM_IMAGE" \
+    bash -c "$script" _ "$base" \
+    "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/repodata/repomd.xml" \
+    "$HTTP_CODE_FMT" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_local: the install failed inside the closed world"; }
+
+  heavy_wire_re_after dnf_local "GET /proxy/$RPM_LOCAL_REG/rpm/packages/389/ds-base-1[.]0-1[.]noarch[.]rpm -> 200" \
+    "ds-base was not fetched from its epoch segment"
+  heavy_wire_re_after dnf_local "GET /proxy/$RPM_LOCAL_REG/rpm/packages/389-ds-base-1[.]0-1[.]noarch[.]rpm -> 200" \
+    "389-ds-base was not fetched from its own file"
+  cw_ran dnf_local "$out" "389:ds-base (none):389-ds-base"
+  heavy_log "CLOSED-WORLD-DNF-LOCAL-OK (both NEVRAs that shared a file installed from this instance)"
+}
+
+# ── dnf_upgrade: RFC 0054 §6.P observations 5 and 6 ──────────────────────────
+#
+# The legacy objects are written the way production has them, by the previous
+# release: the v1.11.0 image publishes `(389, ds-base)` at
+# `packages/389-ds-base-….rpm`, then the build under test starts on the same
+# storage and database. Its own config, its own port and a fresh database:
+# v1.11.0 cannot parse the full closed-world config (kinds added since), and
+# the main server's database is already past it.
+#
+# The first pass runs as the server starts, so the window "before the pass"
+# of observation 6 is made by holding the migration's advisory lock from a
+# psql session: `lead_once` is a try-lock and skips the pass. Observation 5's
+# stale client keeps its metadata with `metadata_expire=-1` rather than
+# `--cacheonly`, which would also refuse to download the package and fail on
+# that instead of the checksum.
+phase_dnf_upgrade() {
+  if [[ "${HEAVY_CW_SKIP_RPM:-0}" == "1" ]]; then
+    heavy_log "CLOSED-WORLD-DNF-UPGRADE-SKIPPED (HEAVY_CW_SKIP_RPM=1 — the rpm row is NOT measured)"
+    return 0
+  fi
+  heavy_container_engine
+  local out dir port base reg storage cache db url query rpms status body cfg denv
+  local old_image="${HEAVY_CW_OLD_IMAGE:-ghcr.io/batlehub/batlehub:1.11.0}"
+  local pg_image="${HEAVY_CW_PG_IMAGE:-docker.io/library/postgres:17-alpine}"
+  local lock_key=364687130624 # RPM_EPOCH_MIGRATION_LEADER_KEY, 0x0054_e90c_0000
+  # Fixed names: a failed run's leftovers are removed by the next one.
+  local old="bh-cw-v1110" lock="bh-cw-rpm-lock"
+  out="$(cw_out dnf_upgrade)"
+  dir="$HEAVY_WORK/dnf_upgrade"
+  port="${HEAVY_CW_UPGRADE_PORT:-8159}"
+  reg="rpm-upgrade-$HEAVY_RUN"
+  base="http://127.0.0.1:$port/proxy/$reg/rpm"
+  storage="$dir/storage"
+  cache="$dir/dnfcache"
+  cfg="$dir/config.toml"
+  mkdir -p "$storage" "$cache"
+  mapfile -t denv < <(cw_container_deny)
+
+  local image
+  for image in "$RPM_IMAGE" "$old_image" "$pg_image"; do
+    heavy_log "Pulling $image (before the world closes)"
+    "${CW_ENGINE[@]}" pull "$image" >"$out" 2>&1 \
+      || { cat "$out" >&2; heavy_fail "dnf_upgrade: could not pull $image"; }
+  done
+  cw_rpm_fixtures "$dir" "$out"
+  rpms="$dir/rpmbuild/RPMS/noarch"
+
+  psql_in() { "${CW_ENGINE[@]}" run --rm --network host "$pg_image" psql "$@"; }
+  query=""
+  url="$DATABASE_URL"
+  [[ "$url" == *\?* ]] && { query="?${url#*\?}"; url="${url%%\?*}"; }
+  db="rpm_upgrade_${HEAVY_RUN//[^a-zA-Z0-9]/_}"
+  psql_in "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" \
+    -c "CREATE DATABASE $db" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_upgrade: could not create database $db"; }
+  url="${url%/*}/$db$query"
+
+  # Keys v1.11.0 knows: no `source:read`, which came with RFC 0056.
+  cat >"$cfg" <<EOF
+[server]
+host = "127.0.0.1"
+port = $port
+roles = ["proxy"]
+
+[database]
+type = "postgresql"
+url = "\${DATABASE_URL}"
+# The pass holds one connection under its lock and the storage router takes
+# more for the copy, while the start-up rollups take theirs: 5 starved it.
+max_connections = 10
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "$ADMIN_TOKEN"
+role = "admin"
+user_id = "ci-admin"
+
+[storage]
+type = "filesystem"
+path = "/data"
+
+[[registries]]
+type = "rpm"
+name = "$reg"
+mode = "local"
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list"]
+user = ["releases:read", "releases:list"]
+admin = ["*"]
+EOF
+
+  upload() {
+    status="$(curl -sS -o "$out.body" -w "$HTTP_CODE_FMT" -X PUT \
+      -H "Authorization: Bearer $ADMIN_TOKEN" --data-binary "@$rpms/$1" \
+      "http://127.0.0.1:$port/proxy/$reg/rpm/upload")"
+    body="$(cat "$out.body")"
+  }
+  wait_healthy() {
+    local i
+    for i in $(seq 1 60); do
+      curl -sf "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0
+      sleep 2
+    done
+    return 1
+  }
+  # $1: the steps, run in $RPM_IMAGE against a dnf cache that outlives it.
+  stale_client() {
+    "${CW_ENGINE[@]}" run --rm --network host "${denv[@]}" -v "$cache:/var/cache/dnf:Z" \
+      "$RPM_IMAGE" bash -c "cat >/etc/yum.repos.d/up.repo <<REPO
+[up]
+name=up
+baseurl=$base
+enabled=1
+gpgcheck=0
+metadata_expire=-1
+REPO
+$1"
+  }
+  local log2="$HEAVY_WORK/server2.log"
+
+  # v1.11.0 writes the legacy object.
+  "${CW_ENGINE[@]}" rm -f "$old" "$lock" >/dev/null 2>&1 || true
+  heavy_log "Starting v1.11.0 ($old_image) on $port"
+  "${CW_ENGINE[@]}" run -d --name "$old" --network host --user 0:0 \
+    -e "DATABASE_URL=$url" -v "$storage:/data:Z" -v "$cfg:/etc/batlehub/config.toml:ro,Z" \
+    "$old_image" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_upgrade: v1.11.0 did not start"; }
+  wait_healthy || { "${CW_ENGINE[@]}" logs "$old" >&2; heavy_fail "dnf_upgrade: v1.11.0 never answered /healthz"; }
+  upload ds-base-1.0-1.noarch.rpm
+  [[ "$status" == 201 ]] || heavy_fail "dnf_upgrade: v1.11.0 answered $status to ds-base: $body"
+  status="$(curl -sS -o /dev/null -w "$HTTP_CODE_FMT" "$base/packages/389-ds-base-1.0-1.noarch.rpm")"
+  [[ "$status" == 200 ]] || heavy_fail "dnf_upgrade: v1.11.0 did not store ds-base at its legacy path ($status)"
+
+  # Observation 5, first half: a client caches v1.11.0's metadata.
+  stale_client "dnf -y --disablerepo='*' --enablerepo=up makecache" >"$out.makecache" 2>&1 \
+    || { cat "$out.makecache" >&2; heavy_fail "dnf_upgrade: makecache against v1.11.0 failed"; }
+  "${CW_ENGINE[@]}" rm -f "$old" >/dev/null 2>&1 || true
+
+  # Observation 6, before the pass: the lock held, the build under test starts.
+  "${CW_ENGINE[@]}" run -d --name "$lock" --network host -e PGAPPNAME="$lock" "$pg_image" \
+    psql "$url" -c "SELECT pg_advisory_lock($lock_key)" -c "SELECT pg_sleep(3600)" >/dev/null
+  local i held=""
+  for i in $(seq 1 30); do
+    [[ "$(psql_in "$url" -tAc "SELECT pg_try_advisory_lock($lock_key)" 2>/dev/null)" == f ]] && { held=1; break; }
+    sleep 1
+  done
+  [[ -n "$held" ]] || heavy_fail "dnf_upgrade: the psql session never took the migration lock"
+  DATABASE_URL="$url" heavy_start_second_server "$cfg" "$port" "$storage"
+  upload 389-ds-base-1.0-1.noarch.rpm
+  [[ "$status" == 409 && "$body" == *"it moves within 15 minutes of the upgrade, retry then"* ]] \
+    || heavy_fail "dnf_upgrade: before the pass, 389-ds-base answered $status, not the §4.5 409: $body"
+  ! grep -q "rpm epoch migration: $reg: done" "$log2" \
+    || heavy_fail "dnf_upgrade: the pass ran while its lock was held"
+  heavy_stop_second_server
+  # `docker rm -f` kills psql without closing its session, which keeps the lock.
+  "${CW_ENGINE[@]}" rm -f "$lock" >/dev/null 2>&1 || true
+  psql_in "$url" -tAc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '$lock'" \
+    >/dev/null 2>&1 || true
+
+  # Observation 6, the pass: it runs at start, moves the object and says so.
+  DATABASE_URL="$url" heavy_start_second_server "$cfg" "$port" "$storage"
+  for i in $(seq 1 60); do
+    grep -q "rpm epoch migration: $reg: done, moved 1" "$log2" && break
+    sleep 1
+    [[ "$i" == 60 ]] && { tail -40 "$log2" >&2; heavy_fail "dnf_upgrade: no 'done, moved 1' line within 60 s"; }
+  done
+  curl -sS "$base/repodata/primary.xml.gz" | gzip -dc >"$out.primary" \
+    || heavy_fail "dnf_upgrade: could not read primary.xml"
+  [[ "$(grep -c '<location href="packages/389/ds-base-1.0-1.noarch.rpm"/>' "$out.primary")" == 1 \
+     && "$(grep -c '<name>ds-base</name>' "$out.primary")" == 1 ]] \
+    || { cat "$out.primary" >&2; heavy_fail "dnf_upgrade: primary.xml does not list ds-base once at packages/389/"; }
+  upload 389-ds-base-1.0-1.noarch.rpm
+  [[ "$status" == 201 ]] || heavy_fail "dnf_upgrade: after the pass, 389-ds-base answered $status: $body"
+
+  # Observation 5, second half: the stale metadata sends ds-base's request to
+  # the file 389-ds-base now owns; dnf refuses it, then a refresh installs.
+  stale_client "dnf -y --disablerepo='*' --enablerepo=up install ds-base; echo \"STALE-EXIT \$?\"" \
+    >"$out.stale" 2>&1 || true
+  grep -q '^STALE-EXIT 0$' "$out.stale" \
+    && { cat "$out.stale" >&2; heavy_fail "dnf_upgrade: dnf installed ds-base from stale metadata"; }
+  grep -q '^STALE-EXIT ' "$out.stale" \
+    || { cat "$out.stale" >&2; heavy_fail "dnf_upgrade: the stale client did not run"; }
+  heavy_client_must_say "$out.stale" "checksum doesn't match|incorrect checksum" \
+    "dnf_upgrade: the stale client failed, but not on the checksum"
+  heavy_log "dnf on stale metadata (RFC 0054 §6.P obs. 5):"
+  grep -iE 'checksum' "$out.stale" | sed 's/^/  /'
+  stale_client "set -e
+dnf clean metadata
+dnf -y --disablerepo='*' --enablerepo=up makecache
+dnf -y --disablerepo='*' --enablerepo=up install ds-base
+echo \"CLOSED-WORLD-RAN \$(rpm -q --qf '%{EPOCH}:%{NAME}' ds-base)\"" >"$out" 2>&1 \
+    || { cat "$out" >&2; heavy_fail "dnf_upgrade: after a metadata refresh, ds-base did not install"; }
+  cw_ran dnf_upgrade "$out" "389:ds-base"
+  heavy_stop_second_server
+
+  # Observation 6, the next pass: nothing left, nothing logged.
+  DATABASE_URL="$url" heavy_start_second_server "$cfg" "$port" "$storage"
+  sleep 10
+  ! grep -q "rpm epoch migration: $reg:" "$log2" \
+    || { grep "rpm epoch migration" "$log2" >&2; heavy_fail "dnf_upgrade: the next pass logged something"; }
+  heavy_stop_second_server
+  psql_in "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null 2>&1 || true
+  heavy_log "CLOSED-WORLD-DNF-UPGRADE-OK (v1.11.0's legacy object moved; a stale client refused, a refreshed one installed)"
 }
 
 for phase in "${WANTED[@]}"; do
