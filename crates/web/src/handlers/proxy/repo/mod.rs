@@ -26,6 +26,7 @@ use batlehub_core::entities::Action;
 pub mod apk;
 pub mod publish;
 pub mod rpm_migration;
+pub mod rpm_set_aside;
 
 /// Storage key for a file in a locally-hosted deb/rpm repository.
 pub fn repo_storage_key(registry: &str, path: &str) -> String {

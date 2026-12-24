@@ -115,6 +115,7 @@ POST /api/v1/admin/registries/{registry}/retention	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/retention-pin	skip: no arm yet
 GET /api/v1/admin/registries/{registry}/signing-keys/{namespace}	skip: no arm yet
 PUT /api/v1/admin/registries/{registry}/signing-keys/{namespace}	skip: no arm yet
+DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}	skip: an operator repair, once per object set aside
 DELETE /api/v1/admin/registries/{registry}/signing-keys/{namespace}/{key_id}	skip: no arm yet
 GET /api/v1/admin/registries/{registry}/tombstones	skip: no arm yet
 POST /api/v1/admin/registries/{registry}/tombstones/compact	skip: no arm yet

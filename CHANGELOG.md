@@ -50,11 +50,17 @@ stored objects in the background, at start and every 15 minutes, and log
 publish that shares an old file name answers `409`, retry after the `done`
 line. Watch `batlehub_rpm_epoch_legacy_objects{state="pending"|"held"}`: the
 old path is served for this release only, so both must read 0 before the next
-upgrade. An object reported `held` has no removal route yet (TD-0011); the
-rpm registry page gives the remedy for each warning.
+upgrade. An object reported `held` is removed with
+`batlehub-cli rpm-set-aside delete <id> -r <registry>`; the rpm registry page
+gives the remedy for each warning.
 
 ### Added
 
+- **rpm: remove a pair the epoch migration set aside** (TD-0011).
+  `DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}` and
+  `batlehub-cli rpm-set-aside delete`, `releases:delete` at the instance
+  tier; refused for a package the registry serves or one the migration still
+  moves.
 - **Organisations** (RFC 0015-bis). An organisation owns namespaces on local and
   hybrid registries, across registries, and has members — users and
   identity-provider groups — with an `owner`, `maintainer` or `member` role

@@ -232,6 +232,7 @@ async fn run(cli: Cli, format: Format) -> Result<()> {
         Command::Exposure { cmd } => groups::run(Group::Exposure(cmd), &client, json).await?,
         Command::Bundle { cmd } => groups::run(Group::Bundle(cmd), &client, json).await?,
         Command::AirGap { cmd } => groups::run(Group::AirGap(cmd), &client, json).await?,
+        Command::RpmSetAside { cmd } => groups::run(Group::RpmSetAside(cmd), &client, json).await?,
         Command::Flag { cmd } => groups::run(Group::Flag(cmd), &client, json).await?,
         Command::Gdpr { cmd } => groups::run(Group::Gdpr(cmd), &client, json).await?,
         Command::Sbom { cmd } => groups::run(Group::Sbom(cmd), &client, json).await?,

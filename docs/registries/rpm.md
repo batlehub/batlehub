@@ -62,16 +62,16 @@ Before this layout, an epoch-bearing package was stored as `packages/<epoch>-<na
 
 The gauge `batlehub_rpm_epoch_legacy_objects{registry,state}` counts the objects still at the old layout: `state="pending"` for those a later pass moves, `state="held"` for those set aside. Check both read 0 before upgrading to the release that stops serving the old path.
 
-An object set aside is a pair of storage keys under the registry's local prefix (`local:<registry>/`): the file `packages/<epoch>-<nevra>.rpm` and its record `_index/rpm/<epoch>-<nevra>.json`. No route removes them yet ([TD-0011](/techdebt/0011-no-removal-for-local-repo-objects)), and they cannot be deleted in the bucket: the storage router keeps them as database rows over content-addressed blobs other keys may share. Where the remedy below is a republish, publish the same NEVRA again on a registry that allows an overwrite; the next pass moves it. Warnings, after `rpm epoch migration: <registry>:`:
+An object set aside is a pair of storage keys under the registry's local prefix (`local:<registry>/`): the file `packages/<epoch>-<nevra>.rpm` and its record `_index/rpm/<epoch>-<nevra>.json`. Do not delete them in the bucket: the storage router keeps them as database rows over content-addressed blobs other keys may share. Remove a pair with `batlehub-cli rpm-set-aside delete <id> -r <registry>` (`DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}`, `releases:delete` at the instance tier), where `<id>` is the record's path below `_index/rpm/` without `.json`: it deletes the file, then the record, then regenerates `repodata/`, and refuses a package the registry serves or one the migration still moves. Where the remedy below is a republish, publish the same NEVRA again on a registry that allows an overwrite; the next pass moves it. Warnings, after `rpm epoch migration: <registry>:`:
 
 | Log line | Remedy |
 | --- | --- |
-| `<record> fails check_coordinate (…); left in place` | a name stored before v1.7.0, which the server now refuses: publish the package under a name without `/`; the pair waits on [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects) |
-| `<record> is unreadable (…); left in place` | a record that is not JSON, damaged or written by hand: it waits on TD-0011 |
+| `<record> fails check_coordinate (…); left in place` | a name stored before v1.7.0, which the server now refuses: publish the package under a name without `/`, then remove the pair |
+| `<record> is unreadable (…); left in place` | a record that is not JSON, damaged or written by hand: remove the pair |
 | `the file of <nevra> hashes to <sha>, its record says <sha>; left in place` | a file overwritten without its record (a failed overwrite before the upgrade): republish the version |
-| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | a record edited or copied by hand: publish the package again; the pair waits on TD-0011 |
-| `<nevra> is held at both paths with different checksums (…); the new path is kept` | an older replica's publish during a rolling upgrade: compare both with the build's checksum; if the old one is right, republish it; otherwise the old pair waits on TD-0011 |
-| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | a record edited by hand at the new path: the wrong pair waits on TD-0011 |
+| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | a record edited or copied by hand: publish the package again, then remove the pair |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | an older replica's publish during a rolling upgrade: compare both with the build's checksum; if the old one is right, republish it; otherwise remove the old pair |
+| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | a record edited by hand at the new path: remove the wrong pair |
 | `<record> has no blob; left in place` | a file lost outside the migration: publish the version again, and the next pass moves it |
 | `<record>: <error>; retried next pass` | a storage error on that object (permissions, archive tier, space); the others still move. Fix the storage, nothing else to do |
 | `<record>: the copy took longer than 3600s; retried next pass` | a copy wedged outside its read, which reads nothing for 60 s fails on its own; the others still move |

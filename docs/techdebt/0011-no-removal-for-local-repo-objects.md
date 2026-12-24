@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Open |
+| **Status** | Paid for rpm (PR #516); open for deb, apk and pacman |
 | **Found** | 2026-12-21, by the review of PR #510 ([RFC 0054](/rfc/0054-rpm-epoch-storage-path) §6.3) |
 | **Area** | `crates/web/src/handlers/proxy/repo/` (the deb, rpm, apk and pacman layouts) |
 
@@ -31,3 +31,24 @@ An admin route (and `batlehub-cli` command) that deletes one repo-layout
 package through the storage router, file then record, and ends with the
 kind's repodata regeneration (`regenerate_until_settled`). The rpm registry
 page and the rule-5 `409` then point at it.
+
+## What was paid
+
+For rpm, the case this entry was found on:
+`DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}` and
+`batlehub-cli rpm-set-aside delete` (`rpm_set_aside.rs`). It deletes a
+pair only when the migration would set it aside: an unreadable record, a name
+`check_coordinate` refuses, a record naming another package than its path, or
+a legacy object `movable` refuses. A package the registry serves, or a
+legacy object a later pass moves, is a `409`. It deletes through the storage
+router, file then record, then regenerates `repodata/`, and records a
+`delete` audit event. The verb is `releases:delete` at the instance tier, as
+`bulk_delete`: `role:user` holds it on the registry tier for its own packages,
+and this route checks no owner.
+
+## What is still owed
+
+A general removal of a deb, apk or pacman package, or of an rpm the registry
+serves. These kinds write no version row, so a removal records no tombstone,
+and [RFC 0016](/rfc/0016-retention-and-the-permanence-of-a-published-name)
+makes a deleted coordinate permanently spent. That needs an RFC first.

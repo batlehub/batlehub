@@ -192,6 +192,7 @@ $ echo $?
 The commands that confirm: `package yank`, `delete` and `unlist`,
 `cache delete`, `cache evict` and `coherence` (not with `--dry-run`),
 `audit purge`, `user block`, `gdpr erase`, `retention apply`,
+`rpm-set-aside delete`,
 `notification delete`, `auth token delete`, and `download` over an existing
 file. `setup apply` and
 `setup remove` keep their own contract: a dry run by default, `--yes` writes.
@@ -1385,6 +1386,19 @@ which is how you check a policy against what it actually does before arming it.
 
 Pinning a single version against retention is
 [`package pin`](#commands-version).
+
+### RPM pairs set aside
+
+```
+batlehub-cli rpm-set-aside delete <id> -r <registry>
+```
+
+Deletes one pair the RFC 0054 epoch migration set aside, and regenerates the
+registry's `repodata/`. `<id>` is the record's path below `_index/rpm/`
+without `.json`, as the migration's warning names it. A package the registry
+serves, or one the migration still moves, is refused. The
+[rpm registry page](/registries/rpm#epoch-bearing-packages) gives when to use
+it. [Destructive](#confirmation).
 
 ### Air gap
 

@@ -5299,6 +5299,65 @@
         ]
       }
     },
+    "/api/v1/admin/registries/{registry}/rpm/set-aside/{id}": {
+      "delete": {
+        "tags": [
+          "back-office"
+        ],
+        "summary": "Remove one RPM pair the epoch migration set aside (RFC 0054, TD-0011).",
+        "description": "`id` is the path below `packages/` without `.rpm`, as the migration's\nwarning names its record (`_index/rpm/<id>.json`). Deletes the file, then\nthe record, then regenerates `repodata/`.",
+        "operationId": "delete_rpm_set_aside",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "path",
+            "description": "Registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Path below `packages/`, without `.rpm`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pair removed; repodata regenerated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedSetAside"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid id"
+          },
+          "403": {
+            "description": "`releases:delete` required"
+          },
+          "404": {
+            "description": "Unknown or non-local rpm registry, or no such pair"
+          },
+          "409": {
+            "description": "The pair is served, or the migration still moves it"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/registries/{registry}/signing-keys/{namespace}": {
       "get": {
         "tags": [
@@ -36467,6 +36526,23 @@
           "file_watcher",
           "admin_request"
         ]
+      },
+      "RemovedSetAside": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The path removed, below `packages/` and without `.rpm`."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the migration had set it aside."
+          }
+        }
       },
       "RescanResponse": {
         "type": "object",

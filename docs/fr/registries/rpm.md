@@ -1,6 +1,6 @@
 ---
 sourcePath: registries/rpm.md
-sourceHash: d40d1b8ab4597ab0
+sourceHash: a21d60c8be7edfd0
 ---
 
 # RPM / YUM (DNF)
@@ -67,7 +67,7 @@ La signature exige une clé OpenPGP Ed25519 sous `[registries.repo_signing]`. Le
 consommateurs la vérifient contre `…/rpm/repodata/repomd.xml.key` avec
 `repo_gpgcheck=1`.
 
-### Paquets avec une epoch
+### Paquets avec une epoch {#epoch-bearing-packages}
 
 Un paquet dont l'`Epoch:` n'est pas nulle est stocké dans son propre
 répertoire, `packages/<epoch>/<nom>-<version>-<release>.<arch>.rpm` ; un
@@ -105,23 +105,28 @@ valent 0 avant de passer à la version qui ne sert plus l'ancien chemin.
 
 Un objet mis de côté est une paire de clés de stockage sous le préfixe local
 du registre (`local:<registre>/`) : le fichier `packages/<epoch>-<nevra>.rpm`
-et son enregistrement `_index/rpm/<epoch>-<nevra>.json`. Aucune route ne les
-retire encore ([TD-0011](/techdebt/0011-no-removal-for-local-repo-objects)),
-et on ne peut pas les supprimer dans le bucket : le routeur de stockage les
-garde comme lignes de base de données au-dessus de blobs adressés par leur
-contenu, que d'autres clés peuvent partager. Quand le remède ci-dessous est
+et son enregistrement `_index/rpm/<epoch>-<nevra>.json`. Ne les supprimez
+pas dans le bucket : le routeur de stockage les garde comme lignes de base de
+données au-dessus de blobs adressés par leur contenu, que d'autres clés
+peuvent partager. Retirez une paire avec
+`batlehub-cli rpm-set-aside delete <id> -r <registre>`
+(`DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}`,
+`releases:delete` au niveau de l'instance), où `<id>` est le chemin de
+l'enregistrement sous `_index/rpm/`, sans `.json` : la commande supprime le
+fichier, puis l'enregistrement, puis régénère `repodata/`, et refuse un paquet
+que le registre sert ou que la migration déplacera encore. Quand le remède ci-dessous est
 une nouvelle publication, publiez le même NEVRA sur un registre qui autorise
 l'écrasement ; le passage suivant le déplace. Avertissements, après
 `rpm epoch migration: <registre>:` :
 
 | Ligne de journal | Remède |
 | --- | --- |
-| `<record> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0, que le serveur refuse désormais : publiez le paquet sous un nom sans `/` ; la paire attend [TD-0011](/techdebt/0011-no-removal-for-local-repo-objects) |
-| `<record> is unreadable (…); left in place` | un enregistrement qui n'est pas du JSON, abîmé ou écrit à la main : il attend TD-0011 |
+| `<record> fails check_coordinate (…); left in place` | un nom stocké avant la v1.7.0, que le serveur refuse désormais : publiez le paquet sous un nom sans `/`, puis retirez la paire |
+| `<record> is unreadable (…); left in place` | un enregistrement qui n'est pas du JSON, abîmé ou écrit à la main : retirez la paire |
 | `the file of <nevra> hashes to <sha>, its record says <sha>; left in place` | un fichier écrasé sans son enregistrement (un écrasement échoué avant la mise à jour) : publiez de nouveau la version |
-| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | un enregistrement modifié ou copié à la main : publiez de nouveau le paquet ; la paire attend TD-0011 |
-| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build ; si l'ancienne est la bonne, publiez-la de nouveau ; sinon l'ancienne paire attend TD-0011 |
-| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | un enregistrement modifié à la main au nouveau chemin : la mauvaise paire attend TD-0011 |
+| `<record> records <nevra> (epoch <n>), not the package its path names; left in place` | un enregistrement modifié ou copié à la main : publiez de nouveau le paquet, puis retirez la paire |
+| `<nevra> is held at both paths with different checksums (…); the new path is kept` | une publication d'un ancien réplica pendant une mise à jour progressive : comparez les deux à la somme de contrôle du build ; si l'ancienne est la bonne, publiez-la de nouveau ; sinon retirez l'ancienne paire |
+| `the new path of <nevra> (epoch <n>) holds <other>; left in place` | un enregistrement modifié à la main au nouveau chemin : retirez la mauvaise paire |
 | `<record> has no blob; left in place` | un fichier perdu hors de la migration : publiez de nouveau la version, le passage suivant la déplace |
 | `<record>: <error>; retried next pass` | une erreur de stockage sur cet objet (droits, classe d'archivage, espace) ; les autres se déplacent quand même. Réparez le stockage, rien d'autre à faire |
 | `<record>: the copy took longer than 3600s; retried next pass` | une copie bloquée hors de sa lecture ; une lecture sans octet pendant 60 s échoue d'elle-même ; les autres objets se déplacent quand même |
