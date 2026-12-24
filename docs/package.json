@@ -12,7 +12,7 @@
   },
   "devDependencies": {
     "axe-core": "4.14.1",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.3.0",
     "mermaid": "^12.4.1",
     "puppeteer-core": "26.0.0",
     "vitepress": "^1.6.4",
