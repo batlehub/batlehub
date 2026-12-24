@@ -251,6 +251,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: groups::BundleCmd,
     },
+    /// RPM pairs the RFC 0054 epoch migration set aside [admin]
+    RpmSetAside {
+        #[command(subcommand)]
+        cmd: groups::RpmSetAsideCmd,
+    },
     /// The air gap's miss log (RFC 0008) [admin]
     AirGap {
         #[command(subcommand)]

@@ -131,6 +131,8 @@ pub enum AdminCommand {
         #[arg(long, default_value_t = 100)]
         limit: u64,
     },
+    /// Delete one RPM pair the RFC 0054 epoch migration set aside
+    RpmSetAsideDelete { registry: String, id: String },
     /// What came across the air gap: the bundles this instance imported
     /// (RFC 0008)
     Bundles,
@@ -745,6 +747,22 @@ pub async fn run(cmd: AdminCommand, client: &BatleHubClient, json: bool) -> Resu
         }
         AdminCommand::Flags { cmd } => handle_flags(cmd, client, json).await?,
         AdminCommand::Bundles => handle_bundles(client, json).await?,
+        AdminCommand::RpmSetAsideDelete { registry, id } => {
+            confirm(
+                "remove",
+                &[format!("the rpm pair '{id}' of {registry}")],
+                None,
+            )?;
+            let removed = client.remove_rpm_set_aside(&registry, &id).await?;
+            if json {
+                crate::render::data(&removed)?;
+            } else {
+                println!(
+                    "Removed {} from {registry} ({})",
+                    removed.id, removed.reason
+                );
+            }
+        }
         AdminCommand::AirGapMissing {
             kind,
             page,

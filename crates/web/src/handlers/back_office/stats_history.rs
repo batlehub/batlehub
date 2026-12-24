@@ -85,7 +85,7 @@ pub struct StatsHistoryResponse {
 
 fn hit_rate(hits: u64, misses: u64) -> Option<f64> {
     let total = hits + misses;
-    (total > 0).then(|| hits as f64 / total as f64)
+    (total > 0).then_some(hits as f64 / total as f64)
 }
 
 /// Persisted cache statistics over a window (admin).
