@@ -14,6 +14,10 @@ import { parseFilename, rfcStatus } from "../build/rfc-meta.mjs";
 // the short version is `check-i18n.mjs`.
 import { extractDescription } from "../build/page-description.mjs";
 
+// Names each diagram after the heading it sits under — mermaid 13's
+// `<svg role="img">` has no other name. Header of the module says why.
+import { withAccTitle } from "../build/mermaid-acc-title.mjs";
+
 // One module per locale, holding that locale's navbar and sidebars — every
 // navigation label the site has. They are imported rather than written inline
 // because the two gates that read them (`check-audience.mjs`,
@@ -268,14 +272,38 @@ const config = withMermaid(defineConfig({
     // `oklch(0.99 0.004 18)` rather than #ffffff and a palette tuned against
     // pure white does not survive the move. `light-plus`/`dark-plus` clear both.
     theme: { light: "github-light-high-contrast", dark: "github-dark-high-contrast" },
+    // A core rule, so it runs before `withMermaid`'s fence renderer reads the
+    // content. The page title stands in above the first heading.
+    config: (md) => {
+      md.core.ruler.push("mermaid_acc_title", (state) => {
+        let heading = state.env?.frontmatter?.title ?? state.env?.title ?? "";
+        state.tokens.forEach((token, i) => {
+          if (token.type === "heading_open") {
+            heading = (state.tokens[i + 1]?.children ?? [])
+              .filter((t) => t.type === "text" || t.type === "code_inline")
+              .map((t) => t.content)
+              .join("");
+          } else if (token.type === "fence" && token.info.trim() === "mermaid") {
+            token.content = withAccTitle(token.content, heading);
+          }
+        });
+      });
+    },
   },
   // Mermaid sizes each node from the width of its label in *this* family, and
   // the site paints the label in its own. Left at mermaid's default (trebuchet
   // ms, verdana, arial) the box was measured for a narrower face than the one
   // drawn, and "apk add busybox" came out as "apk add busybo". Same stack as
   // `--face-text`; mermaid's config cannot read a custom property.
+  //
+  // `fontSize` is the Text Ramp's Body step (13px, `--t-body`). Mermaid 13 draws
+  // labels as SVG `<text>` at its own 14px, which is off the ramp, and lays the
+  // boxes out for the size it is given — so the size is set here, where the
+  // layout reads it, not in CSS after the fact. 13 reads it from
+  // `themeVariables` only.
   mermaid: {
     fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+    themeVariables: { fontSize: "13px" },
   },
 
   // Shared by both locales. Everything that carries a translatable string —

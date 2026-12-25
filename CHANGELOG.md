@@ -130,6 +130,15 @@ gives the remedy for each warning.
   shim (RUSTSEC-2024-0436) is gone. The yanked `pin-project-lite` 0.2.18 and
   `sha2` 0.11.2 left the lockfile. TypeScript stays on 6: `typescript-eslint`
   supports `<6.1.0`.
+- **Dependencies, 2026-12-24.** In-range bumps across the Rust workspace,
+  `fuzz/`, `ui/` and `docs/`. `ammonia` 4.2.7 closes RUSTSEC-2026-0716 (XSS
+  through namespace handling on `set`), and a `semver >= 7.8.6` override closes
+  GHSA-rfgr-cjwv-66j6 (ReDoS) under `@hey-api/shared`, which pins 7.8.4. Majors:
+  `quick-xml` 0.43, `mermaid` 13 (docs), pnpm 12. TypeScript stays on 6:
+  `typescript-eslint` 8.77 still supports `<6.1.0`. Mermaid 13 draws every
+  diagram as `<svg role="img">`, so the docs build now names each one after
+  the heading it sits under (an `accTitle:` line, unless the fence has its
+  own), and its labels are set to the 13 px Body step.
 
 ## [1.11.0] - 2026-11-30
 

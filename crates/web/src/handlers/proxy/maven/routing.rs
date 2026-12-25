@@ -129,7 +129,7 @@ pub fn build_metadata_xml(
     let last_updated = Utc::now().format("%Y%m%d%H%M%S").to_string();
 
     let mut buf = Vec::new();
-    let mut w = Writer::new_with_indent(&mut buf, b' ', 2);
+    let mut w = Writer::new_with_indent(&mut buf, ' ', 2);
 
     w.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
         .map_err(|e| CoreError::Other(anyhow::anyhow!("xml write: {e}")))?;

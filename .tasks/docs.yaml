@@ -245,10 +245,10 @@ tasks:
   # frontmatter; this is the check that the derivation still picks prose over
   # tables, fences and headings.
   docs:meta:
-    desc: Test the per-page meta description extractor
+    desc: Test the docs build helpers (meta description, RFC meta, diagram names)
     dir: docs
     cmds:
-      - node --test build/page-description.test.mjs build/rfc-meta.test.mjs
+      - node --test build/page-description.test.mjs build/rfc-meta.test.mjs build/mermaid-acc-title.test.mjs
 
   docs:generator:check:
     desc: Fail if the config generator's fixtures have drifted from the generator

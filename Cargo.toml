@@ -209,7 +209,7 @@ ipnet = "2"
 # (RUSTSEC-2026-0391/0398/0403/0410 have no 0.13 fix), so zip keeps its
 # defaults and reads zstd-method (93) entries again.
 zip = "9.0.3"
-quick-xml = "0.42"
+quick-xml = "0.43"
 # README rendering and sanitisation (RFC 0007 §7.1). `pulldown-cmark` is a
 # CommonMark pull parser with no HTML sanitisation of its own — it passes raw
 # HTML straight through, which is why nothing reaches a reader without going
