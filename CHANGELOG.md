@@ -134,11 +134,11 @@ gives the remedy for each warning.
   `fuzz/`, `ui/` and `docs/`. `ammonia` 4.2.7 closes RUSTSEC-2026-0716 (XSS
   through namespace handling on `set`), and a `semver >= 7.8.6` override closes
   GHSA-rfgr-cjwv-66j6 (ReDoS) under `@hey-api/shared`, which pins 7.8.4. Majors:
-  `quick-xml` 0.43, pnpm 12. TypeScript stays on 6: `typescript-eslint` 8.77
-  still supports `<6.1.0`. `mermaid` stays on 12 (docs): 13 rewrites the
-  renderer, its `<svg role="img">` carries no accessible name and its labels
-  are 14 px SVG text the site's CSS no longer reaches, which fails the docs
-  rendered gates.
+  `quick-xml` 0.43, `mermaid` 13 (docs), pnpm 12. TypeScript stays on 6:
+  `typescript-eslint` 8.77 still supports `<6.1.0`. Mermaid 13 draws every
+  diagram as `<svg role="img">`, so the docs build now names each one after
+  the heading it sits under (an `accTitle:` line, unless the fence has its
+  own), and its labels are set to the 13 px Body step.
 
 ## [1.11.0] - 2026-11-30
 

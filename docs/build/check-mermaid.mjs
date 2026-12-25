@@ -23,6 +23,8 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 
+import { withAccTitle } from "./mermaid-acc-title.mjs";
+
 const DOCS = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = resolve(DOCS, "..");
 const SKIP = new Set(["node_modules", ".git", "dist", "target", "coverage", ".vitepress"]);
@@ -82,7 +84,8 @@ for (const file of markdown(ROOT)) {
   for (const fence of fences(readFileSync(file, "utf8"))) {
     total += 1;
     try {
-      await mermaid.parse(fence.body);
+      // With the `accTitle:` line the build adds, so what parses is what ships.
+      await mermaid.parse(withAccTitle(fence.body, "Diagram"));
     } catch (error) {
       const first = String(error?.message ?? error).split("\n").slice(0, 3).join(" ");
       failures.push(`${rel}:${fence.line} — ${first}`);
