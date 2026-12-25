@@ -24,15 +24,15 @@
 #   curl -s https://raw.githubusercontent.com/aquasecurity/trivy/v<version>/go.mod
 vulnerabilities:
   # The fix is glibc 2.36-9+deb12u15 (DLA-4975-1), only in bookworm-security:
-  # distroless base-nossl-debian12:latest is still e35893f8 on 2026-12-11 and
-  # carries deb12u14. Pinned to that version, so the entry stops matching once
+  # distroless base-nossl-debian12:latest is still e35893f8 on 2026-12-25 and
+  # carries deb12u14 (extended from 2026-12-24: no rebuilt base exists). Pinned to that version, so the entry stops matching once
   # the runtime digest is bumped to a rebuilt base. The advisory needs a setuid
   # program to pass OUTPUT_CHARSET to: the runtime has none, nor a shell, and
   # runs as 65532.
   - id: CVE-2026-136270
     purls:
       - "pkg:deb/debian/libc6@2.36-9%2Bdeb12u14"
-    expired_at: 2026-12-24
+    expired_at: 2027-01-08
     statement: glibc AT_SECURE env bug in the distroless base; no rebuilt base-nossl-debian12 yet, and the image has no setuid program.
 
   # Trivy v0.77.0 (TRIVY_VERSION in Containerfile.worker) is the latest
