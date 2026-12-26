@@ -784,7 +784,7 @@ Templates are `{placeholder}` strings rendered per-request. Substituted values h
 | Variable | Value |
 |----------|-------|
 | `{name}` | Provider's `name` field |
-| `{ref_name}` | `ref` claim with `refs/heads/` or `refs/tags/` prefix stripped |
+| `{ref_name}` | The branch of the `ref` claim (`refs/heads/` stripped), or `tag~<name>` for a tag, so a tag never takes the group of the branch it is named after |
 | `{<any claim key>}` | Value of that JWT claim, with `/` → `-` |
 
 Example: with `name = "forgejo-action"`, `repository = "batleforc/batlehub"`, `ref = "refs/heads/main"`:

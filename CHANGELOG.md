@@ -54,6 +54,37 @@ upgrade. An object reported `held` is removed with
 `batlehub-cli rpm-set-aside delete <id> -r <registry>`; the rpm registry page
 gives the remedy for each warning.
 
+**Actions OIDC `{ref_name}` renders a tag as `tag~<name>`.** It used to strip
+`refs/tags/` like `refs/heads/`, so a tag `main` received the group of the
+`main` branch. A grant written on a tag's group (`ci/v1.2.3`) now needs the
+new spelling (`ci/tag~v1.2.3`); branch groups do not change.
+
+### Security
+
+- **Helm: a chart could take over another chart's download.** A file name
+  reads more than one way (`redis` at `7-1.0.0` and `redis-7` at `1.0.0` are
+  both `redis-7-1.0.0.tgz`), the download served the shorter name first, and
+  helm checks no index digest on a pull. A publish whose file name is already
+  another chart's is now `409`, and a file name two held charts share is
+  served for neither.
+- **conda: the same take-over by file name.** `scikit` at `learn-1.3.0` spelled
+  `scikit-learn`'s file, and the download answered with the first package that
+  matched. A version or build containing `-` is refused at publish, as conda
+  itself does, and the file name is read back from the right.
+- **Go `.info`/`.mod`, npm version objects and the Terraform provider download
+  document were served on the listing grant.** A caller holding
+  `releases:list`, or `releases:read` on one version only (RFC 0017), read
+  them for every version, blocked ones included. They now pass the artifact's
+  own gates with `releases:read`.
+- **cargo: the registry credential went to the host `config.json` names.** The
+  `.crate` download carried the bearer token and `custom_header` to an
+  off-origin `dl` host, with no private-address check. Downloads now go
+  through the SSRF guard: credentials only on the API and index origins, every
+  other hop public and anonymous. A private registry whose download host is a
+  third host that wants the token no longer receives it.
+- **Actions OIDC: a tag earned the group of the branch it is named after.**
+  See the upgrade note above.
+
 ### Added
 
 - **rpm: remove a pair the epoch migration set aside** (TD-0011).

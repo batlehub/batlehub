@@ -16740,7 +16740,7 @@
             "description": "Unknown registry, or mode = proxy"
           },
           "409": {
-            "description": "That version is already published, with or without `?force`"
+            "description": "That version is already published, with or without `?force`, or its file name is already another chart's"
           }
         },
         "security": [
@@ -16980,6 +16980,9 @@
           },
           "404": {
             "description": "Not in the index, no provenance, or unknown registry"
+          },
+          "409": {
+            "description": "The file name reads as more than one chart held here"
           }
         },
         "security": [
