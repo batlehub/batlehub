@@ -33,15 +33,9 @@ impl LocalRegistryService {
         version: &str,
         identity: &Identity,
     ) -> Result<serde_json::Value, CoreError> {
-        self.check_read_access(registry, module, identity).await?;
-        self.check_prerelease_access(registry, version, identity)
-            .await?;
         let pkg = self
-            .backend
-            .get_versions(registry, module)
+            .version_document_row(registry, module, version, identity)
             .await?
-            .into_iter()
-            .find(|v| v.version == version)
             .ok_or_else(|| {
                 CoreError::NotFound(format!(
                     "{}@{} not found in local registry '{}'",
@@ -69,15 +63,9 @@ impl LocalRegistryService {
         version: &str,
         identity: &Identity,
     ) -> Result<String, CoreError> {
-        self.check_read_access(registry, module, identity).await?;
-        self.check_prerelease_access(registry, version, identity)
-            .await?;
         let pkg = self
-            .backend
-            .get_versions(registry, module)
+            .version_document_row(registry, module, version, identity)
             .await?
-            .into_iter()
-            .find(|v| v.version == version)
             .ok_or_else(|| {
                 CoreError::NotFound(format!(
                     "{}@{} not found in local registry '{}'",

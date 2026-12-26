@@ -85,13 +85,9 @@ impl LocalRegistryService {
         // Terraform is local-only — there is no proxy fall-through behind this
         // document to run the registry's rule chain later, so this read is the
         // only place it can run at all (survey finding 8).
-        self.check_read_access(registry, name, identity).await?;
-        self.check_prerelease_access(registry, version, identity)
-            .await?;
-        let versions = self.backend.get_versions(registry, name).await?;
-        let pkg = versions
-            .into_iter()
-            .find(|v| v.version == version)
+        let pkg = self
+            .version_document_row(registry, name, version, identity)
+            .await?
             .ok_or_else(|| {
                 CoreError::NotFound(format!(
                     "provider {name}@{version} not found in registry '{registry}'"

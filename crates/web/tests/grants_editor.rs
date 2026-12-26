@@ -928,3 +928,115 @@ async fn when_the_filter_removes_everything_the_document_is_absent() {
     grant_version(&app, "2.0.0", "user:static-token:user-1").await;
     assert_eq!(info_versions(&app, USER_TOKEN).await, ["2.0.0"]);
 }
+
+const GOMODS: &str = "gomods";
+const MODULE: &str = "example.com/m";
+
+/// A Local goproxy registry, `role:user` holding `releases:list` and not
+/// `releases:read`, with `v1.0.0` and `v2.0.0` of [`MODULE`] published.
+async fn go_app() -> impl actix_web::dev::Service<
+    actix_http::Request,
+    Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,
+    Error = actix_web::Error,
+> {
+    use batlehub_core::services::local_registry::PublishRequest;
+
+    let parts = local_only_app_parts_with_policy(
+        GOMODS,
+        "goproxy",
+        RegistryMode::Local,
+        false,
+        rbac_list_without_read,
+    )
+    .await;
+    let grant_repo = batlehub_adapters::in_memory::InMemoryGrantRepository::new()
+        as Arc<dyn batlehub_core::ports::GrantRepository>;
+    for lock in [&parts.proxy_svc.hot, &parts.local_svc.hot] {
+        lock.write().await.grant_repo = Some(Arc::clone(&grant_repo));
+    }
+    let admin = batlehub_core::entities::Identity {
+        user_id: Some("admin".to_owned()),
+        role: batlehub_core::entities::Role::Admin,
+        auth_provider: Some("static-token".to_owned()),
+        groups: vec![],
+    };
+    for v in ["v1.0.0", "v2.0.0"] {
+        parts
+            .local_svc
+            .publish(PublishRequest {
+                validator: None,
+                registry: GOMODS.to_owned(),
+                name: MODULE.to_owned(),
+                version: v.to_owned(),
+                artifact: actix_web::web::Bytes::from_static(b"zip"),
+                checksum: "abc".to_owned(),
+                index_metadata: json!({
+                    "Version": v, "go_mod": format!("module {MODULE}\n"),
+                }),
+                unlisted: false,
+                publisher: admin.clone(),
+                signature_bytes: None,
+                signature_type: None,
+            })
+            .await
+            .expect("publish");
+    }
+    build_local_registry_app(parts, batlehub_web::CargoIndexMap::default(), None).await
+}
+
+async fn go_status<S>(app: &S, path: &str) -> u16
+where
+    S: actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,
+        Error = actix_web::Error,
+    >,
+{
+    call_service(
+        app,
+        TestRequest::get()
+            .uri(&format!("/proxy/{GOMODS}/{MODULE}/@v/{path}"))
+            .insert_header(("Authorization", bearer(USER_TOKEN)))
+            .to_request(),
+    )
+    .await
+    .status()
+    .as_u16()
+}
+
+/// `.info` and `.mod` are documents about one version, so they answer to that
+/// version's `releases:read`, like the `.zip` beside them — not to the
+/// listing's `releases:list`, which served them for every version, including
+/// the ones a version-tier grant withholds.
+#[actix_web::test]
+async fn go_version_documents_answer_to_the_versions_own_read_grant() {
+    let app = go_app().await;
+    for doc in ["v1.0.0.info", "v1.0.0.mod"] {
+        assert_eq!(
+            go_status(&app, doc).await,
+            403,
+            "{doc}: a list-only caller may not read it"
+        );
+    }
+
+    let resp = call_service(
+        &app,
+        TestRequest::put()
+            .uri(&format!("/api/v1/admin/registries/{GOMODS}/grants"))
+            .insert_header(("Authorization", bearer(ADMIN_TOKEN)))
+            .set_json(json!({
+                "package": MODULE, "version": "v2.0.0",
+                "subject": "user:static-token:user-1", "actions": ["releases:read"],
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200, "granting v2.0.0");
+    assert_eq!(go_status(&app, "list").await, 200);
+    for doc in ["v2.0.0.info", "v2.0.0.mod"] {
+        assert_eq!(go_status(&app, doc).await, 200, "{doc} is granted");
+    }
+    for doc in ["v1.0.0.info", "v1.0.0.mod"] {
+        assert_ne!(go_status(&app, doc).await, 200, "{doc} is not granted");
+    }
+}
