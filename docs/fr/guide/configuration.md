@@ -5,7 +5,7 @@
 # (RFC 0005-bis §4.5).
 reference: true
 sourcePath: guide/configuration.md
-sourceHash: 6c64357208153f56
+sourceHash: 8b6934ffe8efe4d6
 ---
 
 # Référence de configuration
@@ -981,7 +981,7 @@ est conservé.
 | Variable | Valeur |
 |----------|-------|
 | `{name}` | Le champ `name` du fournisseur |
-| `{ref_name}` | Le claim `ref`, préfixe `refs/heads/` ou `refs/tags/` retiré |
+| `{ref_name}` | La branche du claim `ref` (préfixe `refs/heads/` retiré), ou `tag~<nom>` pour un tag : un tag ne prend jamais le groupe de la branche dont il porte le nom |
 | `{<toute clé de claim>}` | La valeur de ce claim JWT, avec `/` → `-` |
 
 Exemple : avec `name = "forgejo-action"`,

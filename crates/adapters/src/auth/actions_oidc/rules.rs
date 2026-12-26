@@ -128,16 +128,23 @@ impl CompiledRule {
     }
 }
 
+/// `{ref_name}`: a branch by its name, a tag as `tag~<name>`.
+///
+/// A tag used to render exactly like the branch of the same name, so anyone
+/// who could push a tag `main` got the group a rule meant for the protected
+/// `main` branch. `~` is the marker because git refuses it in a ref name
+/// (`git check-ref-format`): `tag-main` would still be the branch `tag/main`.
 pub(super) fn extract_ref_name(claims: &serde_json::Map<String, serde_json::Value>) -> String {
     claims
         .get("ref")
         .and_then(|v| v.as_str())
-        .map(|r| {
-            r.strip_prefix("refs/heads/")
-                .or_else(|| r.strip_prefix("refs/tags/"))
-                .unwrap_or(r)
-                .replace('/', "-")
-        })
+        .map(
+            |r| match (r.strip_prefix("refs/heads/"), r.strip_prefix("refs/tags/")) {
+                (Some(branch), _) => branch.replace('/', "-"),
+                (None, Some(tag)) => format!("tag~{}", tag.replace('/', "-")),
+                (None, None) => r.replace('/', "-"),
+            },
+        )
         .unwrap_or_default()
 }
 
@@ -164,7 +171,7 @@ pub(super) fn substitute_placeholder(
 ///
 /// Special variables:
 /// - `{name}`: the provider's configured name
-/// - `{ref_name}`: the `ref` claim with `refs/heads/` or `refs/tags/` prefix stripped
+/// - `{ref_name}`: the branch of the `ref` claim, or `tag~<name>` for a tag
 /// - `{any_claim}`: the value of that JWT claim
 ///
 /// Substituted values have `/` replaced with `-` so group names stay path-safe.

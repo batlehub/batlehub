@@ -93,7 +93,19 @@ fn template_repo_and_branch() {
 fn template_tag_ref_name() {
     let claims = claims_map(json!({ "ref": "refs/tags/v1.2.3" }));
     let out = render_group_template("{name}/{ref_name}", "ci", &claims);
-    assert_eq!(out, "ci/v1.2.3");
+    assert_eq!(out, "ci/tag~v1.2.3");
+}
+
+/// A tag named like a branch gets its own group: pushing tag `main` must not
+/// earn the group of the protected `main` branch, and no branch can spell the
+/// tag's, since git refuses `~` in a ref name.
+#[test]
+fn a_tag_never_renders_as_a_branch() {
+    let render =
+        |r: &str| render_group_template("{ref_name}", "ci", &claims_map(json!({ "ref": r })));
+    assert_eq!(render("refs/heads/main"), "main");
+    assert_ne!(render("refs/tags/main"), render("refs/heads/main"));
+    assert_ne!(render("refs/tags/main"), render("refs/heads/tag/main"));
 }
 
 #[test]
