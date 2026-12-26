@@ -211,6 +211,14 @@ pub async fn helm_index(
 /// (`app-1.0.0-2.0.0.tgz`) is settled by which reading this registry holds —
 /// a local row, else an upstream index entry — and falls back to the leftmost
 /// split, which then answers `404` like any absent chart.
+///
+/// Two held readings is a `409`, never the first of them: `redis` at
+/// `7-1.0.0` and `redis-7` at `1.0.0` are both `redis-7-1.0.0.tgz`, the index
+/// entry of each points at that one file, and serving the shorter name would
+/// hand one publisher's bytes to the other chart's users — helm checks no
+/// digest on a repository pull. `helm_publish` refuses the second of such a
+/// pair; this covers a pair that predates it, or one split across local and
+/// upstream.
 async fn chart_of(
     file: &str,
     registry: &str,
@@ -220,37 +228,59 @@ async fn chart_of(
 ) -> Result<ChartFile, AppError> {
     let mut all = coordinates_of(file).map_err(AppError::from)?;
     if all.len() > 1 {
-        let upstream = match mode {
-            RegistryMode::Local => None,
-            _ => svc.hot.read().await.registries.get(registry).cloned(),
-        };
-        for i in 0..all.len() {
-            let c = &all[i];
-            let local = *mode != RegistryMode::Proxy
-                && match local_svc
-                    .get_version_meta(registry, &c.name, &c.version)
-                    .await
-                {
-                    Ok(meta) => meta.is_some(),
-                    Err(e) => {
-                        tracing::warn!(error = %e, registry, chart = %c.name, "local lookup failed; treated as not held here");
-                        false
-                    }
-                };
-            let held = local
-                || match &upstream {
-                    Some(client) => client
-                        .resolve_metadata(&PackageId::new(registry, &c.name, &c.version))
-                        .await
-                        .is_ok(),
-                    None => false,
-                };
-            if held {
-                return Ok(all.swap_remove(i));
+        match held_readings(&all, registry, mode, svc, local_svc).await[..] {
+            [] => {}
+            [i] => return Ok(all.swap_remove(i)),
+            _ => {
+                return Err(AppError::from(CoreError::Conflict(format!(
+                    "'{file}' names more than one chart held here; it is served for none of them"
+                ))))
             }
         }
     }
     Ok(all.swap_remove(0))
+}
+
+/// The indices of `readings` this registry holds: a local row (unless the
+/// registry is proxy-only), else an entry of the upstream index (unless it is
+/// local-only).
+async fn held_readings(
+    readings: &[ChartFile],
+    registry: &str,
+    mode: &RegistryMode,
+    svc: &ProxyService,
+    local_svc: &LocalRegistryService,
+) -> Vec<usize> {
+    let upstream = match mode {
+        RegistryMode::Local => None,
+        _ => svc.hot.read().await.registries.get(registry).cloned(),
+    };
+    let mut held = Vec::new();
+    for (i, c) in readings.iter().enumerate() {
+        let local = *mode != RegistryMode::Proxy
+            && match local_svc
+                .get_version_meta(registry, &c.name, &c.version)
+                .await
+            {
+                Ok(meta) => meta.is_some(),
+                Err(e) => {
+                    tracing::warn!(error = %e, registry, chart = %c.name, "local lookup failed; treated as not held here");
+                    false
+                }
+            };
+        let in_upstream = !local
+            && match &upstream {
+                Some(client) => client
+                    .resolve_metadata(&PackageId::new(registry, &c.name, &c.version))
+                    .await
+                    .is_ok(),
+                None => false,
+            };
+        if local || in_upstream {
+            held.push(i);
+        }
+    }
+    held
 }
 
 /// Helm compares versions, not strings: `v1.2.3`, `1.2.3` and `1.2.3+b` are
@@ -301,6 +331,7 @@ async fn refuse_blocked_in_another_spelling(
         (status = 400, description = "Not a chart file name"),
         (status = 403, description = "Blocked version or access denied"),
         (status = 404, description = "Not in the index, no provenance, or unknown registry"),
+        (status = 409, description = "The file name reads as more than one chart held here"),
     ),
     security(("bearer_token" = [])),
 )]
@@ -452,7 +483,7 @@ async fn read_upload(req: &HttpRequest, payload: web::Payload) -> Result<Upload,
         (status = 400, description = "Not a packaged chart, or its Chart.yaml names no valid name or version"),
         (status = 403, description = "Access denied"),
         (status = 404, description = "Unknown registry, or mode = proxy"),
-        (status = 409, description = "That version is already published, with or without `?force`"),
+        (status = 409, description = "That version is already published, with or without `?force`, or its file name is already another chart's"),
     ),
     security(("bearer_token" = [])),
 )]
@@ -492,6 +523,12 @@ pub async fn helm_publish(
         .to_owned();
     validate_chart_name(&name).map_err(AppError::from)?;
     validate_version(&version).map_err(AppError::from)?;
+    // Read from the app data rather than taken as a ninth argument: only this
+    // check needs it, for the upstream half of a Hybrid registry.
+    let svc = req
+        .app_data::<web::Data<Arc<ProxyService>>>()
+        .ok_or_else(|| AppError::internal("ProxyService is not registered"))?;
+    refuse_shared_file_name(&registry, &name, &version, &modes, svc, &local_svc).await?;
 
     // `?force` is read nowhere. The row store refuses every republish whatever
     // the caller holds (RFC 0016), so there is no replacement for
@@ -525,6 +562,37 @@ pub async fn helm_publish(
         HelmSaved { saved: true },
     )
     .await
+}
+
+/// `409` when `{name}-{version}.tgz` is already the file of another chart held
+/// here or upstream: the download route could serve only one of them, and the
+/// index entry of both points at that file (see `chart_of`). The first
+/// publisher keeps the file; the second picks another version.
+async fn refuse_shared_file_name(
+    registry: &str,
+    name: &str,
+    version: &str,
+    modes: &RegistryModeMap,
+    svc: &ProxyService,
+    local_svc: &LocalRegistryService,
+) -> Result<(), AppError> {
+    let file = chart_file_name(name, version);
+    let others: Vec<ChartFile> = coordinates_of(&file)
+        .map_err(AppError::from)?
+        .into_iter()
+        .filter(|c| c.name != name || c.version != version)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    let held = held_readings(&others, registry, &modes.get(registry), svc, local_svc).await;
+    match held.first() {
+        None => Ok(()),
+        Some(&i) => Err(AppError::from(CoreError::Conflict(format!(
+            "'{file}' is already the file of chart '{}' version '{}'; publish under another version",
+            others[i].name, others[i].version
+        )))),
+    }
 }
 
 /// Delete a published chart version (`releases:delete`); it leaves the next index.
