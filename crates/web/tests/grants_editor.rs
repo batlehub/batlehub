@@ -932,8 +932,6 @@ async fn when_the_filter_removes_everything_the_document_is_absent() {
 const GOMODS: &str = "gomods";
 const MODULE: &str = "example.com/m";
 
-/// A Local goproxy registry, `role:user` holding `releases:list` and not
-/// `releases:read`, with `v1.0.0` and `v2.0.0` of [`MODULE`] published.
 async fn go_app() -> impl actix_web::dev::Service<
     actix_http::Request,
     Response = actix_web::dev::ServiceResponse<actix_web::body::BoxBody>,
@@ -1004,10 +1002,6 @@ where
     .as_u16()
 }
 
-/// `.info` and `.mod` are documents about one version, so they answer to that
-/// version's `releases:read`, like the `.zip` beside them — not to the
-/// listing's `releases:list`, which served them for every version, including
-/// the ones a version-tier grant withholds.
 #[actix_web::test]
 async fn go_version_documents_answer_to_the_versions_own_read_grant() {
     let app = go_app().await;

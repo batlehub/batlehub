@@ -307,10 +307,6 @@ async fn publishing_twice_is_a_conflict_even_with_force() {
 
 #[actix_web::test]
 async fn a_version_that_spells_another_charts_file_is_refused() {
-    // `redis` at `7-1.0.0` and `redis-7` at `1.0.0` are both
-    // `redis-7-1.0.0.tgz`, the file the index entry of each points at. The
-    // download serves the shorter name first, so the second publisher would
-    // take over the first one's archive: helm checks no digest on a pull.
     let app = registry_app(REG, "helm", RegistryMode::Local).await;
     let victim = chart_tgz("redis-7", "1.0.0");
     let resp = call_service(&app, publish_raw(victim.clone(), "", Some(ADMIN_TOKEN))).await;
@@ -329,7 +325,6 @@ async fn a_version_that_spells_another_charts_file_is_refused() {
 
 #[actix_web::test]
 async fn a_chart_whose_file_another_version_already_spells_is_refused() {
-    // The same pair, the other way round: the first publisher keeps the file.
     let app = registry_app(REG, "helm", RegistryMode::Local).await;
     let first = chart_tgz("redis", "7-1.0.0");
     let resp = call_service(&app, publish_raw(first.clone(), "", Some(ADMIN_TOKEN))).await;
