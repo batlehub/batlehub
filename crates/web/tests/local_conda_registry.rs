@@ -133,6 +133,34 @@ async fn local_download_returns_the_published_bytes() {
     assert_eq!(body, pkg);
 }
 
+/// `scikit` at version `learn-1.3.0` would spell `scikit-learn`'s file name,
+/// and the download used to answer with whichever package sorted first. conda
+/// allows `-` in a name only, so a version carrying one is refused, and the
+/// file name is read back from the right.
+#[actix_web::test]
+async fn a_version_with_a_dash_cannot_take_over_a_dashed_names_file() {
+    let app = app(RegistryMode::Local).await;
+    let victim = make_conda_tar_bz2("scikit-learn", "1.3.0");
+    assert_eq!(
+        call_service(&app, publish_req(victim.clone()))
+            .await
+            .status(),
+        200
+    );
+    let resp = call_service(
+        &app,
+        publish_req(make_conda_tar_bz2("scikit", "learn-1.3.0")),
+    )
+    .await;
+    assert_eq!(resp.status(), 422);
+    let body = get_bytes(
+        &app,
+        "/proxy/local-conda/linux-64/scikit-learn-1.3.0-0.tar.bz2",
+    )
+    .await;
+    assert_eq!(body, victim);
+}
+
 #[actix_web::test]
 async fn local_download_of_an_unpublished_file_is_404() {
     let app = app(RegistryMode::Local).await;

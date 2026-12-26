@@ -3,26 +3,34 @@ use super::{CoreError, Identity, LocalRegistryService};
 impl LocalRegistryService {
     /// Return the (name, version) key for a locally published conda package
     /// whose `index_metadata.filename` matches `filename`, or `None` if not found.
+    ///
+    /// Looked up under the name the file name spells, not by scanning every
+    /// package for the first match: `{name}-{version}-{build}` splits from the
+    /// right, because conda allows `-` in a name and in neither of the other
+    /// two (and the publish route refuses one there). A scan returned whichever
+    /// package sorted first, so `scikit` at version `learn-1.3.0` answered for
+    /// `scikit-learn-1.3.0-py311_0.conda`.
     pub async fn find_conda_by_filename(
         &self,
         registry: &str,
         filename: &str,
     ) -> Result<Option<(String, String)>, CoreError> {
-        let names = self.backend.list_package_names(registry).await?;
-        for name in &names {
-            let versions = self.backend.get_versions(registry, name).await?;
-            for pkg in versions {
-                let stored_filename = pkg
-                    .index_metadata
-                    .get("filename")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if stored_filename == filename {
-                    return Ok(Some((pkg.name, pkg.version)));
-                }
-            }
-        }
-        Ok(None)
+        let Some(stem) = filename
+            .strip_suffix(".conda")
+            .or_else(|| filename.strip_suffix(".tar.bz2"))
+        else {
+            return Ok(None);
+        };
+        let Some((name, _version_build)) = conda_name_of(stem) else {
+            return Ok(None);
+        };
+        let versions = self.backend.get_versions(registry, name).await?;
+        Ok(versions
+            .into_iter()
+            .find(|pkg| {
+                pkg.index_metadata.get("filename").and_then(|v| v.as_str()) == Some(filename)
+            })
+            .map(|pkg| (pkg.name, pkg.version)))
     }
 
     /// Build a conda `repodata.json`-compatible map for all locally published
@@ -115,5 +123,29 @@ impl LocalRegistryService {
             "packages": packages,
             "packages.conda": packages_conda,
         }))
+    }
+}
+
+/// `{name}-{version}-{build}` → `(name, "{version}-{build}")`, split from the
+/// right; `None` when there are not three parts.
+fn conda_name_of(stem: &str) -> Option<(&str, &str)> {
+    let (rest, _build) = stem.rsplit_once('-')?;
+    let (name, _version) = rest.rsplit_once('-')?;
+    (!name.is_empty()).then(|| (name, &stem[name.len() + 1..]))
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::conda_name_of;
+
+    #[test]
+    fn the_name_is_what_is_left_of_version_and_build() {
+        assert_eq!(
+            conda_name_of("scikit-learn-1.3.0-py311_0"),
+            Some(("scikit-learn", "1.3.0-py311_0"))
+        );
+        assert_eq!(conda_name_of("numpy-1.26.0-0"), Some(("numpy", "1.26.0-0")));
+        assert_eq!(conda_name_of("numpy-1.26.0"), None);
+        assert_eq!(conda_name_of("-1.0-0"), None);
     }
 }
