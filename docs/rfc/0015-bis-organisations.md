@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | In review                                                     |
+| Status      | Implemented                                                   |
 | Short       | Organisations                                                 |
 | Settles     | What owns a namespace: one organisation across registries, its members and roles, who creates it, and the page it is managed from |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -1622,7 +1622,7 @@ Decisions 6 to 11 were the draft's open questions 1 to 6; decisions 12, 13
 and 15 to 18 were raised by the last-review panel; decision 19 by the
 real-client run (2026-12-05); decision 21 by the review of PR #465.
 
-20. **Should a bundle import land in an organisation's registry?** The
+20. ~~**Should a bundle import land in an organisation's registry?**~~ **Deferred (2026-12-27) to a bis of RFC 0008, as recommended below; shipped in #465 with the claim limited to case 13.** The
     real-client run found that an import writes the proxy cache only, never
     `local_packages`, so a package imported under an attached prefix is
     neither listed nor governed by the organisation (§6.P case 14). Making
