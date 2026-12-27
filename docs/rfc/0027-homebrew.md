@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Draft                                                         |
+| Status      | Rejected                                                      |
 | Short       | Homebrew                                                      |
 | Settles     | Proxying brew's signed JSON API byte-exact and its GitHub Packages bottles as a typed registry, with the download gate as the only enforcement point and the mirror fallback that would turn a refusal into a bypass |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -15,6 +15,14 @@ reference: true
 | Supersedes  | —                                                             |
 | Touches     | `crates/core` (`entities/registry_kind.rs`, `services/homebrew.rs`, `services/blocking/mod.rs`, `services/listing_synthesis.rs`), `crates/config` (`schema/registry.rs`, `schema/mod.rs`), `crates/adapters` (`registry/homebrew/`), `crates/web` (`handlers/proxy/homebrew/`, `lib.rs`), `server` (`builders.rs`), `cli` (`registry suggest`), `ui` (`config/registryTypes.ts`, `locales`), `tests/heavy` (`brew.sh`, `airgap.sh`), docs (`registries/homebrew.md`, `operations/egress.md`, the registries index and sidebar, and the French twins) |
 | Risk        | medium — §7 (the block holds only when the client sets `HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK`, T2); the protocol half is unverified against brew 6, §15 q8 |
+
+> **Rejected (2026-12-27).** Blocked by its own §15 q8: Homebrew 6.0
+> (2026-06-11) reads `internal/packages.{tag}.jws.json`, so the API half,
+> its routes, sizes, `BottleIndex` and test case 1 describe a protocol brew
+> no longer uses. Re-deriving it is a new design, not a revision. Bottle
+> caching alone needs no kind (§15 q10, `generic` +
+> `HOMEBREW_ARTIFACT_DOMAIN`). A typed kind gets a new RFC written from a
+> brew ≥ 6 wire capture, when an estate needs a block on brew.
 
 ---
 

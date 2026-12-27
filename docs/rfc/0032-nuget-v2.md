@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | In review                                                     |
+| Status      | Rejected                                                      |
 | Short       | NuGet v2                                                      |
 | Settles     | Adding the v2 OData surface to the nuget kind so choco and PowerShellGet can read and push through it, rendered from the same data as v3 |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -15,6 +15,14 @@ reference: true
 | Supersedes  | —                                                             |
 | Touches     | `crates/core` (`services/nuget/`, `entities/registry_kind.rs`), `crates/config` (`nuget_protocol`), `crates/adapters` (`registry/nuget/`, the `registry-nuget` feature), `crates/web` (`handlers/proxy/nuget/odata/`, `handlers/schemas.rs`, `lib.rs`, `tests/nuget_v2_odata.rs`, `tests/blocked_versions_hidden_nuget.rs`, `tests/protocol_conformance.rs`), `server` (`builders.rs`), `fuzz/` (two targets), `tests/heavy/nuget.sh` + `config.nuget.toml`, `ui/src/config/registryTypes.ts`, docs (`registries/nuget.md` and its French twin, `guide/admin-policies.md`, `operations/egress.md`), `ROADMAP.md` |
 | Risk        | medium — §7 (a new parser of attacker-supplied query text and of upstream XML, served on every `nuget` registry by default) |
+
+> **Rejected (2026-12-27).** The v2 server surface serves only choco 1.x and
+> Windows PowerShell 5.1's in-box PowerShellGet 2.x (§15 q13); choco 2.x
+> reads v3 and PSResourceGet ships with PowerShell 7.4+. No fleet still
+> running either is named, the proof needs a Windows runner no heavy job has
+> (q14), and it would add a parser of attacker-supplied OData and upstream
+> XML to every `nuget` registry. The answer is
+> `Register-PSResourceRepository` against `v3/index.json`.
 
 ---
 

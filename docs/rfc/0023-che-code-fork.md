@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | In review                                                     |
+| Status      | Rejected                                                      |
 | Short       | che-code fork                                                 |
 | Settles     | Carrying BatleHub's editor changes on a fork of che-code as a rebased series over a mirror branch that only ever fast-forwards, and the CI that keeps it that way |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -16,6 +16,15 @@ reference: true
 | Depends on  | RFC 0011 (the gallery-credential patch, `patches/che-code/`, and §6.4's promise of a patched editor image); RFC 0020 §11 decision 9 for what che-code does with a signed entry |
 | Touches     | the existing repository `batleforc/che-code` (GitHub, to be mirrored on Forgejo): a new `batlehub` branch, `BATLEHUB.md`, `.github/workflows/bh-*.yml`, `.github/scripts/bh-*.sh`; `ghcr.io/batleforc/che-code`; here: `patches/che-code/`, `tests/heavy/che_code_patch.sh`, `tests/heavy/editor_patch_scenarios.sh`, `tests/heavy/vscode_patch.sh`, `tests/heavy/editor_patch_preload.mjs`, `.github/workflows/test.yaml`, `.tasks/test.yaml`, `.che/che-editor.yaml`, `docs/contributing/testing.md`, `docs/registries/openvsx.md`; `cde.batleforc.fr` (an editor-definition ConfigMap) |
 | Risk        | medium — §7 and §8 (an editor image every opted-in workspace runs, with the user's gallery credential in its process, built by a pipeline we own) |
+
+> **Rejected (2026-12-27).** Upstream first won (§15 q16): months after the
+> draft the fork carries nothing, the gallery-credential need already has a
+> fork-free answer (the loopback proxy and `batlehub-vsx`, RFC 0011 §14.8),
+> and upstream che-code merges this account's pull requests. A fork is a
+> standing cost (bot token, twice-daily sync, multi-GB builds, a signing
+> pipeline) for one patch. The `vsx-auth` patch goes upstream as a pull
+> request; reopen a fork RFC only if it stalls or a second feature upstream
+> refuses is accepted.
 
 ---
 
