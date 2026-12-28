@@ -64,7 +64,7 @@ FROM scratch AS server
 COPY --from=builder /build/target/release/batlehub /batlehub
 
 # ── Scanner toolchains ───────────────────────────────────────────────────────
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS tools
 ARG POSTMORTEM_VERSION
 ARG TRIVY_VERSION
 ARG YARA_X_VERSION
@@ -109,7 +109,7 @@ RUN releases="https://github.com/VirusTotal/yara-x/releases/download" \
 # image builds on this one. Still no shell on the entrypoint path — the runner
 # passes argv directly — and the process runs as the same non-root uid as the
 # proxy.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 # `upgrade` before `install`, and it is not belt-and-braces: the base is pinned
 # by digest, and Debian publishes security fixes into `bookworm-security` for
 # weeks before a rebuilt `bookworm-slim` carries them. Without this the daily
