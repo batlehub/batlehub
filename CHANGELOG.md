@@ -54,6 +54,15 @@ upgrade. An object reported `held` is removed with
 `batlehub-cli rpm-set-aside delete <id> -r <registry>`; the rpm registry page
 gives the remedy for each warning.
 
+**Do not skip this release on the way to the one that audits publishes
+(RFC 0057).** It reads an audit row whose action it does not know (one a newer
+version wrote) as `other`, with the stored text in `action_raw`, instead of
+failing the audit-log list, the export, sealing, retention and erasure for its
+whole range. That is what lets a later release add the `publish` action and
+still be rolled back to this one. A replica older than this one must not run
+beside that later release. `batlehub_audit_unknown_action_rows_total` counts
+the unknown rows read.
+
 **Actions OIDC `{ref_name}` renders a tag as `tag~<name>`.** It used to strip
 `refs/tags/` like `refs/heads/`, so a tag `main` received the group of the
 `main` branch. A grant written on a tag's group (`ci/v1.2.3`) now needs the

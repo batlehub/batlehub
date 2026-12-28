@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use crate::entities::AccessEvent;
+use crate::entities::{AccessAction, AccessEvent};
 
 /// The `prev_digest` of the first record: there is nothing before it.
 pub const GENESIS_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -71,8 +71,19 @@ pub struct SealRecord {
 
 /// One row in canonical form: its export JSON with every object's keys
 /// sorted, on one line. Stable across serde_json's map ordering.
+///
+/// An [`AccessAction::Other`] row hashes as the version that knows its action
+/// serialises it: `action` in serde's spelling of the stored text (`rename_all
+/// = "lowercase"` drops the `_`), no `action_raw`. A replica before and after a
+/// rollback then seal the same digest over it (RFC 0057 §6.1).
 pub fn canonical_row(event: &AccessEvent) -> String {
-    let value = serde_json::to_value(event).expect("an AccessEvent always serialises");
+    let mut value = serde_json::to_value(event).expect("an AccessEvent always serialises");
+    if let (AccessAction::Other, Some(raw), Some(map)) =
+        (event.action, &event.action_raw, value.as_object_mut())
+    {
+        map.remove("action_raw");
+        map.insert("action".into(), raw.replace('_', "").into());
+    }
     let mut out = String::new();
     write_sorted(&value, &mut out);
     out
@@ -176,6 +187,27 @@ mod tests {
             canonical_row(&event()),
             r#"{"action":"signin","detail":"provider=authentik","id":"00000000-0000-0000-0000-000000000000","ip_address":"10.0.0.1","package_id":null,"result":{"outcome":"allowed"},"timestamp":"2026-10-05T09:00:00Z","user_id":"alice","user_role":"user"}"#
         );
+    }
+
+    /// RFC 0057 phase 0: a row an older version reads as `other` hashes as
+    /// the version that knows its action does, so a rollback seals and
+    /// verifies the same digest. `view_metadata` and `sign_in` stand in for an
+    /// action the older version does not know, single- and multi-word.
+    #[test]
+    fn an_other_row_hashes_as_its_known_action() {
+        for (known, raw) in [
+            (AccessAction::SignIn, "sign_in"),
+            (AccessAction::ViewMetadata, "view_metadata"),
+            (AccessAction::Download, "download"),
+        ] {
+            let mut known_row = event();
+            known_row.action = known;
+            let mut other = known_row.clone();
+            other.action = AccessAction::Other;
+            other.action_raw = Some(raw.into());
+            assert_eq!(canonical_row(&other), canonical_row(&known_row), "{raw}");
+            assert_eq!(rows_digest(&[other]), rows_digest(&[known_row]));
+        }
     }
 
     #[test]

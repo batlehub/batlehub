@@ -197,6 +197,19 @@ describe("AuditLog", () => {
     expect(wrapper.text()).toMatch(/account-wide/i);
   });
 
+  // RFC 0057 §13: after a rollback, a row a newer version wrote reads as
+  // `other`; it is listed by its stored text, never as "other" or a missing key.
+  it("draws an action this version does not know by its stored text", async () => {
+    auditLogMock.mockResolvedValue({
+      data: envelope([event({ action: "other", action_raw: "publish" })]),
+    });
+    const wrapper = await mountPage();
+    const cell = wrapper.findAll("tbody tr")[0]!.text();
+    expect(cell).toContain("publish");
+    expect(cell).not.toMatch(/\bother\b/);
+    expect(cell).not.toContain("auditAction.");
+  });
+
   it("surfaces an error rather than an empty log", async () => {
     auditLogMock.mockResolvedValue({ error: { message: "boom" } });
     const wrapper = await mountPage();

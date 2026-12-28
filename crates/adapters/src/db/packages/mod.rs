@@ -318,9 +318,20 @@ pub(super) fn action_to_str(action: &AccessAction) -> &'static str {
     action.as_str()
 }
 
-pub(super) fn str_to_action(s: &str) -> Result<AccessAction, CoreError> {
-    AccessAction::from_wire(s)
-        .ok_or_else(|| CoreError::Database(format!("invalid access action in db: '{s}'")))
+/// The action of a stored row, and its text when this version does not know it.
+///
+/// An unknown action is a row a newer version wrote; failing on it would fail
+/// the audit-log list, the export, the sealing window, retention and erasure
+/// for its whole range after a rollback, so it is kept as
+/// [`AccessAction::Other`] with its text (RFC 0057 §6.3).
+pub(super) fn str_to_action(s: &str) -> (AccessAction, Option<String>) {
+    match AccessAction::from_wire(s) {
+        Some(action) => (action, None),
+        None => {
+            metrics::counter!("batlehub_audit_unknown_action_rows_total").increment(1);
+            (AccessAction::Other, Some(s.to_owned()))
+        }
+    }
 }
 
 pub struct PgPackageRepository {

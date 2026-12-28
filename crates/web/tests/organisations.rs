@@ -366,6 +366,7 @@ async fn seen(repo: &Arc<dyn PackageRepository>, users: &[&str]) {
 
 fn event(user: &str, at: chrono::DateTime<chrono::Utc>) -> AccessEvent {
     AccessEvent {
+        action_raw: None,
         reason_code: None,
         id: uuid::Uuid::new_v4(),
         user_id: Some(user.to_owned()),

@@ -6739,6 +6739,7 @@ fn org_commands_follow_the_mocks() {
             server
                 .repo
                 .record_access(batlehub_core::entities::AccessEvent {
+                    action_raw: None,
                     reason_code: None,
                     id: uuid::Uuid::new_v4(),
                     user_id: Some("static-token:alice".to_owned()),

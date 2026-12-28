@@ -811,6 +811,7 @@ mod tests {
 
     fn account_event(action: AccessAction) -> AccessEvent {
         AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: uuid::Uuid::new_v4(),
             user_id: Some("admin".to_owned()),

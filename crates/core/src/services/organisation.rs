@@ -428,6 +428,7 @@ impl OrgService {
     ) {
         let Some(repo) = &self.audit else { return };
         let event = AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: uuid::Uuid::new_v4(),
             user_id: caller.user_id.clone(),

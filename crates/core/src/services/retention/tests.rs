@@ -76,6 +76,7 @@ impl EventRepo {
             AccessAction::Download
         };
         self.events.write().await.push(AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: uuid::Uuid::new_v4(),
             user_id: Some("user-1".to_owned()),
@@ -93,6 +94,7 @@ impl EventRepo {
 
     async fn record_denied(&self, pkg: PackageId, at: DateTime<Utc>) {
         self.events.write().await.push(AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: uuid::Uuid::new_v4(),
             user_id: Some("user-1".to_owned()),
