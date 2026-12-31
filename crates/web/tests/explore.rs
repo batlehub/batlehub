@@ -1054,8 +1054,6 @@ async fn the_two_page_sizes_are_independent() {
     assert_eq!(body["per_page"], 20, "versions_per_page moved the catalog");
 }
 
-// ── Group filter (RFC 0059 §4.5) ─────────────────────────────────────────────
-
 async fn seed_named(repo: &Arc<InMemoryRepo>, registry: &str, names: &[&str]) {
     for name in names {
         repo.record_access(batlehub_core::entities::AccessEvent::allowed_download(
@@ -1085,8 +1083,6 @@ fn listed_names(body: &Value) -> Vec<String> {
     names
 }
 
-/// An npm group is the scope without its `@`, matched exactly: `acme` is not
-/// `acmecorp`, and an unscoped name has no group.
 #[actix_web::test]
 async fn the_group_filter_keeps_the_scope_and_nothing_that_merely_starts_like_it() {
     let repo = InMemoryRepo::new();
@@ -1107,8 +1103,6 @@ async fn the_group_filter_keeps_the_scope_and_nothing_that_merely_starts_like_it
     );
 }
 
-/// A group asked only of a format that has none is an empty answer, never the
-/// whole catalogue.
 #[actix_web::test]
 async fn a_group_on_a_registry_without_groups_lists_nothing() {
     let repo = InMemoryRepo::new();
@@ -1122,8 +1116,6 @@ async fn a_group_on_a_registry_without_groups_lists_nothing() {
     assert_eq!(body["total"], 0);
 }
 
-/// No group, or an empty one, is no filter: the parameter's absence changes
-/// nothing.
 #[actix_web::test]
 async fn an_empty_group_is_no_filter() {
     let repo = InMemoryRepo::new();
