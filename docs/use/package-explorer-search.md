@@ -8,6 +8,22 @@ Three searches live behind one box, and each answers a different question.
 | **README prose, here** | *which of our libraries does exponential backoff* | opt-in — below |
 | Names, upstream | *does this exist at all, and should we pull it* | [below](#upstream-search) |
 
+## Filtering by group {#group}
+
+The **Group** field beside the search box keeps only the packages of one
+group, under the name Nexus Repository gives it:
+
+| Format | Group | Example |
+| --- | --- | --- |
+| Maven | the `groupId` | `org.apache.commons` keeps `org.apache.commons:commons-lang3` |
+| npm | the scope, without its `@` | `types` keeps `@types/node` |
+| Composer | the vendor | `symfony` keeps `symfony/console` |
+
+The match is exact: `org.acme` does not keep `org.acmecorp:lib`. Other formats
+have no groups, so a group asked of a PyPI or cargo registry lists nothing.
+The filter is in the address bar (`?group=`), and the API takes it as
+`GET /api/v1/explore/packages?group=org.acme`.
+
 ## Searching what a package says {#readme-search}
 
 A name search cannot answer *"which of our internal libraries does exponential

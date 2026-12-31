@@ -434,6 +434,10 @@ export const sidebar = {
           text: "0057 — Publish audit",
           link: "/rfc/0057-publish-audit-events",
         },
+        {
+          text: "0059 — Nexus compatibility",
+          link: "/rfc/0059-nexus-compatibility-layer",
+        },
       ],
     },
     {

@@ -64,6 +64,13 @@ impl InMemoryPackageRepository {
             {
                 continue;
             }
+            // `Some(empty)` matches nothing, as the Postgres side's empty array.
+            if filter.group_prefixes.as_ref().is_some_and(|prefixes| {
+                let key = format!("{registry}/{name}");
+                !prefixes.iter().any(|p| key.starts_with(p.as_str()))
+            }) {
+                continue;
+            }
             // Empty means no restriction, never "match nothing" — the same
             // distinction the Postgres side draws by binding `NULL` rather than
             // an empty array.

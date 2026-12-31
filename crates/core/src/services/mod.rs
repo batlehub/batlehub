@@ -26,6 +26,7 @@ pub mod openpgp;
 pub mod org_grants;
 pub mod organisation;
 pub mod ownership_grants;
+pub mod package_group;
 pub mod protocols;
 pub mod proxy;
 pub mod pulls;

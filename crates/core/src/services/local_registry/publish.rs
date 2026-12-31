@@ -619,13 +619,14 @@ impl LocalRegistryService {
     ///   `get_versions`, which includes yanked rows, and RFC 0016's soft delete
     ///   is what keeps a deleted one visible to it. Otherwise deleting `2.0.0`
     ///   would let `1.9.9` be re-taken.
-    /// - **Pre-releases fall out correctly** with no special case, because
-    ///   `newest_first` is semver: `1.3.0-rc1` sorts above `1.2.0` and is
-    ///   accepted; `1.2.0-rc1` after `1.2.0` sorts below and is refused.
-    /// - **Bulk import is incompatible with it**, by construction — a history
-    ///   publishes oldest-first. Import with `monotonic = false` and turn it on
-    ///   afterwards; there is deliberately no bypass verb, for the same reason
-    ///   `immutable` has none.
+    /// - **Pre-releases fall out correctly** with no special case, because the
+    ///   order is the format's own (RFC 0059 §4.5): `1.3.0-rc1` sorts above
+    ///   `1.2.0` and is accepted; `1.2.0-rc1` after `1.2.0` sorts below and is
+    ///   refused, and so is Maven's `1.2.0-M1` or PyPI's `1.2.0.dev1`.
+    /// - **A history imports in version order**, lowest first, and passes. One
+    ///   published out of order (a backport below the newest) is refused; import
+    ///   it with `monotonic = false` and turn it on afterwards. There is
+    ///   deliberately no bypass verb, for the same reason `immutable` has none.
     async fn check_monotonic(
         &self,
         req: &PublishPolicyRequest<'_>,
@@ -640,6 +641,7 @@ impl LocalRegistryService {
         // Checked again under a per-package lock when the version is reserved
         // (`publish_monotonic`): two publishes in flight both pass here.
         match crate::services::version_order::monotonic_refusal(
+            self.version_scheme(req.registry).await,
             req.name,
             req.version,
             existing.iter().map(|p| p.version.as_str()),
@@ -987,6 +989,7 @@ impl LocalRegistryService {
         }
         let below_a_held_version = monotonic
             && crate::services::version_order::monotonic_refusal(
+                self.version_scheme(registry).await,
                 name,
                 version,
                 held.iter().map(|p| p.version.as_str()),
@@ -1008,6 +1011,18 @@ impl LocalRegistryService {
     }
 
     /// The kind `registry` is configured as, when it is configured.
+    /// The version order `monotonic` compares by: the registry's format's own
+    /// (RFC 0059 §4.5).
+    pub async fn version_scheme(
+        &self,
+        registry: &str,
+    ) -> crate::services::version_order::VersionScheme {
+        self.registry_kind(registry).await.map_or(
+            crate::services::version_order::VersionScheme::Generic,
+            crate::services::version_order::VersionScheme::of,
+        )
+    }
+
     async fn registry_kind(&self, registry: &str) -> Option<crate::entities::RegistryKind> {
         let hot = self.hot.read().await;
         hot.registries
@@ -1037,7 +1052,10 @@ impl LocalRegistryService {
         let published_at = pkg.published_at;
         let reserve = async {
             match monotonic {
-                true => self.backend.publish_monotonic(pkg).await,
+                true => {
+                    let scheme = self.version_scheme(registry).await;
+                    self.backend.publish_monotonic(pkg, scheme).await
+                }
                 false => self.backend.publish(pkg).await,
             }
         };

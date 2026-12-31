@@ -30,6 +30,7 @@ const {
   selectedRegistry,
   search,
   searchIn,
+  group,
   readmeSearchEnabled,
   scanUnavailable,
   searchTruncated,
@@ -54,6 +55,7 @@ const {
   onClearSearch,
   onSearchInput,
   onSearchInChange,
+  onGroupInput,
   selectRegistry,
   onSortChange,
   goToPage,
@@ -163,10 +165,12 @@ const tableCaption = computed(() =>
         <CatalogToolbar
           :search="search"
           :search-in="searchIn"
+          :group="group"
           :sort="sort"
           :readme-search-enabled="readmeSearchEnabled"
           @search="onSearchInput"
           @search-in="onSearchInChange"
+          @group="onGroupInput"
           @sort="onSortChange"
           @refresh="
             () => {

@@ -7332,6 +7332,18 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "Only packages of this group (RFC 0059 §4.5), as Nexus Repository names\nit: a Maven `groupId` (`org.acme`), an npm scope without its `@`\n(`acme`), a Composer vendor (`acme`). Matched exactly. A registry whose\nformat has no groups contributes no row, so a group asked of only those\nanswers an empty list rather than the whole catalogue.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {

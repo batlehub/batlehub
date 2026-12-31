@@ -92,6 +92,13 @@ pub struct ExploreQuery {
     /// exists for.
     #[serde(default)]
     pub per_page: Option<u64>,
+    /// Only packages of this group (RFC 0059 §4.5), as Nexus Repository names
+    /// it: a Maven `groupId` (`org.acme`), an npm scope without its `@`
+    /// (`acme`), a Composer vendor (`acme`). Matched exactly. A registry whose
+    /// format has no groups contributes no row, so a group asked of only those
+    /// answers an empty list rather than the whole catalogue.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -318,6 +325,28 @@ pub async fn explore_packages(
         Some(registry) => vec![registry],
         None => accessible.iter().map(String::as_str).collect(),
     };
+    let group_prefixes = match query.group.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(group) => {
+            let hot = hot.read().await;
+            Some(
+                in_scope
+                    .iter()
+                    .filter_map(|registry| {
+                        let kind = hot
+                            .registries
+                            .get(*registry)?
+                            .registry_type()
+                            .parse()
+                            .ok()?;
+                        let prefix =
+                            batlehub_core::services::package_group::name_prefix(kind, group)?;
+                        Some(format!("{registry}/{prefix}"))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
     // `catalogue:browse` opens this surface, so it is also what filters it.
     let readable = super::readable_scopes(
         &local_svc,
@@ -347,6 +376,7 @@ pub async fn explore_packages(
         registries: registries.clone(),
         name_contains: name_filter.clone(),
         name_in: vec![],
+        group_prefixes: group_prefixes.clone(),
         sort_by: sort_by.clone(),
         limit: per_page,
         offset: page * per_page,
@@ -358,6 +388,7 @@ pub async fn explore_packages(
         registries: registries.clone(),
         name_contains: name_filter.clone(),
         name_in: vec![],
+        group_prefixes,
         sort_by: sort_by.clone(),
         limit: 0,
         offset: 0,
@@ -587,6 +618,7 @@ async fn merged_search(input: MergedSearch<'_>) -> Result<MergedSearchResult, Ap
         now,
     } = input;
 
+    let group_prefixes = filter.group_prefixes.clone();
     let (name_rows, name_unavailable) = if scope.searches_names() {
         admin_svc
             .explore_packages(ExploreFilter {
@@ -637,6 +669,7 @@ async fn merged_search(input: MergedSearch<'_>) -> Result<MergedSearchResult, Ap
         admin_svc,
         registry,
         registries,
+        group_prefixes,
         sort_by,
         viewer,
         resolution,
@@ -660,6 +693,8 @@ struct AppendProseOnly<'a> {
     admin_svc: &'a AdminService,
     registry: Option<&'a str>,
     registries: Vec<String>,
+    /// The listing's group filter: a README hit outside the group is not a row.
+    group_prefixes: Option<Vec<String>>,
     sort_by: ExploreSortBy,
     viewer: batlehub_core::entities::ExploreViewer,
     resolution: &'a HashMap<String, ResolutionPolicy>,
@@ -689,6 +724,7 @@ async fn append_prose_only_rows(input: AppendProseOnly<'_>) -> Result<(), AppErr
             registries: input.registries,
             name_contains: None,
             name_in: names,
+            group_prefixes: input.group_prefixes,
             sort_by: input.sort_by,
             limit: PROSE_SEARCH_CAP,
             offset: 0,

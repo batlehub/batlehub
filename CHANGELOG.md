@@ -96,6 +96,10 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
 
 ### Added
 
+- **Filter the package catalogue by group** (RFC 0059 phase 0): a Maven
+  `groupId`, an npm scope or a Composer vendor, matched exactly, in the
+  console's **Group** field and as `GET /api/v1/explore/packages?group=`.
+
 - **rpm: remove a pair the epoch migration set aside** (TD-0011).
   `DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}` and
   `batlehub-cli rpm-set-aside delete`, `releases:delete` at the instance
@@ -132,6 +136,17 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
   [Hugging Face](docs/registries/huggingface.md).
 
 ### Changed
+
+- **Versions are ordered by each format's own rules** (RFC 0059 phase 0):
+  Maven's `ComparableVersion`, PEP 440, RubyGems, `dpkg` and `rpmvercmp`,
+  where one generic order was used before. This changes, for those five
+  formats, the console's version table and which version a package page opens
+  on, the synthesised Maven, PyPI and RubyGems listings, Maven's
+  `<latest>`/`<release>` after a block, retention's protected newest stable
+  version, and `versioning.monotonic`. `monotonic` now accepts versions the
+  generic order could not read and refused: a PyPI `1.0rc1` after `0.9` or
+  `1.0.post1` after `1.0`, a gem `1.0.a` after `0.9`, a Maven `1.0-sp1` after
+  `1.0`.
 
 - **rpm: the epoch has its own storage path segment** (RFC 0054).
   `(389, ds-base)` and the Fedora package `(0, 389-ds-base)` no longer share

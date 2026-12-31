@@ -216,6 +216,7 @@ pub async fn explore_upstream_search(
             vec![]
         },
         name_contains: None,
+        group_prefixes: None,
         // The limit is the number of coordinates asked about, not a round
         // number: `name_in` restricts the answer to at most one row per
         // `(registry, name)` pair, so anything smaller silently drops rows —

@@ -1053,3 +1053,84 @@ async fn the_two_page_sizes_are_independent() {
 
     assert_eq!(body["per_page"], 20, "versions_per_page moved the catalog");
 }
+
+// ── Group filter (RFC 0059 §4.5) ─────────────────────────────────────────────
+
+async fn seed_named(repo: &Arc<InMemoryRepo>, registry: &str, names: &[&str]) {
+    for name in names {
+        repo.record_access(batlehub_core::entities::AccessEvent::allowed_download(
+            batlehub_core::entities::PackageId::new(registry, *name, "1.0.0"),
+            Some("user-1".to_owned()),
+            batlehub_core::entities::Role::User,
+        ))
+        .await
+        .unwrap();
+    }
+}
+
+fn listed_names(body: &Value) -> Vec<String> {
+    let mut names: Vec<String> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            format!(
+                "{}/{}",
+                i["registry"].as_str().unwrap(),
+                i["name"].as_str().unwrap()
+            )
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// An npm group is the scope without its `@`, matched exactly: `acme` is not
+/// `acmecorp`, and an unscoped name has no group.
+#[actix_web::test]
+async fn the_group_filter_keeps_the_scope_and_nothing_that_merely_starts_like_it() {
+    let repo = InMemoryRepo::new();
+    seed_named(
+        &repo,
+        "npm",
+        &["@acme/a", "@acme/b", "@acmecorp/c", "acme", "lodash"],
+    )
+    .await;
+    let app = make_explore_app(repo).await;
+
+    let body = detail_body(&app, "/api/v1/explore/packages?group=acme").await;
+
+    assert_eq!(listed_names(&body), ["npm/@acme/a", "npm/@acme/b"]);
+    assert_eq!(
+        body["total"], 2,
+        "the total counts the same rows the page lists"
+    );
+}
+
+/// A group asked only of a format that has none is an empty answer, never the
+/// whole catalogue.
+#[actix_web::test]
+async fn a_group_on_a_registry_without_groups_lists_nothing() {
+    let repo = InMemoryRepo::new();
+    seed_named(&repo, "cargo", &["acme", "acme-core"]).await;
+    seed_named(&repo, "npm", &["@acme/a"]).await;
+    let app = make_explore_app(repo).await;
+
+    let body = detail_body(&app, "/api/v1/explore/packages?group=acme&registry=cargo").await;
+
+    assert_eq!(listed_names(&body), Vec::<String>::new());
+    assert_eq!(body["total"], 0);
+}
+
+/// No group, or an empty one, is no filter: the parameter's absence changes
+/// nothing.
+#[actix_web::test]
+async fn an_empty_group_is_no_filter() {
+    let repo = InMemoryRepo::new();
+    seed_named(&repo, "npm", &["@acme/a", "lodash"]).await;
+    let app = make_explore_app(repo).await;
+
+    let body = detail_body(&app, "/api/v1/explore/packages?group=").await;
+
+    assert_eq!(listed_names(&body), ["npm/@acme/a", "npm/lodash"]);
+}

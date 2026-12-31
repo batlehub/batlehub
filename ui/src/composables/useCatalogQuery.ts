@@ -67,6 +67,9 @@ export function useCatalogQuery() {
   const selectedRegistry = ref<string | null>(null);
   const search = ref("");
   const searchIn = ref<SearchScope>("name");
+  /** A group filter (RFC 0059 §4.5): a Maven groupId, an npm scope without
+      its `@`, a Composer vendor. Empty is no filter. */
+  const group = ref("");
   /** `[search] readmes` on this instance, as the last response reported it. */
   const readmeSearchEnabled = ref(false);
   /** RFC 0044: the page's scan-status batch failed; rows draw "—". */
@@ -227,6 +230,7 @@ export function useCatalogQuery() {
     const s = sort.value;
     const p = page.value;
     const scope = searchIn.value;
+    const g = group.value.trim();
     const seq = ++packagesSeq;
 
     // Shown at once and then revalidated, not served for its TTL: the copy
@@ -234,7 +238,7 @@ export function useCatalogQuery() {
     // it. Serving it as the answer kept a package the server had just cached
     // out of the list for up to five minutes, invisible to every refresh short
     // of a reload. The server's own catalogue cache absorbs the extra request.
-    const cached = exploreCache.get(reg, p, s, q, scope);
+    const cached = exploreCache.get(reg, p, s, q, scope, g);
     if (cached) {
       error.value = null;
       packages.value = cached.items;
@@ -261,6 +265,7 @@ export function useCatalogQuery() {
           // still filters names, which is why the scope is sent with `q` alone.
           q: q || undefined,
           in: scope,
+          group: g || undefined,
         },
       });
       // The transport's own words go under the title, which already says what
@@ -294,6 +299,7 @@ export function useCatalogQuery() {
           scanUnavailable: body.scan_status_unavailable === true,
         },
         scope,
+        g,
       );
       if (seq !== packagesSeq) return; // superseded — cached, not displayed
       packages.value = body.items;
@@ -411,6 +417,17 @@ export function useCatalogQuery() {
       : "name";
     page.value = 0;
     void fetchPackages();
+  }
+
+  /** Debounced like the search box: it is typed into the same way. */
+  let groupTimer: ReturnType<typeof setTimeout> | null = null;
+  function onGroupInput(val: string) {
+    group.value = val;
+    if (groupTimer) clearTimeout(groupTimer);
+    groupTimer = setTimeout(() => {
+      page.value = 0;
+      void fetchPackages();
+    }, 300);
   }
 
   function selectRegistry(reg: string | null) {
@@ -531,6 +548,7 @@ export function useCatalogQuery() {
     if (selectedRegistry.value) q.registry = selectedRegistry.value;
     if (search.value.trim()) q.q = search.value;
     if (searchIn.value !== "name") q.in = searchIn.value;
+    if (group.value.trim()) q.group = group.value.trim();
     if (sort.value !== "fetched") q.sort = sort.value;
     if (page.value > 0) q.page = String(page.value + 1); // 1-based for a human
     return q;
@@ -548,6 +566,9 @@ export function useCatalogQuery() {
 
     const term = one(q.q);
     search.value = typeof term === "string" ? term : "";
+
+    const g = one(q.group);
+    group.value = typeof g === "string" ? g : "";
 
     const scope = one(q.in);
     searchIn.value = (["name", "readme", "both"] as const).includes(scope as SearchScope)
@@ -579,7 +600,7 @@ export function useCatalogQuery() {
     if (!same) void router.replace({ path: "/packages", query: next });
   }
 
-  watch([selectedRegistry, search, searchIn, sort, page], syncQuery);
+  watch([selectedRegistry, search, searchIn, group, sort, page], syncQuery);
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────────
 
@@ -596,6 +617,7 @@ export function useCatalogQuery() {
     selectedRegistry,
     search,
     searchIn,
+    group,
     readmeSearchEnabled,
     scanUnavailable,
     searchTruncated,
@@ -620,6 +642,7 @@ export function useCatalogQuery() {
     onClearSearch,
     onSearchInput,
     onSearchInChange,
+    onGroupInput,
     selectRegistry,
     onSortChange,
     goToPage,

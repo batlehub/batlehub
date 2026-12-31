@@ -666,6 +666,7 @@ async fn a_name_in_lookup_leaves_nothing_in_the_cache() {
     let cache = Arc::new(ExploreCache::new());
     let filter = ExploreFilter {
         name_in: vec![("npm".to_owned(), "lodash".to_owned())],
+        group_prefixes: None,
         ..default_filter()
     };
     let key = crate::services::explore_cache::packages_cache_key(&filter);

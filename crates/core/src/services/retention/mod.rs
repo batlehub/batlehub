@@ -169,6 +169,9 @@ impl RetentionService {
         // `no_policy` reason against it, instead of an empty answer they have to
         // interpret.
         let names = self.local.backend.list_package_names(registry).await?;
+        // The newest stable version is kept whatever the policy says, so it is
+        // the format's own newest (RFC 0059 §4.5).
+        let scheme = self.local.version_scheme(registry).await;
         let now = Utc::now();
 
         for name in names {
@@ -177,7 +180,7 @@ impl RetentionService {
                 continue;
             }
             let downloads = self.last_downloads(registry, &name).await?;
-            let doomed = Self::judge(&versions, &downloads, policy, now, &mut report);
+            let doomed = Self::judge(&versions, &downloads, policy, now, scheme, &mut report);
 
             // A `Break` means one delete failed. The report is returned as it
             // stands rather than propagated as an error — see `reclaim`.
@@ -262,6 +265,7 @@ impl RetentionService {
         downloads: &[(String, DateTime<Utc>)],
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
+        scheme: crate::services::version_order::VersionScheme,
         report: &mut RetentionReport,
     ) -> Vec<&'a PublishedPackage> {
         let downloads: std::collections::HashMap<&str, DateTime<Utc>> =
@@ -273,7 +277,7 @@ impl RetentionService {
             .iter()
             .filter(|p| !p.yanked && !crate::services::version_order::is_prerelease(&p.version))
             .map(|p| p.version.as_str())
-            .min_by(|a, b| crate::services::version_order::newest_first(a, b));
+            .min_by(|a, b| scheme.newest_first(a, b));
         let mut doomed: Vec<&PublishedPackage> = Vec::new();
         let mut live_seen = 0usize;
 

@@ -532,10 +532,11 @@ impl PullabilityService {
         }
         // Newest first by date, then by version: most upstreams date nothing
         // (cargo, maven), and their lists run oldest first.
-        candidates.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| crate::services::version_order::newest_first(&a.0, &b.0))
-        });
+        let scheme = kind.map_or(
+            crate::services::version_order::VersionScheme::Generic,
+            crate::services::version_order::VersionScheme::of,
+        );
+        candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| scheme.newest_first(&a.0, &b.0)));
         candidates.truncate(RESOLUTION_DEPTH);
         let mut versions = Vec::new();
         let mut resolved = None;
