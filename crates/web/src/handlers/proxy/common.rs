@@ -19,7 +19,10 @@ use batlehub_core::{
 use crate::{
     error::AppError,
     extractors::AuthIdentity,
-    middleware::{host_routing::host_routed_registry, proxy_trust::trusted_origin},
+    middleware::{
+        host_routing::{host_routed_registry, nexus_name_for},
+        proxy_trust::trusted_origin,
+    },
     services::NotificationService,
     RegistryHostMap, RegistryMap, RegistryModeMap,
 };
@@ -43,6 +46,12 @@ use batlehub_core::entities::Action;
 pub fn registry_public_base(req: &HttpRequest, registry: &str) -> String {
     let (scheme, host) = trusted_origin(req);
     let routed = host_routed_registry(req);
+
+    // RFC 0059: a client that came in as `/repository/<name>/` is sent back
+    // there, where npm and NuGet scope its credential.
+    if let Some(name) = nexus_name_for(req, registry) {
+        return format!("{scheme}://{host}/repository/{name}");
+    }
 
     // The client reached this very registry at a host root, so its URLs are
     // rooted there too.

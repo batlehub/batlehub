@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/hot-reload.md
-sourceHash: 5f9d24c61bbb75b8
+sourceHash: 88256ef7d1c353e5
 ---
 
 # Rechargement à chaud et configuration dynamique
@@ -26,12 +26,14 @@ précise l'emporte : `registries[npm].cache.metadata_ttl_secs` relève de
 
 | Clé | Niveau | Lue par |
 | --- | --- | --- |
+| `compat.nexus` | hot | la table nom Nexus → registre, basculée avec la table de routage par hôte |
 | `grants` | hot | les droits de niveau instance |
 | `ip_blocking.trusted_proxies` | hot | la politique de confiance des proxys, comme repli déprécié de `server.trusted_proxies` |
 | `limits.packages_per_page` | hot | la pagination des listes |
 | `limits.versions_per_page` | hot | la pagination des listes |
 | `registries[*].auto_wire` | hot | la table du câblage mise et l'overlay (RFC 0045), reconstruits avec la table de routage |
 | `registries[*].cache.serve_stale` | hot | la politique de métadonnées du registre |
+| `registries[*].compat` | hot | la table nom Nexus → registre, basculée avec la table de routage par hôte |
 | `registries[*].grants` | hot | la hiérarchie de droits du registre |
 | `registries[*].hosts` | hot | la table de routage hôte → registre |
 | `registries[*].path_routing` | hot | la table de routage hôte → registre |

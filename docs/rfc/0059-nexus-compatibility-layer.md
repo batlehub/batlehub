@@ -80,7 +80,8 @@ upstreams = ["https://registry.npmjs.org"]
 nexus = ["npm-group", "npm-hosted"]   # Nexus repository names answered by this registry
 ```
 
-- `compat.nexus` is a list because several Nexus repositories often collapse into one registry (the hosted repo and its group).
+- `[registries.compat] nexus` is a list because several Nexus repositories often collapse into one registry (the hosted repo and its group).
+- Declaring a Nexus name while `[compat.nexus]` is off, on a kind without a layout, or on a registry with `path_routing = false` is a config error, as is a name claimed by two registries.
 - A Nexus name is matched exactly, case-sensitively, as Nexus does. Names may contain `.`, `_` and `-`; anything else, an empty name or `.`/`..` is a config error.
 
 ### 4.2 Behaviour rules
@@ -91,8 +92,8 @@ nexus = ["npm-group", "npm-hosted"]   # Nexus repository names answered by this 
   |---|---|---|---|
   | `maven2` | `maven` | `org/acme/x/1.0/x-1.0.jar` | `maven2/org/acme/…` |
   | `npm` | `npm` | `@scope%2fpkg`, `pkg/-/pkg-1.0.0.tgz` | unchanged (root) |
-  | `pypi` | `pypi` | `simple/<pkg>/`, `packages/…`, upload `POST /` | `simple/…`, `packages/…`, `legacy/` |
-  | `nuget` (v3) | `nuget` | `index.json`, `v3/…` | `nuget/v3/…` |
+  | `pypi` | `pypi` | `simple`, `simple/<pkg>/`, upload `POST /` | `simple/…`; the root is `legacy/` |
+  | `nuget` (v3) | `nuget` | `index.json`, push `PUT /` | `nuget/v3/index.json`; the root is `nuget/api/v2/package/` |
   | `rubygems` | `rubygems` | `specs.4.8.gz`, `gems/…`, `api/v1/…` | unchanged |
   | `go` | `goproxy` | `<module>/@v/…` | unchanged |
   | `apt` | `deb` | `dists/…`, `pool/…` | `deb/…` |
@@ -102,7 +103,8 @@ nexus = ["npm-group", "npm-hosted"]   # Nexus repository names answered by this 
   | `composer` | `composer` | `packages.json`, `p2/…`, `dists/…` | unchanged |
   | `raw` (proxy) | `generic` | `<path>` | `generic/<path>` |
 
-  Each row is checked against a real client during implementation (§10). The table is the spec and the code has one source for it, a `nexus_layout(kind)` function that is exhaustive over `RegistryKind`, so a new kind does not compile until it states whether it has a Nexus layout.
+  Each row is checked against a real client during implementation (§10). Every layout also passes its own native prefix through unchanged (`nuget/…`, `packages/…`), because the documents BatleHub generates for a Nexus-routed client advertise `/repository/<n>/` followed by the native path, and a client follows those links. A path no rule matches is a `404`, and so is an unknown name; a `.` or `..` segment, plain or percent-encoded, is a `400`.
+  Nexus's own deeper paths (`packages/<name>/<version>/<file>`, NuGet's `v3/…`) have no rule. In phase 1's heavy run (`tests/heavy/nexus_compat.sh`), pip and NuGet installed with only the rules above, following links from the documents BatleHub wrote, and no request of the run reached `/proxy/`. The table is the spec and the code has one source for it, a `nexus_layout(kind)` function that is exhaustive over `RegistryKind`, so a new kind does not compile until it states whether it has a Nexus layout.
 - **Advertised URLs follow the entry point.** A request that came in through `/repository/<n>/` carries a `NexusRoutedRegistry(n)` marker. `registry_public_base` returns `{origin}/repository/<n>` for it, so an npm tarball URL stays under the prefix npm sends the token to.
 - **Main host only.** The `/repository/` and `/service/rest/` routes exist on the main host. On a registry host, every path belongs to that registry (RFC 0001), so they are not reserved there.
 - **NuGet v2 is not served.** A Nexus NuGet v2 URL (`/repository/<n>/` answering OData) gets a 404 whose message points at the v3 `index.json`, because RFC 0032 (NuGet v2) was rejected.
@@ -157,7 +159,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 
 ## 5. Architecture
 
-- **Inbound:** the same pattern as RFC 0001. `HostRoutingMiddleware` rewrites the URI before routing and is outermost, so auth, the rate limiter's `extract_registry_from_path`, spans and metrics labels see `/proxy/<registry>/…`. The Nexus alias is a second, path-based lookup in that middleware: `/repository/<n>/` is looked up in a `NexusNameMap`, which is built in `RoutingMaps` and replaced on reload with the rest. None of the ~249 `/proxy/{registry}` routes change.
+- **Inbound:** the same pattern as RFC 0001. `HostRoutingMiddleware` rewrites the URI before routing and is outermost, so auth, the rate limiter's `extract_registry_from_path`, spans and metrics labels see `/proxy/<registry>/…`. The Nexus alias is a second, path-based lookup in that middleware: `/repository/<n>/` is looked up in the Nexus name table of `RegistryHostMap`, built from config with the host table and replaced with it on reload, so a reload never leaves one without the other. None of the ~249 `/proxy/{registry}` routes change.
 - **Outbound URLs:** `registry_public_base` gains the `NexusRoutedRegistry` case, next to `HostRoutedRegistry`.
 - **REST API:** a new `crates/web/src/handlers/compat/nexus/` module of thin handlers over `AdminService`, `LocalRegistryService` and search, with Nexus DTOs in its own `models.rs`. No new port, and no domain logic beyond the id and cursor codecs, which live in `core`.
 - **Search:** `services::package_group` and `version_order::VersionScheme` live in core. The group filter is a field of `ExploreFilter`, applied by the Postgres and in-memory repositories and keyed by the explore cache, so every caller gets them.
@@ -198,7 +200,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 ## 10. Implementation phases
 
 0. **Search, globally:** the `group` filter in the native listing and the console, and `VersionScheme` everywhere an order is stated (§4.5). This phase ships useful on its own.
-1. **URLs.** `[compat.nexus]`, `[registries.compat]`, `NexusNameMap`, the rewrite, `registry_public_base`, and `nexus_layout` for npm, maven, pypi and nuget. Heavy phase with the four real clients. Guide step 4 updated.
+1. **URLs.** `[compat.nexus]`, `[registries.compat]`, the Nexus name table, the rewrite, `registry_public_base`, and `nexus_layout` for npm, maven, pypi and nuget. Heavy phase with the four real clients. Guide step 4 updated.
 2. **The rest of the layout table:** rubygems, goproxy, deb, rpm, conda, cargo, composer and generic, each proven with its client.
 3. **REST reads:** status, repositories, components, assets, search, and `search/assets/download`, diffed against the pinned Community Edition.
 4. **REST writes:** upload and delete.

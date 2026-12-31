@@ -96,6 +96,13 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
 
 ### Added
 
+- **Nexus Repository URLs** (RFC 0059 phase 1): with `[compat.nexus]`
+  enabled, a registry answers the Nexus repository names it declares in
+  `[registries.compat] nexus`, so `…/repository/npm-group/` keeps working for
+  npm, Maven, pip/twine and NuGet. The documents it serves advertise URLs under
+  the same prefix, so credentials scoped to it keep being sent. Main host only,
+  off by default.
+
 - **Filter the package catalogue by group** (RFC 0059 phase 0): a Maven
   `groupId`, an npm scope or a Composer vendor, matched exactly, in the
   console's **Group** field and as `GET /api/v1/explore/packages?group=`.

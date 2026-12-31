@@ -2,6 +2,7 @@ pub mod air_gap;
 mod allowlist;
 pub mod audit;
 pub mod auth;
+pub mod compat;
 pub mod flag_sources;
 pub mod forge;
 mod huggingface;
@@ -24,6 +25,7 @@ pub use auth::{
     ActionsGroupRule, ActionsOidcAuthConfig, AuthConfig, Condition, ConditionMatchType,
     KubernetesAuthConfig, OidcAuthConfig, RuleMatch, TokenAuthConfig, TokenEntry,
 };
+pub use compat::{CompatConfig, NexusBinding, NexusCompatConfig, RegistryCompatConfig};
 
 /// A key in an error message: enough to recognise, never the whole of a value
 /// an operator may have pasted from a secret store by mistake.
@@ -178,6 +180,10 @@ pub struct AppConfig {
     /// still declare explicit `hosts`.
     #[serde(default)]
     pub subdomain_routing: Option<SubdomainRoutingConfig>,
+    /// `[compat]`: other products' URL shapes this instance answers, today
+    /// Nexus Repository's (RFC 0059). Absent means none.
+    #[serde(default)]
+    pub compat: CompatConfig,
     /// What numbers this instance keeps and publishes. Absent means today's
     /// behaviour: `/metrics` served, history recorded, 30 days retained.
     #[serde(default)]
@@ -2822,6 +2828,7 @@ impl AppConfig {
         self.validate_user_subjects()?;
         self.validate_actions_oidc_audience()?;
         self.validate_host_routing()?;
+        self.validate_nexus_compat()?;
         self.validate_signed_urls()?;
         self.validate_page_sizes()?;
         self.validate_search()?;

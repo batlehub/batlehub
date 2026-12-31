@@ -81,6 +81,7 @@ mod mise_auto_wire;
 mod mise_java;
 mod mise_versions;
 mod namespaces_and_visibility;
+mod nexus_compat;
 mod nix_proxy;
 mod notifications;
 mod oidc_sso;

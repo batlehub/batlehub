@@ -371,6 +371,11 @@ tasks:
     cmds:
       - bash tests/heavy/pypi.sh
 
+  test:nexus-compat-heavy:
+    desc: "Heavy Nexus URL integration (RFC 0059): npm, mvn, twine/pip and dotnet publish and install through `/repository/<name>/` only (needs DATABASE_URL + network)"
+    cmds:
+      - bash tests/heavy/nexus_compat.sh
+
   test:openvsx-heavy:
     desc: "Heavy Open VSX integration: `ovsx publish` (token in a query parameter) and `ovsx get` following the rewritten download URL (needs DATABASE_URL + network)"
     cmds:

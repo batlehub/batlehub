@@ -23,8 +23,8 @@ pub use openapi::{
     SCALAR_THEME_PATH,
 };
 pub use services::reload::routing::{
-    ApkSignerMap, CargoIndexMap, LockedMap, RegistryHostMap, RegistryMap, RegistryModeMap,
-    RepoSignerMap, RoutingMaps, SumDbMap, UpstreamMap, VulnDbMap,
+    ApkSignerMap, CargoIndexMap, LockedMap, NexusRoute, RegistryHostMap, RegistryMap,
+    RegistryModeMap, RepoSignerMap, RoutingMaps, SumDbMap, UpstreamMap, VulnDbMap,
 };
 
 use actix_web::web;

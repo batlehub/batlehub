@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/migrate-from-nexus.md
-sourceHash: 484f35d2aea1fd83
+sourceHash: 1477c7b88a83cd50
 ---
 
 # Migrer depuis Nexus Repository
@@ -198,6 +198,49 @@ correspond à son contenu :
   et un repli public ».
 
 ## 4. Migrer les clients
+
+### Garder les URL Nexus {#nexus-urls}
+
+Pour `maven`, `npm`, `pypi` et `nuget`, BatleHub sait répondre aux URL que les
+clients portent déjà : seul l'hôte change, ou rien du tout si le nom DNS de
+Nexus passe à BatleHub. Activez la couche et donnez à chaque registre les noms
+de dépôts Nexus qu'il remplace :
+
+```toml
+[compat.nexus]
+enabled = true          # /repository/ sur l'hôte principal appartient désormais à cette couche
+
+[[registries]]
+type = "npm"
+name = "npm-internal"
+mode = "hybrid"
+upstreams = ["https://registry.npmjs.org"]
+
+[registries.compat]
+nexus = ["npm-group", "npm-hosted"]
+```
+
+`https://nexus.example.com/repository/npm-group/` atteint alors `npm-internal`
+avec les mêmes droits, limites de débit et journal d'audit que son URL
+`/proxy/npm-internal/`. Les packuments, pages simple et index de service NuGet
+qu'il sert annoncent des URL sous `/repository/npm-group/`, si bien qu'un
+identifiant limité à ce préfixe continue d'être envoyé. Un dépôt hébergé Nexus
+et son groupe deviennent en général un seul registre, d'où la liste `nexus`.
+
+| Type | URL Nexus conservée | Remarques |
+|------|---------------------|-----------|
+| `maven` | `…/repository/maven-public/` | `mvn deploy` vers `…/repository/maven-releases/` |
+| `npm` | `…/repository/npm-group/` | `npm publish` vers le nom hébergé |
+| `pypi` | `…/repository/pypi-group/simple` | `twine upload` vers `…/repository/pypi-hosted/` |
+| `nuget` | `…/repository/nuget-group/index.json` | `dotnet nuget push` vers `…/repository/nuget-hosted/` ; les URL NuGet v2 sont refusées avec un renvoi vers `index.json` |
+
+Un nom est comparé exactement, comme le fait Nexus, et appartient à un seul
+registre. Les URL Nexus ne sont servies que sur l'hôte principal, jamais sur un
+hôte de registre. Un registre en `path_routing = false` ne peut pas déclarer de
+nom Nexus. Les autres formats suivront (RFC 0059) ; d'ici là, migrez leurs
+clients comme ci-dessous.
+
+### Passer aux URL natives
 
 Remplacez l'URL et l'identifiant Nexus dans la configuration de chaque client.
 La forme de l'URL par type est sur les [pages de registre](/fr/registries/) ;

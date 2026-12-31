@@ -20,12 +20,14 @@ incident. The most specific row wins, so
 <!-- reload-keys -->
 | Key | Tier | Read by |
 | --- | --- | --- |
+| `compat.nexus` | hot | the Nexus name → registry table, swapped with the host routing table |
 | `grants` | hot | the instance-tier grants |
 | `ip_blocking.trusted_proxies` | hot | the proxy-trust policy, as the deprecated fallback of `server.trusted_proxies` |
 | `limits.packages_per_page` | hot | listing pagination |
 | `limits.versions_per_page` | hot | listing pagination |
 | `registries[*].auto_wire` | hot | the mise wire table and overlay (RFC 0045), rebuilt with the routing table |
 | `registries[*].cache.serve_stale` | hot | the registry's metadata policy |
+| `registries[*].compat` | hot | the Nexus name → registry table, swapped with the host routing table |
 | `registries[*].grants` | hot | the registry's grant hierarchy |
 | `registries[*].hosts` | hot | the host → registry routing table |
 | `registries[*].path_routing` | hot | the host → registry routing table |

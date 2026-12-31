@@ -978,6 +978,11 @@ jobs:
           # quay.io/che-incubator/che-code with the runner's docker.
           - suite: vscode_patch
           - suite: che_code_patch
+          # nexus_compat: RFC 0059 phase 1 — npm, mvn, twine/pip and dotnet
+          # configured with Nexus `/repository/<name>/` URLs only. Node and
+          # .NET are installed below, mvn and python3 are on the runner image;
+          # Maven Central serves the group's plugins.
+          - suite: nexus_compat
           # hybrid: npm and pip on a `mode = "hybrid"` registry over a served
           # directory; both clients are on the runner image.
           - suite: hybrid
@@ -1090,13 +1095,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
 
       # ── Per-ecosystem client setup ──────────────────────────────────────────
-      - name: Set up Node (npm / Open VSX / quarantine / upstream_audit / airgap / reload)
-        if: matrix.suite == 'npm' || matrix.suite == 'openvsx' || matrix.suite == 'quarantine' || matrix.suite == 'upstream_audit' || matrix.suite == 'airgap' || matrix.suite == 'hybrid' || matrix.suite == 'reload' || matrix.suite == 'client_setup'
+      - name: Set up Node (npm / Open VSX / quarantine / upstream_audit / airgap / reload / nexus_compat)
+        if: matrix.suite == 'npm' || matrix.suite == 'openvsx' || matrix.suite == 'quarantine' || matrix.suite == 'upstream_audit' || matrix.suite == 'airgap' || matrix.suite == 'hybrid' || matrix.suite == 'reload' || matrix.suite == 'client_setup' || matrix.suite == 'nexus_compat'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install the .NET SDK
-        if: matrix.suite == 'nuget' || matrix.suite == 'client_setup'
+        if: matrix.suite == 'nuget' || matrix.suite == 'client_setup' || matrix.suite == 'nexus_compat'
         run: |
           # Microsoft's own install script rather than a third-party action:
           # one URL, one channel, and no action SHA to keep pinned.

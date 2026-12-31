@@ -1,0 +1,84 @@
+# Server configuration for tests/heavy/nexus_compat.sh (RFC 0059 phase 1):
+# every registry answers under Nexus repository names, and the clients are
+# configured with those URLs only. `${HEAVY_RUN}` keeps each run's registries
+# out of the last one's; the Nexus names are not stored, so they stay fixed.
+
+[server]
+host = "127.0.0.1"
+port = 8242
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 5
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-nexus-compat-storage"
+
+[compat.nexus]
+enabled = true
+
+[[registries]]
+type = "npm"
+name = "npm-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["npm-hosted", "npm-group"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# A Nexus maven-releases hosted repository and the maven-public group in front
+# of it and Central collapse into one hybrid registry, as the migration guide
+# maps them. The group also serves mvn's own plugins.
+[[registries]]
+type = "maven"
+name = "mvn-${HEAVY_RUN}"
+mode = "hybrid"
+upstreams = ["https://repo1.maven.org/maven2/"]
+
+[registries.compat]
+nexus = ["maven-releases", "maven-public"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "pypi"
+name = "pypi-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["pypi-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "nuget"
+name = "nuget-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["nuget-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

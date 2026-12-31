@@ -6345,3 +6345,107 @@ fn git_warnings_any_repository_no_stale_and_glob_exposure() {
         );
     }
 }
+
+// ── [compat.nexus] (RFC 0059 §4.1) ────────────────────────────────────────────
+
+fn nexus_config(enabled: bool, registries: &str) -> AppConfig {
+    parse_config(&format!(
+        "        [compat.nexus]\n        enabled = {enabled}\n{registries}"
+    ))
+}
+
+fn with_nexus(name: &str, kind: &str, names: &str, extra: &str) -> String {
+    format!(
+        "
+        [[registries]]
+        type = \"{kind}\"
+        name = \"{name}\"
+{extra}
+        [registries.compat]
+        nexus = [{names}]
+"
+    )
+}
+
+#[test]
+fn nexus_names_bind_to_their_registry() {
+    let cfg = nexus_config(
+        true,
+        &format!(
+            "{}{}",
+            with_nexus("npm1", "npm", "\"npm-group\", \"npm-hosted\"", ""),
+            with_nexus("mvn", "maven", "\"maven-public\"", "")
+        ),
+    );
+    cfg.validate().expect("valid");
+    let bound: Vec<(String, String)> = cfg
+        .nexus_bindings()
+        .into_iter()
+        .map(|b| (b.name, b.registry))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            ("npm-group", "npm1"),
+            ("npm-hosted", "npm1"),
+            ("maven-public", "mvn")
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+}
+
+#[test]
+fn nexus_names_without_the_switch_are_refused() {
+    let cfg = nexus_config(false, &with_nexus("npm1", "npm", "\"npm-group\"", ""));
+    let err = cfg.validate().unwrap_err().to_string();
+    assert!(err.contains("[compat.nexus]"), "{err}");
+    assert!(cfg.nexus_bindings().is_empty());
+}
+
+#[test]
+fn a_nexus_name_claimed_twice_is_refused() {
+    let cfg = nexus_config(
+        true,
+        &format!(
+            "{}{}",
+            with_nexus("npm1", "npm", "\"shared\"", ""),
+            with_nexus("npm2", "npm", "\"shared\"", "")
+        ),
+    );
+    let err = cfg.validate().unwrap_err().to_string();
+    assert!(
+        err.contains("'shared'") && err.contains("npm1") && err.contains("npm2"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_malformed_nexus_name_is_refused() {
+    for bad in ["", "..", "a/b", "a b"] {
+        let cfg = nexus_config(true, &with_nexus("npm1", "npm", &format!("\"{bad}\""), ""));
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("not one Nexus accepts"), "{bad:?} → {err}");
+    }
+}
+
+#[test]
+fn a_nexus_name_on_a_kind_without_a_layout_is_refused() {
+    let cfg = nexus_config(true, &with_nexus("charts", "helm", "\"helm-hosted\"", ""));
+    let err = cfg.validate().unwrap_err().to_string();
+    assert!(err.contains("no Nexus URL layout"), "{err}");
+}
+
+#[test]
+fn a_nexus_name_cannot_reopen_a_closed_subpath() {
+    let cfg = parse_config(&format!(
+        "        trusted_proxies = [\"10.0.0.0/8\"]\n        [compat.nexus]\n        enabled = true\n{}",
+        with_nexus(
+            "npm1",
+            "npm",
+            "\"npm-group\"",
+            "        hosts = [\"npm.acme.io\"]\n        path_routing = false"
+        )
+    ));
+    let err = cfg.validate().unwrap_err().to_string();
+    assert!(err.contains("path_routing = false"), "{err}");
+}
