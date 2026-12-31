@@ -66,6 +66,17 @@ HEAVY_CONFIG=""
 
 heavy_log() { printf '\n==> %s\n' "$*"; }
 
+# heavy_galaxy_down <what> — true, with a CI warning, while galaxy.ansible.com
+# is unreachable: it has answered 503 since 2026-12-28, after a security
+# incident. A step that reads it returns early on this; a local one still runs.
+# shortcut: skipped until HEAVY_GALAXY_DOWN_UNTIL, past it every step runs
+# again and fails loud; move the date, or drop this, once Galaxy is back.
+HEAVY_GALAXY_DOWN_UNTIL="${HEAVY_GALAXY_DOWN_UNTIL:-2027-01-31}"
+heavy_galaxy_down() {
+  [[ "$(date -u +%F)" < "$HEAVY_GALAXY_DOWN_UNTIL" ]] || return 1
+  echo "::warning::$1 skipped: galaxy.ansible.com is unreachable since 2026-12-28 (until $HEAVY_GALAXY_DOWN_UNTIL)"
+}
+
 # heavy_client_said <file> <ere> [count] — quote to stderr what the client said,
 # for whoever reads the log.
 #

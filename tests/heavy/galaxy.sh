@@ -148,6 +148,7 @@ for v in sorted(versions, key=key, reverse=True)[: int(sys.argv[1])]:
 # ── phase: install ───────────────────────────────────────────────────────────
 
 phase_install() {
+  heavy_galaxy_down "galaxy install" && return 0
   heavy_log "1. A plain install resolves and downloads through the proxy"
   heavy_mark install
 
@@ -194,6 +195,7 @@ phase_install() {
 # ── phase: blocked ───────────────────────────────────────────────────────────
 
 phase_blocked() {
+  heavy_galaxy_down "galaxy blocked" && return 0
   heavy_log "2. A blocked version is gone from the list, and a range steps down"
 
   local newest below two
@@ -238,6 +240,7 @@ phase_blocked() {
 # ── phase: stale ─────────────────────────────────────────────────────────────
 
 phase_stale() {
+  heavy_galaxy_down "galaxy stale" && return 0
   heavy_log "3. A block set after a warm install invalidates the client's cached list"
 
   # One ANSIBLE_HOME across both runs, on purpose: this phase is about the
@@ -273,6 +276,7 @@ phase_stale() {
 # ── phase: pinned ────────────────────────────────────────────────────────────
 
 phase_pinned() {
+  heavy_galaxy_down "galaxy pinned" && return 0
   heavy_log "4. An exact pin on a blocked version stops before any download"
 
   local newest
@@ -437,6 +441,7 @@ so the client should stop on its first or second read"
 # ── phase: roles ─────────────────────────────────────────────────────────────
 
 phase_roles() {
+  heavy_galaxy_down "galaxy roles" && return 0
   heavy_log "6. roles = proxy routes the archive here; roles = index leaves it on GitHub"
 
   heavy_mark roleproxy
@@ -473,6 +478,7 @@ phase_roles() {
 # ── phase: cache ─────────────────────────────────────────────────────────────
 
 phase_cache() {
+  heavy_galaxy_down "galaxy cache" && return 0
   heavy_log "7. A second install is a cache hit"
 
   # Self-contained: a warm install first, so this phase measures a cache *hit*
