@@ -748,11 +748,13 @@ heavy_wire_re_after terraform "GET /proxy/$TF/registry[.]terraform[.]io/hashicor
 heavy_wire_re_after terraform "GET /proxy/$TF/v1/providers/hashicorp/null/3[.]2[.]2/artifact/linux/amd64 -> 200" \
   "the provider archive did not come through the instance"
 
-kclient galaxy "$HEAVY_WORK/k-galaxy" ANSIBLE_GALAXY_CACHE_DIR="$HEAVY_WORK/k-galaxy-cache" \
-  ansible-galaxy collection install community.general
-heavy_wire_re_after galaxy \
-  "GET /proxy/$GALAXY/galaxy/api/v3/artifacts/collections/community-general-[^ ]*[.]tar[.]gz -> 200" \
-  "the collection did not come through the instance"
+if ! heavy_galaxy_down "client_setup galaxy install"; then
+  kclient galaxy "$HEAVY_WORK/k-galaxy" ANSIBLE_GALAXY_CACHE_DIR="$HEAVY_WORK/k-galaxy-cache" \
+    ansible-galaxy collection install community.general
+  heavy_wire_re_after galaxy \
+    "GET /proxy/$GALAXY/galaxy/api/v3/artifacts/collections/community-general-[^ ]*[.]tar[.]gz -> 200" \
+    "the collection did not come through the instance"
+fi
 
 # helm is `manual`: status says so, apply prints the two commands, and they
 # are run as printed.
