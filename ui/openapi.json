@@ -27605,7 +27605,8 @@
           "credentialrejected",
           "gdprerase",
           "gdprexport",
-          "auditlifecyclerun"
+          "auditlifecyclerun",
+          "other"
         ]
       },
       "AccessBatchAnswer": {
@@ -27806,6 +27807,13 @@
         "properties": {
           "action": {
             "$ref": "#/components/schemas/AccessAction"
+          },
+          "action_raw": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stored action text of an [`AccessAction::Other`] row, `None` on\nevery row whose action this version knows, so those serialise as\nbefore (RFC 0057 §15 q16)."
           },
           "detail": {
             "type": [

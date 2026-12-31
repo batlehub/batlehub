@@ -278,7 +278,7 @@ pub async fn export_audit_log(
                 // `as_str`, not `{:?}`: the debug spelling squashes the words
                 // together (`viewmetadata`), and this column is the one an
                 // auditor pastes back into `?action=`.
-                e.action.as_str(),
+                e.action_text(),
                 outcome,
                 csv_field(deny_reason),
                 csv_field(e.ip_address.as_deref().unwrap_or("")),

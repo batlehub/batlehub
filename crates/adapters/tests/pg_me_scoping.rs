@@ -90,6 +90,7 @@ async fn record_download(
 ) {
     ctx.repo
         .record_access(AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id: Some(user.to_owned()),

@@ -249,6 +249,7 @@ impl EvictionService {
         let package_id = (!self.config.registry.is_empty())
             .then(|| PackageId::new(&self.config.registry, "", ""));
         let event = AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: uuid::Uuid::new_v4(),
             user_id: identity.user_id.clone(),
@@ -678,6 +679,7 @@ impl EvictionService {
         let package_id = (!self.config.registry.is_empty())
             .then(|| PackageId::new(&self.config.registry, "", ""));
         let event = AccessEvent {
+            action_raw: None,
             reason_code: None,
             id: uuid::Uuid::new_v4(),
             user_id: identity.user_id.clone(),

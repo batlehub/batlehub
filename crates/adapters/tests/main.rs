@@ -12,6 +12,7 @@ mod pg_access_stats;
 mod pg_advisory;
 mod pg_air_gap;
 mod pg_audit_lifecycle;
+mod pg_audit_unknown_action;
 mod pg_cache;
 mod pg_cluster_state;
 mod pg_explore_resolution;

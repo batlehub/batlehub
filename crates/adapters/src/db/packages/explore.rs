@@ -88,7 +88,9 @@ pub(super) fn map_access_event(r: &sqlx::postgres::PgRow) -> Result<AccessEvent,
         }),
         _ => None,
     };
+    let (action, action_raw) = str_to_action(r.get::<&str, _>("action"));
     Ok(AccessEvent {
+        action_raw,
         // Selected only where a reader returns it (`me/downloads`): a query
         // that leaves the column out reads as no code.
         reason_code: r.try_get::<Option<String>, _>("reason_code").ok().flatten(),
@@ -96,7 +98,7 @@ pub(super) fn map_access_event(r: &sqlx::postgres::PgRow) -> Result<AccessEvent,
         user_id: r.get("user_id"),
         user_role: str_to_role(r.get::<&str, _>("user_role"))?,
         package_id,
-        action: str_to_action(r.get::<&str, _>("action"))?,
+        action,
         result: match outcome.as_str() {
             "denied" => AccessResult::Denied {
                 reason: r
