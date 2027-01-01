@@ -1,5 +1,5 @@
 # ── Build stage ───────────────────────────────────────────────────────────────
-FROM rust:1.100-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS chef
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS chef
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl libssl-dev make pkg-config \
@@ -60,7 +60,7 @@ FROM scratch AS cli
 COPY --from=cli-build /build/target/release/batlehub-cli /batlehub-cli
 
 # ── Frontend build stage ───────────────────────────────────────────────────────
-FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS ui-builder
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS ui-builder
 
 WORKDIR /ui
 # Corepack is no longer distributed with Node (removed in Node 25), so pnpm is
