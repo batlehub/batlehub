@@ -14,16 +14,18 @@
 use crate::entities::RegistryKind;
 
 /// One rewrite rule of a layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum NexusRule {
     /// `<rest>` equal to `.0` becomes `.1`.
     Exact(&'static str, &'static str),
     /// `<rest>` starting with `.0` has that prefix replaced by `.1`.
     Prefix(&'static str, &'static str),
+    /// A rule that has to read the path: `None` when it does not apply.
+    Computed(fn(&str) -> Option<String>),
 }
 
 /// How a format's Nexus paths map onto its native ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct NexusLayout {
     /// The Nexus format name, as a Nexus repository lists it.
     pub format: &'static str,
@@ -42,6 +44,7 @@ impl NexusLayout {
             NexusRule::Prefix(from, to) => {
                 rest.strip_prefix(from).map(|tail| format!("{to}{tail}"))
             }
+            NexusRule::Computed(rule) => rule(rest),
         })
     }
 }
@@ -87,6 +90,108 @@ const NUGET: NexusLayout = NexusLayout {
     ),
 };
 
+/// Every root path is the registry's own: the format's URLs already match.
+const fn identity(format: &'static str) -> NexusLayout {
+    NexusLayout {
+        format,
+        rules: &[NexusRule::Prefix("", "")],
+        unmatched_hint: None,
+    }
+}
+
+const RUBYGEMS: NexusLayout = identity("rubygems");
+const GO: NexusLayout = identity("go");
+const COMPOSER: NexusLayout = identity("composer");
+
+/// apt reads `dists/` and `pool/` under the configured base.
+const APT: NexusLayout = NexusLayout {
+    format: "apt",
+    rules: &[
+        NexusRule::Prefix("dists/", "deb/dists/"),
+        NexusRule::Prefix("pool/", "deb/pool/"),
+    ],
+    unmatched_hint: None,
+};
+
+/// dnf reads `repodata/` and the package paths it lists, under the base.
+const YUM: NexusLayout = NexusLayout {
+    format: "yum",
+    rules: &[NexusRule::Prefix("", "rpm/")],
+    unmatched_hint: None,
+};
+
+const RAW: NexusLayout = NexusLayout {
+    format: "raw",
+    rules: &[NexusRule::Prefix("", "generic/")],
+    unmatched_hint: None,
+};
+
+/// A conda platform directory: `noarch` or `<os>-<arch>`.
+fn is_conda_subdir(segment: &str) -> bool {
+    const OSES: &[&str] = &[
+        "linux",
+        "osx",
+        "win",
+        "emscripten",
+        "wasi",
+        "zos",
+        "freebsd",
+    ];
+    segment == "noarch"
+        || segment.split_once('-').is_some_and(|(os, arch)| {
+            OSES.contains(&os)
+                && !arch.is_empty()
+                && arch.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// A Nexus conda URL names a channel (`…/conda-proxy/main/linux-64/…`); a
+/// BatleHub conda registry is one channel, so that segment is dropped. A
+/// path that already starts at the platform directory is kept.
+fn conda_path(rest: &str) -> Option<String> {
+    let (first, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    if first == "channeldata.json" || is_conda_subdir(first) {
+        return Some(rest.to_owned());
+    }
+    let (next, _) = tail.split_once('/').unwrap_or((tail, ""));
+    (next == "channeldata.json" || is_conda_subdir(next)).then(|| tail.to_owned())
+}
+
+const CONDA: NexusLayout = NexusLayout {
+    format: "conda",
+    rules: &[NexusRule::Computed(conda_path)],
+    unmatched_hint: None,
+};
+
+/// `<crate>/<version>/download`, the `dl` template BatleHub's `config.json`
+/// advertises. A version always has a `.`, a sparse-index prefix segment
+/// (`se`, `3`) never does, so the two cannot be mistaken for each other.
+fn cargo_download(rest: &str) -> Option<String> {
+    let mut parts = rest.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(name), Some(version), Some("download"), None)
+            if !name.is_empty() && version.contains('.') =>
+        {
+            Some(rest.to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// cargo's sparse index URL is the repository root: `config.json` and the
+/// index files are there, and `config.json` sends downloads and the web API
+/// back under the same root.
+const CARGO: NexusLayout = NexusLayout {
+    format: "cargo",
+    rules: &[
+        NexusRule::Exact("config.json", "registry/config.json"),
+        NexusRule::Prefix("api/", "api/"),
+        NexusRule::Computed(cargo_download),
+        NexusRule::Prefix("", "registry/"),
+    ],
+    unmatched_hint: None,
+};
+
 /// The Nexus layout of `kind`, or `None` when BatleHub does not serve that
 /// format under Nexus URLs.
 ///
@@ -99,16 +204,14 @@ pub fn nexus_layout(kind: RegistryKind) -> Option<&'static NexusLayout> {
         K::Npm => Some(&NPM),
         K::Pypi => Some(&PYPI),
         K::Nuget => Some(&NUGET),
-        // shortcut: RFC 0059 phase 2 adds rubygems, goproxy, deb, rpm, conda,
-        // cargo, composer and generic, each proven with its client first.
-        K::Rubygems
-        | K::Goproxy
-        | K::Deb
-        | K::Rpm
-        | K::Conda
-        | K::Cargo
-        | K::Composer
-        | K::Generic => None,
+        K::Rubygems => Some(&RUBYGEMS),
+        K::Goproxy => Some(&GO),
+        K::Deb => Some(&APT),
+        K::Rpm => Some(&YUM),
+        K::Conda => Some(&CONDA),
+        K::Cargo => Some(&CARGO),
+        K::Composer => Some(&COMPOSER),
+        K::Generic => Some(&RAW),
         K::Github
         | K::Forgejo
         | K::Gitlab
@@ -214,7 +317,94 @@ mod tests {
     #[test]
     fn a_kind_without_a_layout_has_none() {
         assert!(nexus_layout(RegistryKind::Helm).is_none());
-        assert!(nexus_layout(RegistryKind::Rubygems).is_none());
+        assert!(nexus_layout(RegistryKind::Openvsx).is_none());
+    }
+
+    #[test]
+    fn rubygems_go_and_composer_keep_their_paths() {
+        for (kind, rest) in [
+            (RegistryKind::Rubygems, "info/rails"),
+            (RegistryKind::Rubygems, "api/v1/gems"),
+            (RegistryKind::Goproxy, "golang.org/x/text/@v/list"),
+            (RegistryKind::Composer, "p2/acme/lib.json"),
+        ] {
+            assert_eq!(native(kind, rest).as_deref(), Some(rest));
+        }
+    }
+
+    #[test]
+    fn apt_yum_and_raw_go_under_their_native_prefix() {
+        assert_eq!(
+            native(RegistryKind::Deb, "dists/bookworm/InRelease").as_deref(),
+            Some("deb/dists/bookworm/InRelease")
+        );
+        assert_eq!(
+            native(RegistryKind::Deb, "pool/main/a/a.deb").as_deref(),
+            Some("deb/pool/main/a/a.deb")
+        );
+        assert_eq!(native(RegistryKind::Deb, "other"), None);
+        assert_eq!(
+            native(RegistryKind::Rpm, "el9/repodata/repomd.xml").as_deref(),
+            Some("rpm/el9/repodata/repomd.xml")
+        );
+        assert_eq!(
+            native(RegistryKind::Generic, "v1/x.tgz").as_deref(),
+            Some("generic/v1/x.tgz")
+        );
+    }
+
+    #[test]
+    fn conda_drops_the_channel_segment() {
+        assert_eq!(
+            native(RegistryKind::Conda, "main/linux-64/repodata.json").as_deref(),
+            Some("linux-64/repodata.json")
+        );
+        assert_eq!(
+            native(RegistryKind::Conda, "conda-forge/noarch/x.conda").as_deref(),
+            Some("noarch/x.conda")
+        );
+        assert_eq!(
+            native(RegistryKind::Conda, "main/channeldata.json").as_deref(),
+            Some("channeldata.json")
+        );
+        assert_eq!(
+            native(RegistryKind::Conda, "osx-arm64/repodata.json").as_deref(),
+            Some("osx-arm64/repodata.json")
+        );
+        assert_eq!(
+            native(RegistryKind::Conda, "main/linux-64/").as_deref(),
+            Some("linux-64/")
+        );
+        assert_eq!(native(RegistryKind::Conda, "main/notaplatform/x"), None);
+    }
+
+    #[test]
+    fn cargo_tells_downloads_from_index_files() {
+        assert_eq!(
+            native(RegistryKind::Cargo, "config.json").as_deref(),
+            Some("registry/config.json")
+        );
+        assert_eq!(
+            native(RegistryKind::Cargo, "se/rd/serde").as_deref(),
+            Some("registry/se/rd/serde")
+        );
+        assert_eq!(
+            native(RegistryKind::Cargo, "3/s/syn").as_deref(),
+            Some("registry/3/s/syn")
+        );
+        // A crate named `download` is an index file, not a download.
+        assert_eq!(
+            native(RegistryKind::Cargo, "do/wn/download").as_deref(),
+            Some("registry/do/wn/download")
+        );
+        assert_eq!(
+            native(RegistryKind::Cargo, "serde/1.0.0/download").as_deref(),
+            Some("serde/1.0.0/download")
+        );
+        assert_eq!(
+            native(RegistryKind::Cargo, "api/v1/crates/new").as_deref(),
+            Some("api/v1/crates/new")
+        );
     }
 
     #[test]

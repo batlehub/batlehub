@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/migrate-from-nexus.md
-sourceHash: 1477c7b88a83cd50
+sourceHash: 42b3c230ec69fc12
 ---
 
 # Migrer depuis Nexus Repository
@@ -201,8 +201,8 @@ correspond à son contenu :
 
 ### Garder les URL Nexus {#nexus-urls}
 
-Pour `maven`, `npm`, `pypi` et `nuget`, BatleHub sait répondre aux URL que les
-clients portent déjà : seul l'hôte change, ou rien du tout si le nom DNS de
+Pour chaque format du tableau ci-dessous, BatleHub sait répondre aux URL que
+les clients portent déjà : seul l'hôte change, ou rien du tout si le nom DNS de
 Nexus passe à BatleHub. Activez la couche et donnez à chaque registre les noms
 de dépôts Nexus qu'il remplace :
 
@@ -233,12 +233,20 @@ et son groupe deviennent en général un seul registre, d'où la liste `nexus`.
 | `npm` | `…/repository/npm-group/` | `npm publish` vers le nom hébergé |
 | `pypi` | `…/repository/pypi-group/simple` | `twine upload` vers `…/repository/pypi-hosted/` |
 | `nuget` | `…/repository/nuget-group/index.json` | `dotnet nuget push` vers `…/repository/nuget-hosted/` ; les URL NuGet v2 sont refusées avec un renvoi vers `index.json` |
+| `rubygems` | `…/repository/rubygems-group/` | |
+| `goproxy` | `GOPROXY=…/repository/go-proxy/` | |
+| `deb` | `deb …/repository/apt-proxy noble main` | |
+| `rpm` | `baseurl=…/repository/yum-proxy/` | |
+| `conda` | `…/repository/conda-proxy/main` | le segment du canal est retiré : un registre conda est un seul canal |
+| `cargo` | `sparse+…/repository/cargo-proxy/` | |
+| `composer` | `…/repository/composer-proxy` | |
+| `generic` | `…/repository/raw-proxy/<chemin>` | un proxy `raw` Nexus ; `raw` hébergé n'est pas servi |
 
 Un nom est comparé exactement, comme le fait Nexus, et appartient à un seul
 registre. Les URL Nexus ne sont servies que sur l'hôte principal, jamais sur un
 hôte de registre. Un registre en `path_routing = false` ne peut pas déclarer de
-nom Nexus. Les autres formats suivront (RFC 0059) ; d'ici là, migrez leurs
-clients comme ci-dessous.
+nom Nexus, pas plus qu'un format absent du tableau : migrez ces clients comme
+ci-dessous.
 
 ### Passer aux URL natives
 

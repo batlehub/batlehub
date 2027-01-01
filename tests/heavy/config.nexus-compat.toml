@@ -82,3 +82,114 @@ nexus = ["nuget-hosted"]
 anonymous = ["releases:read", "releases:list", "source:read"]
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
+
+# ── RFC 0059 phase 2: one registry per remaining layout ──────────────────────
+
+[[registries]]
+type = "rubygems"
+name = "gems-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://rubygems.org"]
+
+[registries.compat]
+nexus = ["rubygems-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "goproxy"
+name = "go-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.compat]
+nexus = ["go-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "deb"
+name = "deb-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["http://archive.ubuntu.com/ubuntu"]
+
+[registries.compat]
+nexus = ["apt-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "rpm"
+name = "rpm-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64"]
+
+[registries.compat]
+nexus = ["yum-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "conda"
+name = "conda-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["conda-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "cargo"
+name = "cargo-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.compat]
+nexus = ["cargo-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "composer"
+name = "composer-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["composer-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "generic"
+name = "raw-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://nodejs.org/dist"]
+path_allow = ["v*/SHASUMS256.txt"]
+
+[registries.compat]
+nexus = ["raw-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

@@ -98,13 +98,13 @@ nexus = ["npm-group", "npm-hosted"]   # Nexus repository names answered by this 
   | `go` | `goproxy` | `<module>/@v/…` | unchanged |
   | `apt` | `deb` | `dists/…`, `pool/…` | `deb/…` |
   | `yum` | `rpm` | `<path>/repodata/…` | `rpm/…` |
-  | `conda` | `conda` | `<channel>/<subdir>/…` | per the conda routes |
-  | `cargo` | `cargo` | `index/…`, `api/v1/crates/…` | `index/…`, `api/v1/…` |
-  | `composer` | `composer` | `packages.json`, `p2/…`, `dists/…` | unchanged |
+  | `conda` | `conda` | `<channel>/<subdir>/…` | `<subdir>/…`: the channel segment is dropped |
+  | `cargo` | `cargo` | `config.json`, `<index path>`, `api/v1/crates/…` | `registry/…`; `api/…` and `<crate>/<version>/download` unchanged |
+  | `composer` | `composer` | `packages.json`, `p2/…`, `dist/…` | unchanged |
   | `raw` (proxy) | `generic` | `<path>` | `generic/<path>` |
 
   Each row is checked against a real client during implementation (§10). Every layout also passes its own native prefix through unchanged (`nuget/…`, `packages/…`), because the documents BatleHub generates for a Nexus-routed client advertise `/repository/<n>/` followed by the native path, and a client follows those links. A path no rule matches is a `404`, and so is an unknown name; a `.` or `..` segment, plain or percent-encoded, is a `400`.
-  Nexus's own deeper paths (`packages/<name>/<version>/<file>`, NuGet's `v3/…`) have no rule. In phase 1's heavy run (`tests/heavy/nexus_compat.sh`), pip and NuGet installed with only the rules above, following links from the documents BatleHub wrote, and no request of the run reached `/proxy/`. The table is the spec and the code has one source for it, a `nexus_layout(kind)` function that is exhaustive over `RegistryKind`, so a new kind does not compile until it states whether it has a Nexus layout.
+  Nexus's own deeper paths (`packages/<name>/<version>/<file>`, NuGet's `v3/…`) have no rule. In the heavy run (`tests/heavy/nexus_compat.sh`, one phase per row), every client installed with only the rules above, following links from the documents BatleHub wrote, and no request of the run reached `/proxy/`. Two rows need to read the path: a conda URL names a channel and a BatleHub conda registry is one, so the segment before the platform directory (`noarch`, `<os>-<arch>`) is dropped; and cargo's downloads come back to the repository root through the `dl` template of `config.json`, told from an index file by their shape (`<crate>/<version>/download`, a version always has a `.`). The table is the spec and the code has one source for it, a `nexus_layout(kind)` function that is exhaustive over `RegistryKind`, so a new kind does not compile until it states whether it has a Nexus layout.
 - **Advertised URLs follow the entry point.** A request that came in through `/repository/<n>/` carries a `NexusRoutedRegistry(n)` marker. `registry_public_base` returns `{origin}/repository/<n>` for it, so an npm tarball URL stays under the prefix npm sends the token to.
 - **Main host only.** The `/repository/` and `/service/rest/` routes exist on the main host. On a registry host, every path belongs to that registry (RFC 0001), so they are not reserved there.
 - **NuGet v2 is not served.** A Nexus NuGet v2 URL (`/repository/<n>/` answering OData) gets a 404 whose message points at the v3 `index.json`, because RFC 0032 (NuGet v2) was rejected.

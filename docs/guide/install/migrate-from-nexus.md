@@ -186,7 +186,7 @@ contained:
 
 ### Keep the Nexus URLs {#nexus-urls}
 
-For `maven`, `npm`, `pypi` and `nuget`, BatleHub can answer the URLs clients
+For every format in the table below, BatleHub can answer the URLs clients
 already carry, so only the host changes, or nothing if the Nexus DNS name moves
 to BatleHub. Turn the layer on and give each registry the Nexus repository
 names it replaces:
@@ -218,11 +218,19 @@ registry, which is why `nexus` is a list.
 | `npm` | `…/repository/npm-group/` | `npm publish` to the hosted name |
 | `pypi` | `…/repository/pypi-group/simple` | `twine upload` to `…/repository/pypi-hosted/` |
 | `nuget` | `…/repository/nuget-group/index.json` | `dotnet nuget push` to `…/repository/nuget-hosted/`; NuGet v2 URLs are refused with a pointer to `index.json` |
+| `rubygems` | `…/repository/rubygems-group/` | |
+| `goproxy` | `GOPROXY=…/repository/go-proxy/` | |
+| `deb` | `deb …/repository/apt-proxy noble main` | |
+| `rpm` | `baseurl=…/repository/yum-proxy/` | |
+| `conda` | `…/repository/conda-proxy/main` | the channel segment is dropped: a conda registry is one channel |
+| `cargo` | `sparse+…/repository/cargo-proxy/` | |
+| `composer` | `…/repository/composer-proxy` | |
+| `generic` | `…/repository/raw-proxy/<path>` | a Nexus `raw` proxy; `raw` hosted is not served |
 
 A name is matched exactly, as Nexus does, and belongs to one registry. The
 Nexus URLs are served on the main host only, never on a registry host. A
-registry with `path_routing = false` cannot declare a Nexus name. Other formats
-follow (RFC 0059); until then, move their clients as below.
+registry with `path_routing = false` cannot declare a Nexus name, and neither
+can a format absent from the table: move those clients as below.
 
 ### Move to the native URLs
 

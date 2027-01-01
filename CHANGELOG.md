@@ -96,10 +96,11 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
 
 ### Added
 
-- **Nexus Repository URLs** (RFC 0059 phase 1): with `[compat.nexus]`
+- **Nexus Repository URLs** (RFC 0059 phases 1–2): with `[compat.nexus]`
   enabled, a registry answers the Nexus repository names it declares in
   `[registries.compat] nexus`, so `…/repository/npm-group/` keeps working for
-  npm, Maven, pip/twine and NuGet. The documents it serves advertise URLs under
+  npm, Maven, pip/twine, NuGet, gem, go, apt, dnf, conda, cargo, Composer and
+  a `raw` proxy. The documents it serves advertise URLs under
   the same prefix, so credentials scoped to it keep being sent. Main host only,
   off by default.
 

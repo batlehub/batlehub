@@ -978,10 +978,12 @@ jobs:
           # quay.io/che-incubator/che-code with the runner's docker.
           - suite: vscode_patch
           - suite: che_code_patch
-          # nexus_compat: RFC 0059 phase 1 — npm, mvn, twine/pip and dotnet
-          # configured with Nexus `/repository/<name>/` URLs only. Node and
-          # .NET are installed below, mvn and python3 are on the runner image;
-          # Maven Central serves the group's plugins.
+          # nexus_compat: RFC 0059 — every format with a Nexus layout, driven by
+          # its real client configured with `/repository/<name>/` URLs only.
+          # Node, .NET and dnf are installed below; mvn, gem, go, apt, cargo
+          # and python3 are on the runner image; micromamba and a static PHP
+          # are downloaded by the suite. The proxy rows read the public
+          # upstreams.
           - suite: nexus_compat
           # hybrid: npm and pip on a `mode = "hybrid"` registry over a served
           # directory; both clients are on the runner image.
@@ -1143,7 +1145,7 @@ jobs:
           sudo install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
           uv --version
       - name: Install dnf
-        if: matrix.suite == 'pathproxy'
+        if: matrix.suite == 'pathproxy' || matrix.suite == 'nexus_compat'
         run: |
           # Ubuntu packages dnf; the suite refuses to run without it rather
           # than skip the rpm rows (HEAVY_PATHPROXY_SKIP_DNF=1 is the explicit

@@ -1,33 +1,39 @@
 #!/usr/bin/env bash
-# Heavy Nexus URL test (RFC 0059 phase 1): npm, mvn, twine/pip and dotnet,
-# each configured with the URLs it would carry for a Nexus Repository and
-# nothing else, publish and install against BatleHub.
+# Heavy Nexus URL test (RFC 0059 phases 1 and 2): each format's real client,
+# configured with the URLs it would carry for a Nexus Repository and nothing
+# else, publishes or installs against BatleHub.
 #
 # What this proves, on the wire and not on exit codes:
 #
-#   1. Each client's publish reaches the registry through `/repository/<name>/`
+#   1. Each client's requests reach the registry through `/repository/<name>/`
 #      in the path layout Nexus uses for its format.
 #   2. Each install reads documents BatleHub generated, and follows the URLs
 #      in them back under `/repository/<name>/`: no request of the whole run
 #      goes to `/proxy/`. npm and NuGet scope the credential by URL prefix, so
 #      one advertised `/proxy/` URL would be a request sent without it.
 #
-# Run via `task test:nexus-compat-heavy` or directly. Needs network for Maven
-# Central (the group's plugins).
+# Run via `task test:nexus-compat-heavy`, or `bash tests/heavy/nexus_compat.sh
+# <phase>...` for some phases. Needs network: the proxy registries' upstreams
+# are the public ones.
 #
 # Environment knobs: DATABASE_URL (required), HEAVY_PORT (8242),
-# HEAVY_TAP_PORT (8243), COVERAGE, DOTNET_VERSION (10).
+# HEAVY_TAP_PORT (8243), COVERAGE, DOTNET_VERSION (10), RUBY_VERSION (3.3.12),
+# MICROMAMBA_VERSION
+# (2.9.0), COMPOSER_VERSION (2.10.2), STATIC_PHP_VERSION (8.3.28).
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+PHASES=(npm maven pypi nuget ruby go apt dnf conda cargo composer raw)
+WANTED=("$@")
+[[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
+for want in "${WANTED[@]}"; do
+  printf '%s\n' "${PHASES[@]}" | grep -qx "$want" \
+    || { echo "unknown phase '$want' (one of: ${PHASES[*]})" >&2; exit 2; }
+done
+
 heavy_init nexus-compat 8242 8243
-heavy_need npm "nodejs"
 heavy_need python3 "python3 with venv"
-heavy_runner_for mvn maven@3.9.16 java@temurin-21.0.11+10.0.LTS
-MVN=("${HEAVY_RUNNER[@]}" mvn)
-DOTNET_VERSION="${DOTNET_VERSION:-10}"
-heavy_runner_for dotnet "dotnet@$DOTNET_VERSION"
-DOTNET=("${HEAVY_RUNNER[@]}" dotnet)
+heavy_need curl "curl"
 
 heavy_start_server tests/heavy/config.nexus-compat.toml
 heavy_start_tap
@@ -37,6 +43,8 @@ TAP_KEY="//127.0.0.1:$HEAVY_TAP_PORT/repository"
 
 # ── npm ──────────────────────────────────────────────────────────────────────
 
+phase_npm() {
+heavy_need npm "nodejs"
 NPM_PKG="nexus-probe-$HEAVY_RUN"
 cat > "$HEAVY_WORK/npmrc" <<EOF
 registry=$NEXUS/npm-group/
@@ -73,9 +81,13 @@ heavy_wire_after "npm-install" "GET /repository/npm-group/$NPM_PKG -> 200" \
 heavy_wire_re_after "npm-install" "GET /repository/npm-group/$NPM_PKG/.* -> 200" \
   "the tarball was not fetched under /repository/npm-group/ — the packument advertised another URL"
 heavy_log "NEXUS-NPM-OK"
+}
 
 # ── Maven ────────────────────────────────────────────────────────────────────
 
+phase_maven() {
+heavy_runner_for mvn maven@3.9.16 java@temurin-21.0.11+10.0.LTS
+MVN=("${HEAVY_RUNNER[@]}" mvn)
 MVN_ARTIFACT="lib$HEAVY_RUN"
 cat > "$HEAVY_WORK/settings.xml" <<EOF
 <settings>
@@ -126,9 +138,11 @@ heavy_wire_after "mvn-get" \
   "GET /repository/maven-public/com/heavy/$MVN_ARTIFACT/1.0.0/$MVN_ARTIFACT-1.0.0.jar -> 200" \
   "mvn did not resolve the jar through /repository/maven-public/"
 heavy_log "NEXUS-MAVEN-OK"
+}
 
 # ── twine and pip ────────────────────────────────────────────────────────────
 
+phase_pypi() {
 PY_DIST="nexus-probe-$HEAVY_RUN"
 PY_MODULE="nexus_probe_$HEAVY_RUN"
 python3 -m venv "$HEAVY_WORK/venv" || heavy_fail "python3 -m venv failed"
@@ -173,9 +187,13 @@ heavy_wire_after "pip-install" "GET /repository/pypi-hosted/simple/$PY_DIST/ -> 
 heavy_wire_re_after "pip-install" "GET /repository/pypi-hosted/packages/.*\\.whl -> 200" \
   "pip did not download the wheel under /repository/pypi-hosted/"
 heavy_log "NEXUS-PYPI-OK"
+}
 
 # ── dotnet ───────────────────────────────────────────────────────────────────
 
+phase_nuget() {
+heavy_runner_for dotnet "dotnet@${DOTNET_VERSION:-10}"
+DOTNET=("${HEAVY_RUNNER[@]}" dotnet)
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 export NUGET_PACKAGES="$HEAVY_WORK/nuget-packages"
 export NUGET_HTTP_CACHE_PATH="$HEAVY_WORK/nuget-http-cache"
@@ -248,8 +266,242 @@ heavy_wire_after "nuget-restore" "GET /repository/nuget-hosted/index.json -> 200
 heavy_wire_after "nuget-restore" "GET /repository/nuget-hosted/nuget/v3/flat/" \
   "restore did not follow the advertised flat container under /repository/nuget-hosted/"
 heavy_log "NEXUS-NUGET-OK"
+}
+
+# ── gem ──────────────────────────────────────────────────────────────────────
+
+phase_ruby() {
+heavy_runner_for gem "ruby@${RUBY_VERSION:-3.3.12}"
+mkdir -p "$HEAVY_WORK/gem"
+heavy_mark "gem-fetch"
+(cd "$HEAVY_WORK/gem" && GEM_HOME="$HEAVY_WORK/gem-home" \
+  "${HEAVY_RUNNER[@]}" gem fetch tzinfo -v 2.0.6 --clear-sources --source "$NEXUS/rubygems-proxy/") \
+  >"$HEAVY_WORK/gem.log" 2>&1 \
+  || { cat "$HEAVY_WORK/gem.log" >&2; heavy_fail "gem fetch from the Nexus proxy URL failed"; }
+[[ -f "$HEAVY_WORK/gem/tzinfo-2.0.6.gem" ]] || heavy_fail "gem fetch wrote no tzinfo-2.0.6.gem"
+heavy_wire_after "gem-fetch" "GET /repository/rubygems-proxy/gems/tzinfo-2.0.6.gem -> 200" \
+  "gem did not download the gem under /repository/rubygems-proxy/"
+heavy_log "NEXUS-RUBYGEMS-OK"
+}
+
+# ── go ───────────────────────────────────────────────────────────────────────
+
+phase_go() {
+heavy_need go "the Go toolchain"
+local dir="$HEAVY_WORK/go" cache="$HEAVY_WORK/go-cache"
+mkdir -p "$dir" "$cache/mod" "$cache/build"
+printf 'module example.com/nexus\n\ngo 1.22\n' >"$dir/go.mod"
+heavy_mark "go-download"
+(cd "$dir" && GOMODCACHE="$cache/mod" GOCACHE="$cache/build" GOPATH="$cache/gopath" \
+  GOPROXY="$NEXUS/go-proxy/" GOFLAGS="-modcacherw" GOTOOLCHAIN=local \
+  go mod download github.com/google/uuid@v1.6.0) >"$HEAVY_WORK/go.log" 2>&1 \
+  || { cat "$HEAVY_WORK/go.log" >&2; heavy_fail "go mod download through the Nexus proxy URL failed"; }
+heavy_wire_after "go-download" "GET /repository/go-proxy/github.com/google/uuid/@v/v1.6.0.zip -> 200" \
+  "go did not download the module zip under /repository/go-proxy/"
+heavy_wire_after "go-download" "GET /repository/go-proxy/sumdb/sum.golang.org/supported -> 200" \
+  "go did not find the checksum database under /repository/go-proxy/"
+heavy_log "NEXUS-GO-OK"
+}
+
+# ── apt ──────────────────────────────────────────────────────────────────────
+
+phase_apt() {
+heavy_need apt-get "apt"
+local keyring="${HEAVY_APT_KEYRING:-/usr/share/keyrings/ubuntu-archive-keyring.gpg}"
+[[ -r "$keyring" ]] || heavy_fail "no archive keyring at $keyring — set HEAVY_APT_KEYRING"
+local root="$HEAVY_WORK/apt" arch
+arch="$(dpkg --print-architecture)"
+mkdir -p "$root/state/lists/partial" "$root/cache/archives/partial" "$root/out"
+echo "deb [arch=$arch signed-by=$keyring] $NEXUS/apt-proxy noble main" >"$root/sources.list"
+run_apt() {
+  (cd "$root/out" && apt-get -q \
+    -o "Dir::State=$root/state" -o "Dir::Cache=$root/cache" \
+    -o "Dir::Etc::SourceList=$root/sources.list" -o "Dir::Etc::SourceParts=/dev/null" \
+    -o "Dir::Etc::Preferences=/dev/null" -o "Dir::Etc::PreferencesParts=/dev/null" \
+    -o "Dir::Etc::Main=/dev/null" -o "Dir::Etc::Parts=/dev/null" \
+    -o "Acquire::Languages=none" -o "Debug::NoLocking=true" "$@") >"$HEAVY_WORK/apt.log" 2>&1
+}
+heavy_mark "apt"
+run_apt update || { cat "$HEAVY_WORK/apt.log" >&2; heavy_fail "apt-get update through the Nexus proxy URL failed"; }
+run_apt download hello || { cat "$HEAVY_WORK/apt.log" >&2; heavy_fail "apt-get download through the Nexus proxy URL failed"; }
+ls "$root/out"/*.deb >/dev/null 2>&1 || heavy_fail "apt reported success but wrote no .deb"
+heavy_wire_after "apt" "GET /repository/apt-proxy/dists/noble/InRelease -> 200" \
+  "apt did not read InRelease under /repository/apt-proxy/"
+heavy_wire_re_after "apt" "GET /repository/apt-proxy/pool/.*\\.deb -> 200" \
+  "apt did not download the .deb under /repository/apt-proxy/"
+heavy_log "NEXUS-APT-OK"
+}
+
+# ── dnf ──────────────────────────────────────────────────────────────────────
+
+phase_dnf() {
+if ! dnf download --help >/dev/null 2>&1; then
+  [[ "${HEAVY_NEXUS_SKIP_DNF:-0}" == "1" ]] \
+    || heavy_fail "dnf with its download plugin is needed (apt-get install dnf dnf-plugins-core), or set HEAVY_NEXUS_SKIP_DNF=1"
+  echo "::warning::nexus_compat: dnf is not installed, the yum layout is unmeasured"
+  return 0
+fi
+local root="$HEAVY_WORK/dnf"
+mkdir -p "$root/repos" "$root/cache" "$root/log" "$root/persist" "$root/out"
+cat >"$root/repos/nexus.repo" <<EOF
+[nexus]
+name=nexus
+baseurl=$NEXUS/yum-proxy/
+enabled=1
+gpgcheck=0
+EOF
+run_dnf() {
+  dnf -q -y --releasever=9 \
+    --setopt="reposdir=$root/repos" --setopt="cachedir=$root/cache" \
+    --setopt="logdir=$root/log" --setopt="persistdir=$root/persist" \
+    --disablerepo='*' --enablerepo=nexus "$@" >"$HEAVY_WORK/dnf.log" 2>&1
+}
+heavy_mark "dnf"
+run_dnf makecache || { cat "$HEAVY_WORK/dnf.log" >&2; heavy_fail "dnf makecache through the Nexus proxy URL failed"; }
+run_dnf download --destdir="$root/out" htop \
+  || { cat "$HEAVY_WORK/dnf.log" >&2; heavy_fail "dnf download through the Nexus proxy URL failed"; }
+heavy_wire_after "dnf" "GET /repository/yum-proxy/repodata/repomd.xml -> 200" \
+  "dnf did not read repomd.xml under /repository/yum-proxy/"
+heavy_wire_re_after "dnf" "GET /repository/yum-proxy/.*\\.rpm -> 200" \
+  "dnf did not download the .rpm under /repository/yum-proxy/"
+heavy_log "NEXUS-YUM-OK"
+}
+
+# ── conda ────────────────────────────────────────────────────────────────────
+
+phase_conda() {
+local mm_dir mm pkg="nexus-probe-$HEAVY_RUN" file
+mm_dir="$(heavy_cached_dir "micromamba-${MICROMAMBA_VERSION:-2.9.0}" \
+  "https://micro.mamba.pm/api/micromamba/linux-64/${MICROMAMBA_VERSION:-2.9.0}" tar.bz2)"
+mm="$mm_dir/bin/micromamba"
+[[ -x "$mm" ]] || heavy_fail "micromamba was not at $mm"
+file="$HEAVY_WORK/$pkg-1.0.0-0.tar.bz2"
+python3 tests/heavy/make_conda_package.py "$file" "$pkg" 1.0.0 0 linux-64 >&2 \
+  || heavy_fail "building the conda package failed"
+# A Nexus conda URL names the channel (`main`); this registry is one channel.
+heavy_mark "conda-publish"
+curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  --data-binary @"$file" "$NEXUS/conda-hosted/main/linux-64/" \
+  || heavy_fail "publishing to the Nexus conda URL failed"
+heavy_wire_after "conda-publish" "POST /repository/conda-hosted/main/linux-64/ -> 20"
+heavy_mark "conda-install"
+MAMBA_ROOT_PREFIX="$HEAVY_WORK/mamba-root" "$mm" create -y -q -p "$HEAVY_WORK/conda-env" \
+  --override-channels -c "$NEXUS/conda-hosted/main" "$pkg" >"$HEAVY_WORK/conda.log" 2>&1 \
+  || { cat "$HEAVY_WORK/conda.log" >&2; heavy_fail "micromamba create from the Nexus channel URL failed"; }
+heavy_wire_re_after "conda-install" "GET /repository/conda-hosted/main/linux-64/repodata\\.json(\\.zst)? -> 200" \
+  "micromamba did not read repodata under /repository/conda-hosted/main/"
+heavy_wire_re_after "conda-install" "GET /repository/conda-hosted/main/linux-64/$pkg-1.0.0-0\\.tar\\.bz2 -> 200" \
+  "micromamba did not download the package under /repository/conda-hosted/main/"
+heavy_log "NEXUS-CONDA-OK"
+}
+
+# ── cargo ────────────────────────────────────────────────────────────────────
+
+phase_cargo() {
+heavy_need cargo "the Rust toolchain"
+local dir="$HEAVY_WORK/cargo"
+mkdir -p "$dir/src" "$dir/.cargo"
+cat >"$dir/Cargo.toml" <<EOF
+[package]
+name = "nexus-consumer"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+itoa = "=1.0.11"
+EOF
+echo 'fn main() {}' >"$dir/src/main.rs"
+cat >"$dir/.cargo/config.toml" <<EOF
+[source.crates-io]
+replace-with = "nexus"
+
+[source.nexus]
+registry = "sparse+$NEXUS/cargo-proxy/"
+EOF
+heavy_mark "cargo"
+(cd "$dir" && CARGO_HOME="$HEAVY_WORK/cargo-home" CARGO_TERM_COLOR=never cargo fetch) \
+  >"$HEAVY_WORK/cargo.log" 2>&1 \
+  || { cat "$HEAVY_WORK/cargo.log" >&2; heavy_fail "cargo fetch through the Nexus sparse URL failed"; }
+heavy_wire_after "cargo" "GET /repository/cargo-proxy/config.json -> 200" \
+  "cargo did not read config.json under /repository/cargo-proxy/"
+heavy_wire_after "cargo" "GET /repository/cargo-proxy/it/oa/itoa -> 200" \
+  "cargo did not read the index file under /repository/cargo-proxy/"
+heavy_wire_after "cargo" "GET /repository/cargo-proxy/itoa/1.0.11/download -> 200" \
+  "cargo did not follow config.json's dl template under /repository/cargo-proxy/"
+heavy_log "NEXUS-CARGO-OK"
+}
+
+# ── composer ─────────────────────────────────────────────────────────────────
+
+phase_composer() {
+local php composer=() pkg="nexusprobe/p$HEAVY_RUN" dir="$HEAVY_WORK/composer"
+if php --version >/dev/null 2>&1; then
+  php="$(command -v php)"
+else
+  local php_dir
+  php_dir="$(heavy_cached_dir "static-php-${STATIC_PHP_VERSION:-8.3.28}" \
+    "https://dl.static-php.dev/static-php-cli/common/php-${STATIC_PHP_VERSION:-8.3.28}-cli-linux-x86_64.tar.gz" tar.gz)"
+  php="$php_dir/php"
+  [[ -x "$php" ]] || heavy_fail "the static PHP archive did not contain php at $php"
+fi
+if command -v composer >/dev/null 2>&1 && composer --version >/dev/null 2>&1; then
+  composer=(composer)
+else
+  local phar="$HEAVY_CACHE/composer-${COMPOSER_VERSION:-2.10.2}.phar"
+  if [[ ! -f "$phar" ]]; then
+    mkdir -p "$HEAVY_CACHE"
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$phar" \
+      "https://getcomposer.org/download/${COMPOSER_VERSION:-2.10.2}/composer.phar" \
+      || heavy_fail "could not download composer.phar"
+  fi
+  composer=("$php" "$phar")
+fi
+python3 tests/heavy/make_composer_zip.py "$HEAVY_WORK/probe.zip" "$pkg" 1.0.0 \
+  || heavy_fail "building the composer zip failed"
+heavy_mark "composer-publish"
+curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  --data-binary @"$HEAVY_WORK/probe.zip" "$NEXUS/composer-hosted/api/upload" \
+  || heavy_fail "publishing through the Nexus composer URL failed"
+mkdir -p "$dir"
+cat >"$dir/composer.json" <<EOF
+{
+  "name": "nexus/consumer",
+  "repositories": [
+    { "type": "composer", "url": "$NEXUS/composer-hosted" },
+    { "packagist.org": false }
+  ],
+  "config": { "secure-http": false }
+}
+EOF
+heavy_mark "composer-require"
+(cd "$dir" && COMPOSER_HOME="$HEAVY_WORK/composer-home" COMPOSER_CACHE_DIR="$HEAVY_WORK/composer-cache" \
+  COMPOSER_NO_INTERACTION=1 "${composer[@]}" require --no-progress "$pkg:1.0.0") \
+  >"$HEAVY_WORK/composer.log" 2>&1 \
+  || { cat "$HEAVY_WORK/composer.log" >&2; heavy_fail "composer require from the Nexus URL failed"; }
+heavy_wire_after "composer-require" "GET /repository/composer-hosted/packages.json -> 200" \
+  "composer did not read packages.json under /repository/composer-hosted/"
+heavy_wire_re_after "composer-require" "GET /repository/composer-hosted/dist/$pkg/[^ ]* -> 200" \
+  "composer did not download the dist under /repository/composer-hosted/"
+heavy_log "NEXUS-COMPOSER-OK"
+}
+
+# ── raw ──────────────────────────────────────────────────────────────────────
+
+phase_raw() {
+heavy_mark "raw"
+curl -fsS -o "$HEAVY_WORK/SHASUMS256.txt" "$NEXUS/raw-proxy/v22.12.0/SHASUMS256.txt" \
+  || heavy_fail "curl through the Nexus raw proxy URL failed"
+grep -q 'node-v22.12.0' "$HEAVY_WORK/SHASUMS256.txt" \
+  || heavy_fail "the raw proxy answered something that is not node's SHASUMS256.txt"
+heavy_wire_after "raw" "GET /repository/raw-proxy/v22.12.0/SHASUMS256.txt -> 200"
+heavy_log "NEXUS-RAW-OK"
+}
 
 # ── The whole run ────────────────────────────────────────────────────────────
+
+for phase in "${WANTED[@]}"; do
+  "phase_$phase"
+done
 
 heavy_wire_not "/proxy/" \
   "a client sent a request to /proxy/: a generated document advertised the native URL"

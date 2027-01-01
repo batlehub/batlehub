@@ -1,6 +1,3 @@
-//! Nexus Repository URLs (RFC 0059 §4.2): `/repository/<name>/…` reaches the
-//! native handler, and the documents it answers advertise the Nexus prefix.
-
 use crate::common;
 #[allow(unused_imports)]
 use common::*;
@@ -20,6 +17,7 @@ fn spec() -> HostRoutedSpec<'static> {
             ("mvn", "maven"),
             ("pypi1", "pypi"),
             ("nuget1", "nuget"),
+            ("crates1", "cargo"),
         ],
         by_host: &[],
         public: &[],
@@ -29,6 +27,7 @@ fn spec() -> HostRoutedSpec<'static> {
             ("maven-releases", "mvn"),
             ("pypi-hosted", "pypi1"),
             ("nuget-hosted", "nuget1"),
+            ("cargo-hosted", "crates1"),
         ],
         ..Default::default()
     }
@@ -187,4 +186,19 @@ async fn an_unknown_nexus_name_is_404() {
         .insert_header(("Authorization", bearer(USER_TOKEN)))
         .to_request();
     assert_eq!(call_service(&app, read).await.status(), 404);
+}
+
+#[actix_web::test]
+async fn the_cargo_config_sends_downloads_back_under_the_nexus_name() {
+    let app = make_host_routed_app(spec()).await;
+    let read = TestRequest::get()
+        .uri("/repository/cargo-hosted/config.json")
+        .insert_header(("host", HUB))
+        .insert_header(("Authorization", bearer(USER_TOKEN)))
+        .to_request();
+    let body = json_ok(call_service(&app, read).await).await;
+    assert_eq!(
+        body["dl"],
+        "http://hub.example.com/repository/cargo-hosted/{crate}/{version}/download"
+    );
 }
