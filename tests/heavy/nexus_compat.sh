@@ -249,6 +249,8 @@ EOF
 heavy_wire_after "nuget-push" "PUT /repository/nuget-hosted/ -> 201" \
   "dotnet nuget push did not reach the registry through the Nexus root"
 
+# pack already read the service index: an empty HTTP cache makes restore read it again.
+rm -rf "$NUGET_HTTP_CACHE_PATH"
 heavy_mark "nuget-restore"
 mkdir -p "$NUGET_DIR/consumer"
 cat > "$NUGET_DIR/consumer/consumer.csproj" <<EOF
