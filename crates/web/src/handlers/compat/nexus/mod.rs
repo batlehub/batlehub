@@ -782,7 +782,9 @@ pub async fn nexus_search_assets_download(
         Some(a) => HttpResponse::Found()
             .insert_header((header::LOCATION, a.download_url))
             .finish(),
-        None => not_found(),
+        None => HttpResponse::NotFound()
+            .content_type("text/plain")
+            .body("ValidationErrorXO{id='*', message='Asset search returned no results'}"),
     })
 }
 

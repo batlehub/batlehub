@@ -415,7 +415,12 @@ async fn search_finds_by_group_and_downloads_the_one_asset() {
         .insert_header(("host", HUB))
         .insert_header(("Authorization", bearer(USER_TOKEN)))
         .to_request();
-    assert_eq!(call_service(&app, none).await.status(), 404);
+    let resp = call_service(&app, none).await;
+    assert_eq!(resp.status(), 404);
+    assert_eq!(
+        body_text(resp).await,
+        "ValidationErrorXO{id='*', message='Asset search returned no results'}"
+    );
 }
 
 #[actix_web::test]
