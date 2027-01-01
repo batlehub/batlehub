@@ -30,7 +30,8 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 
 use self::models::{
-    AssetXo, ComponentXo, Maven2Attributes, PageAssetXo, PageComponentXo, RepositoryXo,
+    AssetXo, ComponentXo, Maven2Attributes, NpmAttributes, PageAssetXo, PageComponentXo,
+    RepositoryXo,
 };
 use crate::error::AppError;
 use crate::extractors::AuthIdentity;
@@ -138,7 +139,6 @@ impl<'a> Nexus<'a> {
             name: c.name,
             version: c.version,
             assets,
-            tags: Vec::new(),
         })
     }
 
@@ -160,13 +160,19 @@ impl<'a> Nexus<'a> {
         }
         let maven2 = (kind == RegistryKind::Maven).then(|| Maven2Attributes {
             extension: a.path.rsplit('.').next().unwrap_or_default().to_owned(),
+            base_version: base_version(&c.version),
             group_id: c.group.clone().unwrap_or_default(),
             artifact_id: c.name.clone(),
             version: c.version.clone(),
         });
+        let npm = (kind == RegistryKind::Npm).then(|| NpmAttributes {
+            name: c.name.clone(),
+            version: c.version.clone(),
+        });
         AssetXo {
             download_url: format!("{}/{}", self.url(repo), a.path),
-            path: a.path.clone(),
+            // Nexus roots every asset path; the id keeps the layout's own form.
+            path: format!("/{}", a.path),
             id: id.clone().with_asset(&a.path).encode(),
             repository: repo.to_owned(),
             format: format.to_owned(),
@@ -178,7 +184,11 @@ impl<'a> Nexus<'a> {
             uploader_ip: None,
             file_size: a.size,
             blob_created: nexus_time(a.last_modified),
+            blob_updated: nexus_time(a.last_modified),
+            last_verified: None,
+            registry_url: None,
             maven2,
+            npm,
         }
     }
 
@@ -198,6 +208,22 @@ impl<'a> Nexus<'a> {
     }
 }
 
+/// Maven's base version: a timestamped snapshot (`1.0-20240101.120000-3`)
+/// is `1.0-SNAPSHOT`, anything else is itself.
+fn base_version(version: &str) -> String {
+    let mut parts = version.rsplitn(3, '-');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(build), Some(stamp), Some(base))
+            if build.chars().all(|c| c.is_ascii_digit())
+                && stamp.len() == 15
+                && stamp.as_bytes().get(8) == Some(&b'.') =>
+        {
+            format!("{base}-SNAPSHOT")
+        }
+        _ => version.to_owned(),
+    }
+}
+
 fn nexus_time(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
 }
@@ -206,10 +232,14 @@ fn disabled() -> HttpResponse {
     HttpResponse::NotFound().finish()
 }
 
-fn not_found(what: &str) -> HttpResponse {
-    HttpResponse::NotFound()
-        .content_type("text/plain")
-        .body(what.to_owned())
+/// Nexus's own 404: its REST framework's fault document, whatever was not
+/// found, with a fresh fault id as Nexus gives each one.
+fn not_found() -> HttpResponse {
+    HttpResponse::NotFound().json(serde_json::json!({
+        "status-message": "NOT_FOUND",
+        "siesta-faultid": uuid::Uuid::new_v4().to_string(),
+        "status-code": 404,
+    }))
 }
 
 /// The slice of `items` a `continuationToken` names, and the next token.
@@ -291,6 +321,7 @@ fn repository_xo(
         format: nexus_layout(route.kind)?.format.to_owned(),
         kind: kind_of(modes.get(&route.registry)).to_owned(),
         url: n.url(name),
+        online: true,
         attributes: serde_json::json!({}),
     })
 }
@@ -343,9 +374,9 @@ pub async fn nexus_repository(
     match n.repository(&name).await {
         Some(route) => match repository_xo(&n, &modes, &name, &route) {
             Some(xo) => HttpResponse::Ok().json(xo),
-            None => not_found("Repository not found"),
+            None => not_found(),
         },
-        None => not_found("Repository not found"),
+        None => not_found(),
     }
 }
 
@@ -389,12 +420,13 @@ pub async fn nexus_components(
         return Ok(disabled());
     };
     let Some(all) = browse(&n, &query).await? else {
-        return Ok(not_found("Repository not found"));
+        return Ok(not_found());
     };
     let (items, continuation_token) = page(all, query.continuation_token.as_deref(), BROWSE_PAGE)?;
     Ok(HttpResponse::Ok().json(PageComponentXo {
         items,
         continuation_token,
+        total: None,
     }))
 }
 
@@ -418,11 +450,11 @@ pub async fn nexus_component(
         return Ok(disabled());
     };
     let Some(id) = NexusId::decode(&path, false) else {
-        return Ok(not_found("Component not found"));
+        return Ok(not_found());
     };
     Ok(match n.component(&id).await? {
         Some(c) => HttpResponse::Ok().json(c),
-        None => not_found("Component not found"),
+        None => not_found(),
     })
 }
 
@@ -446,7 +478,7 @@ pub async fn nexus_assets(
         return Ok(disabled());
     };
     let Some(all) = browse(&n, &query).await? else {
-        return Ok(not_found("Repository not found"));
+        return Ok(not_found());
     };
     let assets: Vec<AssetXo> = all.into_iter().flat_map(|c| c.assets).collect();
     let (items, continuation_token) =
@@ -477,16 +509,16 @@ pub async fn nexus_asset(
         return Ok(disabled());
     };
     let Some(id) = NexusId::decode(&path, true) else {
-        return Ok(not_found("Asset not found"));
+        return Ok(not_found());
     };
     let asset = n.component(&id).await?.and_then(|c| {
         c.assets
             .into_iter()
-            .find(|a| Some(&a.path) == id.asset.as_ref())
+            .find(|a| a.path.strip_prefix('/') == id.asset.as_deref())
     });
     Ok(match asset {
         Some(a) => HttpResponse::Ok().json(a),
-        None => not_found("Asset not found"),
+        None => not_found(),
     })
 }
 
@@ -672,11 +704,13 @@ pub async fn nexus_search(
         return Ok(disabled());
     };
     let found = search(&n, &query).await?;
+    let total = Some(found.len());
     let (items, continuation_token) =
         page(found, query.continuation_token.as_deref(), SEARCH_PAGE)?;
     Ok(HttpResponse::Ok().json(PageComponentXo {
         items,
         continuation_token,
+        total,
     }))
 }
 
@@ -737,22 +771,31 @@ pub async fn nexus_search_assets_download(
     };
     let assets = search_assets_of(&n, &query).await?;
     if assets.len() > 1 && !query.sorts() {
-        return Err(AppError::bad_request(
-            "Search returned multiple assets, please refine search criteria to find a single \
-             asset or use the sort query parameter to retrieve the first result.",
+        // Nexus 3.99's own body, byte for byte: its validation error's toString.
+        return Ok(HttpResponse::BadRequest().content_type("text/plain").body(
+            "ValidationErrorXO{id='*', message='Search returned multiple assets, please refine \
+             search criteria to find a single asset or use the sort query parameter to retrieve \
+             the first result.'}",
         ));
     }
     Ok(match assets.into_iter().next() {
         Some(a) => HttpResponse::Found()
             .insert_header((header::LOCATION, a.download_url))
             .finish(),
-        None => not_found("Asset not found"),
+        None => not_found(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timestamped_snapshot_has_a_snapshot_base_version() {
+        assert_eq!(base_version("1.0-20240101.120000-3"), "1.0-SNAPSHOT");
+        assert_eq!(base_version("1.10.0"), "1.10.0");
+        assert_eq!(base_version("2.0-rc-1"), "2.0-rc-1");
+    }
 
     #[test]
     fn glob_matches_like_nexus_wildcards() {

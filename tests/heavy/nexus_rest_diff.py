@@ -6,7 +6,10 @@ Usage: nexus_rest_diff.py <calls.json> <known.txt>
 "batlehub": {…}}`, one per REST call made to both with the same query. Bodies
 are compared after dropping what differs by construction (ids, timestamps,
 the origin in a URL); every remaining difference is a finding unless
-`known.txt` names it (`<call> <json path> <reason>`, one per line).
+`known.txt` names it (`<call> <json path> <reason>`, one per line). A list
+of assets or components is matched item by item on its path or coordinate,
+so one item only one side lists is one finding, at `<list>[]~<key>`; a known
+line may then name the key with a regex: `<call> <list>[]~<regex> <reason>`.
 
 Exit 0 when every finding is known, 1 otherwise. Prints every finding, known
 or not, so the run records what the two servers disagree on.
@@ -21,6 +24,8 @@ VOLATILE = {
     "id",
     "lastModified",
     "blobCreated",
+    "blobUpdated",
+    "siesta-faultid",
     "lastDownloaded",
     "uploader",
     "uploaderIp",
@@ -53,6 +58,15 @@ def diff(a, b, path, out):
                 out.append((p, "not in Nexus", json.dumps(b[k])[:120]))
             else:
                 diff(a[k], b[k], p, out)
+    elif isinstance(a, list) and isinstance(b, list) and keyed(a + b):
+        ka, kb = {key(x): x for x in a}, {key(y): y for y in b}
+        for k in sorted(set(ka) | set(kb)):
+            if k not in kb:
+                out.append((f"{path}[]~{k}", "missing here", ""))
+            elif k not in ka:
+                out.append((f"{path}[]~{k}", "not in Nexus", ""))
+            else:
+                diff(ka[k], kb[k], f"{path}[0]", out)
     elif isinstance(a, list) and isinstance(b, list):
         if len(a) != len(b):
             out.append((path, "length", f"nexus {len(a)} batlehub {len(b)}"))
@@ -62,6 +76,19 @@ def diff(a, b, path, out):
         out.append((path, "value", f"nexus {json.dumps(a)[:80]} batlehub {json.dumps(b)[:80]}"))
 
 
+def key(item):
+    """An asset by its path, a component by its coordinate."""
+    if "path" in item:
+        return item["path"].lstrip("/")
+    return ":".join(str(item.get(k) or "") for k in ("group", "name", "version"))
+
+
+def keyed(items):
+    return bool(items) and all(
+        isinstance(i, dict) and ("path" in i or ("name" in i and "version" in i)) for i in items
+    )
+
+
 def generic(path):
     return re.sub(r"\[\d+\]", "[]", path)
 
@@ -69,11 +96,23 @@ def generic(path):
 def main():
     calls = json.load(open(sys.argv[1], encoding="utf-8"))
     known = set()
+    patterns = []
     for line in open(sys.argv[2], encoding="utf-8"):
         line = line.strip()
         if line and not line.startswith("#"):
             call, path = line.split()[:2]
-            known.add((call, path))
+            if "~" in path:
+                where, _, regex = path.partition("~")
+                patterns.append((call, where, re.compile(regex)))
+            else:
+                known.add((call, path))
+
+    def is_known(call, path):
+        if (call, path) in known:
+            return True
+        where, _, k = path.partition("~")
+        return bool(k) and any(c == call and w == where and r.search(k) for c, w, r in patterns)
+
     unknown = 0
     for c in calls:
         findings = []
@@ -87,9 +126,9 @@ def main():
         if isinstance(n.get("body"), (dict, list)) or isinstance(b.get("body"), (dict, list)):
             diff(normalise(n.get("body")), normalise(b.get("body")), "$", findings)
         for path, what, detail in findings:
-            is_known = (c["call"], generic(path)) in known
-            unknown += not is_known
-            mark = "known" if is_known else "NEW  "
+            hit = is_known(c["call"], generic(path))
+            unknown += not hit
+            mark = "known" if hit else "NEW  "
             print(f"{mark} {c['call']} {generic(path)} {what}: {detail}")
     print(f"{unknown} unknown difference(s) over {len(calls)} call(s)")
     return 1 if unknown else 0

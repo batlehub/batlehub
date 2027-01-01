@@ -14,6 +14,7 @@ pub struct RepositoryXo {
     #[serde(rename = "type")]
     pub kind: String,
     pub url: String,
+    pub online: bool,
     #[schema(value_type = Object)]
     pub attributes: serde_json::Value,
 }
@@ -22,6 +23,8 @@ pub struct RepositoryXo {
 #[serde(rename_all = "camelCase")]
 pub struct Maven2Attributes {
     pub extension: String,
+    /// The version, or `X-SNAPSHOT` for a timestamped snapshot.
+    pub base_version: String,
     pub group_id: String,
     pub artifact_id: String,
     pub version: String,
@@ -45,8 +48,21 @@ pub struct AssetXo {
     pub uploader_ip: Option<String>,
     pub file_size: Option<u64>,
     pub blob_created: String,
+    pub blob_updated: String,
+    pub last_verified: Option<String>,
+    /// A proxy's upstream URL for the asset; always null here, as on a
+    /// Nexus hosted repository.
+    pub registry_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maven2: Option<Maven2Attributes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub npm: Option<NpmAttributes>,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+pub struct NpmAttributes {
+    pub name: String,
+    pub version: String,
 }
 
 #[derive(Serialize, ToSchema, Clone)]
@@ -59,7 +75,6 @@ pub struct ComponentXo {
     pub name: String,
     pub version: String,
     pub assets: Vec<AssetXo>,
-    pub tags: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -67,6 +82,10 @@ pub struct ComponentXo {
 pub struct PageComponentXo {
     pub items: Vec<ComponentXo>,
     pub continuation_token: Option<String>,
+    /// How many components the search matched, of those the caller may read;
+    /// `search` only, as on Nexus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 #[derive(Serialize, ToSchema)]

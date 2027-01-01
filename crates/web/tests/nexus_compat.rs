@@ -279,7 +279,7 @@ async fn the_rest_api_lists_a_published_version_as_a_component() {
     );
     assert_eq!(page["continuationToken"], serde_json::Value::Null);
     let asset = &item["assets"][0];
-    assert_eq!(asset["path"], "lodash/-/lodash-4.17.21.tgz");
+    assert_eq!(asset["path"], "/lodash/-/lodash-4.17.21.tgz");
     let url = asset["downloadUrl"].as_str().expect("downloadUrl");
     assert_eq!(
         url,
@@ -373,7 +373,14 @@ async fn search_finds_by_group_and_downloads_the_one_asset() {
         .insert_header(("host", HUB))
         .insert_header(("Authorization", bearer(USER_TOKEN)))
         .to_request();
-    assert_eq!(call_service(&app, several).await.status(), 400);
+    let resp = call_service(&app, several).await;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(
+        body_text(resp).await,
+        "ValidationErrorXO{id='*', message='Search returned multiple assets, please refine \
+         search criteria to find a single asset or use the sort query parameter to retrieve the \
+         first result.'}"
+    );
 
     let latest = TestRequest::get()
         .uri("/service/rest/v1/search/assets/download?group=acme&name=util&sort=version")
@@ -529,7 +536,7 @@ async fn maven_assets_are_searched_by_coordinate_and_extension() {
     .await;
     assert_eq!(status, 200, "{page}");
     let asset = &page["items"][0];
-    assert_eq!(asset["path"], "com/example/mylib/1.0.0/mylib-1.0.0.pom");
+    assert_eq!(asset["path"], "/com/example/mylib/1.0.0/mylib-1.0.0.pom");
     assert_eq!(asset["maven2"]["extension"], "pom");
     assert_eq!(asset["maven2"]["groupId"], "com.example");
     assert_eq!(page["items"].as_array().map(Vec::len), Some(1));

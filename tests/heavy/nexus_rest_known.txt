@@ -1,8 +1,52 @@
 # Differences between BatleHub's Nexus REST answers and a real Nexus's that
-# are meant (RFC 0059 §4.3). One per line: `<call> <json path> <reason>`.
+# are meant (RFC 0059 §4.3). One per line: `<call> <json path> <reason>`;
+# `<list>[]~<regex>` names list items only one side has, by path or coordinate.
 # nexus_rest_diff.py fails on any difference not listed here.
+# Recorded against sonatype/nexus3:3.99.3 on 2027-01-01.
 components?repository $.items[].assets[].checksum.md5 MD5 is never computed for this
-assets?repository $.items[].checksum.md5 MD5 is never computed for this
+components?repository $.items[].assets[].checksum.sha512 SHA-512 is never computed for this
+components?repository $.items[].assets[].checksum.sha1 a Maven row records its POM's SHA-256 only; the .sha1 sidecar is served, computed, beside the file
+components?repository $.items[].assets[].checksum.sha256 a Maven row records no digest of its packaged file (RFC 0059 §4.3)
+components?repository $.items[].assets[].fileSize a version row records no file size
+components?repository $.items[].assets[].uploaderIp BatleHub does not hand out a publisher's address
+components?repository $.items[].assets[].blobStoreName Nexus blob-store internals; BatleHub has no blob store
+components?repository $.items[].assets[].blobRef Nexus blob-store internals; BatleHub has no blob store
+components?repository $.items[].assets[]~\.(md5|sha1|sha256|sha512)$ a REST upload to Nexus stores checksum sidecars as assets; BatleHub serves them, computed, as files only
 search?group&repository&sort $.items[].assets[].checksum.md5 MD5 is never computed for this
+search?group&repository&sort $.items[].assets[].checksum.sha512 SHA-512 is never computed for this
+search?group&repository&sort $.items[].assets[].checksum.sha1 a Maven row records its POM's SHA-256 only; the .sha1 sidecar is served, computed, beside the file
+search?group&repository&sort $.items[].assets[].checksum.sha256 a Maven row records no digest of its packaged file (RFC 0059 §4.3)
+search?group&repository&sort $.items[].assets[].fileSize a version row records no file size
+search?group&repository&sort $.items[].assets[].uploaderIp BatleHub does not hand out a publisher's address
+search?group&repository&sort $.items[].assets[].blobStoreName Nexus blob-store internals; BatleHub has no blob store
+search?group&repository&sort $.items[].assets[].blobRef Nexus blob-store internals; BatleHub has no blob store
+search?group&repository&sort $.items[].assets[]~\.(md5|sha1|sha256|sha512)$ a REST upload to Nexus stores checksum sidecars as assets; BatleHub serves them, computed, as files only
 search?name&repository&version $.items[].assets[].checksum.md5 MD5 is never computed for this
+search?name&repository&version $.items[].assets[].checksum.sha512 SHA-512 is never computed for this
+search?name&repository&version $.items[].assets[].checksum.sha1 a Maven row records its POM's SHA-256 only; the .sha1 sidecar is served, computed, beside the file
+search?name&repository&version $.items[].assets[].checksum.sha256 a Maven row records no digest of its packaged file (RFC 0059 §4.3)
+search?name&repository&version $.items[].assets[].fileSize a version row records no file size
+search?name&repository&version $.items[].assets[].uploaderIp BatleHub does not hand out a publisher's address
+search?name&repository&version $.items[].assets[].blobStoreName Nexus blob-store internals; BatleHub has no blob store
+search?name&repository&version $.items[].assets[].blobRef Nexus blob-store internals; BatleHub has no blob store
+search?name&repository&version $.items[].assets[]~\.(md5|sha1|sha256|sha512)$ a REST upload to Nexus stores checksum sidecars as assets; BatleHub serves them, computed, as files only
+assets?repository $.items[].checksum.md5 MD5 is never computed for this
+assets?repository $.items[].checksum.sha512 SHA-512 is never computed for this
+assets?repository $.items[].checksum.sha1 a Maven row records its POM's SHA-256 only; the .sha1 sidecar is served, computed, beside the file
+assets?repository $.items[].checksum.sha256 a Maven row records no digest of its packaged file (RFC 0059 §4.3)
+assets?repository $.items[].fileSize a version row records no file size
+assets?repository $.items[].uploaderIp BatleHub does not hand out a publisher's address
+assets?repository $.items[].blobStoreName Nexus blob-store internals; BatleHub has no blob store
+assets?repository $.items[].blobRef Nexus blob-store internals; BatleHub has no blob store
+assets?repository $.items[]~\.(md5|sha1|sha256|sha512)$ a REST upload to Nexus stores checksum sidecars as assets; BatleHub serves them, computed, as files only
 search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].checksum.md5 MD5 is never computed for this
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].checksum.sha512 SHA-512 is never computed for this
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].checksum.sha1 a Maven row records its POM's SHA-256 only; the .sha1 sidecar is served, computed, beside the file
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].checksum.sha256 a Maven row records no digest of its packaged file (RFC 0059 §4.3)
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].fileSize a version row records no file size
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].uploaderIp BatleHub does not hand out a publisher's address
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].blobStoreName Nexus blob-store internals; BatleHub has no blob store
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].blobRef Nexus blob-store internals; BatleHub has no blob store
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[]~\.(md5|sha1|sha256|sha512)$ a REST upload to Nexus stores checksum sidecars as assets; BatleHub serves them, computed, as files only
+components?repository $.items[].assets[].contentType an npm tarball is listed with the type BatleHub serves it with, application/x-tgz
+assets?repository $.items[]~maven-metadata\.xml(\.(md5|sha1|sha256|sha512))?$ BatleHub writes maven-metadata.xml on each read; it is no stored asset

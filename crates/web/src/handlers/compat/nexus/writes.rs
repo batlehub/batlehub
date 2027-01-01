@@ -310,7 +310,7 @@ pub async fn nexus_upload(
         return Ok(disabled());
     };
     let Some(route) = n.repository(&query.repository).await else {
-        return Ok(not_found("Repository not found"));
+        return Ok(not_found());
     };
     let registry = route.registry;
     let id: &Identity = &identity.0;
@@ -445,11 +445,11 @@ pub async fn nexus_component_delete(
         return Ok(disabled());
     };
     let Some(id) = NexusId::decode(&path, false) else {
-        return Ok(not_found("Component not found"));
+        return Ok(not_found());
     };
     let (Some(route), Some(_)) = (n.repository(&id.repository).await, n.component(&id).await?)
     else {
-        return Ok(not_found("Component not found"));
+        return Ok(not_found());
     };
     local
         .delete_version(&route.registry, &id.name, &id.version, &identity.0)

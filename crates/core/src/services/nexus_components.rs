@@ -85,7 +85,11 @@ fn maven_extension(packaging: &str) -> Option<&'static str> {
 /// `p` as Nexus would list it, or `None` for a row that is not a component
 /// there (a NuGet symbols row) or a kind with no published rows.
 pub fn component_of(kind: RegistryKind, p: &PublishedPackage) -> Option<NexusComponent> {
-    let group = group_of(kind, &p.name).map(str::to_owned);
+    // Nexus 3.99 gives an unscoped npm package the empty group, not none.
+    let group = match (kind, group_of(kind, &p.name)) {
+        (RegistryKind::Npm, None) => Some(String::new()),
+        (_, g) => g.map(str::to_owned),
+    };
     let (name, assets) = match kind {
         RegistryKind::Maven => {
             let (g, a) = p.name.split_once(':')?;
@@ -109,7 +113,13 @@ pub fn component_of(kind: RegistryKind, p: &PublishedPackage) -> Option<NexusCom
         RegistryKind::Npm => {
             let base = p.name.rsplit('/').next().unwrap_or(&p.name);
             let path = format!("{}/-/{base}-{}.tgz", p.name, p.version);
-            (base.to_owned(), vec![NexusAsset::primary(p, path)])
+            let mut asset = NexusAsset::primary(p, path);
+            asset.sha1 = p
+                .index_metadata
+                .pointer("/dist/shasum")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            (base.to_owned(), vec![asset])
         }
         RegistryKind::Pypi => {
             let dir = format!("packages/{}/{}", p.name, p.version);
@@ -236,6 +246,18 @@ mod tests {
             paths(RegistryKind::Maven, &pom),
             ["org/acme/bom/1.0/bom-1.0.pom"]
         );
+    }
+
+    #[test]
+    fn an_unscoped_npm_package_has_the_empty_group_and_its_shasum() {
+        let p = row(
+            "left-pad",
+            "1.3.0",
+            serde_json::json!({"dist": {"shasum": "abc123"}}),
+        );
+        let c = component_of(RegistryKind::Npm, &p).expect("component");
+        assert_eq!(c.group.as_deref(), Some(""));
+        assert_eq!(c.assets[0].sha1.as_deref(), Some("abc123"));
     }
 
     #[test]

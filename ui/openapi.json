@@ -29157,10 +29157,14 @@
           "checksum",
           "contentType",
           "lastModified",
-          "blobCreated"
+          "blobCreated",
+          "blobUpdated"
         ],
         "properties": {
           "blobCreated": {
+            "type": "string"
+          },
+          "blobUpdated": {
             "type": "string"
           },
           "checksum": {
@@ -29202,6 +29206,12 @@
           "lastModified": {
             "type": "string"
           },
+          "lastVerified": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "maven2": {
             "oneOf": [
               {
@@ -29212,8 +29222,25 @@
               }
             ]
           },
+          "npm": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NpmAttributes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "path": {
             "type": "string"
+          },
+          "registryUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A proxy's upstream URL for the asset; always null here, as on a\nNexus hosted repository."
           },
           "repository": {
             "type": "string"
@@ -30601,8 +30628,7 @@
           "format",
           "name",
           "version",
-          "assets",
-          "tags"
+          "assets"
         ],
         "properties": {
           "assets": {
@@ -30628,12 +30654,6 @@
           },
           "repository": {
             "type": "string"
-          },
-          "tags": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           },
           "version": {
             "type": "string"
@@ -34442,6 +34462,7 @@
         "type": "object",
         "required": [
           "extension",
+          "baseVersion",
           "groupId",
           "artifactId",
           "version"
@@ -34449,6 +34470,10 @@
         "properties": {
           "artifactId": {
             "type": "string"
+          },
+          "baseVersion": {
+            "type": "string",
+            "description": "The version, or `X-SNAPSHOT` for a timestamped snapshot."
           },
           "extension": {
             "type": "string"
@@ -35137,6 +35162,21 @@
               "null"
             ],
             "description": "When `None`, matches all registries."
+          }
+        }
+      },
+      "NpmAttributes": {
+        "type": "object",
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
           }
         }
       },
@@ -36157,6 +36197,14 @@
             "items": {
               "$ref": "#/components/schemas/ComponentXo"
             }
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many components the search matched, of those the caller may read;\n`search` only, as on Nexus.",
+            "minimum": 0
           }
         }
       },
@@ -37707,6 +37755,7 @@
           "format",
           "type",
           "url",
+          "online",
           "attributes"
         ],
         "properties": {
@@ -37718,6 +37767,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "online": {
+            "type": "boolean"
           },
           "type": {
             "type": "string",
