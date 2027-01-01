@@ -143,6 +143,21 @@ pub(crate) async fn make_host_routed_app(
         })
         .collect();
 
+    let grants = spec
+        .registries
+        .iter()
+        .filter(|_| !spec.nexus.is_empty())
+        .map(|(name, kind)| {
+            let mut fixture = rbac_policy(repo_dyn.clone()).1;
+            if !spec.anonymous.contains(name) {
+                fixture
+                    .roles
+                    .remove(&batlehub_core::entities::Role::Anonymous);
+            }
+            let g = fixture_grants(name, kind, &RegistryMode::Local, &fixture);
+            ((*name).to_owned(), Arc::new(g))
+        })
+        .collect();
     let hot = new_hot_lock(HotConfig {
         // RFC 0015 §4.2's instance tier, wired exactly as production wires it:
         // `instance_node` is §10 rule 5's own translation, so the fixture's admin
@@ -155,6 +170,7 @@ pub(crate) async fn make_host_routed_app(
         )),
         registries,
         policies,
+        grants,
         ..Default::default()
     });
     let local_svc = make_local_svc(hot.clone(), storage.clone());

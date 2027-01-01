@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/migrate-from-nexus.md
-sourceHash: 42b3c230ec69fc12
+sourceHash: b68fbb791298613b
 ---
 
 # Migrer depuis Nexus Repository
@@ -247,6 +247,34 @@ registre. Les URL Nexus ne sont servies que sur l'hôte principal, jamais sur un
 hôte de registre. Un registre en `path_routing = false` ne peut pas déclarer de
 nom Nexus, pas plus qu'un format absent du tableau : migrez ces clients comme
 ci-dessous.
+
+### Garder les appels REST Nexus {#nexus-rest}
+
+Avec le même `[compat.nexus]`, la moitié lecture de l'API REST de Nexus répond
+sur l'hôte principal, pour les dépôts qui déclarent un nom Nexus :
+
+| Appel | Réponse |
+| --- | --- |
+| `GET /service/rest/v1/status`, `/status/writable` | `200` ; `writable` répond `503` tant que la base ne répond pas |
+| `GET /service/rest/v1/repositories`, `/repositories/<nom>` | les noms Nexus que l'appelant peut parcourir, avec leur format et leur type (`hosted`, `proxy`, `group` pour un registre `local`, `proxy`, `hybrid`) |
+| `GET /service/rest/v1/components?repository=<nom>`, `/assets?repository=<nom>`, et chacun par id | les versions publiées ici, cent par page |
+| `GET /service/rest/v1/search`, `/search/assets` | les mêmes, filtrées par `group`, `name`, `version` (avec `*`), `maven.*` et `q`, triées par `sort` |
+| `GET /service/rest/v1/search/assets/download` | une `302` vers l'unique fichier trouvé ; `400` si plusieurs correspondent sans `sort` pour dire lequel passe en premier |
+
+L'appel habituel « récupérer la dernière version » continue donc de fonctionner :
+
+```bash
+curl -fL -H "Authorization: Bearer $TOKEN" \
+  "https://batlehub.example.com/service/rest/v1/search/assets/download?repository=maven-releases&maven.groupId=org.acme&maven.artifactId=app&maven.extension=jar&sort=version"
+```
+
+Un composant est une version publiée sur BatleHub : un registre proxy n'en liste
+donc aucun, pas plus que `deb` et `rpm`. Chaque réponse ne contient que ce que
+l'appelant peut lire, exactement comme les listings natifs ; un dépôt que
+l'appelant ne peut pas parcourir répond `404`. Les empreintes sont le `sha256`
+enregistré par BatleHub, jamais MD5, et une version Maven liste son POM et son
+fichier empaqueté, ce dernier sans empreinte. Les envois et suppressions ne sont
+pas encore servis.
 
 ### Passer aux URL natives
 

@@ -484,6 +484,20 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
     cfg.service(explore_packages);
     cfg.service(crate::handlers::front_office::explore::explore_forge_refs); // RFC 0019 §6.5
     cfg.service(explore_registry_stats);
+    {
+        use crate::handlers::compat::nexus;
+        cfg.service(nexus::nexus_status);
+        cfg.service(nexus::nexus_status_writable);
+        cfg.service(nexus::nexus_repositories);
+        cfg.service(nexus::nexus_repository);
+        cfg.service(nexus::nexus_components);
+        cfg.service(nexus::nexus_component);
+        cfg.service(nexus::nexus_assets);
+        cfg.service(nexus::nexus_asset);
+        cfg.service(nexus::nexus_search_assets_download);
+        cfg.service(nexus::nexus_search_assets);
+        cfg.service(nexus::nexus_search);
+    }
     cfg.service(list_packages);
     cfg.service(check_access);
     cfg.service(check_access_batch); // RFC 0040 §6.1, `check`

@@ -232,6 +232,33 @@ Nexus URLs are served on the main host only, never on a registry host. A
 registry with `path_routing = false` cannot declare a Nexus name, and neither
 can a format absent from the table: move those clients as below.
 
+### Keep the Nexus REST calls {#nexus-rest}
+
+With the same `[compat.nexus]`, the read half of Nexus's REST API answers on
+the main host, about the repositories that declare a Nexus name:
+
+| Call | Answers |
+| --- | --- |
+| `GET /service/rest/v1/status`, `/status/writable` | `200`; `writable` is `503` while the database does not answer |
+| `GET /service/rest/v1/repositories`, `/repositories/<name>` | the Nexus names the caller may browse, with their format and type (`hosted`, `proxy`, `group` for a `local`, `proxy`, `hybrid` registry) |
+| `GET /service/rest/v1/components?repository=<name>`, `/assets?repository=<name>`, and each by id | the versions published here, a hundred per page |
+| `GET /service/rest/v1/search`, `/search/assets` | those, filtered by `group`, `name`, `version` (with `*`), `maven.*` and `q`, sorted with `sort` |
+| `GET /service/rest/v1/search/assets/download` | a `302` to the one matching file; `400` when several match and no `sort` says which comes first |
+
+So the usual "fetch the latest release" call keeps working:
+
+```bash
+curl -fL -H "Authorization: Bearer $TOKEN" \
+  "https://batlehub.example.com/service/rest/v1/search/assets/download?repository=maven-releases&maven.groupId=org.acme&maven.artifactId=app&maven.extension=jar&sort=version"
+```
+
+A component is a version published to BatleHub, so a proxy registry lists
+none, and neither do `deb` and `rpm`. Every answer holds only what the caller
+may read, exactly as the native listings do; a repository the caller may not
+browse is a `404`. Checksums are the `sha256` BatleHub recorded, never MD5, and
+a Maven version lists its POM and its packaged file, the latter without a
+digest. Uploads and deletes are not served yet.
+
 ### Move to the native URLs
 
 Replace the Nexus URL and credential in each client's configuration. The URL

@@ -62,12 +62,33 @@ const NPM: NexusLayout = NexusLayout {
 };
 
 /// pip reads `simple/`; twine uploads with a `POST` to the repository root.
+/// Nexus keeps a PyPI file at `packages/<name>/<version>/<file>`; the file
+/// name alone finds it here.
+fn pypi_asset(rest: &str) -> Option<String> {
+    let mut parts = rest.split('/');
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (Some("packages"), Some(n), Some(v), Some(file), None)
+            if !n.is_empty() && !v.is_empty() && !file.is_empty() =>
+        {
+            Some(format!("packages/{file}"))
+        }
+        _ => None,
+    }
+}
+
 const PYPI: NexusLayout = NexusLayout {
     format: "pypi",
     rules: &[
         NexusRule::Exact("", "legacy/"),
         NexusRule::Prefix("simple/", "simple/"),
         NexusRule::Exact("simple", "simple/"),
+        NexusRule::Computed(pypi_asset),
         NexusRule::Prefix("packages/", "packages/"),
         NexusRule::Prefix("pypi/", "pypi/"),
         NexusRule::Prefix("legacy/", "legacy/"),
@@ -350,6 +371,18 @@ mod tests {
         assert_eq!(
             native(RegistryKind::Generic, "v1/x.tgz").as_deref(),
             Some("generic/v1/x.tgz")
+        );
+    }
+
+    #[test]
+    fn a_nexus_pypi_asset_path_finds_the_file() {
+        assert_eq!(
+            native(RegistryKind::Pypi, "packages/acme/1.0/acme-1.0.tar.gz").as_deref(),
+            Some("packages/acme-1.0.tar.gz")
+        );
+        assert_eq!(
+            native(RegistryKind::Pypi, "packages/acme-1.0.tar.gz").as_deref(),
+            Some("packages/acme-1.0.tar.gz")
         );
     }
 

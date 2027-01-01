@@ -404,6 +404,16 @@ impl RegistryHostMap {
     }
 
     /// True when no Nexus name is served, so `/repository/` is not reserved.
+    /// Every Nexus name, sorted, with what it routes to.
+    pub fn nexus_routes(&self) -> Vec<(String, NexusRoute)> {
+        let mut names = self.nexus.keys();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|n| self.nexus.get(&n).map(|r| (n, r)))
+            .collect()
+    }
+
     pub fn nexus_is_empty(&self) -> bool {
         self.nexus.is_empty()
     }

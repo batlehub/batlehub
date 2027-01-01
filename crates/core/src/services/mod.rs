@@ -22,6 +22,8 @@ pub mod listing_synthesis;
 pub mod local_registry;
 pub mod metrics;
 pub mod mise_wire;
+pub mod nexus_components;
+pub mod nexus_ids;
 pub mod nexus_layout;
 pub mod openpgp;
 pub mod org_grants;

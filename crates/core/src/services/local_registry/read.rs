@@ -1665,6 +1665,17 @@ impl LocalRegistryService {
         Ok(RegistryVersions { hosted, visible })
     }
 
+    /// Every version of `registry` this caller may see in a listing, as one
+    /// list: what the Nexus component listing pages over (RFC 0059 §4.3).
+    pub async fn visible_versions_in(
+        &self,
+        registry: &str,
+        identity: &Identity,
+    ) -> Result<Vec<PublishedPackage>, CoreError> {
+        let listing = self.visible_registry_versions(registry, identity).await?;
+        Ok(listing.visible.into_iter().flat_map(|(_, v)| v).collect())
+    }
+
     /// `load_visible_versions`, turning an empty result into an error.
     ///
     /// **Which** error matters, and the distinction is a security boundary, not

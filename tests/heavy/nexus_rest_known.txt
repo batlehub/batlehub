@@ -1,0 +1,8 @@
+# Differences between BatleHub's Nexus REST answers and a real Nexus's that
+# are meant (RFC 0059 §4.3). One per line: `<call> <json path> <reason>`.
+# nexus_rest_diff.py fails on any difference not listed here.
+components?repository $.items[].assets[].checksum.md5 MD5 is never computed for this
+assets?repository $.items[].checksum.md5 MD5 is never computed for this
+search?group&repository&sort $.items[].assets[].checksum.md5 MD5 is never computed for this
+search?name&repository&version $.items[].assets[].checksum.md5 MD5 is never computed for this
+search/assets?maven.artifactId&maven.extension&maven.groupId&repository $.items[].checksum.md5 MD5 is never computed for this

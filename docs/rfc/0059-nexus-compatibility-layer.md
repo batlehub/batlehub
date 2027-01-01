@@ -115,17 +115,21 @@ nexus = ["npm-group", "npm-hosted"]   # Nexus repository names answered by this 
 
 | Nexus endpoint | Served from | Grant |
 |---|---|---|
-| `GET /service/rest/v1/status`, `/status/writable` | health | none / instance read |
-| `GET /repositories`, `/repositories/{name}` | registry config | `releases:list` on the registry, else omitted |
-| `GET /components?repository=` (+ `continuationToken`) | package and version listing | `releases:list` |
-| `GET /components/{id}` | one version | `releases:read` |
+| `GET /service/rest/v1/status`, `/status/writable` | health; `writable` pings the database | none |
+| `GET /repositories`, `/repositories/{name}` | registry config | `catalogue:browse` on the registry, else omitted |
+| `GET /components?repository=` (+ `continuationToken`) | the registry's published versions | `catalogue:browse`, then `releases:read` per version |
+| `GET /components/{id}` | one version | as the listing |
 | `DELETE /components/{id}` | local delete | `releases:delete` |
 | `POST /components?repository=` (multipart, per-format fields `npm.asset`, `maven2.*`, `pypi.asset`, `nuget.asset`, `rubygems.asset`) | the kind's publish | `releases:publish` + ownership |
-| `GET /assets?repository=`, `/assets/{id}` | artifact listing | `releases:list` / `releases:read` |
-| `GET /search`, `/search/assets` (`repository`, `format`, `name`, `group`, `version`, `sort=version`, `direction`) | catalogue search, with the global `group` filter and version sort (§4.5) | per-item `releases:list` |
+| `GET /assets?repository=`, `/assets/{id}` | the files of those versions | as the listing |
+| `GET /search`, `/search/assets` (`q`, `repository`, `format`, `group`, `name`, `version` with `*` wildcards, `maven.groupId`, `maven.artifactId`, `maven.baseVersion`, `maven.extension`, `maven.classifier`, `sort`, `direction`) | the same listing, filtered, sorted by the format's version order (§4.5) | as the listing |
 | `GET /search/assets/download` | 302 to the asset's `/repository/…` URL; 400 if the query matches more than one asset, as Nexus does | `releases:read` |
 
-Component and asset ids are opaque to clients. They are a versioned, base64url-encoded `(registry, name, version[, file])`. Every read of one re-checks the grant: an id is never a capability. A `continuationToken` is an opaque cursor over the same ordering the admin listing uses.
+Component and asset ids are opaque to clients. They are a versioned, base64url-encoded `(Nexus name, name, version[, path])`. Every read of one re-checks the grant: an id is never a capability. A `continuationToken` is an opaque offset into the listing, which is ordered by name and then publication time. A page holds 100 items, as Nexus has since 3.74.0; search pages hold 50.
+
+**What a component is.** A component is a *locally published* version, one `local_packages` row, read through the same filters as the native whole-registry documents: visibility, grants, blocks, unlisting and the beta channel. So a proxy registry lists no components (its cache is not content it owns), and neither do `deb` and `rpm`, whose publishes write no version row. The assets of a version are the files its row records, at the path Nexus gives them (`org/acme/x/1.0/x-1.0.pom`, `pkg/-/pkg-1.0.0.tgz`, `packages/<name>/<version>/<file>`); each path is one the layout of §4.2 routes back to the native file, which a unit test checks for every format. A Maven row records only its POM, so the packaged file (`.jar`, `.war`, from `<packaging>`) is listed beside it without a digest or size. `checksum` carries the `sha256` the row records, and Composer's `sha1`; MD5 is never computed.
+
+**Checked against the real thing.** The `rest` phase of `tests/heavy/nexus_compat.sh` runs the pinned Community Edition image, deploys the same Maven and npm artifacts to it and to BatleHub under the same names, makes the same REST calls to both and compares the answers field by field (`tests/heavy/nexus_rest_diff.py`). Ids, timestamps and the origin of a URL are left out. Every other difference fails the phase unless `tests/heavy/nexus_rest_known.txt` names it with its reason.
 
 ### 4.4 Import
 
@@ -191,7 +195,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 
 - **Unit:** `nexus_layout` per kind (exhaustive), id and cursor codecs (round-trip and tamper), name validation, the rewrite (encoded slashes, `..`, query preserved, unknown name → 404 and not passthrough).
 - **In-process (`crates/web/tests/nexus_compat.rs`):** every row of §4.2 resolves to the native handler, advertised URLs under `/repository/<n>/`, each REST endpoint with an allowed and a denied caller, search hiding what `releases:list` does not grant, and a multipart upload per format.
-- **`authz_matrix.rs`:** the REST routes are added to the route inventory, so they cannot ship without a grant row.
+- **Authorization of the REST reads:** `authz_matrix.rs` inventories the `/proxy/{registry}` routes, which the REST routes are not, so their allowed and denied callers are in `nexus_compat.rs`: a repository the caller may not browse is a `404` from every endpoint, and its components are absent from search.
 - **Version ordering:** a case table per format from its reference implementation (Maven `ComparableVersion`'s own tests, PEP 440's, `Gem::Version`'s, dpkg's, rpm's `rpmvercmp`), plus a check that each scheme is a total order over a mixed corpus.
 - **Group filter:** in-process (`explore.rs`: exact scope, a format without groups, an empty group) and against real SQL (`pg_explore_group.rs`: list and count agree, `_`/`%` literal, a prefix bound to its registry).
 - **Import (CLI tests):** against a `mockito` Nexus and the in-memory server: paging, a checksum mismatch, a re-run giving `skipped`, the version-ordered publish passing `monotonic`, a lower version refused and reported, a quota refusal reported, the credential never sent off-origin, and `--since` resuming.
@@ -202,7 +206,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 0. **Search, globally:** the `group` filter in the native listing and the console, and `VersionScheme` everywhere an order is stated (§4.5). This phase ships useful on its own.
 1. **URLs.** `[compat.nexus]`, `[registries.compat]`, the Nexus name table, the rewrite, `registry_public_base`, and `nexus_layout` for npm, maven, pypi and nuget. Heavy phase with the four real clients. Guide step 4 updated.
 2. **The rest of the layout table:** rubygems, goproxy, deb, rpm, conda, cargo, composer and generic, each proven with its client.
-3. **REST reads:** status, repositories, components, assets, search, and `search/assets/download`, diffed against the pinned Community Edition.
+3. **REST reads:** status, repositories, components, assets, search, and `search/assets/download`, diffed against the pinned Community Edition (`sonatype/nexus3:3.99.3`, by digest).
 4. **REST writes:** upload and delete.
 5. **Import:** `batlehub-cli import nexus`, the heavy round trip from a real Community Edition, and the guide's step 3 rewritten. This closes the Nexus half of the ROADMAP "Seed a registry" item.
 

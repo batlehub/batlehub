@@ -96,6 +96,12 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
 
 ### Added
 
+- **Nexus REST API reads** (RFC 0059 phase 3): `/service/rest/v1/` answers
+  `status`, `repositories`, `components`, `assets`, `search`, `search/assets`
+  and `search/assets/download` for the registries that declare a Nexus name,
+  so a script that fetches "the latest jar" from Nexus keeps working. Components
+  are the locally published versions, filtered as the native listings are.
+
 - **Nexus Repository URLs** (RFC 0059 phases 1–2): with `[compat.nexus]`
   enabled, a registry answers the Nexus repository names it declares in
   `[registries.compat] nexus`, so `…/repository/npm-group/` keeps working for

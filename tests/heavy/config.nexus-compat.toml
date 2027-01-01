@@ -193,3 +193,31 @@ nexus = ["raw-proxy"]
 anonymous = ["releases:read", "releases:list", "source:read"]
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
+
+# ── RFC 0059 phase 3: the REST diff's two repositories, empty but for it ─────
+
+[[registries]]
+type = "maven"
+name = "mvn-rest-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["maven-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "npm"
+name = "npm-rest-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["npm-rest"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

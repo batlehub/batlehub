@@ -12,6 +12,8 @@
 #      goes to `/proxy/`. npm and NuGet scope the credential by URL prefix, so
 #      one advertised `/proxy/` URL would be a request sent without it.
 #
+# The `rest` phase needs podman or docker for the reference Nexus.
+#
 # Run via `task test:nexus-compat-heavy`, or `bash tests/heavy/nexus_compat.sh
 # <phase>...` for some phases. Needs network: the proxy registries' upstreams
 # are the public ones.
@@ -23,7 +25,7 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
-PHASES=(npm maven pypi nuget ruby go apt dnf conda cargo composer raw)
+PHASES=(npm maven pypi nuget ruby go apt dnf conda cargo composer raw rest)
 WANTED=("$@")
 [[ "${#WANTED[@]}" == 0 || "${WANTED[0]}" == "all" ]] && WANTED=("${PHASES[@]}")
 for want in "${WANTED[@]}"; do
@@ -495,6 +497,145 @@ grep -q 'node-v22.12.0' "$HEAVY_WORK/SHASUMS256.txt" \
   || heavy_fail "the raw proxy answered something that is not node's SHASUMS256.txt"
 heavy_wire_after "raw" "GET /repository/raw-proxy/v22.12.0/SHASUMS256.txt -> 200"
 heavy_log "NEXUS-RAW-OK"
+}
+
+# ── REST, against a real Nexus ───────────────────────────────────────────────
+#
+# The same artifacts go to a pinned Nexus Repository Community Edition and to
+# BatleHub, under the same repository names, and the same REST calls are made
+# to both. nexus_rest_diff.py compares the answers field by field; a
+# difference not named in nexus_rest_known.txt fails the phase.
+
+NEXUS_IMAGE="${NEXUS_IMAGE:-docker.io/sonatype/nexus3:3.99.3@sha256:1871e2473d5aca137eb094c2507c159f40730d44f0fcf8f6948f34c3235785b7}"
+
+phase_rest() {
+heavy_container_engine
+local engine=("${CW_ENGINE[@]}") name="nexus-ref-$HEAVY_RUN" ref="http://127.0.0.1:8244"
+local work="$HEAVY_WORK/rest" pw
+mkdir -p "$work"
+trap '"${engine[@]}" rm -f "$name" >/dev/null 2>&1 || true; heavy_cleanup' EXIT
+heavy_log "Starting $NEXUS_IMAGE"
+"${engine[@]}" run -d --name "$name" -p 127.0.0.1:8244:8081 \
+  -e INSTALL4J_ADD_VM_PARAMS="-Xms1g -Xmx1g -XX:MaxDirectMemorySize=1g" \
+  "$NEXUS_IMAGE" >/dev/null || heavy_fail "the Nexus container did not start"
+for _ in $(seq 1 120); do
+  curl -fsS -o /dev/null "$ref/service/rest/v1/status/writable" 2>/dev/null && break
+  sleep 3
+done
+curl -fsS -o /dev/null "$ref/service/rest/v1/status/writable" \
+  || { "${engine[@]}" logs --tail 50 "$name" >&2; heavy_fail "Nexus was not writable after six minutes"; }
+pw="$("${engine[@]}" exec "$name" cat /nexus-data/admin.password)" \
+  || heavy_fail "no initial admin password in the Nexus container"
+local auth=(-u "admin:$pw")
+# Community Edition asks for its EULA once; an instance that has it already
+# answers the GET with accepted=true and the POST changes nothing.
+curl -fsS "${auth[@]}" "$ref/service/rest/v1/system/eula" \
+  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["accepted"]=True; print(json.dumps(d))' \
+  >"$work/eula.json" \
+  && curl -fsS -o /dev/null "${auth[@]}" -H 'Content-Type: application/json' \
+    --data @"$work/eula.json" "$ref/service/rest/v1/system/eula" \
+  || heavy_log "no EULA endpoint on this Nexus; carrying on"
+
+local storage='"online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"allow"}'
+curl -fsS -o /dev/null "${auth[@]}" -H 'Content-Type: application/json' \
+  --data "{\"name\":\"maven-hosted\",$storage,\"maven\":{\"versionPolicy\":\"RELEASE\",\"layoutPolicy\":\"STRICT\",\"contentDisposition\":\"INLINE\"}}" \
+  "$ref/service/rest/v1/repositories/maven/hosted" || heavy_fail "creating maven-hosted on Nexus failed"
+curl -fsS -o /dev/null "${auth[@]}" -H 'Content-Type: application/json' \
+  --data "{\"name\":\"npm-rest\",$storage}" \
+  "$ref/service/rest/v1/repositories/npm/hosted" || heavy_fail "creating npm-rest on Nexus failed"
+
+# The same bytes for both servers.
+local g="org/nexusprobe" a="probe-$HEAVY_RUN" v
+for v in 1.9.0 1.10.0; do
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<project><modelVersion>4.0.0</modelVersion><groupId>org.nexusprobe</groupId><artifactId>%s</artifactId><version>%s</version><packaging>jar</packaging></project>\n' \
+    "$a" "$v" >"$work/$a-$v.pom"
+  printf 'jar %s %s\n' "$a" "$v" >"$work/$a-$v.jar"
+  for ext in pom jar; do
+    curl -fsS -o /dev/null "${auth[@]}" --upload-file "$work/$a-$v.$ext" \
+      "$ref/repository/maven-hosted/$g/$a/$v/$a-$v.$ext" || heavy_fail "deploying $a-$v.$ext to Nexus failed"
+    curl -fsS -o /dev/null -H "Authorization: Bearer $ADMIN_TOKEN" --upload-file "$work/$a-$v.$ext" \
+      "$NEXUS/maven-hosted/$g/$a/$v/$a-$v.$ext" || heavy_fail "deploying $a-$v.$ext to BatleHub failed"
+  done
+done
+local npm_pkg="nexus-rest-$HEAVY_RUN"
+python3 -I - "$work/packument.json" "$npm_pkg" <<'PYEOF'
+import base64, hashlib, io, json, sys, tarfile
+out, name = sys.argv[1], sys.argv[2]
+manifest = json.dumps({"name": name, "version": "1.0.0"}).encode()
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    info = tarfile.TarInfo("package/package.json")
+    info.size, info.mtime = len(manifest), 0
+    tar.addfile(info, io.BytesIO(manifest))
+tgz = buf.getvalue()
+dist = {"shasum": hashlib.sha1(tgz).hexdigest(),
+        "tarball": f"http://x/{name}/-/{name}-1.0.0.tgz"}
+doc = {"_id": name, "name": name, "dist-tags": {"latest": "1.0.0"},
+       "versions": {"1.0.0": {"name": name, "version": "1.0.0", "dist": dist}},
+       "_attachments": {f"{name}-1.0.0.tgz": {"content_type": "application/octet-stream",
+                        "data": base64.b64encode(tgz).decode(), "length": len(tgz)}}}
+json.dump(doc, open(out, "w"))
+PYEOF
+curl -fsS -o /dev/null "${auth[@]}" -X PUT -H 'Content-Type: application/json' \
+  --data @"$work/packument.json" "$ref/repository/npm-rest/$npm_pkg" || heavy_fail "npm publish to Nexus failed"
+curl -fsS -o /dev/null -H "Authorization: Bearer $ADMIN_TOKEN" -X PUT -H 'Content-Type: application/json' \
+  --data @"$work/packument.json" "$NEXUS/npm-rest/$npm_pkg" || heavy_fail "npm publish to BatleHub failed"
+
+# Nexus indexes search a moment after the upload.
+for _ in $(seq 1 60); do
+  [[ "$(curl -fsS "${auth[@]}" "$ref/service/rest/v1/search?repository=maven-hosted&name=$a" \
+    | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["items"]))')" == 2 ]] && break
+  sleep 2
+done
+
+local q="repository=maven-hosted&maven.groupId=org.nexusprobe&maven.artifactId=$a"
+local calls=(
+  "repositories/maven-hosted"
+  "repositories/nope"
+  "components?repository=maven-hosted"
+  "components?repository=npm-rest"
+  "components?repository=nope"
+  "assets?repository=maven-hosted"
+  "search?repository=maven-hosted&group=org.nexusprobe&sort=version"
+  "search?repository=maven-hosted&name=$a&version=1.9.0"
+  "search/assets?$q&maven.extension=jar"
+  "search/assets/download?$q&maven.extension=jar&sort=version"
+  "search/assets/download?$q&maven.extension=jar"
+  "search/assets/download?$q&version=9.9.9"
+)
+heavy_mark "rest"
+python3 -I - "$work/calls.json" "$ref" "$HEAVY_TAP_BASE" "$pw" "$ADMIN_TOKEN" "${calls[@]}" <<'PYEOF'
+import base64, json, sys, urllib.error, urllib.request
+out, ref, ours, pw, token, *calls = sys.argv[1:]
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+opener = urllib.request.build_opener(NoRedirect)
+def get(base, call, header):
+    req = urllib.request.Request(f"{base}/service/rest/v1/{call}", headers={"Authorization": header})
+    try:
+        resp = opener.open(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        resp = e
+    raw = resp.read()
+    try:
+        body = json.loads(raw) if raw else None
+    except ValueError:
+        body = raw.decode(errors="replace")[:200]
+    return {"status": resp.status if hasattr(resp, "status") else resp.code,
+            "location": resp.headers.get("Location"), "body": body}
+basic = "Basic " + base64.b64encode(f"admin:{pw}".encode()).decode()
+def key(call):
+    path, _, query = call.partition("?")
+    names = sorted(p.split("=")[0] for p in query.split("&") if p)
+    return path + ("?" + "&".join(names) if names else "")
+json.dump([{"call": key(c), "nexus": get(ref, c, basic), "batlehub": get(ours, c, f"Bearer {token}")}
+           for c in calls], open(out, "w"), indent=1)
+PYEOF
+python3 -I tests/heavy/nexus_rest_diff.py "$work/calls.json" tests/heavy/nexus_rest_known.txt \
+  || { cat "$work/calls.json" >&2
+    heavy_fail "BatleHub's Nexus REST answers differ from the real Nexus's (above)"; }
+heavy_log "NEXUS-REST-OK"
 }
 
 # ── The whole run ────────────────────────────────────────────────────────────
