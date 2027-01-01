@@ -1,6 +1,6 @@
 ---
 sourcePath: operations/weak-hashes.md
-sourceHash: 9da1b004f221a287
+sourceHash: e3d0b75661428b7c
 ---
 
 # MD5 et SHA-1
@@ -52,6 +52,7 @@ ont pas survécu.
 | 11 | `cli/src/api/publish.rs` — `with_maven_checksums` | MD5, SHA-1 | Les fichiers annexes de l'entrée 9, téléversés par `batlehub-cli publish` |
 | 12 | `core/services/openpgp/mod.rs` — empreinte | SHA-1 | L'empreinte de l'entrée 7, calculée pour retrouver la clé d'une signature |
 | 13 | `core/services/protocols/huggingface/git.rs` — identifiants d'un commit hébergé | SHA-1 | Imposé par git, le modèle d'objets du Hub ; voir [§13](#hf-git-ids) |
+| 14 | `cli/src/cli/import_nexus.rs` — `verify` | SHA-1 | Vérification, pas émission : la seule empreinte que Nexus liste pour un tarball npm ; voir [§14](#nexus-import) |
 
 Les entrées 4, 5 et 6 sont barrées parce que le code ne les calcule plus. L'entrée 4
 est en gras parce que c'est un choix de compatibilité plutôt qu'une exigence, et
@@ -333,6 +334,18 @@ par son SHA-256 (`lfs.oid`), et les identifiants git ne font que nommer les
 objets de l'historique du commit. Elle se traite dans le scanner, jamais dans le
 code.
 
+## 14. La vérification des téléchargements de l'import Nexus {#nexus-import}
+
+`batlehub-cli import nexus` (RFC 0059 §4.4) vérifie chaque fichier qu'il
+télécharge contre l'empreinte que l'API REST de Nexus liste pour lui, avant de
+le publier. Il prend le SHA-256 quand Nexus en donne un, et sinon le SHA-1 :
+Nexus 3.99.3 ne liste que `sha1` et `md5` pour un tarball npm, comme l'a relevé
+le test heavy `nexus_compat`. Comme l'entrée 2, il s'agit de vérifier ce qu'un
+autre serveur annonce ; retirer le SHA-1 ne rendrait pas l'import plus sûr, il
+importerait les paquets npm sans les vérifier du tout. Rien de ce que cette
+vérification calcule n'est publié. Elle se traite dans le scanner, jamais dans
+le code.
+
 ## Comment le scanner les traite
 
 Chacun a une entrée `rust:S4790` (ou `shell:S4790`) dans
@@ -341,10 +354,10 @@ avec son raisonnement en ligne. Ce sont des exclusions configurées plutôt que 
 résolutions par constat dans le tableau de bord, pour que la justification soit
 versionnée et relisible.
 
-Treize fichiers sont épinglés : les huit du registre qui relèvent du code produit,
+Quatorze fichiers sont épinglés : les neuf du registre qui relèvent du code produit,
 et les cinq ci-dessus. La portée est délibérée — une empreinte faible *en dehors*
 d'eux est un vrai constat. N'élargissez pas une `resourceKey` à un répertoire, et
-n'ajoutez pas une quatorzième entrée sans un argument de même nature, ce qui, comme
+n'ajoutez pas une quinzième entrée sans un argument de même nature, ce qui, comme
 cette page le montre, veut dire vérifier la spécification plutôt que répéter ce
 que disait le commentaire précédent.
 

@@ -44,6 +44,7 @@ survive it.
 | 11 | `cli/src/api/publish.rs` — `with_maven_checksums` | MD5, SHA-1 | The sidecars of entry 9, uploaded by `batlehub-cli publish` |
 | 12 | `core/services/openpgp/mod.rs` — fingerprint | SHA-1 | Entry 7's fingerprint, computed to find a signature's key |
 | 13 | `core/services/protocols/huggingface/git.rs` — hosted commit ids | SHA-1 | Mandated by git, the Hub's object model; see [§13](#hf-git-ids) |
+| 14 | `cli/src/cli/import_nexus.rs` — `verify` | SHA-1 | Verification, not emission: the only digest Nexus lists for an npm tarball; see [§14](#nexus-import) |
 
 Entries 4, 5 and 6 are struck through because the code no longer computes them.
 Entry 4 was the one the 2026-08-31 recheck left standing as "a compatibility
@@ -317,6 +318,17 @@ It is not a security boundary: a large file is named and checked by its
 SHA-256 (`lfs.oid`), and the git ids only name the objects of the commit's
 history. Resolve it in the scanner, never in the code.
 
+## 14. The Nexus import's download check {#nexus-import}
+
+`batlehub-cli import nexus` (RFC 0059 §4.4) checks every file it downloads
+against the digest the Nexus REST API lists for it, before publishing it. It
+uses the SHA-256 when Nexus gives one and falls back to the SHA-1 otherwise:
+Nexus 3.99.3 lists only `sha1` and `md5` for an npm tarball, as the heavy
+`nexus_compat` run recorded. Like entry 2, this checks what another server
+advertised; dropping the SHA-1 would not make the import stronger, it would
+import npm packages without checking them at all. Nothing this check
+computes is published. Resolve it in the scanner, never in the code.
+
 ## How these are handled in the scanner
 
 Each has a `rust:S4790` (or `shell:S4790`) entry in `sonar-project.properties`,
@@ -324,9 +336,9 @@ pinned to the single file that speaks the protocol, with its reasoning inline.
 They are configured ignores rather than per-issue dashboard resolutions so that
 the justification is version-controlled and reviewable.
 
-Thirteen files are pinned: the eight of the register that are product code, and
+Fourteen files are pinned: the nine of the register that are product code, and
 the five above. The scoping is deliberate — a weak hash *outside* them is a real
-finding. Do not widen a `resourceKey` to a directory, and do not add a fourteenth
+finding. Do not widen a `resourceKey` to a directory, and do not add a fifteenth
 entry without an argument of the same kind, which, as this page shows, means
 checking the specification rather than repeating what the last comment said.
 
