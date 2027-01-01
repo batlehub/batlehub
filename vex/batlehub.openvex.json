@@ -179,24 +179,6 @@
     },
     {
       "vulnerability": {
-        "name": "CVE-2026-136270",
-        "description": "glibc: OUTPUT_CHARSET is not sanitized for AT_SECURE programs, allowing privilege escalation through a setuid program"
-      },
-      "timestamp": "2026-12-11T00:00:00Z",
-      "products": [
-        {
-          "@id": "pkg:oci/batlehub",
-          "subcomponents": [
-            { "@id": "pkg:deb/debian/libc6@2.36-9+deb12u14" }
-          ]
-        }
-      ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "The server image runs on distroless base-nossl-debian12, which ships no setuid or setgid program and no shell, and the server runs as the unprivileged user 65532. The advisory needs an AT_SECURE (setuid) program to receive an attacker-chosen OUTPUT_CHARSET, and there is none in the image to exec."
-    },
-    {
-      "vulnerability": {
         "name": "CVE-2026-97044",
         "description": "Go: Unicode hostname to ASCII conversion with no size limit"
       },

@@ -93,7 +93,11 @@ RUN mkdir /out && cp -L --parents /usr/lib/*-linux-gnu/libgcc_s.so.1 /out/
 # `base-nossl`, not `cc`: nothing links OpenSSL (TLS is rustls), and `cc` ships
 # libssl3, so every OpenSSL advisory failed the image gate for a library no
 # process loads (CVE-2026-84782, a DTLS-only flaw, on 2026-10-27).
-FROM gcr.io/distroless/base-nossl-debian12:latest@sha256:e35893f8ca1cabfbd60394af94899c20930c4615355adf97c5da660a51b61bca AS runtime
+# debian13, not debian12: the build stages stay on bookworm (a binary linked
+# against glibc 2.36 runs on 2.41, and libgcc_s keeps its ABI), but the
+# debian12 base went unrebuilt past glibc fixes (CVE-2026-136270, 2026-12).
+# The CA bundle is the system store rustls-platform-verifier reads.
+FROM gcr.io/distroless/base-nossl-debian13:latest@sha256:aab9cf53da97798026be648b5437aedac7ea65ef03cdc43b2a5f362e07f4f603 AS runtime
 
 COPY --from=libgcc   /out/                              /
 
