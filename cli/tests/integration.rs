@@ -7183,6 +7183,97 @@ fn import_nexus_copies_every_page_and_a_rerun_skips_them() {
     );
 }
 
+/// Maven is re-run safe only through the sidecars the import writes: a
+/// local Maven registry computes none, so without them the second run
+/// re-sends every jar and then trips on the POM (the first real-Nexus run).
+#[test]
+fn import_nexus_maven_writes_checksums_and_a_rerun_skips_it() {
+    use mockito::Matcher;
+    use sha2::Digest as _;
+    let srv = TestServer::start_with(&[("maven-local", "maven")]);
+    let mut nexus = mockito::Server::new();
+    let pom = b"<project><groupId>org.acme</groupId><artifactId>lib</artifactId>\
+                <version>1.0.0</version></project>";
+    let jar = b"PK-jar".as_slice();
+    let dir = "org/acme/lib/1.0.0";
+    let asset = |file: &str, body: &[u8]| {
+        serde_json::json!({
+            "downloadUrl": format!("{}/repository/mvn-old/{dir}/{file}", nexus.url()),
+            "path": format!("/{dir}/{file}"),
+            "checksum": { "sha256": hex::encode(sha2::Sha256::digest(body)) },
+        })
+    };
+    let page = serde_json::json!({
+        "items": [{
+            "id": "c1", "repository": "mvn-old", "format": "maven2",
+            "group": "org.acme", "name": "lib", "version": "1.0.0",
+            "assets": [asset("lib-1.0.0.jar", jar), asset("lib-1.0.0.pom", pom)],
+        }],
+        "continuationToken": null,
+    });
+    let _m = [
+        nexus
+            .mock("GET", "/service/rest/v1/repositories/mvn-old")
+            .with_body(r#"{"name":"mvn-old","format":"maven2","type":"hosted","url":"x"}"#)
+            .create(),
+        nexus
+            .mock("GET", "/service/rest/v1/components")
+            .match_query(Matcher::UrlEncoded("repository".into(), "mvn-old".into()))
+            .with_body(page.to_string())
+            .create(),
+        nexus
+            .mock(
+                "GET",
+                format!("/repository/mvn-old/{dir}/lib-1.0.0.jar").as_str(),
+            )
+            .with_body(jar)
+            .create(),
+        nexus
+            .mock(
+                "GET",
+                format!("/repository/mvn-old/{dir}/lib-1.0.0.pom").as_str(),
+            )
+            .with_body(pom)
+            .create(),
+    ];
+    let url = nexus.url();
+    let args = [
+        "import",
+        "nexus",
+        "--from",
+        &url,
+        "--repository",
+        "mvn-old",
+        "--nexus-user",
+        "reader",
+        "--registry",
+        "maven-local",
+    ];
+    let env = [("NEXUS_PASSWORD", "s3cret")];
+
+    let (ok, stdout, stderr) = cli_cmd_env(&args, &srv.base_url(), AUTH_TOKEN, &env);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("imported 1, skipped 0, errors 0"),
+        "{stdout}"
+    );
+    let base = format!("{}/proxy/maven-local/maven2/{dir}", srv.base_url());
+    let (status, sha1) = http_get(&format!("{base}/lib-1.0.0.jar.sha1"));
+    assert_eq!(
+        (status, sha1.as_str()),
+        (200, hex::encode(sha1::Sha1::digest(jar)).as_str())
+    );
+    let (status, _) = http_get(&format!("{base}/lib-1.0.0.pom.sha1"));
+    assert_eq!(status, 200);
+
+    let (ok, stdout, stderr) = cli_cmd_env(&args, &srv.base_url(), AUTH_TOKEN, &env);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("imported 0, skipped 1, errors 0"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn import_nexus_refuses_an_asset_whose_digest_does_not_match() {
     let srv = TestServer::start_with(&[("test-npm", "npm")]);

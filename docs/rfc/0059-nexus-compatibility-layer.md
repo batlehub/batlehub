@@ -170,7 +170,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 - **Outbound URLs:** `registry_public_base` gains the `NexusRoutedRegistry` case, next to `HostRoutedRegistry`.
 - **REST API:** a new `crates/web/src/handlers/compat/nexus/` module of thin handlers over `AdminService`, `LocalRegistryService` and search, with Nexus DTOs in its own `models.rs`. No new port, and no domain logic beyond the id and cursor codecs, which live in `core`.
 - **Search:** `services::package_group` and `version_order::VersionScheme` live in core. The group filter is a field of `ExploreFilter`, applied by the Postgres and in-memory repositories and keyed by the explore cache, so every caller gets them.
-- **Import:** CLI only, in `cli/src/cli/import_nexus.rs`. It has a small Nexus API client (paging, download, checksum) and reuses `publish.rs` per kind and the existing `ImportReportDto`.
+- **Import:** CLI only, in `cli/src/cli/import_nexus.rs`. It has a small Nexus API client (paging, download, checksum) and reuses `publish.rs` per kind and the existing `ImportReportDto`. A Maven version goes as `publish maven` sends it, each file with the `.sha1` and `.md5` it computes, because a local Maven registry computes none and the `.sha1` of the POM is what tells a re-run the version is already there.
 
 ## 6. Security considerations
 

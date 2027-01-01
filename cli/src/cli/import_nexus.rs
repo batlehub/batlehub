@@ -23,7 +23,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::api::admin::{ImportFailureDto, ImportReportDto};
-use crate::api::BatleHubClient;
+use crate::api::{publish::with_maven_checksums, BatleHubClient};
 use crate::exit::{ApiError, CliError, ExitCode};
 
 /// An artifact larger than this is refused rather than held in memory; the
@@ -356,9 +356,15 @@ async fn copy(
         bail!("no asset of this format to publish");
     }
     if kind == RegistryKind::Maven {
+        // As `publish maven` sends them: each file with its sidecars, the
+        // POM's sidecars before the POM, which is last and commits the version.
         let mut files = Vec::new();
         for a in &assets {
-            files.push((a.path.clone(), nexus.download(a).await?));
+            let mut sent = with_maven_checksums(&a.path, nexus.download(a).await?);
+            if a.path.ends_with(".pom") {
+                sent.rotate_left(1);
+            }
+            files.extend(sent);
         }
         if let Some((pom, bytes)) = files.last() {
             let url = format!("/proxy/{registry}/maven2/{pom}");
