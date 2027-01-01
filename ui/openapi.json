@@ -27670,6 +27670,47 @@
             "bearer_token": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Upload a component to a hosted Nexus repository.",
+        "description": "The form fields are Nexus's own: `maven2.groupId`, `maven2.artifactId`,\n`maven2.version`, `maven2.assetN` with `maven2.assetN.extension` and\n`.classifier`, `maven2.generate-pom`, `maven2.packaging`; `npm.asset`,\n`pypi.asset`, `nuget.asset` and `rubygems.asset` for the other formats.",
+        "operationId": "nexus_upload",
+        "parameters": [
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "The Nexus repository to upload to.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Nexus upload form",
+          "content": {
+            "multipart/form-data": {}
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Uploaded"
+          },
+          "400": {
+            "description": "A field the format needs is missing or malformed"
+          },
+          "404": {
+            "description": "No such repository, or one that is not hosted"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
       }
     },
     "/service/rest/v1/components/{id}": {
@@ -27700,6 +27741,40 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No such component, or not one the caller may read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Delete a component: the version, with every file it holds.",
+        "operationId": "nexus_component_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Component id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "The caller may read the component but not delete it"
           },
           "404": {
             "description": "No such component, or not one the caller may read"
@@ -40626,7 +40701,7 @@
     },
     {
       "name": "nexus-compat",
-      "description": "Nexus Repository REST v1 reads (RFC 0059) — status, repositories, components, assets and search, on the main host, answering only about registries that declare a Nexus name"
+      "description": "Nexus Repository REST v1 (RFC 0059) — status, repositories, components, assets and search, component upload and delete, on the main host, answering only about registries that declare a Nexus name"
     },
     {
       "name": "orgs",

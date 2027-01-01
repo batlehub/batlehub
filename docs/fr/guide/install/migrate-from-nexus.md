@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/migrate-from-nexus.md
-sourceHash: b68fbb791298613b
+sourceHash: 4f73eccb3f543781
 ---
 
 # Migrer depuis Nexus Repository
@@ -250,8 +250,8 @@ ci-dessous.
 
 ### Garder les appels REST Nexus {#nexus-rest}
 
-Avec le même `[compat.nexus]`, la moitié lecture de l'API REST de Nexus répond
-sur l'hôte principal, pour les dépôts qui déclarent un nom Nexus :
+Avec le même `[compat.nexus]`, l'API REST de Nexus répond sur l'hôte
+principal, pour les dépôts qui déclarent un nom Nexus :
 
 | Appel | Réponse |
 | --- | --- |
@@ -260,6 +260,8 @@ sur l'hôte principal, pour les dépôts qui déclarent un nom Nexus :
 | `GET /service/rest/v1/components?repository=<nom>`, `/assets?repository=<nom>`, et chacun par id | les versions publiées ici, cent par page |
 | `GET /service/rest/v1/search`, `/search/assets` | les mêmes, filtrées par `group`, `name`, `version` (avec `*`), `maven.*` et `q`, triées par `sort` |
 | `GET /service/rest/v1/search/assets/download` | une `302` vers l'unique fichier trouvé ; `400` si plusieurs correspondent sans `sort` pour dire lequel passe en premier |
+| `POST /service/rest/v1/components?repository=<nom>` | un envoi, avec les champs de formulaire de Nexus (`maven2.*`, `npm.asset`, `pypi.asset`, `nuget.asset`, `rubygems.asset`), publié comme le publierait le client du format ; `204` |
+| `DELETE /service/rest/v1/components/<id>` | la version supprimée, avec ses fichiers ; `204` |
 
 L'appel habituel « récupérer la dernière version » continue donc de fonctionner :
 
@@ -273,8 +275,22 @@ donc aucun, pas plus que `deb` et `rpm`. Chaque réponse ne contient que ce que
 l'appelant peut lire, exactement comme les listings natifs ; un dépôt que
 l'appelant ne peut pas parcourir répond `404`. Les empreintes sont le `sha256`
 enregistré par BatleHub, jamais MD5, et une version Maven liste son POM et son
-fichier empaqueté, ce dernier sans empreinte. Les envois et suppressions ne sont
-pas encore servis.
+fichier empaqueté, ce dernier sans empreinte.
+
+Un envoi passe par les mêmes contrôles qu'une publication depuis le client du
+format : l'appelant doit avoir `releases:publish`, et le dépôt doit être
+`local` ou `hybrid`. Un envoi Maven prend ses coordonnées dans
+`maven2.groupId`, `maven2.artifactId` et `maven2.version`, ou à défaut dans le
+POM joint. BatleHub écrit un POM minimal si aucun n'est envoyé ou si
+`maven2.generate-pom=true`. Un envoi PyPI prend son nom et sa version dans le
+nom du fichier. Une suppression demande `releases:delete` :
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -F maven2.groupId=org.acme -F maven2.artifactId=app -F maven2.version=1.4.0 \
+  -F maven2.asset1=@app-1.4.0.jar -F maven2.asset1.extension=jar \
+  "https://batlehub.example.com/service/rest/v1/components?repository=maven-releases"
+```
 
 ### Passer aux URL natives
 

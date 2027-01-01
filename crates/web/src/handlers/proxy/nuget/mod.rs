@@ -1,7 +1,7 @@
 mod flat;
 pub(crate) mod nuspec;
 mod registration;
-mod search_publish;
+pub(crate) mod search_publish;
 mod service_index;
 mod vuln;
 

@@ -1,5 +1,5 @@
-//! The Nexus Repository REST reads (RFC 0059 §4.3): `/service/rest/v1/…` on
-//! the main host, answering only about registries that declare a Nexus name.
+//! The Nexus Repository REST API (RFC 0059 §4.3), reads here and writes in
+//! [`writes`]: `/service/rest/v1/…` on the main host, answering only about registries that declare a Nexus name.
 //!
 //! A component is a locally published version. Every listing is cut from what
 //! the caller may browse (the repository) and read (each version), by the same
@@ -7,6 +7,9 @@
 //! nothing the native one would not.
 
 pub mod models;
+mod writes;
+
+pub use writes::{nexus_component_delete, nexus_upload};
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};

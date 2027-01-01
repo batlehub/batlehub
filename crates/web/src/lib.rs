@@ -492,6 +492,8 @@ fn collect_routes(cfg: &mut UtoipaServiceConfig) {
         cfg.service(nexus::nexus_repository);
         cfg.service(nexus::nexus_components);
         cfg.service(nexus::nexus_component);
+        cfg.service(nexus::nexus_component_delete);
+        cfg.service(nexus::nexus_upload);
         cfg.service(nexus::nexus_assets);
         cfg.service(nexus::nexus_asset);
         cfg.service(nexus::nexus_search_assets_download);

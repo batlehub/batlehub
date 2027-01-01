@@ -546,15 +546,22 @@ curl -fsS -o /dev/null "${auth[@]}" -H 'Content-Type: application/json' \
   --data "{\"name\":\"npm-rest\",$storage}" \
   "$ref/service/rest/v1/repositories/npm/hosted" || heavy_fail "creating npm-rest on Nexus failed"
 
-# The same bytes for both servers.
+# The same bytes for both servers. A jar is a real zip: the repository
+# validates content types, and a text file named .jar is a 400 there.
+nexus_jar() {
+  python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr(zipfile.ZipInfo("META-INF/MANIFEST.MF", (1980, 1, 1, 0, 0, 0)), "Manifest-Version: 1.0\nCreated-By: " + sys.argv[2] + "\n")' "$1" "$2"
+}
 local g="org/nexusprobe" a="probe-$HEAVY_RUN" v
 for v in 1.9.0 1.10.0; do
   printf '<?xml version="1.0" encoding="UTF-8"?>\n<project><modelVersion>4.0.0</modelVersion><groupId>org.nexusprobe</groupId><artifactId>%s</artifactId><version>%s</version><packaging>jar</packaging></project>\n' \
     "$a" "$v" >"$work/$a-$v.pom"
-  printf 'jar %s %s\n' "$a" "$v" >"$work/$a-$v.jar"
+  nexus_jar "$work/$a-$v.jar" "$a $v"
   for ext in pom jar; do
-    curl -fsS -o /dev/null "${auth[@]}" --upload-file "$work/$a-$v.$ext" \
-      "$ref/repository/maven-hosted/$g/$a/$v/$a-$v.$ext" || heavy_fail "deploying $a-$v.$ext to Nexus failed"
+    curl -sS --fail-with-body -o "$work/put.out" "${auth[@]}" --upload-file "$work/$a-$v.$ext" \
+      "$ref/repository/maven-hosted/$g/$a/$v/$a-$v.$ext" \
+      || { cat "$work/put.out" >&2; heavy_fail "deploying $a-$v.$ext to Nexus failed"; }
     curl -fsS -o /dev/null -H "Authorization: Bearer $ADMIN_TOKEN" --upload-file "$work/$a-$v.$ext" \
       "$NEXUS/maven-hosted/$g/$a/$v/$a-$v.$ext" || heavy_fail "deploying $a-$v.$ext to BatleHub failed"
   done
@@ -563,13 +570,15 @@ local npm_pkg="nexus-rest-$HEAVY_RUN"
 python3 -I - "$work/packument.json" "$npm_pkg" <<'PYEOF'
 import base64, hashlib, io, json, sys, tarfile
 out, name = sys.argv[1], sys.argv[2]
-manifest = json.dumps({"name": name, "version": "1.0.0"}).encode()
-buf = io.BytesIO()
-with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-    info = tarfile.TarInfo("package/package.json")
-    info.size, info.mtime = len(manifest), 0
-    tar.addfile(info, io.BytesIO(manifest))
-tgz = buf.getvalue()
+def tarball(version):
+    manifest = json.dumps({"name": name, "version": version}).encode()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("package/package.json")
+        info.size, info.mtime = len(manifest), 0
+        tar.addfile(info, io.BytesIO(manifest))
+    return buf.getvalue()
+tgz = tarball("1.0.0")
 dist = {"shasum": hashlib.sha1(tgz).hexdigest(),
         "tarball": f"http://x/{name}/-/{name}-1.0.0.tgz"}
 doc = {"_id": name, "name": name, "dist-tags": {"latest": "1.0.0"},
@@ -577,18 +586,55 @@ doc = {"_id": name, "name": name, "dist-tags": {"latest": "1.0.0"},
        "_attachments": {f"{name}-1.0.0.tgz": {"content_type": "application/octet-stream",
                         "data": base64.b64encode(tgz).decode(), "length": len(tgz)}}}
 json.dump(doc, open(out, "w"))
+open(out.replace("packument.json", "upload.tgz"), "wb").write(tarball("1.1.0"))
 PYEOF
 curl -fsS -o /dev/null "${auth[@]}" -X PUT -H 'Content-Type: application/json' \
   --data @"$work/packument.json" "$ref/repository/npm-rest/$npm_pkg" || heavy_fail "npm publish to Nexus failed"
 curl -fsS -o /dev/null -H "Authorization: Bearer $ADMIN_TOKEN" -X PUT -H 'Content-Type: application/json' \
   --data @"$work/packument.json" "$NEXUS/npm-rest/$npm_pkg" || heavy_fail "npm publish to BatleHub failed"
 
-# Nexus indexes search a moment after the upload.
-for _ in $(seq 1 60); do
-  [[ "$(curl -fsS "${auth[@]}" "$ref/service/rest/v1/search?repository=maven-hosted&name=$a" \
-    | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["items"]))')" == 2 ]] && break
-  sleep 2
+# Nexus indexes search a moment after a write.
+nexus_search_settles() {
+  local want=$1 _
+  for _ in $(seq 1 60); do
+    [[ "$(curl -fsS "${auth[@]}" "$ref/service/rest/v1/search?repository=maven-hosted&group=org.nexusprobe" \
+      | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["items"]))')" == "$want" ]] && return
+    sleep 2
+  done
+  heavy_fail "Nexus search never showed $want org.nexusprobe components"
+}
+
+# The REST writes (phase 4), the same form to both servers: Nexus answers 204.
+rest_upload_both() {
+  local repo=$1 st_ref st_ours; shift
+  st_ref=$(curl -sS -o "$work/up-ref.out" -w '%{http_code}' "${auth[@]}" "$@" \
+    "$ref/service/rest/v1/components?repository=$repo")
+  st_ours=$(curl -sS -o "$work/up-ours.out" -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" "$@" \
+    "$HEAVY_TAP_BASE/service/rest/v1/components?repository=$repo")
+  [[ $st_ref == 204 && $st_ours == 204 ]] \
+    || { cat "$work/up-ref.out" "$work/up-ours.out" >&2; heavy_fail "upload to $repo: Nexus $st_ref, BatleHub $st_ours"; }
+}
+local up="upload-$HEAVY_RUN" drop="drop-$HEAVY_RUN"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<project><modelVersion>4.0.0</modelVersion><groupId>org.nexusprobe</groupId><artifactId>%s</artifactId><version>2.0.0</version><packaging>jar</packaging></project>\n' "$up" >"$work/$up.pom"
+nexus_jar "$work/$up.jar" "$up"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<project><modelVersion>4.0.0</modelVersion><groupId>org.nexusprobe</groupId><artifactId>%s</artifactId><version>1.0.0</version><packaging>pom</packaging></project>\n' "$drop" >"$work/$drop.pom"
+heavy_mark "rest-upload"
+rest_upload_both maven-hosted -F "maven2.asset1=@$work/$up.pom" -F maven2.asset1.extension=pom \
+  -F "maven2.asset2=@$work/$up.jar" -F maven2.asset2.extension=jar
+rest_upload_both maven-hosted -F "maven2.asset1=@$work/$drop.pom" -F maven2.asset1.extension=pom
+rest_upload_both npm-rest -F "npm.asset=@$work/upload.tgz"
+nexus_search_settles 4
+heavy_mark "rest-delete"
+local base hdr id st
+for base in "$ref" "$HEAVY_TAP_BASE"; do
+  if [[ $base == "$ref" ]]; then hdr=("${auth[@]}"); else hdr=(-H "Authorization: Bearer $ADMIN_TOKEN"); fi
+  id=$(curl -fsS "${hdr[@]}" "$base/service/rest/v1/search?repository=maven-hosted&name=$drop" \
+    | python3 -I -c 'import json,sys; i=json.load(sys.stdin)["items"]; print(i[0]["id"] if len(i)==1 else "")')
+  [[ -n $id ]] || heavy_fail "$drop is not the one search hit on $base"
+  st=$(curl -sS -o /dev/null -w '%{http_code}' "${hdr[@]}" -X DELETE "$base/service/rest/v1/components/$id")
+  [[ $st == 204 ]] || heavy_fail "DELETE $drop on $base answered $st"
 done
+nexus_search_settles 3
 
 local q="repository=maven-hosted&maven.groupId=org.nexusprobe&maven.artifactId=$a"
 local calls=(

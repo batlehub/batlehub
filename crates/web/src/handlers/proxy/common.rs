@@ -263,6 +263,19 @@ impl actix_web::FromRequest for PublishBody {
 }
 
 impl PublishBody {
+    /// A body another route has already read, admitted as the extractor admits
+    /// one, so a caller handing it to a publish path skips none of its gates.
+    pub(crate) fn admitted(
+        req: &HttpRequest,
+        identity: &batlehub_core::entities::Identity,
+        body: Bytes,
+    ) -> Self {
+        Self {
+            payload: actix_web::dev::Payload::from(body),
+            refusal: admit_publish(req, identity).err(),
+        }
+    }
+
     /// The whole body, bounded by [`MAX_UPLOAD_BYTES`], or the refusal.
     pub async fn collect(self) -> Result<Bytes, AppError> {
         match self.refusal {

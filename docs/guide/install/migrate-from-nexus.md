@@ -234,8 +234,8 @@ can a format absent from the table: move those clients as below.
 
 ### Keep the Nexus REST calls {#nexus-rest}
 
-With the same `[compat.nexus]`, the read half of Nexus's REST API answers on
-the main host, about the repositories that declare a Nexus name:
+With the same `[compat.nexus]`, Nexus's REST API answers on the main host,
+about the repositories that declare a Nexus name:
 
 | Call | Answers |
 | --- | --- |
@@ -244,6 +244,8 @@ the main host, about the repositories that declare a Nexus name:
 | `GET /service/rest/v1/components?repository=<name>`, `/assets?repository=<name>`, and each by id | the versions published here, a hundred per page |
 | `GET /service/rest/v1/search`, `/search/assets` | those, filtered by `group`, `name`, `version` (with `*`), `maven.*` and `q`, sorted with `sort` |
 | `GET /service/rest/v1/search/assets/download` | a `302` to the one matching file; `400` when several match and no `sort` says which comes first |
+| `POST /service/rest/v1/components?repository=<name>` | an upload, with Nexus's form fields (`maven2.*`, `npm.asset`, `pypi.asset`, `nuget.asset`, `rubygems.asset`), published as the format's own client would publish it; `204` |
+| `DELETE /service/rest/v1/components/<id>` | the version deleted, with its files; `204` |
 
 So the usual "fetch the latest release" call keeps working:
 
@@ -257,7 +259,22 @@ none, and neither do `deb` and `rpm`. Every answer holds only what the caller
 may read, exactly as the native listings do; a repository the caller may not
 browse is a `404`. Checksums are the `sha256` BatleHub recorded, never MD5, and
 a Maven version lists its POM and its packaged file, the latter without a
-digest. Uploads and deletes are not served yet.
+digest.
+
+An upload goes through the same checks as a publish from the format's own
+client: the caller needs `releases:publish`, and the repository must be
+`local` or `hybrid`. A Maven upload takes its coordinate from
+`maven2.groupId`, `maven2.artifactId` and `maven2.version`, or else from the
+POM among its assets. BatleHub writes a minimal POM when none is sent or
+`maven2.generate-pom=true`. A PyPI upload takes its name and version from the
+file name. A delete needs `releases:delete`:
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -F maven2.groupId=org.acme -F maven2.artifactId=app -F maven2.version=1.4.0 \
+  -F maven2.asset1=@app-1.4.0.jar -F maven2.asset1.extension=jar \
+  "https://batlehub.example.com/service/rest/v1/components?repository=maven-releases"
+```
 
 ### Move to the native URLs
 

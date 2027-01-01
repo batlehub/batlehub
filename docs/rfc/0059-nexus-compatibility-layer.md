@@ -129,7 +129,9 @@ Component and asset ids are opaque to clients. They are a versioned, base64url-e
 
 **What a component is.** A component is a *locally published* version, one `local_packages` row, read through the same filters as the native whole-registry documents: visibility, grants, blocks, unlisting and the beta channel. So a proxy registry lists no components (its cache is not content it owns), and neither do `deb` and `rpm`, whose publishes write no version row. The assets of a version are the files its row records, at the path Nexus gives them (`org/acme/x/1.0/x-1.0.pom`, `pkg/-/pkg-1.0.0.tgz`, `packages/<name>/<version>/<file>`); each path is one the layout of §4.2 routes back to the native file, which a unit test checks for every format. A Maven row records only its POM, so the packaged file (`.jar`, `.war`, from `<packaging>`) is listed beside it without a digest or size. `checksum` carries the `sha256` the row records, and Composer's `sha1`; MD5 is never computed.
 
-**Checked against the real thing.** The `rest` phase of `tests/heavy/nexus_compat.sh` runs the pinned Community Edition image, deploys the same Maven and npm artifacts to it and to BatleHub under the same names, makes the same REST calls to both and compares the answers field by field (`tests/heavy/nexus_rest_diff.py`). Ids, timestamps and the origin of a URL are left out. Every other difference fails the phase unless `tests/heavy/nexus_rest_known.txt` names it with its reason.
+**Writes.** An upload is rewritten into the body the format's own client sends (an npm publish document built from the tarball's `package.json`, twine's form with the name and version read from the file name, NuGet's `package` part, the raw `.gem`, one Maven `PUT` per file with the POM last) and handed to that format's native publish path. It therefore meets every gate a native publish meets, and no format has a second publish implementation. A Maven coordinate comes from `maven2.groupId`, `artifactId` and `version`, or else from the uploaded POM. A minimal POM is written when none is uploaded or `maven2.generate-pom=true`. A delete is the local delete every other route uses. Both answer `204`, as Nexus does. A repository the caller may not browse is a `404`, and a format outside the five is a `400`.
+
+**Checked against the real thing.** The `rest` phase of `tests/heavy/nexus_compat.sh` runs the pinned Community Edition image, deploys the same Maven and npm artifacts to it and to BatleHub under the same names, uploads and deletes through the REST API on both, makes the same REST calls to both and compares the answers field by field (`tests/heavy/nexus_rest_diff.py`). Ids, timestamps and the origin of a URL are left out. Every other difference fails the phase unless `tests/heavy/nexus_rest_known.txt` names it with its reason.
 
 ### 4.4 Import
 
@@ -207,7 +209,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 1. **URLs.** `[compat.nexus]`, `[registries.compat]`, the Nexus name table, the rewrite, `registry_public_base`, and `nexus_layout` for npm, maven, pypi and nuget. Heavy phase with the four real clients. Guide step 4 updated.
 2. **The rest of the layout table:** rubygems, goproxy, deb, rpm, conda, cargo, composer and generic, each proven with its client.
 3. **REST reads:** status, repositories, components, assets, search, and `search/assets/download`, diffed against the pinned Community Edition (`sonatype/nexus3:3.99.3`, by digest).
-4. **REST writes:** upload and delete.
+4. **REST writes:** upload and delete, done the same way to the pinned Community Edition in the `rest` phase before the diff.
 5. **Import:** `batlehub-cli import nexus`, the heavy round trip from a real Community Edition, and the guide's step 3 rewritten. This closes the Nexus half of the ROADMAP "Seed a registry" item.
 
 Phases 0, 1 and 2 ship on their own. Phase 3 needs phase 0, and 4–5 can follow in any order.
