@@ -718,7 +718,9 @@ for phase in "${WANTED[@]}"; do
   "phase_$phase"
 done
 
-heavy_wire_not "/proxy/" \
-  "a client sent a request to /proxy/: a generated document advertised the native URL"
+# Up to the import, which publishes through /proxy/ on purpose.
+awk 'index($0, "### import") == 1 { exit } index($0, "/proxy/") { found = 1 } END { exit !found }' \
+  "$HEAVY_LOG" \
+  && heavy_fail "a client sent a request to /proxy/: a generated document advertised the native URL"
 
 heavy_done NEXUS-COMPAT-HEAVY-OK
