@@ -515,7 +515,9 @@ heavy_container_engine
 local engine=("${CW_ENGINE[@]}") name="nexus-ref-$HEAVY_RUN" ref="http://127.0.0.1:8244"
 local work="$HEAVY_WORK/rest" pw
 mkdir -p "$work"
-trap '"${engine[@]}" rm -f "$name" >/dev/null 2>&1 || true; heavy_cleanup' EXIT
+# Expanded now: the trap runs at exit, where this function's locals are gone
+# and `set -u` would end it before the container is removed.
+trap "$(printf '%q ' "${engine[@]}") rm -f $(printf '%q' "$name") >/dev/null 2>&1 || true; heavy_cleanup" EXIT
 heavy_log "Starting $NEXUS_IMAGE"
 "${engine[@]}" run -d --name "$name" -p 127.0.0.1:8244:8081 \
   -e INSTALL4J_ADD_VM_PARAMS="-Xms1g -Xmx1g -XX:MaxDirectMemorySize=1g" \
