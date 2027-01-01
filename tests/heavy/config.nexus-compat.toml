@@ -221,3 +221,32 @@ nexus = ["npm-rest"]
 anonymous = ["releases:read", "releases:list", "source:read"]
 user = ["releases:read", "releases:list", "source:read"]
 admin = ["*"]
+
+# RFC 0059 phase 5: `batlehub-cli import nexus` copies the reference Nexus's
+# repositories into these, with `monotonic` on: the import publishes each
+# name's versions lowest first, so a whole history is accepted.
+[[registries]]
+type = "maven"
+name = "mvn-import-${HEAVY_RUN}"
+mode = "local"
+
+[registries.versioning]
+monotonic = true
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "npm"
+name = "npm-import-${HEAVY_RUN}"
+mode = "local"
+
+[registries.versioning]
+monotonic = true
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

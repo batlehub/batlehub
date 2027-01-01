@@ -434,10 +434,6 @@ export const sidebar = {
           text: "0057 — Publish audit",
           link: "/rfc/0057-publish-audit-events",
         },
-        {
-          text: "0059 — Nexus compatibility",
-          link: "/rfc/0059-nexus-compatibility-layer",
-        },
       ],
     },
     {
@@ -686,6 +682,10 @@ export const sidebar = {
         {
           text: "0058 — Hugging Face Hub",
           link: "/rfc/0058-huggingface-hub",
+        },
+        {
+          text: "0059 — Nexus compatibility",
+          link: "/rfc/0059-nexus-compatibility-layer",
         },
       ],
     },

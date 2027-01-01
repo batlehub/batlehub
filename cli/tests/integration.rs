@@ -7030,3 +7030,211 @@ fn rpm_set_aside_delete_json_names_the_reason() {
     assert_eq!(v["id"], "5-junk");
     assert_eq!(v["reason"], "its record is unreadable");
 }
+
+fn cli_cmd_env(
+    args: &[&str],
+    server: &str,
+    token: &str,
+    envs: &[(&str, &str)],
+) -> (bool, String, String) {
+    let home = scratch_home();
+    let config = scratch_home();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_batlehub-cli"))
+        .args(args)
+        .env("BATLEHUB_SERVER", server)
+        .env("BATLEHUB_TOKEN", token)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", config.path())
+        .envs(envs.iter().copied())
+        .output()
+        .expect("failed to run batlehub-cli binary");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+const NEXUS_BASIC: &str = "Basic cmVhZGVyOnMzY3JldA==";
+
+fn nexus_component(blobs: &str, name: &str, version: &str, body: &[u8]) -> serde_json::Value {
+    use sha2::Digest as _;
+    serde_json::json!({
+        "id": format!("{name}-{version}"),
+        "repository": "npm-old",
+        "format": "npm",
+        "group": null,
+        "name": name,
+        "version": version,
+        "assets": [{
+            "downloadUrl": format!("{blobs}/{name}/-/{name}-{version}.tgz"),
+            "path": format!("{name}/-/{name}-{version}.tgz"),
+            "checksum": { "sha256": hex::encode(sha2::Sha256::digest(body)) },
+        }],
+    })
+}
+
+/// A Nexus answering `npm-old` as two pages, its tarballs served from a
+/// second origin that must never see the Nexus credential.
+fn mock_nexus(
+    nexus: &mut mockito::Server,
+    blobs: &mut mockito::Server,
+    corrupt: bool,
+) -> Vec<mockito::Mock> {
+    use mockito::Matcher;
+    let mut mocks = vec![nexus
+        .mock("GET", "/service/rest/v1/repositories/npm-old")
+        .match_header("authorization", NEXUS_BASIC)
+        .with_body(r#"{"name":"npm-old","format":"npm","type":"hosted","url":"x"}"#)
+        .create()];
+    let page1 = serde_json::json!({
+        "items": [nexus_component(&blobs.url(), "nx-lib", "1.10.0", b"tgz 1.10.0")],
+        "continuationToken": "t2",
+    });
+    let page2 = serde_json::json!({
+        "items": [nexus_component(&blobs.url(), "nx-lib", "1.9.0", b"tgz 1.9.0")],
+        "continuationToken": null,
+    });
+    mocks.push(
+        nexus
+            .mock("GET", "/service/rest/v1/components")
+            .match_query(Matcher::UrlEncoded("repository".into(), "npm-old".into()))
+            .match_header("authorization", NEXUS_BASIC)
+            .with_body(page1.to_string())
+            .create(),
+    );
+    mocks.push(
+        nexus
+            .mock("GET", "/service/rest/v1/components")
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("repository".into(), "npm-old".into()),
+                Matcher::UrlEncoded("continuationToken".into(), "t2".into()),
+            ]))
+            .match_header("authorization", NEXUS_BASIC)
+            .with_body(page2.to_string())
+            .create(),
+    );
+    for v in ["1.9.0", "1.10.0"] {
+        let body = if corrupt && v == "1.9.0" {
+            b"tampered".to_vec()
+        } else {
+            format!("tgz {v}").into_bytes()
+        };
+        mocks.push(
+            blobs
+                .mock("GET", format!("/nx-lib/-/nx-lib-{v}.tgz").as_str())
+                .match_header("authorization", Matcher::Missing)
+                .with_body(body)
+                .create(),
+        );
+    }
+    mocks
+}
+
+fn nexus_import_args(nexus: &str) -> Vec<String> {
+    [
+        "import",
+        "nexus",
+        "--from",
+        nexus,
+        "--repository",
+        "npm-old",
+        "--nexus-user",
+        "reader",
+        "--registry",
+        "test-npm",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+#[test]
+fn import_nexus_copies_every_page_and_a_rerun_skips_them() {
+    let srv = TestServer::start_with(&[("test-npm", "npm")]);
+    let mut nexus = mockito::Server::new();
+    let mut blobs = mockito::Server::new();
+    let _mocks = mock_nexus(&mut nexus, &mut blobs, false);
+    let args = nexus_import_args(&nexus.url());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env = [("NEXUS_PASSWORD", "s3cret")];
+
+    let (ok, stdout, stderr) = cli_cmd_env(&args, &srv.base_url(), AUTH_TOKEN, &env);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("imported 2, skipped 0, errors 0"),
+        "{stdout}"
+    );
+    let packument: serde_json::Value = reqwest::blocking::Client::new()
+        .get(format!("{}/proxy/test-npm/nx-lib", srv.base_url()))
+        .header("Authorization", format!("Bearer {AUTH_TOKEN}"))
+        .send()
+        .expect("packument")
+        .json()
+        .expect("json");
+    assert!(packument["versions"]["1.9.0"].is_object(), "{packument}");
+    assert!(packument["versions"]["1.10.0"].is_object(), "{packument}");
+
+    let (ok, stdout, stderr) = cli_cmd_env(&args, &srv.base_url(), AUTH_TOKEN, &env);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("imported 0, skipped 2, errors 0"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn import_nexus_refuses_an_asset_whose_digest_does_not_match() {
+    let srv = TestServer::start_with(&[("test-npm", "npm")]);
+    let mut nexus = mockito::Server::new();
+    let mut blobs = mockito::Server::new();
+    let _mocks = mock_nexus(&mut nexus, &mut blobs, true);
+    let args = nexus_import_args(&nexus.url());
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.push("--json");
+    let (ok, stdout, _) = cli_cmd_env(
+        &args,
+        &srv.base_url(),
+        AUTH_TOKEN,
+        &[("NEXUS_PASSWORD", "s3cret")],
+    );
+    assert!(!ok, "a failed version fails the run");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(
+        (report["imported"].as_u64(), report["errors"].as_u64()),
+        (Some(1), Some(1)),
+        "{report}"
+    );
+    let error = report["failures"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("sha256 mismatch"), "{report}");
+    assert_eq!(report["failures"][0]["tag"], "nx-lib@1.9.0");
+}
+
+#[test]
+fn import_nexus_resumes_from_a_continuation_token() {
+    let srv = TestServer::start_with(&[("test-npm", "npm")]);
+    let mut nexus = mockito::Server::new();
+    let mut blobs = mockito::Server::new();
+    let _mocks = mock_nexus(&mut nexus, &mut blobs, false);
+    let args = nexus_import_args(&nexus.url());
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.extend(["--since", "t2"]);
+    let (ok, stdout, stderr) = cli_cmd_env(
+        &args,
+        &srv.base_url(),
+        AUTH_TOKEN,
+        &[("NEXUS_PASSWORD", "s3cret")],
+    );
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(stdout.contains("imported 1, skipped 0"), "{stdout}");
+}
+
+#[test]
+fn import_nexus_needs_a_password_for_its_user() {
+    let srv = TestServer::start_with(&[("test-npm", "npm")]);
+    let args = nexus_import_args("http://127.0.0.1:9");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (ok, _, stderr) = cli_cmd_env(&args, &srv.base_url(), AUTH_TOKEN, &[]);
+    assert!(!ok);
+    assert!(stderr.contains("NEXUS_PASSWORD"), "{stderr}");
+}

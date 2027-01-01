@@ -2,7 +2,7 @@
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | Accepted                                                      |
+| Status      | Implemented                                                   |
 | Short       | Nexus compatibility                                           |
 | Settles     | How a team moves from Nexus Repository to BatleHub without changing every client the same day |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -142,11 +142,12 @@ batlehub-cli import nexus \
   --registry npm-internal [--dry-run] [--since <continuationToken>]
 ```
 
-The CLI walks the Nexus components API of the source repository page by page. It downloads each asset with the Nexus credential (from `NEXUS_PASSWORD` or a prompt, or a `.netrc` entry), checks the Nexus `sha256`, and publishes it through the same code as `batlehub-cli publish` for that kind, with the caller's BatleHub token. It prints the RFC 0021 report shape (`imported`, `skipped`, `errors`, `failures[]`), and the same shape as JSON under `--json`.
+The CLI walks the Nexus components API of the source repository page by page. It downloads each asset with the Nexus credential (from `NEXUS_PASSWORD`, or else the `.netrc` entry for the Nexus host; there is no prompt, so a run never waits on a terminal), checks the Nexus `sha256` (or `sha1` when Nexus reports no `sha256`), and publishes it through the same code as `batlehub-cli publish` for that kind, with the caller's BatleHub token. It prints the RFC 0021 report shape (`imported`, `skipped`, `errors`, `failures[]`), and the same shape as JSON under `--json`.
 
 - **Re-running is the delta.** A version the registry already holds counts as `skipped`, so re-running the import catches what was published between the first copy and the switch. Scheduling is the operator's own cron or CI job. The server has no import scheduler for this.
 - **Order is per-format version order, not date.** Versions are published lowest first, using the same version comparator as §4.5, so `versioning.monotonic` accepts a full history without being turned off. A version lower than one the registry already holds is still refused by `monotonic`. That is reported as a `failure` naming the rule; there is no bypass.
 - **Resumable.** The last `continuationToken` processed is printed on interrupt and on each failure, and `--since` resumes from it.
+- **Only hosted repositories, five formats.** A proxy or group repository is refused, since what it serves is not its own. The formats are the five with a REST upload (§4.3): Maven, npm, PyPI, NuGet and RubyGems.
 - **No server surface.** No new route, config or credential on the server. What the server sees is ordinary publishes by the caller, audited as such.
 
 ### 4.5 Search: `group` and version order, globally
@@ -210,7 +211,7 @@ Nexus semantics are matched exactly. They live in core, not in the compat layer,
 2. **The rest of the layout table:** rubygems, goproxy, deb, rpm, conda, cargo, composer and generic, each proven with its client.
 3. **REST reads:** status, repositories, components, assets, search, and `search/assets/download`, diffed against the pinned Community Edition (`sonatype/nexus3:3.99.3`, by digest).
 4. **REST writes:** upload and delete, done the same way to the pinned Community Edition in the `rest` phase before the diff.
-5. **Import:** `batlehub-cli import nexus`, the heavy round trip from a real Community Edition, and the guide's step 3 rewritten. This closes the Nexus half of the ROADMAP "Seed a registry" item.
+5. **Import:** `batlehub-cli import nexus`, the heavy round trip from a real Community Edition, and the guide's step 3 rewritten. This closes the Nexus half of the ROADMAP "Seed a registry" item. The heavy round trip imports into registries with `monotonic` on, re-runs to check every version is `skipped`, and compares the bytes read back through BatleHub with those deployed to Nexus.
 
 Phases 0, 1 and 2 ship on their own. Phase 3 needs phase 0, and 4–5 can follow in any order.
 

@@ -96,6 +96,13 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
 
 ### Added
 
+- **`batlehub-cli import nexus`** (RFC 0059 phase 5): copies a Nexus hosted
+  Maven, npm, PyPI, NuGet or RubyGems repository into a registry, as the
+  caller, through the ordinary publish routes. Assets are checked against the
+  digest Nexus reports, versions go lowest first so `versioning.monotonic`
+  accepts a whole history, a re-run skips what is already there, and
+  `--since` resumes. The Nexus credential never reaches the server.
+
 - **Nexus REST API** (RFC 0059 phases 3–4): `/service/rest/v1/` answers
   `status`, `repositories`, `components`, `assets`, `search`, `search/assets`
   and `search/assets/download` for the registries that declare a Nexus name,

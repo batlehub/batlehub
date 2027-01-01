@@ -1114,6 +1114,21 @@ under a subject that is not yours.
 pack from a forge repository at a tag or branch, as you, with your rights on
 both sides — see [Caffeine packs](/registries/caffeine#importing-from-a-forge).
 
+#### From Nexus
+
+```
+batlehub-cli import nexus --from <url> --repository <nexus repo> --registry <registry> \
+  [--nexus-user <user>] [--dry-run] [--since <continuationToken>]
+```
+
+Copies a Nexus hosted repository into a registry, as you, through the ordinary
+publish routes ([RFC 0059](/rfc/0059-nexus-compatibility-layer)). The password
+of `--nexus-user` comes from `NEXUS_PASSWORD` or `~/.netrc`, and is sent only to
+the `--from` origin. Each asset is checked against the digest Nexus reports, and
+each name's versions go lowest first. A version the registry already holds is
+`skipped`, so a re-run copies only what is new. The walk-through is in
+[Migrate from Nexus](/guide/install/migrate-from-nexus#copy-the-history).
+
 ### Banner
 
 ```

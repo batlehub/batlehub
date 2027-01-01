@@ -684,6 +684,32 @@ python3 -I tests/heavy/nexus_rest_diff.py "$work/calls.json" tests/heavy/nexus_r
   || { cat "$work/calls.json" >&2
     heavy_fail "BatleHub's Nexus REST answers differ from the real Nexus's (above)"; }
 heavy_log "NEXUS-REST-OK"
+
+# Phase 5: the same Nexus, copied in by `batlehub-cli import nexus` as the
+# operator would, then read back through BatleHub byte for byte.
+heavy_mark "import"
+nexus_import() {
+  NEXUS_PASSWORD="$pw" heavy_cli "$ADMIN_TOKEN" import nexus --from "$ref" \
+    --repository "$1" --nexus-user admin --registry "$2"
+  [[ $HEAVY_CLI_CODE == 0 ]] && grep -q "$3" "$HEAVY_CLI_OUT" \
+    || { cat "$HEAVY_CLI_OUT" >&2; heavy_fail "import nexus $1 -> $2 did not report '$3'"; }
+}
+nexus_import maven-hosted "mvn-import-$HEAVY_RUN" "imported 3, skipped 0, errors 0"
+nexus_import npm-rest "npm-import-$HEAVY_RUN" "imported 2, skipped 0, errors 0"
+nexus_import maven-hosted "mvn-import-$HEAVY_RUN" "imported 0, skipped 3, errors 0"
+curl -fsS -o "$work/imported.jar" \
+  "$HEAVY_TAP_BASE/proxy/mvn-import-$HEAVY_RUN/maven2/$g/$a/1.10.0/$a-1.10.0.jar" \
+  && cmp -s "$work/imported.jar" "$work/$a-1.10.0.jar" \
+  || heavy_fail "the imported $a-1.10.0.jar is not the bytes deployed to Nexus"
+curl -fsS -o "$work/imported.tgz" \
+  "$HEAVY_TAP_BASE/proxy/npm-import-$HEAVY_RUN/$npm_pkg/-/$npm_pkg-1.1.0.tgz" \
+  && cmp -s "$work/imported.tgz" "$work/upload.tgz" \
+  || heavy_fail "the imported $npm_pkg-1.1.0.tgz is not the bytes uploaded to Nexus"
+heavy_wire_after "import" "PUT /proxy/mvn-import-$HEAVY_RUN/maven2/$g/$a/1.9.0/$a-1.9.0.pom -> 201" \
+  "the import did not publish the Maven history through the native route"
+heavy_wire_after "import" "PUT /proxy/npm-import-$HEAVY_RUN/$npm_pkg -> 200" \
+  "the import did not publish the npm history through the native route"
+heavy_log "NEXUS-IMPORT-OK"
 }
 
 # ── The whole run ────────────────────────────────────────────────────────────

@@ -175,7 +175,7 @@ Current adapters: npm, Cargo, GitHub, Forgejo/Gitea, GitLab, OpenVSX, VS Code Ma
 
 Applies to registries running in `local` or `hybrid` mode.
 
-- [ ] **Seed a registry from an incumbent** — import the *contents* of an existing Nexus, Artifactory or Verdaccio, not just the config for a new instance (`batlehub-cli registry suggest` already does the latter). This is the migration path for the users most likely to adopt BatleHub, and without it every adoption starts from an empty cache. Needs a per-source adapter plus an ingestion path that reuses the existing publish machinery so quotas, ownership, signing and SBOM all still apply (RFC 0004-bis §13.4)
+- [ ] **Seed a registry from an incumbent** — import the *contents* of an existing Nexus, Artifactory or Verdaccio, not just the config for a new instance (`batlehub-cli registry suggest` already does the latter). This is the migration path for the users most likely to adopt BatleHub, and without it every adoption starts from an empty cache. Needs a per-source adapter plus an ingestion path that reuses the existing publish machinery so quotas, ownership, signing and SBOM all still apply (RFC 0004-bis §13.4). The Nexus half ships as `batlehub-cli import nexus` (RFC 0059); Artifactory and Verdaccio remain
 
 ### Per-registry additions
 

@@ -125,40 +125,43 @@ mode = "local"
 
 ### Copy the history
 
-List the hosted repository's assets with the Nexus components API (it pages
-with `continuationToken`):
+`batlehub-cli import nexus` copies a Nexus hosted repository into a `local` or
+`hybrid` registry, as you:
 
 ```bash
-repo=npm-hosted token=""
-while :; do
-  page=$(curl -su batlehub-reader \
-    "https://nexus.example.com/service/rest/v1/components?repository=$repo${token:+&continuationToken=$token}")
-  jq -r '.items[].assets[].downloadUrl' <<<"$page"
-  token=$(jq -r '.continuationToken // empty' <<<"$page")
-  [ -z "$token" ] && break
-done > assets.txt
+export NEXUS_PASSWORD=…        # read by the CLI only, never sent to BatleHub
+batlehub-cli import nexus --from https://nexus.example.com \
+  --repository npm-hosted --nexus-user batlehub-reader --registry npm-internal
 ```
 
-Download them (`wget --user batlehub-reader --ask-password -i assets.txt`), then
-publish each file with the ecosystem's own client, as you would any new version:
+It walks the repository with the Nexus components API, downloads each asset
+with the Nexus credential, checks it against the `sha256` (or `sha1`) Nexus
+reports, and publishes it through the registry's ordinary publish route with
+your BatleHub token. The password comes from `NEXUS_PASSWORD`, or else from the
+`~/.netrc` entry for the Nexus host. It is sent only to the `--from` origin, and
+a redirect elsewhere (a blob store) is followed without it. Maven, npm, PyPI,
+NuGet and RubyGems repositories can be copied.
 
-| Type | Republish with |
-|------|----------------|
-| `maven` | `mvn deploy:deploy-file -Dfile=<jar> -DpomFile=<pom> -Durl=https://batlehub.example.com/proxy/<registry>/maven2/ -DrepositoryId=<server-id>` |
-| `npm` | `npm publish <package>-<version>.tgz` |
-| `pypi` | `twine upload --repository-url https://batlehub.example.com/proxy/<registry>/legacy/ <files>` |
-| `nuget` | `dotnet nuget push <file>.nupkg --source <source>` |
-| `rubygems` | `gem push <file>.gem --host https://batlehub.example.com/proxy/<registry>` |
+```
+$ batlehub-cli import nexus --from https://nexus.example.com --repository npm-hosted --registry npm-internal --nexus-user batlehub-reader
+Nexus import of npm-hosted into npm-internal: imported 412, skipped 0, errors 1
+  @acme/ui@2.0.0-beta.1  @acme/ui/-/ui-2.0.0-beta.1.tgz: sha256 mismatch (…)
+```
 
-Each registry page has the exact client configuration under *Publishing*.
-Every republish is an ordinary publish, so quotas, ownership and scans all
-apply.
+- **Re-run it for the delta.** A version the registry already holds is
+  `skipped`, so running the import again just before the switch copies what
+  was published in between. Schedule it with your own cron or CI job.
+- **Versions go lowest first**, in each format's own version order, so a
+  registry with `versioning.monotonic = true` accepts the whole history. A
+  version lower than one the registry already holds is still refused, and is
+  reported as a failure.
+- **Resume with `--since`.** A failed version prints the `continuationToken` of
+  its page, and an interrupted run prints the one it stopped at.
+  `--since <token>` starts the listing there. `--dry-run` lists what would be
+  copied, and `--json` prints the report as JSON.
 
-::: warning Turn `monotonic` off while copying
-A history is published oldest-first; a namespace with
-`versioning.monotonic = true` refuses that. Turn it on again afterwards — see
-[Immutability and ordering](/guide/access-control#versioning).
-:::
+Every copy is an ordinary publish, so quotas, ownership, scans and signing all
+apply, and the audit trail records you as the publisher.
 
 ### Switch
 

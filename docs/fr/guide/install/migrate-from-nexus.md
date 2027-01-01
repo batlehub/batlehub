@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/migrate-from-nexus.md
-sourceHash: 4f73eccb3f543781
+sourceHash: a1e35021222743cc
 ---
 
 # Migrer depuis Nexus Repository
@@ -135,41 +135,45 @@ mode = "local"
 
 ### Recopier l'historique
 
-Listez les assets du dépôt hébergé avec l'API components de Nexus (elle pagine
-par `continuationToken`) :
+`batlehub-cli import nexus` recopie un dépôt Nexus hébergé dans un registre
+`local` ou `hybrid`, en votre nom :
 
 ```bash
-repo=npm-hosted token=""
-while :; do
-  page=$(curl -su batlehub-reader \
-    "https://nexus.example.com/service/rest/v1/components?repository=$repo${token:+&continuationToken=$token}")
-  jq -r '.items[].assets[].downloadUrl' <<<"$page"
-  token=$(jq -r '.continuationToken // empty' <<<"$page")
-  [ -z "$token" ] && break
-done > assets.txt
+export NEXUS_PASSWORD=…        # lu par le CLI seul, jamais envoyé à BatleHub
+batlehub-cli import nexus --from https://nexus.example.com \
+  --repository npm-hosted --nexus-user batlehub-reader --registry npm-internal
 ```
 
-Téléchargez-les (`wget --user batlehub-reader --ask-password -i assets.txt`),
-puis publiez chaque fichier avec le client de l'écosystème, comme n'importe
-quelle nouvelle version :
+La commande parcourt le dépôt avec l'API components de Nexus. Elle télécharge
+chaque asset avec l'identifiant Nexus, le vérifie contre le `sha256` (ou le
+`sha1`) que Nexus annonce, puis le publie par la route de publication ordinaire
+du registre avec votre jeton BatleHub. Le mot de passe vient de
+`NEXUS_PASSWORD`, ou à défaut de l'entrée `~/.netrc` de l'hôte Nexus. Il n'est
+envoyé qu'à l'origine de `--from`, et une redirection ailleurs (vers un
+stockage de blobs) est suivie sans lui. Les dépôts Maven, npm, PyPI, NuGet et
+RubyGems peuvent être recopiés.
 
-| Type | Republier avec |
-|------|----------------|
-| `maven` | `mvn deploy:deploy-file -Dfile=<jar> -DpomFile=<pom> -Durl=https://batlehub.example.com/proxy/<registry>/maven2/ -DrepositoryId=<server-id>` |
-| `npm` | `npm publish <package>-<version>.tgz` |
-| `pypi` | `twine upload --repository-url https://batlehub.example.com/proxy/<registry>/legacy/ <files>` |
-| `nuget` | `dotnet nuget push <file>.nupkg --source <source>` |
-| `rubygems` | `gem push <file>.gem --host https://batlehub.example.com/proxy/<registry>` |
+```
+$ batlehub-cli import nexus --from https://nexus.example.com --repository npm-hosted --registry npm-internal --nexus-user batlehub-reader
+Nexus import of npm-hosted into npm-internal: imported 412, skipped 0, errors 1
+  @acme/ui@2.0.0-beta.1  @acme/ui/-/ui-2.0.0-beta.1.tgz: sha256 mismatch (…)
+```
 
-Chaque page de registre donne la configuration exacte du client sous
-*Publication*. Chaque republication est une publication ordinaire : quotas,
-propriété et analyses s'appliquent.
+- **Relancez-la pour le delta.** Une version que le registre détient déjà est
+  comptée `skipped` : relancer l'import juste avant la bascule recopie ce qui a
+  été publié entre-temps. Planifiez-la avec votre propre cron ou job de CI.
+- **Les versions passent de la plus basse à la plus haute**, dans l'ordre de
+  version propre à chaque format, si bien qu'un registre avec
+  `versioning.monotonic = true` accepte tout l'historique. Une version plus
+  basse qu'une version déjà détenue reste refusée, et apparaît comme un échec.
+- **Reprenez avec `--since`.** Une version en échec affiche le
+  `continuationToken` de sa page, et une exécution interrompue affiche celui où
+  elle s'est arrêtée. `--since <jeton>` reprend la liste à cet endroit.
+  `--dry-run` liste ce qui serait recopié, et `--json` affiche le rapport en
+  JSON.
 
-::: warning Désactivez `monotonic` pendant la copie
-Un historique se publie du plus ancien au plus récent ; un espace de noms avec
-`versioning.monotonic = true` le refuse. Réactivez-le ensuite — voir
-[Immuabilité et ordre](/fr/guide/access-control#versioning).
-:::
+Chaque copie est une publication ordinaire : quotas, propriété, analyses et
+signature s'appliquent, et la piste d'audit vous enregistre comme éditeur.
 
 ### Basculer
 
