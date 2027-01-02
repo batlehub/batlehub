@@ -62,6 +62,31 @@ pub async fn npm_publish(
     local_svc: web::Data<Arc<LocalRegistryService>>,
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
+    publish_npm_publish(
+        req,
+        path,
+        payload,
+        identity,
+        map,
+        mode_map,
+        local_svc,
+        notification_svc,
+    )
+    .await
+}
+
+/// [`npm_publish`]'s body, callable from another route (the Nexus upload, RFC 0059 §4.3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn publish_npm_publish(
+    req: actix_web::HttpRequest,
+    path: web::Path<(String, String)>,
+    payload: PublishBody,
+    identity: AuthIdentity,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    notification_svc: web::Data<Option<Arc<NotificationService>>>,
+) -> Result<impl Responder, AppError> {
     let (registry, name) = path.into_inner();
     require_npm(&registry, &map)?;
     require_local_mode(&registry, &mode_map)?;

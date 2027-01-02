@@ -5,10 +5,12 @@ import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 
 defineProps<{
   search: string;
   searchIn: string;
+  group: string;
   sort: string;
   readmeSearchEnabled: boolean;
 }>();
@@ -16,6 +18,7 @@ defineProps<{
 const emit = defineEmits<{
   search: [value: string];
   searchIn: [value: string];
+  group: [value: string];
   sort: [value: string];
   refresh: [];
 }>();
@@ -53,6 +56,17 @@ const { t } = useI18n();
         @update:model-value="emit('searchIn', $event)"
       />
     </template>
+    <!-- A group (RFC 0059 §4.5): a Maven groupId, an npm scope, a Composer
+         vendor. A narrowing of the list rather than a search, so it is its
+         own field and not a syntax inside the search box. -->
+    <Label for="catalog-group" class="sr-only">{{ t("packageCatalog.group") }}</Label>
+    <Input
+      id="catalog-group"
+      class="w-44"
+      :placeholder="t('packageCatalog.groupPlaceholder')"
+      :model-value="group"
+      @update:model-value="emit('group', $event)"
+    />
     <!-- The page's one action, in the toolbar beside search — where
        `design-proof/index.html` puts its own (RFC 0004-bis §14.9). It
        used to sit in `PageHeader`, which the specimen replaced. -->

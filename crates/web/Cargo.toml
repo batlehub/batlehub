@@ -59,6 +59,8 @@ bzip2.workspace = true
 # mise's python-build-standalone index is gzipped text, filtered line by line
 # (RFC 0043 decision 3). Already in the tree through `batlehub-adapters`.
 flate2.workspace = true
+# The Nexus npm upload reads the tarball's package.json (RFC 0059 §4.3).
+tar.workspace = true
 
 [dev-dependencies]
 batlehub-adapters = { path = "../adapters", features = ["test-transport"] }
@@ -72,7 +74,6 @@ bzip2.workspace = true
 # Test-only: build `.rpm` fixtures via `rpm::PackageBuilder` (the `payload` feature).
 # No `rsa` — that only arrives via `signature-pgp`, which we never enable.
 rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
-tar.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 mockito.workspace = true

@@ -8,6 +8,7 @@ pub mod config_cmd;
 pub mod download;
 pub mod git;
 pub mod groups;
+pub mod import_nexus;
 pub mod java;
 pub mod journeys;
 pub mod lifecycle;
@@ -220,10 +221,15 @@ pub enum Command {
         #[command(subcommand)]
         cmd: caffeine::CaffeineCommand,
     },
-    /// Run a registry's configured release imports now (RFC 0021) [admin]
+    /// Run a registry's configured release imports now (RFC 0021) [admin],
+    /// or copy a Nexus repository in with `import nexus` (RFC 0059)
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Import {
+        #[command(subcommand)]
+        source: Option<ImportSource>,
         /// The registry that will hold the versions
-        registry: String,
+        #[arg(required = true)]
+        registry: Option<String>,
         /// Import this tag instead of what the configuration selects
         #[arg(long)]
         tag: Option<String>,
@@ -292,4 +298,11 @@ pub enum Command {
         #[arg(value_enum)]
         shell: Shell,
     },
+}
+
+/// Where `import` copies from, when it is not a registry's configured release imports.
+#[derive(Debug, clap::Subcommand)]
+pub enum ImportSource {
+    /// Copy a Nexus hosted repository into a registry, as you (RFC 0059)
+    Nexus(import_nexus::NexusImportArgs),
 }

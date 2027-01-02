@@ -1,6 +1,6 @@
 ---
 sourcePath: use/package-explorer-search.md
-sourceHash: 9c864067d6a7651d
+sourceHash: e5202180023359ed
 ---
 
 # Explorateur de paquets — la recherche
@@ -13,6 +13,22 @@ différente.
 | Les noms, ici | *avons-nous quelque chose qui s'appelle `retry`* | toujours active |
 | **La prose des README, ici** | *laquelle de nos bibliothèques gère la temporisation exponentielle* | sur activation — ci-dessous |
 | Les noms, en amont | *est-ce que ça existe seulement, et devrions-nous le récupérer* | [ci-dessous](#upstream-search) |
+
+## Filtrer par groupe {#group}
+
+Le champ **Groupe**, à côté du champ de recherche, ne garde que les paquets
+d'un groupe, au sens que lui donne Nexus Repository :
+
+| Format | Groupe | Exemple |
+| --- | --- | --- |
+| Maven | le `groupId` | `org.apache.commons` garde `org.apache.commons:commons-lang3` |
+| npm | le scope, sans son `@` | `types` garde `@types/node` |
+| Composer | le vendor | `symfony` garde `symfony/console` |
+
+La correspondance est exacte : `org.acme` ne garde pas `org.acmecorp:lib`. Les
+autres formats n'ont pas de groupe : un groupe demandé à un registre PyPI ou
+cargo ne liste rien. Le filtre figure dans la barre d'adresse (`?group=`), et
+l'API le reçoit sous la forme `GET /api/v1/explore/packages?group=org.acme`.
 
 ## Chercher ce qu'un paquet dit {#readme-search}
 

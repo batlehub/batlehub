@@ -19,7 +19,10 @@ use batlehub_core::{
 use crate::{
     error::AppError,
     extractors::AuthIdentity,
-    middleware::{host_routing::host_routed_registry, proxy_trust::trusted_origin},
+    middleware::{
+        host_routing::{host_routed_registry, nexus_name_for},
+        proxy_trust::trusted_origin,
+    },
     services::NotificationService,
     RegistryHostMap, RegistryMap, RegistryModeMap,
 };
@@ -43,6 +46,12 @@ use batlehub_core::entities::Action;
 pub fn registry_public_base(req: &HttpRequest, registry: &str) -> String {
     let (scheme, host) = trusted_origin(req);
     let routed = host_routed_registry(req);
+
+    // RFC 0059: a client that came in as `/repository/<name>/` is sent back
+    // there, where npm and NuGet scope its credential.
+    if let Some(name) = nexus_name_for(req, registry) {
+        return format!("{scheme}://{host}/repository/{name}");
+    }
 
     // The client reached this very registry at a host root, so its URLs are
     // rooted there too.
@@ -254,6 +263,19 @@ impl actix_web::FromRequest for PublishBody {
 }
 
 impl PublishBody {
+    /// A body another route has already read, admitted as the extractor admits
+    /// one, so a caller handing it to a publish path skips none of its gates.
+    pub(crate) fn admitted(
+        req: &HttpRequest,
+        identity: &batlehub_core::entities::Identity,
+        body: Bytes,
+    ) -> Self {
+        Self {
+            payload: actix_web::dev::Payload::from(body),
+            refusal: admit_publish(req, identity).err(),
+        }
+    }
+
     /// The whole body, bounded by [`MAX_UPLOAD_BYTES`], or the refusal.
     pub async fn collect(self) -> Result<Bytes, AppError> {
         match self.refusal {

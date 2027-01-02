@@ -240,8 +240,18 @@ pub fn packages_cache_key(filter: &ExploreFilter) -> String {
         .map(|(r, n)| format!("{r}/{n}"))
         .collect();
     names.sort();
+    // The group filter is load-bearing in the key for the same reason, and
+    // `None` (no filter) must not collide with `Some(empty)` (matches nothing).
+    let groups = filter.group_prefixes.as_ref().map_or_else(
+        || "-".to_owned(),
+        |prefixes| {
+            let mut p = prefixes.clone();
+            p.sort();
+            format!("[{}]", p.join(","))
+        },
+    );
     format!(
-        "exp:pkg:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "exp:pkg:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         filter.registry.as_deref().unwrap_or(""),
         filter.name_contains.as_deref().unwrap_or(""),
         sort,
@@ -251,6 +261,7 @@ pub fn packages_cache_key(filter: &ExploreFilter) -> String {
         viewer_key_part(&filter.viewer),
         names.join(","),
         readable_key_part(&filter.readable),
+        groups,
     )
 }
 
@@ -533,6 +544,7 @@ mod tests {
             registries: vec!["cargo".into(), "npm".into()],
             name_contains: None,
             name_in: vec![],
+            group_prefixes: None,
             sort_by: ExploreSortBy::Downloads,
             limit: 20,
             offset: 0,
@@ -564,6 +576,7 @@ mod tests {
             registries: vec!["npm".into()],
             name_contains: None,
             name_in: vec![],
+            group_prefixes: None,
             sort_by: ExploreSortBy::Downloads,
             limit: 20,
             offset: 0,
@@ -574,6 +587,7 @@ mod tests {
         let with_name = ExploreFilter {
             name_contains: Some("lodash".into()),
             name_in: vec![],
+            group_prefixes: None,
             ..base.clone()
         };
         let with_sort = ExploreFilter {
@@ -589,13 +603,29 @@ mod tests {
             registries: vec![],
             ..base.clone()
         };
+        let with_group = ExploreFilter {
+            group_prefixes: Some(vec!["npm/@acme/".into()]),
+            ..base.clone()
+        };
+        let with_no_group = ExploreFilter {
+            group_prefixes: Some(vec![]),
+            ..base.clone()
+        };
 
-        let keys: Vec<_> = [base, with_name, with_sort, with_page, with_registry]
-            .iter()
-            .map(packages_cache_key)
-            .collect();
+        let keys: Vec<_> = [
+            base,
+            with_name,
+            with_sort,
+            with_page,
+            with_registry,
+            with_group,
+            with_no_group,
+        ]
+        .iter()
+        .map(packages_cache_key)
+        .collect();
 
-        // All five keys must be distinct
+        // Every key must be distinct
         for i in 0..keys.len() {
             for j in (i + 1)..keys.len() {
                 assert_ne!(keys[i], keys[j], "keys[{i}] == keys[{j}]: {}", keys[i]);

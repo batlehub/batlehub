@@ -61,9 +61,14 @@ pub trait LocalRegistryBackend: Send + Sync {
     /// included. The default checks then reserves, which two concurrent
     /// publishes can both get through; a backend that can serialise the two
     /// per package does.
-    async fn publish_monotonic(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
+    async fn publish_monotonic(
+        &self,
+        pkg: PublishedPackage,
+        scheme: crate::services::version_order::VersionScheme,
+    ) -> Result<(), CoreError> {
         let existing = self.get_versions(&pkg.registry, &pkg.name).await?;
         if let Some(refusal) = crate::services::version_order::monotonic_refusal(
+            scheme,
             &pkg.name,
             &pkg.version,
             existing.iter().map(|p| p.version.as_str()),

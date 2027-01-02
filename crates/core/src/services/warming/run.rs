@@ -230,7 +230,10 @@ impl WarmingService {
             None => match self.client.list_versions(name).await {
                 // `list_versions` is unordered.
                 Ok(mut v) => {
-                    v.sort_by(|a, b| crate::services::version_order::newest_first(a, b));
+                    let scheme = crate::services::version_order::VersionScheme::of_type(
+                        self.client.registry_type(),
+                    );
+                    v.sort_by(|a, b| scheme.newest_first(a, b));
                     v.into_iter().take(self.latest_n).collect()
                 }
                 Err(e) => {

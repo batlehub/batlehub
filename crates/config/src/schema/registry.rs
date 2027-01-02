@@ -638,6 +638,10 @@ pub struct RegistryConfig {
     /// other kind.
     #[serde(default)]
     pub huggingface: Option<HuggingfaceConfig>,
+    /// `[registries.compat]` — the other products' names this registry
+    /// answers under, today Nexus repository names (RFC 0059 §4.1).
+    #[serde(default)]
+    pub compat: super::compat::RegistryCompatConfig,
 }
 
 // ── Hugging Face ──────────────────────────────────────────────────────────────

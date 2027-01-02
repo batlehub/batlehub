@@ -1,0 +1,252 @@
+# Server configuration for tests/heavy/nexus_compat.sh (RFC 0059 phase 1):
+# every registry answers under Nexus repository names, and the clients are
+# configured with those URLs only. `${HEAVY_RUN}` keeps each run's registries
+# out of the last one's; the Nexus names are not stored, so they stay fixed.
+
+[server]
+host = "127.0.0.1"
+port = 8242
+
+[database]
+type = "postgresql"
+url = "${DATABASE_URL}"
+max_connections = 5
+
+[[auth]]
+type = "token"
+
+[[auth.tokens]]
+value = "heavy-admin-token"
+role = "admin"
+user_id = "ci-admin"
+
+[storage]
+type = "filesystem"
+path = "./tmp/heavy-nexus-compat-storage"
+
+[compat.nexus]
+enabled = true
+
+[[registries]]
+type = "npm"
+name = "npm-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["npm-hosted", "npm-group"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# A Nexus maven-releases hosted repository and the maven-public group in front
+# of it and Central collapse into one hybrid registry, as the migration guide
+# maps them. The group also serves mvn's own plugins.
+[[registries]]
+type = "maven"
+name = "mvn-${HEAVY_RUN}"
+mode = "hybrid"
+upstreams = ["https://repo1.maven.org/maven2/"]
+
+[registries.compat]
+nexus = ["maven-releases", "maven-public"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "pypi"
+name = "pypi-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["pypi-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "nuget"
+name = "nuget-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["nuget-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# ── RFC 0059 phase 2: one registry per remaining layout ──────────────────────
+
+[[registries]]
+type = "rubygems"
+name = "gems-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://rubygems.org"]
+
+[registries.compat]
+nexus = ["rubygems-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "goproxy"
+name = "go-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.compat]
+nexus = ["go-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "deb"
+name = "deb-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["http://archive.ubuntu.com/ubuntu"]
+
+[registries.compat]
+nexus = ["apt-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "rpm"
+name = "rpm-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64"]
+
+[registries.compat]
+nexus = ["yum-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "conda"
+name = "conda-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["conda-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "cargo"
+name = "cargo-${HEAVY_RUN}"
+mode = "proxy"
+
+[registries.compat]
+nexus = ["cargo-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "composer"
+name = "composer-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["composer-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "generic"
+name = "raw-${HEAVY_RUN}"
+mode = "proxy"
+upstreams = ["https://nodejs.org/dist"]
+path_allow = ["v*/SHASUMS256.txt"]
+
+[registries.compat]
+nexus = ["raw-proxy"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# ── RFC 0059 phase 3: the REST diff's two repositories, empty but for it ─────
+
+[[registries]]
+type = "maven"
+name = "mvn-rest-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["maven-hosted"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "npm"
+name = "npm-rest-${HEAVY_RUN}"
+mode = "local"
+
+[registries.compat]
+nexus = ["npm-rest"]
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+# RFC 0059 phase 5: `batlehub-cli import nexus` copies the reference Nexus's
+# repositories into these, with `monotonic` on: the import publishes each
+# name's versions lowest first, so a whole history is accepted.
+[[registries]]
+type = "maven"
+name = "mvn-import-${HEAVY_RUN}"
+mode = "local"
+
+[registries.versioning]
+monotonic = true
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]
+
+[[registries]]
+type = "npm"
+name = "npm-import-${HEAVY_RUN}"
+mode = "local"
+
+[registries.versioning]
+monotonic = true
+
+[registries.rbac]
+anonymous = ["releases:read", "releases:list", "source:read"]
+user = ["releases:read", "releases:list", "source:read"]
+admin = ["*"]

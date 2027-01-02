@@ -359,6 +359,17 @@ pub struct RegistryHostMap {
     /// it is swapped last, after the router's `RegistryMap` and the host map,
     /// so a rewrite never names a registry the router does not have yet.
     wire: mise_wire::MiseWireSlot,
+    /// `"npm-group"` → where `/repository/npm-group/…` goes (RFC 0059).
+    /// Empty while `[compat.nexus]` is off.
+    nexus: LockedMap<NexusRoute>,
+}
+
+/// The registry a Nexus repository name answers as, and its kind, which
+/// picks the path layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NexusRoute {
+    pub registry: String,
+    pub kind: RegistryKind,
 }
 
 impl RegistryHostMap {
@@ -376,7 +387,35 @@ impl RegistryHostMap {
             public: LockedMap::new(public),
             host_only: LockedMap::new(host_only),
             wire: mise_wire::MiseWireSlot::default(),
+            nexus: LockedMap::default(),
         }
+    }
+
+    /// The same table answering the Nexus names `nexus` (RFC 0059).
+    #[must_use]
+    pub fn with_nexus(self, nexus: HashMap<String, NexusRoute>) -> Self {
+        self.nexus.replace_from(&LockedMap::new(nexus));
+        self
+    }
+
+    /// Where the Nexus repository `name` goes, if it is declared.
+    pub fn nexus_route(&self, name: &str) -> Option<NexusRoute> {
+        self.nexus.get(name)
+    }
+
+    /// True when no Nexus name is served, so `/repository/` is not reserved.
+    /// Every Nexus name, sorted, with what it routes to.
+    pub fn nexus_routes(&self) -> Vec<(String, NexusRoute)> {
+        let mut names = self.nexus.keys();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|n| self.nexus.get(&n).map(|r| (n, r)))
+            .collect()
+    }
+
+    pub fn nexus_is_empty(&self) -> bool {
+        self.nexus.is_empty()
     }
 
     /// The same table with the mise wire `wire` (RFC 0045).
@@ -439,6 +478,21 @@ impl RegistryHostMap {
                 .map(|name| (name, true))
                 .collect(),
         )
+        .with_nexus(
+            config
+                .nexus_bindings()
+                .into_iter()
+                .map(|b| {
+                    (
+                        b.name,
+                        NexusRoute {
+                            registry: b.registry,
+                            kind: b.kind,
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     /// Replace this map's contents with `other`'s (called by the hot-reload applier).
@@ -449,6 +503,7 @@ impl RegistryHostMap {
         self.by_host.replace_from(&other.by_host);
         self.public.replace_from(&other.public);
         self.host_only.replace_from(&other.host_only);
+        self.nexus.replace_from(&other.nexus);
         let wire = other.wire();
         *self
             .wire

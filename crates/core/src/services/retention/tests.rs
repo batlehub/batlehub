@@ -1200,7 +1200,14 @@ async fn a_version_pinned_mid_run_is_not_reclaimed() {
 
     let versions = backend.get_versions("reg", "p").await.unwrap();
     let mut report = RetentionReport::default();
-    let doomed = RetentionService::judge(&versions, &[], &p, Utc::now(), &mut report);
+    let doomed = RetentionService::judge(
+        &versions,
+        &[],
+        &p,
+        Utc::now(),
+        crate::services::version_order::VersionScheme::Generic,
+        &mut report,
+    );
     assert_eq!(doomed.len(), 1, "1.0.0 is doomed by the snapshot");
 
     // The operator pins 1.0.0 while the run is under way.

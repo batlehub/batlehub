@@ -1,7 +1,7 @@
 ---
 reference: true
 sourcePath: use/cli.md
-sourceHash: 1fb80e796fd8f86f
+sourceHash: e3dd8350dd379996
 ---
 
 # batlehub-cli
@@ -1168,6 +1168,23 @@ vôtre.
 `batlehub-cli caffeine import` est une autre commande : elle importe un pack
 caffeine depuis un dépôt de forge, à un tag ou une branche, en votre nom, avec
 vos droits des deux côtés — voir [Packs caffeine](/fr/registries/caffeine#importer-depuis-une-forge).
+
+#### Depuis Nexus
+
+```
+batlehub-cli import nexus --from <url> --repository <dépôt nexus> --registry <registre> \
+  [--nexus-user <utilisateur>] [--dry-run] [--since <continuationToken>]
+```
+
+Recopie un dépôt Nexus hébergé dans un registre, en votre nom, par les routes
+de publication ordinaires ([RFC 0059](/rfc/0059-nexus-compatibility-layer)). Le
+mot de passe de `--nexus-user` vient de `NEXUS_PASSWORD` ou de `~/.netrc`, et
+n'est envoyé qu'à l'origine de `--from`. Chaque asset est vérifié contre
+l'empreinte annoncée par Nexus, et les versions de chaque nom passent de la
+plus basse à la plus haute. Une version que le registre détient déjà est
+comptée `skipped` : une nouvelle exécution ne recopie que ce qui est nouveau.
+La marche à suivre est dans
+[Migrer depuis Nexus](/fr/guide/install/migrate-from-nexus#recopier-l-historique).
 
 ### Bandeau
 

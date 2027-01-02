@@ -49,6 +49,27 @@ use crate::RegistryHostMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostRoutedRegistry(pub String);
 
+/// Request extension marking a request that arrived as
+/// `/repository/<name>/…` (RFC 0059): the Nexus name the client used and the
+/// registry it was rewritten to.
+///
+/// Read by `registry_public_base`, so a generated URL stays under the prefix
+/// the client sends its credential to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NexusRoutedRegistry {
+    pub name: String,
+    pub registry: String,
+}
+
+/// The Nexus name this request came in under, when it was rewritten for
+/// `registry`.
+pub fn nexus_name_for(req: &HttpRequest, registry: &str) -> Option<String> {
+    req.extensions()
+        .get::<NexusRoutedRegistry>()
+        .filter(|r| r.registry == registry)
+        .map(|r| r.name.clone())
+}
+
 /// The registry this request was host-routed to, if any.
 pub fn host_routed_registry(req: &HttpRequest) -> Option<String> {
     req.extensions()
@@ -193,7 +214,7 @@ where
         // lookup entirely and leave the request byte-identical to what it was
         // before this RFC.
         let wire = self.map.wire();
-        if self.map.is_empty() && wire.is_none() {
+        if self.map.is_empty() && wire.is_none() && self.map.nexus_is_empty() {
             return Box::pin(async move { Ok(service.call(req).await?.map_into_left_body()) });
         }
 
@@ -217,9 +238,21 @@ where
                 req.extensions_mut().insert(HostRoutedRegistry(registry));
             }
             None => {
+                // RFC 0059: `/repository/<name>/` is a main-host ingress too,
+                // rewritten before the opt-out check so that check runs on
+                // its output.
+                let nexus = match nexus_request(&mut req, &self.map) {
+                    Ok(nexus) => nexus,
+                    Err((status, message)) => {
+                        let response = json_answer(status, message);
+                        return Box::pin(async move {
+                            Ok(req.into_response(response).map_into_right_body())
+                        });
+                    }
+                };
                 // RFC 0045: the wire is a main-host ingress, rewritten before
                 // the opt-out check below so that check runs on its output.
-                let wired = wire.as_deref().and_then(|w| {
+                let wired = wire.as_deref().filter(|_| !nexus).and_then(|w| {
                     wire_request(&mut req, w, &host).map(|from| (w.registry.clone(), from))
                 });
                 if let Some((wire_registry, from_host)) = wired {
@@ -278,6 +311,77 @@ where
 
         Box::pin(async move { Ok(service.call(req).await?.map_into_left_body()) })
     }
+}
+
+fn json_answer(status: actix_web::http::StatusCode, message: &str) -> HttpResponse {
+    let body = serde_json::json!({
+        "error": status.canonical_reason().unwrap_or("Error"),
+        "message": message,
+    });
+    HttpResponse::build(status).json(body)
+}
+
+/// Whether one raw path segment is `.` or `..`, spelled plainly or
+/// percent-encoded.
+fn is_dot_segment(segment: &str) -> bool {
+    let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+    decoded == "." || decoded == ".."
+}
+
+/// Rewrite a main-host `/repository/<name>/<rest>` to the registry that
+/// declares `<name>` (RFC 0059 §4.2).
+///
+/// `Ok(true)` when rewritten, `Ok(false)` when the path is not under
+/// `/repository/` or no Nexus name is served. Everything else under
+/// `/repository/` is answered here, never passed through: an unknown name and
+/// a path the format's layout does not serve are `404`, a dot segment or a
+/// URI that does not rebuild is `400`.
+fn nexus_request(
+    req: &mut ServiceRequest,
+    map: &RegistryHostMap,
+) -> Result<bool, (actix_web::http::StatusCode, &'static str)> {
+    use actix_web::http::StatusCode;
+    use batlehub_core::services::nexus_layout::nexus_layout;
+
+    if map.nexus_is_empty() {
+        return Ok(false);
+    }
+    // The raw path, so `@scope%2fpkg` stays one segment.
+    let Some(tail) = req.uri().path().strip_prefix("/repository/") else {
+        return Ok(false);
+    };
+    let (name, rest) = tail.split_once('/').unwrap_or((tail, ""));
+    let Some(route) = map.nexus_route(name) else {
+        return Err((StatusCode::NOT_FOUND, "unknown Nexus repository"));
+    };
+    if rest.split('/').any(is_dot_segment) {
+        return Err((StatusCode::BAD_REQUEST, "malformed request URI"));
+    }
+    let Some(layout) = nexus_layout(route.kind) else {
+        return Err((StatusCode::NOT_FOUND, "unknown Nexus repository"));
+    };
+    let Some(native) = layout.native_path(rest) else {
+        let message = layout
+            .unmatched_hint
+            .unwrap_or("this path is not served for this Nexus repository");
+        return Err((StatusCode::NOT_FOUND, message));
+    };
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let name = name.to_owned();
+    if !is_routable_registry_name(&route.registry)
+        || !set_path_and_query(req, &format!("/proxy/{}/{native}{query}", route.registry))
+    {
+        return Err((StatusCode::BAD_REQUEST, "malformed request URI"));
+    }
+    req.extensions_mut().insert(NexusRoutedRegistry {
+        name,
+        registry: route.registry,
+    });
+    Ok(true)
 }
 
 /// Apply the mise wire to a main-host request under its `_wire/` path.
@@ -636,5 +740,133 @@ mod tests {
             routed_path("/api/v1/registries", "hub.example.com").await,
             "/api/v1/registries"
         );
+    }
+
+    // ── Nexus names (RFC 0059) ────────────────────────────────────────────────
+
+    fn nexus_map() -> RegistryHostMap {
+        use batlehub_core::entities::RegistryKind;
+        let route = |registry: &str, kind| crate::NexusRoute {
+            registry: registry.to_owned(),
+            kind,
+        };
+        RegistryHostMap::default().with_nexus(HashMap::from([
+            ("npm-group".to_owned(), route("npm1", RegistryKind::Npm)),
+            ("maven-public".to_owned(), route("mvn", RegistryKind::Maven)),
+            (
+                "nuget-hosted".to_owned(),
+                route("nuget1", RegistryKind::Nuget),
+            ),
+        ]))
+    }
+
+    async fn nexus_call(uri: &str) -> (StatusCode, String, String) {
+        let app = test::init_service(
+            App::new()
+                .wrap(HostRoutingMiddlewareFactory::new(
+                    nexus_map(),
+                    ProxyTrust::legacy_permissive(),
+                ))
+                .default_service(web::to(|req: HttpRequest| async move {
+                    let name = nexus_name_for(&req, "npm1")
+                        .or_else(|| nexus_name_for(&req, "mvn"))
+                        .unwrap_or_default();
+                    HttpResponse::Ok()
+                        .insert_header(("x-nexus-name", name))
+                        .body(
+                            req.uri()
+                                .path_and_query()
+                                .map(|pq| pq.as_str().to_owned())
+                                .unwrap_or_default(),
+                        )
+                })),
+        )
+        .await;
+        let req = TestRequest::get()
+            .uri(uri)
+            .insert_header(("host", "hub.example.com"))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status();
+        let name = resp
+            .headers()
+            .get("x-nexus-name")
+            .map(|v| v.to_str().unwrap_or_default().to_owned())
+            .unwrap_or_default();
+        let body = test::read_body(resp).await;
+        (
+            status,
+            String::from_utf8(body.to_vec()).expect("utf-8"),
+            name,
+        )
+    }
+
+    #[actix_web::test]
+    async fn a_nexus_path_is_rewritten_by_its_format_and_keeps_its_query() {
+        let (status, path, name) =
+            nexus_call("/repository/maven-public/org/acme/x/1.0/x-1.0.pom").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(path, "/proxy/mvn/maven2/org/acme/x/1.0/x-1.0.pom");
+        assert_eq!(name, "maven-public");
+
+        let (_, path, _) = nexus_call("/repository/npm-group/@scope%2fpkg?write=true").await;
+        assert_eq!(path, "/proxy/npm1/@scope%2fpkg?write=true");
+
+        let (_, path, _) = nexus_call("/repository/nuget-hosted/index.json").await;
+        assert_eq!(path, "/proxy/nuget1/nuget/v3/index.json");
+    }
+
+    #[actix_web::test]
+    async fn an_unknown_nexus_name_is_404_never_a_passthrough() {
+        let (status, _, _) = nexus_call("/repository/npm-hosted/lodash").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Matched exactly: Nexus names are case-sensitive.
+        let (status, _, _) = nexus_call("/repository/NPM-group/lodash").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[actix_web::test]
+    async fn a_dot_segment_under_a_nexus_name_is_400() {
+        for uri in [
+            "/repository/npm-group/../../api/v1/admin",
+            "/repository/npm-group/%2e%2e/api",
+            "/repository/maven-public/org/./x",
+        ] {
+            let (status, _, _) = nexus_call(uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn a_nuget_v2_path_is_404_with_the_v3_hint() {
+        let (status, body, _) = nexus_call("/repository/nuget-hosted/FindPackagesById()").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("index.json"), "{body}");
+    }
+
+    #[actix_web::test]
+    async fn without_nexus_names_repository_is_an_ordinary_path() {
+        assert_eq!(
+            routed_path("/repository/npm-group/lodash", "hub.example.com").await,
+            "/repository/npm-group/lodash"
+        );
+    }
+
+    #[actix_web::test]
+    async fn nexus_paths_are_not_reserved_on_a_registry_host() {
+        let map = map().with_nexus(HashMap::from([(
+            "npm-group".to_owned(),
+            crate::NexusRoute {
+                registry: "npm1".to_owned(),
+                kind: batlehub_core::entities::RegistryKind::Npm,
+            },
+        )]));
+        let app = echo_app(map, ProxyTrust::legacy_permissive()).await;
+        let req = TestRequest::get()
+            .uri("/repository/npm-group/lodash")
+            .insert_header(("host", "npm.acme.io"))
+            .to_request();
+        let body = test::call_and_read_body(&app, req).await;
+        assert_eq!(body, "/proxy/npm1/repository/npm-group/lodash");
     }
 }

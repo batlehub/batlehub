@@ -6,8 +6,8 @@
 //! (§5.4).
 
 use super::{
-    get, newest_first, web, AdminService, AppError, Arc, AuthIdentity, Deserialize, IntoParams,
-    Responder, Serialize, ToSchema,
+    get, web, AdminService, AppError, Arc, AuthIdentity, Deserialize, IntoParams, Responder,
+    Serialize, ToSchema,
 };
 use batlehub_config::schema::RegistryMode;
 use batlehub_core::{
@@ -591,6 +591,8 @@ async fn derived_readme(
     if published_locally {
         return None;
     }
+    // The newest README is the format's newest version (RFC 0059 §4.5).
+    let scheme = local_svc.version_scheme(registry).await;
 
     let outcome = proxy_svc
         .upstream_detail(registry, name, &identity.0)
@@ -628,7 +630,8 @@ async fn derived_readme(
             .readmes
             .iter()
             .max_by(|(a, _), (b, _)| {
-                newest_first(a, b)
+                scheme
+                    .newest_first(a, b)
                     .reverse()
                     .then_with(|| a.as_str().cmp(b.as_str()))
             })

@@ -1,6 +1,7 @@
 pub mod air_gap;
 pub mod auth;
 pub mod back_office;
+pub mod compat;
 pub mod flags;
 pub mod front_office;
 pub mod healthz;

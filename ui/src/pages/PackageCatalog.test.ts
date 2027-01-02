@@ -570,6 +570,41 @@ describe("PackageCatalog browsing", () => {
     expect(explorePackagesMock).toHaveBeenCalledTimes(before);
   });
 
+  // RFC 0059 §4.5: a group narrows the listing, is part of the cache key, and
+  // lives in the address bar like every other filter on this page.
+  it("sends the group typed into its field, and writes it to the address bar", async () => {
+    vi.useFakeTimers();
+    routeState.query = {};
+    const wrapper = await mountPage();
+
+    await wrapper.find("#catalog-group").setValue("acme");
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+
+    expect(explorePackagesMock).toHaveBeenLastCalledWith({
+      query: {
+        page: 0,
+        sort: "fetched",
+        registry: undefined,
+        q: undefined,
+        in: "name",
+        group: "acme",
+      },
+    });
+    expect(replaceMock).toHaveBeenLastCalledWith({ path: "/packages", query: { group: "acme" } });
+    vi.useRealTimers();
+  });
+
+  it("starts from the group in the address bar", async () => {
+    routeState.query = { group: "org.acme" };
+    await mountPage();
+
+    expect(explorePackagesMock).toHaveBeenCalledWith({
+      query: expect.objectContaining({ group: "org.acme" }),
+    });
+    routeState.query = {};
+  });
+
   it("scopes the query to the registry the facet selected, and back again", async () => {
     const wrapper = await mountPage();
 

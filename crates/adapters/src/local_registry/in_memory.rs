@@ -99,13 +99,18 @@ impl InMemoryLocalRegistry {
 
     /// [`LocalRegistryBackend::publish`]; under `monotonic`, refused first by
     /// the versions the package has, the pending ones included.
-    async fn reserve(&self, pkg: PublishedPackage, monotonic: bool) -> Result<(), CoreError> {
+    async fn reserve(
+        &self,
+        pkg: PublishedPackage,
+        monotonic: Option<batlehub_core::services::version_order::VersionScheme>,
+    ) -> Result<(), CoreError> {
         let mut map = self.inner.write().await;
         let versions = map
             .entry(self.pkg_key(&pkg.registry, &pkg.name))
             .or_default();
-        if monotonic {
+        if let Some(scheme) = monotonic {
             if let Some(refusal) = batlehub_core::services::version_order::monotonic_refusal(
+                scheme,
                 &pkg.name,
                 &pkg.version,
                 versions
@@ -214,13 +219,17 @@ impl LocalRegistryBackend for InMemoryLocalRegistry {
     /// Silently overwrites a stale *pending* row (crash recovery for callers
     /// that retry after a partial failure).
     async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
-        self.reserve(pkg, false).await
+        self.reserve(pkg, None).await
     }
 
     /// The check and the insert under one write lock, as Postgres's advisory
     /// lock does.
-    async fn publish_monotonic(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
-        self.reserve(pkg, true).await
+    async fn publish_monotonic(
+        &self,
+        pkg: PublishedPackage,
+        scheme: batlehub_core::services::version_order::VersionScheme,
+    ) -> Result<(), CoreError> {
+        self.reserve(pkg, Some(scheme)).await
     }
 
     async fn commit_reservation(
@@ -775,12 +784,18 @@ mod tests {
     async fn a_monotonic_reservation_counts_the_versions_still_in_flight() {
         let store = InMemoryLocalRegistry::new();
         store
-            .publish_monotonic(pkg("reg", "foo", "2.0.0"))
+            .publish_monotonic(
+                pkg("reg", "foo", "2.0.0"),
+                batlehub_core::services::version_order::VersionScheme::Generic,
+            )
             .await
             .unwrap();
 
         let err = store
-            .publish_monotonic(pkg("reg", "foo", "1.5.0"))
+            .publish_monotonic(
+                pkg("reg", "foo", "1.5.0"),
+                batlehub_core::services::version_order::VersionScheme::Generic,
+            )
             .await
             .unwrap_err();
 

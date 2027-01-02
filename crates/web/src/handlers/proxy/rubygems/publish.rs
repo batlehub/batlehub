@@ -63,6 +63,31 @@ pub async fn gem_publish(
     mode_map: web::Data<RegistryModeMap>,
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
+    publish_gem_publish(
+        req,
+        path,
+        payload,
+        identity,
+        local_svc,
+        map,
+        mode_map,
+        notification_svc,
+    )
+    .await
+}
+
+/// [`gem_publish`]'s body, callable from another route (the Nexus upload, RFC 0059 §4.3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn publish_gem_publish(
+    req: HttpRequest,
+    path: web::Path<String>,
+    payload: PublishBody,
+    identity: AuthIdentity,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+    notification_svc: web::Data<Option<Arc<NotificationService>>>,
+) -> Result<impl Responder, AppError> {
     let registry = path.into_inner();
     require_registry_type(
         &registry,

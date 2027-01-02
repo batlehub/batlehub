@@ -497,12 +497,18 @@ async fn a_pending_monotonic_reservation_refuses_a_lower_version() {
     let Some(url) = db_url() else { return };
     let t = make_registry(&url).await;
     t.reg
-        .publish_monotonic(pkg(&t.registry, "m", "2.0.0"))
+        .publish_monotonic(
+            pkg(&t.registry, "m", "2.0.0"),
+            batlehub_core::services::version_order::VersionScheme::Generic,
+        )
         .await
         .unwrap();
     let err = t
         .reg
-        .publish_monotonic(pkg(&t.registry, "m", "1.5.0"))
+        .publish_monotonic(
+            pkg(&t.registry, "m", "1.5.0"),
+            batlehub_core::services::version_order::VersionScheme::Generic,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, CoreError::Conflict(ref m) if m.contains("monotonic")));

@@ -166,6 +166,7 @@ impl Fixture {
                 registries: vec![],
                 name_contains: None,
                 name_in: vec![],
+                group_prefixes: None,
                 sort_by: ExploreSortBy::Name,
                 limit: 100,
                 offset: 0,

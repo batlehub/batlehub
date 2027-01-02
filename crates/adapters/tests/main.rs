@@ -15,6 +15,7 @@ mod pg_audit_lifecycle;
 mod pg_audit_unknown_action;
 mod pg_cache;
 mod pg_cluster_state;
+mod pg_explore_group;
 mod pg_explore_resolution;
 mod pg_explore_visibility;
 mod pg_fill_leases;

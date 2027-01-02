@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/migrate-from-nexus.md
-sourceHash: 484f35d2aea1fd83
+sourceHash: a1e35021222743cc
 ---
 
 # Migrer depuis Nexus Repository
@@ -135,41 +135,45 @@ mode = "local"
 
 ### Recopier l'historique
 
-Listez les assets du dépôt hébergé avec l'API components de Nexus (elle pagine
-par `continuationToken`) :
+`batlehub-cli import nexus` recopie un dépôt Nexus hébergé dans un registre
+`local` ou `hybrid`, en votre nom :
 
 ```bash
-repo=npm-hosted token=""
-while :; do
-  page=$(curl -su batlehub-reader \
-    "https://nexus.example.com/service/rest/v1/components?repository=$repo${token:+&continuationToken=$token}")
-  jq -r '.items[].assets[].downloadUrl' <<<"$page"
-  token=$(jq -r '.continuationToken // empty' <<<"$page")
-  [ -z "$token" ] && break
-done > assets.txt
+export NEXUS_PASSWORD=…        # lu par le CLI seul, jamais envoyé à BatleHub
+batlehub-cli import nexus --from https://nexus.example.com \
+  --repository npm-hosted --nexus-user batlehub-reader --registry npm-internal
 ```
 
-Téléchargez-les (`wget --user batlehub-reader --ask-password -i assets.txt`),
-puis publiez chaque fichier avec le client de l'écosystème, comme n'importe
-quelle nouvelle version :
+La commande parcourt le dépôt avec l'API components de Nexus. Elle télécharge
+chaque asset avec l'identifiant Nexus, le vérifie contre le `sha256` (ou le
+`sha1`) que Nexus annonce, puis le publie par la route de publication ordinaire
+du registre avec votre jeton BatleHub. Le mot de passe vient de
+`NEXUS_PASSWORD`, ou à défaut de l'entrée `~/.netrc` de l'hôte Nexus. Il n'est
+envoyé qu'à l'origine de `--from`, et une redirection ailleurs (vers un
+stockage de blobs) est suivie sans lui. Les dépôts Maven, npm, PyPI, NuGet et
+RubyGems peuvent être recopiés.
 
-| Type | Republier avec |
-|------|----------------|
-| `maven` | `mvn deploy:deploy-file -Dfile=<jar> -DpomFile=<pom> -Durl=https://batlehub.example.com/proxy/<registry>/maven2/ -DrepositoryId=<server-id>` |
-| `npm` | `npm publish <package>-<version>.tgz` |
-| `pypi` | `twine upload --repository-url https://batlehub.example.com/proxy/<registry>/legacy/ <files>` |
-| `nuget` | `dotnet nuget push <file>.nupkg --source <source>` |
-| `rubygems` | `gem push <file>.gem --host https://batlehub.example.com/proxy/<registry>` |
+```
+$ batlehub-cli import nexus --from https://nexus.example.com --repository npm-hosted --registry npm-internal --nexus-user batlehub-reader
+Nexus import of npm-hosted into npm-internal: imported 412, skipped 0, errors 1
+  @acme/ui@2.0.0-beta.1  @acme/ui/-/ui-2.0.0-beta.1.tgz: sha256 mismatch (…)
+```
 
-Chaque page de registre donne la configuration exacte du client sous
-*Publication*. Chaque republication est une publication ordinaire : quotas,
-propriété et analyses s'appliquent.
+- **Relancez-la pour le delta.** Une version que le registre détient déjà est
+  comptée `skipped` : relancer l'import juste avant la bascule recopie ce qui a
+  été publié entre-temps. Planifiez-la avec votre propre cron ou job de CI.
+- **Les versions passent de la plus basse à la plus haute**, dans l'ordre de
+  version propre à chaque format, si bien qu'un registre avec
+  `versioning.monotonic = true` accepte tout l'historique. Une version plus
+  basse qu'une version déjà détenue reste refusée, et apparaît comme un échec.
+- **Reprenez avec `--since`.** Une version en échec affiche le
+  `continuationToken` de sa page, et une exécution interrompue affiche celui où
+  elle s'est arrêtée. `--since <jeton>` reprend la liste à cet endroit.
+  `--dry-run` liste ce qui serait recopié, et `--json` affiche le rapport en
+  JSON.
 
-::: warning Désactivez `monotonic` pendant la copie
-Un historique se publie du plus ancien au plus récent ; un espace de noms avec
-`versioning.monotonic = true` le refuse. Réactivez-le ensuite — voir
-[Immuabilité et ordre](/fr/guide/access-control#versioning).
-:::
+Chaque copie est une publication ordinaire : quotas, propriété, analyses et
+signature s'appliquent, et la piste d'audit vous enregistre comme éditeur.
 
 ### Basculer
 
@@ -198,6 +202,101 @@ correspond à son contenu :
   et un repli public ».
 
 ## 4. Migrer les clients
+
+### Garder les URL Nexus {#nexus-urls}
+
+Pour chaque format du tableau ci-dessous, BatleHub sait répondre aux URL que
+les clients portent déjà : seul l'hôte change, ou rien du tout si le nom DNS de
+Nexus passe à BatleHub. Activez la couche et donnez à chaque registre les noms
+de dépôts Nexus qu'il remplace :
+
+```toml
+[compat.nexus]
+enabled = true          # /repository/ sur l'hôte principal appartient désormais à cette couche
+
+[[registries]]
+type = "npm"
+name = "npm-internal"
+mode = "hybrid"
+upstreams = ["https://registry.npmjs.org"]
+
+[registries.compat]
+nexus = ["npm-group", "npm-hosted"]
+```
+
+`https://nexus.example.com/repository/npm-group/` atteint alors `npm-internal`
+avec les mêmes droits, limites de débit et journal d'audit que son URL
+`/proxy/npm-internal/`. Les packuments, pages simple et index de service NuGet
+qu'il sert annoncent des URL sous `/repository/npm-group/`, si bien qu'un
+identifiant limité à ce préfixe continue d'être envoyé. Un dépôt hébergé Nexus
+et son groupe deviennent en général un seul registre, d'où la liste `nexus`.
+
+| Type | URL Nexus conservée | Remarques |
+|------|---------------------|-----------|
+| `maven` | `…/repository/maven-public/` | `mvn deploy` vers `…/repository/maven-releases/` |
+| `npm` | `…/repository/npm-group/` | `npm publish` vers le nom hébergé |
+| `pypi` | `…/repository/pypi-group/simple` | `twine upload` vers `…/repository/pypi-hosted/` |
+| `nuget` | `…/repository/nuget-group/index.json` | `dotnet nuget push` vers `…/repository/nuget-hosted/` ; les URL NuGet v2 sont refusées avec un renvoi vers `index.json` |
+| `rubygems` | `…/repository/rubygems-group/` | |
+| `goproxy` | `GOPROXY=…/repository/go-proxy/` | |
+| `deb` | `deb …/repository/apt-proxy noble main` | |
+| `rpm` | `baseurl=…/repository/yum-proxy/` | |
+| `conda` | `…/repository/conda-proxy/main` | le segment du canal est retiré : un registre conda est un seul canal |
+| `cargo` | `sparse+…/repository/cargo-proxy/` | |
+| `composer` | `…/repository/composer-proxy` | |
+| `generic` | `…/repository/raw-proxy/<chemin>` | un proxy `raw` Nexus ; `raw` hébergé n'est pas servi |
+
+Un nom est comparé exactement, comme le fait Nexus, et appartient à un seul
+registre. Les URL Nexus ne sont servies que sur l'hôte principal, jamais sur un
+hôte de registre. Un registre en `path_routing = false` ne peut pas déclarer de
+nom Nexus, pas plus qu'un format absent du tableau : migrez ces clients comme
+ci-dessous.
+
+### Garder les appels REST Nexus {#nexus-rest}
+
+Avec le même `[compat.nexus]`, l'API REST de Nexus répond sur l'hôte
+principal, pour les dépôts qui déclarent un nom Nexus :
+
+| Appel | Réponse |
+| --- | --- |
+| `GET /service/rest/v1/status`, `/status/writable` | `200` ; `writable` répond `503` tant que la base ne répond pas |
+| `GET /service/rest/v1/repositories`, `/repositories/<nom>` | les noms Nexus que l'appelant peut parcourir, avec leur format et leur type (`hosted`, `proxy`, `group` pour un registre `local`, `proxy`, `hybrid`) |
+| `GET /service/rest/v1/components?repository=<nom>`, `/assets?repository=<nom>`, et chacun par id | les versions publiées ici, cent par page |
+| `GET /service/rest/v1/search`, `/search/assets` | les mêmes, filtrées par `group`, `name`, `version` (avec `*`), `maven.*` et `q`, triées par `sort` |
+| `GET /service/rest/v1/search/assets/download` | une `302` vers l'unique fichier trouvé ; `400` si plusieurs correspondent sans `sort` pour dire lequel passe en premier |
+| `POST /service/rest/v1/components?repository=<nom>` | un envoi, avec les champs de formulaire de Nexus (`maven2.*`, `npm.asset`, `pypi.asset`, `nuget.asset`, `rubygems.asset`), publié comme le publierait le client du format ; `204` |
+| `DELETE /service/rest/v1/components/<id>` | la version supprimée, avec ses fichiers ; `204` |
+
+L'appel habituel « récupérer la dernière version » continue donc de fonctionner :
+
+```bash
+curl -fL -H "Authorization: Bearer $TOKEN" \
+  "https://batlehub.example.com/service/rest/v1/search/assets/download?repository=maven-releases&maven.groupId=org.acme&maven.artifactId=app&maven.extension=jar&sort=version"
+```
+
+Un composant est une version publiée sur BatleHub : un registre proxy n'en liste
+donc aucun, pas plus que `deb` et `rpm`. Chaque réponse ne contient que ce que
+l'appelant peut lire, exactement comme les listings natifs ; un dépôt que
+l'appelant ne peut pas parcourir répond `404`. Les empreintes sont le `sha256`
+enregistré par BatleHub, jamais MD5, et une version Maven liste son POM et son
+fichier empaqueté, ce dernier sans empreinte.
+
+Un envoi passe par les mêmes contrôles qu'une publication depuis le client du
+format : l'appelant doit avoir `releases:publish`, et le dépôt doit être
+`local` ou `hybrid`. Un envoi Maven prend ses coordonnées dans
+`maven2.groupId`, `maven2.artifactId` et `maven2.version`, ou à défaut dans le
+POM joint. BatleHub écrit un POM minimal si aucun n'est envoyé ou si
+`maven2.generate-pom=true`. Un envoi PyPI prend son nom et sa version dans le
+nom du fichier. Une suppression demande `releases:delete` :
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -F maven2.groupId=org.acme -F maven2.artifactId=app -F maven2.version=1.4.0 \
+  -F maven2.asset1=@app-1.4.0.jar -F maven2.asset1.extension=jar \
+  "https://batlehub.example.com/service/rest/v1/components?repository=maven-releases"
+```
+
+### Passer aux URL natives
 
 Remplacez l'URL et l'identifiant Nexus dans la configuration de chaque client.
 La forme de l'URL par type est sur les [pages de registre](/fr/registries/) ;

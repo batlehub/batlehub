@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 
 use crate::entities::RegistryKind;
 use crate::ports::{ArtifactCacheMeta, CacheStore, DocumentKind, VersionDocument};
-use crate::services::version_order::{is_prerelease, newest_first};
+use crate::services::version_order::{is_prerelease, newest_first, VersionScheme};
 
 /// One artifact this instance holds for a package, with what its `meta:`
 /// entry says about it. A version with several files (a wheel and an
@@ -938,7 +938,7 @@ fn pypi_simple_json(name: &str, held: &[HeldVersion], base: &str) -> Value {
             versions.push(&h.version);
         }
     }
-    versions.sort_by(|a, b| newest_first(b, a));
+    versions.sort_by(|a, b| VersionScheme::Pep440.newest_first(b, a));
     json!({
         "meta": { "api-version": "1.1" },
         "name": name,
@@ -1040,13 +1040,17 @@ fn highest_with_artifact<'a>(held: &'a [HeldVersion], artifact: &str) -> Option<
 
 /// Distinct held versions, oldest first, optionally only those with an
 /// artifact the predicate accepts.
-fn versions_ascending(held: &[HeldVersion], accept: impl Fn(&HeldVersion) -> bool) -> Vec<String> {
+fn versions_ascending(
+    held: &[HeldVersion],
+    scheme: VersionScheme,
+    accept: impl Fn(&HeldVersion) -> bool,
+) -> Vec<String> {
     let mut v: Vec<String> = held
         .iter()
         .filter(|h| accept(h))
         .map(|h| h.version.clone())
         .collect();
-    v.sort_by(|a, b| newest_first(b, a));
+    v.sort_by(|a, b| scheme.newest_first(b, a));
     v.dedup();
     v
 }
@@ -1121,7 +1125,9 @@ fn cargo_sparse_index(name: &str, held: &[HeldVersion]) -> Option<String> {
 
 /// `@v/list`: the versions whose module zip is held, one per line.
 fn go_list(held: &[HeldVersion]) -> Option<String> {
-    let versions = versions_ascending(held, |h| h.artifact.as_deref() == Some("zip"));
+    let versions = versions_ascending(held, VersionScheme::Generic, |h| {
+        h.artifact.as_deref() == Some("zip")
+    });
     if versions.is_empty() {
         return None;
     }
@@ -1148,7 +1154,7 @@ fn go_info(zip: &HeldVersion, held: &[HeldVersion]) -> Value {
 /// the highest, `release` the highest that is not a snapshot or pre-release.
 fn maven_metadata(name: &str, held: &[HeldVersion]) -> Option<String> {
     let (group, artifact) = name.split_once(':')?;
-    let versions = versions_ascending(held, |h| h.artifact.is_some());
+    let versions = versions_ascending(held, VersionScheme::Maven, |h| h.artifact.is_some());
     if versions.is_empty() {
         return None;
     }
@@ -1192,7 +1198,7 @@ fn xml_escape(s: &str) -> String {
 /// The flat index: `{"versions": [...]}` of the versions whose package is
 /// held, lowest first as nuget.org orders it.
 fn nuget_flat_index(held: &[HeldVersion]) -> Option<Value> {
-    let versions = versions_ascending(held, |h| {
+    let versions = versions_ascending(held, VersionScheme::Generic, |h| {
         h.artifact.as_deref().is_some_and(|a| a.ends_with(".nupkg"))
     });
     if versions.is_empty() {
@@ -1429,7 +1435,7 @@ fn nodedist_index_json(held: &[HeldVersion]) -> Option<Value> {
 /// binary), as `versions/all` lists them: comma-separated.
 fn sdkman_held(name: &str, held: &[HeldVersion]) -> Vec<String> {
     let (_, platform) = name.split_once('/').unwrap_or((name, "UNIVERSAL"));
-    versions_ascending(held, |h| {
+    versions_ascending(held, VersionScheme::Generic, |h| {
         h.artifact.as_deref().is_some_and(|p| {
             p.eq_ignore_ascii_case(platform) || p.eq_ignore_ascii_case("universal")
         })
@@ -1458,7 +1464,7 @@ fn rubygems_info_lines(held: &[HeldVersion]) -> Vec<String> {
         .iter()
         .filter(|h| h.artifact.as_deref() == Some("gem") && h.extra.get("rubygems").is_some())
         .collect();
-    rows.sort_by(|a, b| newest_first(&b.version, &a.version));
+    rows.sort_by(|a, b| VersionScheme::RubyGems.newest_first(&b.version, &a.version));
     rows.iter()
         .map(|h| {
             let facts = &h.extra["rubygems"];
@@ -1560,7 +1566,7 @@ fn rubygems_versions_json(held: &[HeldVersion]) -> Option<Value> {
     if rows.is_empty() {
         return None;
     }
-    rows.sort_by(|a, b| newest_first(&a.version, &b.version));
+    rows.sort_by(|a, b| VersionScheme::RubyGems.newest_first(&a.version, &b.version));
     Some(Value::Array(
         rows.iter()
             .map(|h| {
@@ -1743,7 +1749,7 @@ fn terraform_platform(h: &HeldVersion) -> Option<(&str, &str)> {
 /// is not a version anyone can install, and is not listed.
 fn terraform_versions(name: &str, held: &[HeldVersion]) -> Option<Value> {
     if name.starts_with("modules/") {
-        let versions = versions_ascending(held, |h| h.artifact.is_none());
+        let versions = versions_ascending(held, VersionScheme::Generic, |h| h.artifact.is_none());
         if versions.is_empty() {
             return None;
         }

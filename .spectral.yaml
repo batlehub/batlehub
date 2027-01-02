@@ -167,3 +167,20 @@ overrides:
       - 'ui/openapi.json#/paths/~1proxy~1%7Bregistry%7D~1api~1%7Brt%7D~1%7Brepo%7D'
     rules:
       path-params: off
+  # Nexus REST (RFC 0059 §4.3). `continuationToken` is Nexus's page cursor, an
+  # opaque offset and no credential; its name is what every Nexus script sends.
+  - files:
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1assets'
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1components'
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1search'
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1search~1assets'
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1search~1assets~1download'
+    rules:
+      owasp:api2:2023-no-credentials-in-url: off
+  # Nexus's health checks, read by load balancers before any credential, as
+  # on Nexus itself; they say only whether the service and its database answer.
+  - files:
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1status'
+      - 'ui/openapi.json#/paths/~1service~1rest~1v1~1status~1writable'
+    rules:
+      owasp:api2:2023-read-restricted: off

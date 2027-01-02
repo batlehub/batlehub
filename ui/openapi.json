@@ -7332,6 +7332,18 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "Only packages of this group (RFC 0059 §4.5), as Nexus Repository names\nit: a Maven `groupId` (`org.acme`), an npm scope without its `@`\n(`acme`), a Composer vendor (`acme`). Matched exactly. A registry whose\nformat has no groups contributes no row, so a group asked of only those\nanswers an empty list rather than the whole catalogue.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -27512,6 +27524,943 @@
         ]
       }
     },
+    "/service/rest/v1/assets": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "The assets of a Nexus repository, a hundred at a time.",
+        "operationId": "nexus_assets",
+        "parameters": [
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "Nexus repository name.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "continuationToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of assets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAssetXo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/assets/{id}": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "One asset, by the id a listing gave.",
+        "operationId": "nexus_asset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Asset id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetXo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such asset, or not one the caller may read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/components": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "The components of a Nexus repository, a hundred at a time.",
+        "operationId": "nexus_components",
+        "parameters": [
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "Nexus repository name.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "continuationToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of components",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageComponentXo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Upload a component to a hosted Nexus repository.",
+        "description": "The form fields are Nexus's own: `maven2.groupId`, `maven2.artifactId`,\n`maven2.version`, `maven2.assetN` with `maven2.assetN.extension` and\n`.classifier`, `maven2.generate-pom`, `maven2.packaging`; `npm.asset`,\n`pypi.asset`, `nuget.asset` and `rubygems.asset` for the other formats.",
+        "operationId": "nexus_upload",
+        "parameters": [
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "The Nexus repository to upload to.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Nexus upload form",
+          "content": {
+            "multipart/form-data": {}
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Uploaded"
+          },
+          "400": {
+            "description": "A field the format needs is missing or malformed"
+          },
+          "404": {
+            "description": "No such repository, or one that is not hosted"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/components/{id}": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "One component, by the id a listing gave.",
+        "operationId": "nexus_component",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Component id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Component",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentXo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such component, or not one the caller may read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Delete a component: the version, with every file it holds.",
+        "operationId": "nexus_component_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Component id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "The caller may read the component but not delete it"
+          },
+          "404": {
+            "description": "No such component, or not one the caller may read"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/repositories": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "The Nexus repositories this caller may browse.",
+        "operationId": "nexus_repositories",
+        "responses": {
+          "200": {
+            "description": "Repositories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepositoryXo"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/repositories/{name}": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "One Nexus repository.",
+        "operationId": "nexus_repository",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Nexus repository name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryXo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository, or not one the caller may browse"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/search": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Components matching the query, across the repositories the caller may\nbrowse, fifty at a time.",
+        "operationId": "nexus_search",
+        "parameters": [
+          {
+            "name": "continuationToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`group`, `name`, `version` or `repository`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "description": "`asc` or `desc`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "A keyword, matched against group and name.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "`*` matches any run of characters, as in Nexus.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.groupId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.artifactId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.baseVersion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.extension",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.classifier",
+            "in": "query",
+            "description": "No asset here has a classifier, so any value matches nothing.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of components",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageComponentXo"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/search/assets": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Assets of the components matching the query, fifty at a time.",
+        "operationId": "nexus_search_assets",
+        "parameters": [
+          {
+            "name": "continuationToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`group`, `name`, `version` or `repository`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "description": "`asc` or `desc`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "A keyword, matched against group and name.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "`*` matches any run of characters, as in Nexus.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.groupId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.artifactId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.baseVersion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.extension",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.classifier",
+            "in": "query",
+            "description": "No asset here has a classifier, so any value matches nothing.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of assets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAssetXo"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/search/assets/download": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "A redirect to the one asset the query matches. More than one is a `400`\nunless `sort` says which comes first, as in Nexus.",
+        "operationId": "nexus_search_assets_download",
+        "parameters": [
+          {
+            "name": "continuationToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`group`, `name`, `version` or `repository`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "description": "`asc` or `desc`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "A keyword, matched against group and name.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "`*` matches any run of characters, as in Nexus.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.groupId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.artifactId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.baseVersion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.extension",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "maven.classifier",
+            "in": "query",
+            "description": "No asset here has a classifier, so any value matches nothing.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "The asset's `/repository/…` URL"
+          },
+          "400": {
+            "description": "More than one asset matches and no `sort` was given"
+          },
+          "404": {
+            "description": "No asset matches"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/service/rest/v1/status": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Nexus status: `200` while the Nexus compatibility layer is on.",
+        "operationId": "nexus_status",
+        "responses": {
+          "200": {
+            "description": "Available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/service/rest/v1/status/writable": {
+      "get": {
+        "tags": [
+          "nexus-compat"
+        ],
+        "summary": "Nexus writable status: `200` while the database answers, `503` otherwise.",
+        "operationId": "nexus_status_writable",
+        "responses": {
+          "200": {
+            "description": "Writable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database does not answer"
+          }
+        }
+      }
+    },
     "/v1/telemetry": {
       "post": {
         "tags": [
@@ -28196,6 +29145,119 @@
         "format": "binary",
         "description": "Raw artifact bytes — a tarball, wheel, `.crate`, `.nupkg`, `.gem`, `.vsix`,\npackage archive or signature — streamed from cache storage or from the\nconfigured upstream.\n\nThe `Content-Type` is the one the registry protocol calls for; the payload is\nnever parsed by this server on the read path.",
         "example": "<binary artifact>"
+      },
+      "AssetXo": {
+        "type": "object",
+        "required": [
+          "downloadUrl",
+          "path",
+          "id",
+          "repository",
+          "format",
+          "checksum",
+          "contentType",
+          "lastModified",
+          "blobCreated",
+          "blobUpdated"
+        ],
+        "properties": {
+          "blobCreated": {
+            "type": "string"
+          },
+          "blobUpdated": {
+            "type": "string"
+          },
+          "checksum": {
+            "type": "object",
+            "description": "`sha1`, `sha256` where this instance recorded them. MD5 is never\ncomputed for this.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "downloadUrl": {
+            "type": "string"
+          },
+          "fileSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastDownloaded": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastModified": {
+            "type": "string"
+          },
+          "lastVerified": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maven2": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Maven2Attributes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "npm": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NpmAttributes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "registryUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A proxy's upstream URL for the asset; always null here, as on a\nNexus hosted repository."
+          },
+          "repository": {
+            "type": "string"
+          },
+          "uploader": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uploaderIp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "AssignChannelRequest": {
         "type": "object",
@@ -29555,6 +30617,46 @@
             "format": "int64",
             "description": "Tombstones examined and left alone — inside the window, or already compacted.",
             "minimum": 0
+          }
+        }
+      },
+      "ComponentXo": {
+        "type": "object",
+        "required": [
+          "id",
+          "repository",
+          "format",
+          "name",
+          "version",
+          "assets"
+        ],
+        "properties": {
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetXo"
+            }
+          },
+          "format": {
+            "type": "string"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
           }
         }
       },
@@ -33356,6 +34458,34 @@
           }
         }
       },
+      "Maven2Attributes": {
+        "type": "object",
+        "required": [
+          "extension",
+          "baseVersion",
+          "groupId",
+          "artifactId",
+          "version"
+        ],
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          },
+          "baseVersion": {
+            "type": "string",
+            "description": "The version, or `X-SNAPSHOT` for a timestamped snapshot."
+          },
+          "extension": {
+            "type": "string"
+          },
+          "groupId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "MeResponse": {
         "type": "object",
         "required": [
@@ -34032,6 +35162,21 @@
               "null"
             ],
             "description": "When `None`, matches all registries."
+          }
+        }
+      },
+      "NpmAttributes": {
+        "type": "object",
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
           }
         }
       },
@@ -35012,6 +36157,54 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "PageAssetXo": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "continuationToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetXo"
+            }
+          }
+        }
+      },
+      "PageComponentXo": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "continuationToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComponentXo"
+            }
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many components the search matched, of those the caller may read;\n`search` only, as on Nexus.",
+            "minimum": 0
           }
         }
       },
@@ -36552,6 +37745,38 @@
           "reason": {
             "type": "string",
             "description": "Why the migration had set it aside."
+          }
+        }
+      },
+      "RepositoryXo": {
+        "type": "object",
+        "required": [
+          "name",
+          "format",
+          "type",
+          "url",
+          "online",
+          "attributes"
+        ],
+        "properties": {
+          "attributes": {
+            "type": "object"
+          },
+          "format": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "description": "`hosted`, `proxy` or `group`."
+          },
+          "url": {
+            "type": "string"
           }
         }
       },
@@ -39525,6 +40750,10 @@
     {
       "name": "explore",
       "description": "Package explorer — browse and search across registries"
+    },
+    {
+      "name": "nexus-compat",
+      "description": "Nexus Repository REST v1 (RFC 0059) — status, repositories, components, assets and search, component upload and delete, on the main host, answering only about registries that declare a Nexus name"
     },
     {
       "name": "orgs",
