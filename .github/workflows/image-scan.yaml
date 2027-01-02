@@ -90,6 +90,21 @@ jobs:
         run: |
           docker run --rm batlehub:scan --version
           docker run --rm --entrypoint batlehub-cli batlehub:scan --version
+      # TEMPORARY (RFC 0059, debian13 runtime): remove before merging #531.
+      # Any HTTP answer from github.com means the image's CA bundle verified the
+      # chain; the self-signed refusal shows verification is not a no-op.
+      - name: Outbound TLS from the image
+        run: |
+          cli() { docker run --rm --network host --entrypoint batlehub-cli batlehub:scan "$@" 2>&1 || true; }
+          out=$(cli --server https://github.com server health); echo "$out"
+          grep -q 'the server answered' <<<"$out"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" \
+            -days 1 -subj /CN=localhost 2>/dev/null
+          openssl s_server -accept 18443 -cert "$RUNNER_TEMP/c.pem" -key "$RUNNER_TEMP/k.pem" -www -quiet &
+          sleep 1
+          out=$(cli --server https://localhost:18443 server health); echo "$out"
+          kill %1
+          grep -q 'invalid peer certificate' <<<"$out"
       # Produce SARIF for the Security tab (does not fail the build).
       - name: Trivy scan (SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
