@@ -12,7 +12,8 @@ use batlehub_core::{
 
 use super::http_client::{
     cache_control, encode_path, ensure_same_origin, fetch_json_document, fetch_text_document,
-    new_http_client, percent_encode, to_registry_error, UpstreamHttpOptions,
+    new_http_client, no_redirect_client_pair, percent_encode, to_registry_error,
+    UpstreamHttpOptions,
 };
 
 /// crates.io (or compatible) registry client.
@@ -32,17 +33,25 @@ pub struct CargoRegistryClient {
     /// The index's `config.json` `dl` template, read once.
     dl_template: tokio::sync::OnceCell<String>,
     basic_auth: Option<(String, String)>,
+    /// The `.crate` download pair, redirects off: [`super::ssrf`] walks every
+    /// hop, credentialed only while it stays on the API or index origin. The
+    /// download host is named by `config.json`'s `dl`, which is upstream data.
+    dl_credentialed: reqwest::Client,
+    dl_plain: reqwest::Client,
 }
 
 impl CargoRegistryClient {
     pub fn new(base_url: impl Into<String>, opts: &UpstreamHttpOptions) -> Result<Self, CoreError> {
         let http = new_http_client(Some(10), opts)?;
+        let (dl_credentialed, dl_plain) = no_redirect_client_pair(opts)?;
         Ok(Self {
             http,
             base_url: base_url.into(),
             index_url: None,
             dl_template: tokio::sync::OnceCell::new(),
             basic_auth: opts.basic_auth.clone(),
+            dl_credentialed,
+            dl_plain,
         })
     }
 
@@ -355,26 +364,29 @@ impl RegistryClient for CargoRegistryClient {
 
 impl CargoRegistryClient {
     /// GET one `.crate`. Credentials go only to the API or index origin: the
-    /// download host is named by upstream data (`dl` or `dl_path`).
+    /// download host is named by upstream data (`dl` or `dl_path`), so an
+    /// off-origin host — `static.crates.io` for crates.io — is fetched with no
+    /// credential and refused when it resolves to a private address, on the
+    /// first request and every redirect. `self.http` was not enough: it only
+    /// left out the basic auth, and carries the bearer and `custom_header` as
+    /// default headers.
     async fn stream_crate(&self, url: &str) -> Result<FetchedArtifact, CoreError> {
         tracing::debug!(url = %url, "fetching cargo crate");
-        let own_origin = ensure_same_origin(url, &self.base_url).is_ok()
-            || self
-                .index_url
-                .as_deref()
-                .is_some_and(|i| ensure_same_origin(url, i).is_ok());
-        let request = if own_origin {
-            self.get(url)
-        } else {
-            self.http.get(url)
-        };
-
-        let response = request
-            .send()
-            .await
-            .map_err(to_registry_error)?
-            .error_for_status()
-            .map_err(to_registry_error)?;
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|e| CoreError::Registry(format!("invalid crate download URL '{url}': {e}")))?;
+        let trusted: Vec<String> = std::iter::once(self.base_url.clone())
+            .chain(self.index_url.clone())
+            .collect();
+        let response = super::ssrf::fetch_following_redirects_trusting(
+            &self.dl_credentialed,
+            &self.dl_plain,
+            &self.basic_auth,
+            &trusted,
+            parsed,
+        )
+        .await?
+        .error_for_status()
+        .map_err(to_registry_error)?;
 
         let cache_control = cache_control(&response);
 
@@ -663,6 +675,48 @@ mod tests {
         assert_eq!(meta.checksum.as_deref(), Some("bb"));
         assert!(meta.published_at.is_some());
         api.assert_async().await;
+    }
+
+    /// `config.json`'s `dl` is upstream data: a host it names off the API and
+    /// index origins gets no credential, and a private one gets no request at
+    /// all. Before, the bearer token rode along as a default header and
+    /// `http://169.254.169.254/...` was dialled.
+    #[tokio::test]
+    async fn an_off_origin_dl_gets_no_token_and_no_private_request() {
+        let mut server = mockito::Server::new_async().await;
+        let mut elsewhere = mockito::Server::new_async().await;
+        let _config = server
+            .mock("GET", "/index/config.json")
+            .with_body(format!(r#"{{"dl":"{}/dl"}}"#, elsewhere.url()))
+            .create_async()
+            .await;
+        let _index = server
+            .mock("GET", "/index/se/rd/serde")
+            .with_body(
+                r#"{"name":"serde","vers":"1.0.0","cksum":"aa","yanked":false,"pubtime":"2020-01-02T03:04:05Z"}"#,
+            )
+            .create_async()
+            .await;
+        let stolen = elsewhere
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let opts = UpstreamHttpOptions {
+            bearer_token: Some("registry-secret".to_owned()),
+            ..Default::default()
+        };
+        let client = CargoRegistryClient::new(server.url(), &opts)
+            .unwrap()
+            .with_index_url(format!("{}/index", server.url()));
+
+        let pkg = PackageId::new("crates", "serde", "1.0.0").with_artifact("dl");
+        let meta = client.resolve_metadata(&pkg).await.unwrap();
+        assert!(
+            client.fetch_artifact_resolved(&pkg, &meta).await.is_err(),
+            "a loopback download host is refused"
+        );
+        stolen.assert_async().await;
     }
 
     /// The whole upstream document, untyped: postmortem reads fields

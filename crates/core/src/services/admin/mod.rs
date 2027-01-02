@@ -243,6 +243,7 @@ impl AdminService {
     ) {
         self.repo
             .record_access(AccessEvent {
+                action_raw: None,
                 reason_code: None,
                 id: uuid::Uuid::new_v4(),
                 user_id: by_identity.user_id.clone(),

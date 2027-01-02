@@ -1851,6 +1851,18 @@ scanners = ["osv"]
                 |b| format!("{:?}", b.routing.registry_host_map.registry_for("npm.pkg.example")),
             ),
             (
+                "compat.nexus",
+                "",
+                "[compat.nexus]\nenabled = true\n[registries.compat]\nnexus = [\"npm-group\"]\n",
+                |b| format!("{:?}", b.routing.registry_host_map.nexus_route("npm-group")),
+            ),
+            (
+                "registries[*].compat",
+                "[compat.nexus]\nenabled = true\n",
+                "[compat.nexus]\nenabled = true\n[registries.compat]\nnexus = [\"npm-group\"]\n",
+                |b| format!("{:?}", b.routing.registry_host_map.nexus_route("npm-group")),
+            ),
+            (
                 "registries[*].path_routing",
                 "+hosts = [\"npm.pkg.example\"]\n",
                 "+hosts = [\"npm.pkg.example\"]\npath_routing = false\n",

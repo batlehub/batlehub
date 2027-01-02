@@ -34,6 +34,7 @@ async fn repo() -> Option<(PgPackageRepository, String)> {
 
 fn event(pkg: &PackageId, user: &str, result: AccessResult, at: DateTime<Utc>) -> AccessEvent {
     AccessEvent {
+        action_raw: None,
         reason_code: None,
         id: Uuid::new_v4(),
         user_id: Some(user.to_owned()),

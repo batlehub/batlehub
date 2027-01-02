@@ -1009,6 +1009,8 @@
     "registryCount": "{count} registries",
     "searchIn": "Search in",
     "searchInBoth": "Names and READMEs",
+    "group": "Group",
+    "groupPlaceholder": "Group (org.acme, a scope…)",
     "searchInName": "Names",
     "searchInReadme": "READMEs",
     "searchPackages": "Search packages…",

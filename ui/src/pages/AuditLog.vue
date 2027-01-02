@@ -418,7 +418,12 @@ async function purge() {
                   <span v-else class="text-muted-foreground">{{ t("auditLog.accountWide") }}</span>
                 </TableCell>
                 <TableCell class="text-xs">
-                  <CodeLabel :code="ev.action" :labels="AUDIT_ACTION_LABEL_KEYS" />
+                  <!-- An action this version does not know (a row a newer one wrote,
+                     RFC 0057 §13) is drawn by its stored text, unlabelled. -->
+                  <CodeLabel
+                    :code="ev.action === 'other' ? (ev.action_raw ?? ev.action) : ev.action"
+                    :labels="AUDIT_ACTION_LABEL_KEYS"
+                  />
                 </TableCell>
                 <!-- The reason in full, wrapping: it is the answer the row exists
                    to give, and a 220px ellipsis with a hover-only title hid it

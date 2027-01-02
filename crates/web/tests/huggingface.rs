@@ -1674,6 +1674,7 @@ async fn the_explorer_opens_on_mains_commit() {
                 .proxy_svc
                 .repo
                 .record_access(AccessEvent {
+                    action_raw: None,
                     reason_code: None,
                     id: uuid::Uuid::new_v4(),
                     user_id: Some("seed".to_owned()),

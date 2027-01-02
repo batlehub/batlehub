@@ -54,7 +54,75 @@ upgrade. An object reported `held` is removed with
 `batlehub-cli rpm-set-aside delete <id> -r <registry>`; the rpm registry page
 gives the remedy for each warning.
 
+**Do not skip this release on the way to the one that audits publishes
+(RFC 0057).** It reads an audit row whose action it does not know (one a newer
+version wrote) as `other`, with the stored text in `action_raw`, instead of
+failing the audit-log list, the export, sealing, retention and erasure for its
+whole range. That is what lets a later release add the `publish` action and
+still be rolled back to this one. A replica older than this one must not run
+beside that later release. `batlehub_audit_unknown_action_rows_total` counts
+the unknown rows read.
+
+**Actions OIDC `{ref_name}` renders a tag as `tag~<name>`.** It used to strip
+`refs/tags/` like `refs/heads/`, so a tag `main` received the group of the
+`main` branch. A grant written on a tag's group (`ci/v1.2.3`) now needs the
+new spelling (`ci/tag~v1.2.3`); branch groups do not change.
+
+### Security
+
+- **Helm: a chart could take over another chart's download.** A file name
+  reads more than one way (`redis` at `7-1.0.0` and `redis-7` at `1.0.0` are
+  both `redis-7-1.0.0.tgz`), the download served the shorter name first, and
+  helm checks no index digest on a pull. A publish whose file name is already
+  another chart's is now `409`, and a file name two held charts share is
+  served for neither.
+- **conda: the same take-over by file name.** `scikit` at `learn-1.3.0` spelled
+  `scikit-learn`'s file, and the download answered with the first package that
+  matched. A version or build containing `-` is refused at publish, as conda
+  itself does, and the file name is read back from the right.
+- **Go `.info`/`.mod`, npm version objects and the Terraform provider download
+  document were served on the listing grant.** A caller holding
+  `releases:list`, or `releases:read` on one version only (RFC 0017), read
+  them for every version, blocked ones included. They now pass the artifact's
+  own gates with `releases:read`.
+- **cargo: the registry credential went to the host `config.json` names.** The
+  `.crate` download carried the bearer token and `custom_header` to an
+  off-origin `dl` host, with no private-address check. Downloads now go
+  through the SSRF guard: credentials only on the API and index origins, every
+  other hop public and anonymous. A private registry whose download host is a
+  third host that wants the token no longer receives it.
+- **Actions OIDC: a tag earned the group of the branch it is named after.**
+  See the upgrade note above.
+
 ### Added
+
+- **`batlehub-cli import nexus`** (RFC 0059 phase 5): copies a Nexus hosted
+  Maven, npm, PyPI, NuGet or RubyGems repository into a registry, as the
+  caller, through the ordinary publish routes. Assets are checked against the
+  digest Nexus reports, versions go lowest first so `versioning.monotonic`
+  accepts a whole history, a re-run skips what is already there, and
+  `--since` resumes. The Nexus credential never reaches the server.
+
+- **Nexus REST API** (RFC 0059 phases 3–4): `/service/rest/v1/` answers
+  `status`, `repositories`, `components`, `assets`, `search`, `search/assets`
+  and `search/assets/download` for the registries that declare a Nexus name,
+  so a script that fetches "the latest jar" from Nexus keeps working. Components
+  are the locally published versions, filtered as the native listings are.
+  `POST /components` uploads a Maven, npm, PyPI, NuGet or RubyGems component
+  through that format's own publish path, and `DELETE /components/{id}`
+  deletes one.
+
+- **Nexus Repository URLs** (RFC 0059 phases 1–2): with `[compat.nexus]`
+  enabled, a registry answers the Nexus repository names it declares in
+  `[registries.compat] nexus`, so `…/repository/npm-group/` keeps working for
+  npm, Maven, pip/twine, NuGet, gem, go, apt, dnf, conda, cargo, Composer and
+  a `raw` proxy. The documents it serves advertise URLs under
+  the same prefix, so credentials scoped to it keep being sent. Main host only,
+  off by default.
+
+- **Filter the package catalogue by group** (RFC 0059 phase 0): a Maven
+  `groupId`, an npm scope or a Composer vendor, matched exactly, in the
+  console's **Group** field and as `GET /api/v1/explore/packages?group=`.
 
 - **rpm: remove a pair the epoch migration set aside** (TD-0011).
   `DELETE /api/v1/admin/registries/{registry}/rpm/set-aside/{id}` and
@@ -92,6 +160,17 @@ gives the remedy for each warning.
   [Hugging Face](docs/registries/huggingface.md).
 
 ### Changed
+
+- **Versions are ordered by each format's own rules** (RFC 0059 phase 0):
+  Maven's `ComparableVersion`, PEP 440, RubyGems, `dpkg` and `rpmvercmp`,
+  where one generic order was used before. This changes, for those five
+  formats, the console's version table and which version a package page opens
+  on, the synthesised Maven, PyPI and RubyGems listings, Maven's
+  `<latest>`/`<release>` after a block, retention's protected newest stable
+  version, and `versioning.monotonic`. `monotonic` now accepts versions the
+  generic order could not read and refused: a PyPI `1.0rc1` after `0.9` or
+  `1.0.post1` after `1.0`, a gem `1.0.a` after `0.9`, a Maven `1.0-sp1` after
+  `1.0`.
 
 - **rpm: the epoch has its own storage path segment** (RFC 0054).
   `(389, ds-base)` and the Fedora package `(0, 389-ds-base)` no longer share

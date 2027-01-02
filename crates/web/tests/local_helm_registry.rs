@@ -306,6 +306,42 @@ async fn publishing_twice_is_a_conflict_even_with_force() {
 }
 
 #[actix_web::test]
+async fn a_version_that_spells_another_charts_file_is_refused() {
+    let app = registry_app(REG, "helm", RegistryMode::Local).await;
+    let victim = chart_tgz("redis-7", "1.0.0");
+    let resp = call_service(&app, publish_raw(victim.clone(), "", Some(ADMIN_TOKEN))).await;
+    assert_eq!(resp.status(), 201);
+    let resp = call_service(
+        &app,
+        publish_raw(chart_tgz("redis", "7-1.0.0"), "", Some(ADMIN_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(
+        get_bytes(&app, &url("charts/redis-7-1.0.0.tgz")).await,
+        victim
+    );
+}
+
+#[actix_web::test]
+async fn a_chart_whose_file_another_version_already_spells_is_refused() {
+    let app = registry_app(REG, "helm", RegistryMode::Local).await;
+    let first = chart_tgz("redis", "7-1.0.0");
+    let resp = call_service(&app, publish_raw(first.clone(), "", Some(ADMIN_TOKEN))).await;
+    assert_eq!(resp.status(), 201);
+    let resp = call_service(
+        &app,
+        publish_raw(chart_tgz("redis-7", "1.0.0"), "", Some(ADMIN_TOKEN)),
+    )
+    .await;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(
+        get_bytes(&app, &url("charts/redis-7-1.0.0.tgz")).await,
+        first
+    );
+}
+
+#[actix_web::test]
 async fn an_anonymous_publish_is_refused() {
     let app = registry_app(REG, "helm", RegistryMode::Local).await;
     let resp = call_service(&app, publish_raw(chart_tgz("mine", "0.1.0"), "", None)).await;

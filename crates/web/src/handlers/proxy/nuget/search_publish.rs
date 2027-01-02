@@ -283,6 +283,31 @@ pub async fn nuget_autocomplete(
 pub async fn nuget_publish(
     req: HttpRequest,
     path: web::Path<String>,
+    multipart: Multipart,
+    identity: AuthIdentity,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+    notification_svc: web::Data<Option<Arc<NotificationService>>>,
+) -> Result<impl Responder, AppError> {
+    publish_nuget_publish(
+        req,
+        path,
+        multipart,
+        identity,
+        local_svc,
+        map,
+        mode_map,
+        notification_svc,
+    )
+    .await
+}
+
+/// [`nuget_publish`]'s body, callable from another route (the Nexus upload, RFC 0059 §4.3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn publish_nuget_publish(
+    req: HttpRequest,
+    path: web::Path<String>,
     mut multipart: Multipart,
     identity: AuthIdentity,
     local_svc: web::Data<Arc<LocalRegistryService>>,

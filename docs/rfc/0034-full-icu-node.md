@@ -2,7 +2,7 @@
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | In review                                                     |
+| Status      | Rejected                                                      |
 | Short       | full-ICU node                                                 |
 | Settles     | Why the fork's node carries the full ICU data, how it is shipped, and what would let the commit be dropped |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -12,6 +12,12 @@
 | Depends on  | RFC 0023 (the fork, its series, and the rule that every feature carries a document) — §15 question 7 asks to loosen this |
 | Touches     | `batleforc/che-code`: `build/dockerfiles/linux-libc-ubi9.Dockerfile`, `linux-libc-ubi8.Dockerfile`, `linux-musl.Dockerfile`, `BATLEHUB.md`, `.github/workflows/bh-image.yml`, `.github/scripts/bh-smoke.sh` (and, per §15 question 8, the assembly's entrypoint); here: `devfile.yaml`, `docs/contributing/testing.md`; `cde.batleforc.fr` (the `markdownlint` pin) |
 | Risk        | low — §7 and §8 (a checksum-pinned data file in the editor image; no new surface, no secret, no personal data) |
+
+> **Rejected (2026-12-27).** This does not need an RFC (§15 q7): the crash
+> is fixed by exporting `NODE_ICU_DATA` on the unmodified image, and the
+> durable fix is an upstream che-code pull request that ships the ICU data
+> inside each assembly (§15 q8). With RFC 0023 closed there is no fork to
+> carry a `[bh:node-icu]` commit.
 
 ---
 

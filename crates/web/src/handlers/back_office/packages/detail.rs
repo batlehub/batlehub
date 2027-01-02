@@ -309,8 +309,8 @@ pub async fn package_detail(
     let recent_events = events
         .into_iter()
         .map(|e| {
+            let action = e.action_text().to_owned();
             let (outcome, deny_reason) = event_outcome(e.result);
-            let action = e.action.as_str();
             // `event_filter` above always sets `registry`/`package_name`, so any
             // event matching it has a package coordinate; the fallback only
             // matters if that invariant ever changes.
@@ -324,7 +324,7 @@ pub async fn package_detail(
                 user_role: e.user_role.to_string(),
                 version,
                 artifact,
-                action: action.to_string(),
+                action,
                 outcome,
                 deny_reason,
                 timestamp: e.timestamp,

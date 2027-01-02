@@ -8,6 +8,116 @@
 
 use std::cmp::Ordering;
 
+use crate::entities::RegistryKind;
+
+mod dpkg;
+mod maven;
+mod pep440;
+mod rpm;
+mod rubygems;
+
+/// The version rules a format's own client sorts by (RFC 0059 §4.5).
+///
+/// [`newest_first`] is one order for every format, and for most of them it is
+/// the right one: npm, cargo, Go, Terraform, Helm and NuGet versions are semver
+/// or close to it. Five formats are not, and there the generic order disagrees
+/// with the client on versions people actually publish: Maven ranks
+/// `1.0-M1 < 1.0 < 1.0-sp1`, PEP 440 `1.0.dev0 < 1.0a1 < 1.0 < 1.0.post1`,
+/// RubyGems `1.0.a < 1.0`, Debian and RPM `1.0~rc1 < 1.0`. A listing, a
+/// `default_version` or a `monotonic` refusal ordered generically there names
+/// a different "newest" from the one `mvn`, `pip`, `gem`, `apt` or `dnf` picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionScheme {
+    /// [`newest_first`].
+    Generic,
+    /// Maven's `ComparableVersion`.
+    Maven,
+    /// PEP 440.
+    Pep440,
+    /// RubyGems' `Gem::Version`.
+    RubyGems,
+    /// `dpkg --compare-versions`.
+    Debian,
+    /// `rpmvercmp` over epoch, version and release.
+    Rpm,
+}
+
+impl VersionScheme {
+    /// The scheme of `kind`. Exhaustive, so a new kind states its rules.
+    ///
+    /// shortcut: conda (`VersionOrder`), apk (`apk-tools`) and pacman (`vercmp`)
+    /// still sort generically; give each its own scheme when its order is
+    /// needed for a listing or a refusal.
+    pub fn of(kind: RegistryKind) -> Self {
+        match kind {
+            RegistryKind::Maven => Self::Maven,
+            RegistryKind::Pypi => Self::Pep440,
+            RegistryKind::Rubygems => Self::RubyGems,
+            RegistryKind::Deb => Self::Debian,
+            RegistryKind::Rpm => Self::Rpm,
+            RegistryKind::Github
+            | RegistryKind::Forgejo
+            | RegistryKind::Gitlab
+            | RegistryKind::Cargo
+            | RegistryKind::Npm
+            | RegistryKind::Openvsx
+            | RegistryKind::Goproxy
+            | RegistryKind::Conda
+            | RegistryKind::Composer
+            | RegistryKind::VscodeMarketplace
+            | RegistryKind::Terraform
+            | RegistryKind::Nuget
+            | RegistryKind::Pacman
+            | RegistryKind::Apk
+            | RegistryKind::Jetbrains
+            | RegistryKind::JetbrainsMarketplace
+            | RegistryKind::Generic
+            | RegistryKind::Nodedist
+            | RegistryKind::Godist
+            | RegistryKind::MiseJava
+            | RegistryKind::Sdkman
+            | RegistryKind::Rustup
+            | RegistryKind::Galaxy
+            | RegistryKind::Nix
+            | RegistryKind::Devfile
+            | RegistryKind::Helm
+            | RegistryKind::MiseVersions
+            | RegistryKind::Caffeine
+            | RegistryKind::Huggingface => Self::Generic,
+        }
+    }
+
+    /// The scheme of a registry by its `type` string; [`Self::Generic`] for one
+    /// that does not name a kind.
+    pub fn of_type(registry_type: &str) -> Self {
+        registry_type.parse().map_or(Self::Generic, Self::of)
+    }
+
+    /// Order two version strings newest-first under this scheme.
+    ///
+    /// A string the scheme cannot read (a PEP 440 or gem version that is not
+    /// one) sorts below every one it can, and among themselves generically, as
+    /// [`newest_first`] treats what it cannot parse.
+    pub fn newest_first(self, a: &str, b: &str) -> Ordering {
+        let strict = |cmp: fn(&str, &str) -> Option<Ordering>| match cmp(b, a) {
+            Some(ord) => ord,
+            None => match (cmp(a, a).is_some(), cmp(b, b).is_some()) {
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                _ => newest_first(a, b),
+            },
+        };
+        match self {
+            Self::Generic => newest_first(a, b),
+            Self::Maven => maven::cmp(b, a),
+            Self::Pep440 => strict(pep440::cmp),
+            Self::RubyGems => strict(rubygems::cmp),
+            Self::Debian => dpkg::cmp(b, a),
+            Self::Rpm => rpm::cmp(b, a),
+        }
+    }
+}
+
 /// Order two version strings newest-first.
 ///
 /// A `String` comparison is not a version comparison, and the difference is not
@@ -145,6 +255,7 @@ fn parse(raw: &str) -> Option<Parsed> {
 /// already exists is not a new version, so monotonic has nothing to say about
 /// it (that is `immutable`'s question).
 pub fn monotonic_refusal<'a>(
+    scheme: VersionScheme,
     name: &str,
     version: &str,
     existing: impl IntoIterator<Item = &'a str>,
@@ -155,8 +266,10 @@ pub fn monotonic_refusal<'a>(
     }
     // The newest by this server's one ordering function, not by publish date:
     // "newest" here is a statement about the version *number*.
-    let newest = existing.into_iter().min_by(|a, b| newest_first(a, b))?;
-    if newest_first(version, newest) == Ordering::Less {
+    let newest = existing
+        .into_iter()
+        .min_by(|a, b| scheme.newest_first(a, b))?;
+    if scheme.newest_first(version, newest) == Ordering::Less {
         return None;
     }
     Some(crate::error::CoreError::Conflict(format!(
@@ -228,8 +341,108 @@ fn pep440_prerelease(version: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_prerelease, newest_first};
+    use super::{is_prerelease, monotonic_refusal, newest_first, VersionScheme};
+    use crate::entities::RegistryKind;
     use std::cmp::Ordering;
+
+    /// Versions from every format, and some that are none, so each scheme meets
+    /// strings it cannot read.
+    const CORPUS: &[&str] = &[
+        "1",
+        "1.0",
+        "1.0.0",
+        "1.0.1",
+        "1.10",
+        "1.9",
+        "2.0.0-rc1",
+        "2.0.0",
+        "1.0-SNAPSHOT",
+        "1.0-M1",
+        "1.0-sp1",
+        "1.0a1",
+        "1.0.dev0",
+        "1.0.post1",
+        "1.0+local.1",
+        "1!0.1",
+        "1.0.a",
+        "1.0.pre.2",
+        "1:1.0-1",
+        "1.0~rc1",
+        "1.0-1ubuntu1",
+        "1.0^git1",
+        "v1.2.3",
+        "1.0.0.10",
+        "junk",
+        "",
+        "1..0",
+        "2.0b",
+        "0.0.0",
+    ];
+
+    /// Each scheme is a total order over the corpus: antisymmetric and
+    /// transitive, which is what a `sort_by` and a `min_by` need from it.
+    #[test]
+    fn every_scheme_is_a_total_order() {
+        for scheme in [
+            VersionScheme::Generic,
+            VersionScheme::Maven,
+            VersionScheme::Pep440,
+            VersionScheme::RubyGems,
+            VersionScheme::Debian,
+            VersionScheme::Rpm,
+        ] {
+            for a in CORPUS {
+                for b in CORPUS {
+                    let ab = scheme.newest_first(a, b);
+                    assert_eq!(
+                        ab,
+                        scheme.newest_first(b, a).reverse(),
+                        "{scheme:?} {a} {b}"
+                    );
+                    for c in CORPUS {
+                        if ab != Ordering::Greater && scheme.newest_first(b, c) != Ordering::Greater
+                        {
+                            assert_ne!(
+                                scheme.newest_first(a, c),
+                                Ordering::Greater,
+                                "{scheme:?}: {a} <= {b} <= {c}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_format_gets_its_clients_order() {
+        let newer = |kind, a, b| VersionScheme::of(kind).newest_first(a, b) == Ordering::Less;
+        assert!(newer(RegistryKind::Maven, "1.0", "1.0-M1"));
+        assert!(newer(RegistryKind::Maven, "1.0-sp1", "1.0"));
+        assert!(newer(RegistryKind::Pypi, "1.0a1", "1.0.dev0"));
+        assert!(newer(RegistryKind::Pypi, "1.0.post1", "1.0"));
+        assert!(newer(RegistryKind::Rubygems, "1.0", "1.0.a"));
+        assert!(newer(RegistryKind::Deb, "1.0", "1.0~rc1"));
+        assert!(newer(RegistryKind::Rpm, "1.0^git1", "1.0"));
+        assert!(newer(RegistryKind::Npm, "1.10.0", "1.9.0"));
+        assert_eq!(VersionScheme::of_type("pypi"), VersionScheme::Pep440);
+        assert_eq!(
+            VersionScheme::of_type("no-such-kind"),
+            VersionScheme::Generic
+        );
+    }
+
+    /// `monotonic` refuses by the format's order: a Maven milestone after its
+    /// release is older, though generically `1.0-M1` reads as a pre-release of
+    /// `1.0.0` too, and a PyPI dev release after its final is refused.
+    #[test]
+    fn monotonic_follows_the_scheme() {
+        assert!(monotonic_refusal(VersionScheme::Maven, "a", "1.0-M1", ["1.0"]).is_some());
+        assert!(monotonic_refusal(VersionScheme::Maven, "a", "1.0-sp1", ["1.0"]).is_none());
+        assert!(monotonic_refusal(VersionScheme::Pep440, "a", "1.0.dev1", ["1.0"]).is_some());
+        assert!(monotonic_refusal(VersionScheme::Pep440, "a", "1.0.post1", ["1.0"]).is_none());
+        assert!(monotonic_refusal(VersionScheme::Debian, "a", "1.0~rc1", ["1.0"]).is_some());
+    }
 
     /// The case that motivated converging the two definitions (RFC 0015 §4.5).
     ///

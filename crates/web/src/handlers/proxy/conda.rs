@@ -1624,6 +1624,16 @@ pub async fn conda_publish(
 
     let pkg_info = batlehub_adapters::registry::conda::parse_conda_metadata(&data)
         .map_err(|e| AppError::unprocessable(e.to_string()))?;
+    // conda allows `-` in a name and in neither of these, which is what lets
+    // `{name}-{version}-{build}` be read back from the right: with one here,
+    // `scikit` at `learn-1.3.0` would spell `scikit-learn`'s file name.
+    for (field, value) in [("version", &pkg_info.version), ("build", &pkg_info.build)] {
+        if value.is_empty() || value.contains('-') {
+            return Err(AppError::unprocessable(format!(
+                "conda {field} '{value}' is empty or contains '-'"
+            )));
+        }
+    }
 
     let checksum = hex::encode(Sha256::digest(&data));
 

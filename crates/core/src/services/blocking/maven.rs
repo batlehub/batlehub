@@ -250,29 +250,18 @@ impl<'a> Rewriter<'a> {
     }
 }
 
-/// The highest of `versions`, with no preference for stable over qualified.
+/// The highest of `versions` by Maven's own order, with no preference for
+/// stable over qualified (RFC 0059 §4.5).
 ///
-/// Semver ordering where the strings parse — which puts `2.0.0-SNAPSHOT` above
-/// `1.0.0`, as Maven does — and lexicographic where they do not, since Maven
-/// version strings are not required to be semver.
+/// This was semver where the strings parsed and text order where they did not,
+/// so `1.10` sorted below `1.9` and a `2.0-M1` against a `2.0` was decided by
+/// the alphabet. `mvn` picks by `ComparableVersion`, and the pointers it reads
+/// have to name what it would.
 fn highest(versions: &[String]) -> Option<String> {
-    let mut best: Option<(&String, Option<semver::Version>)> = None;
-    for v in versions {
-        let parsed = semver::Version::parse(v).ok();
-        let wins = match (&best, &parsed) {
-            (None, _) => true,
-            (Some((_, Some(b))), Some(p)) => p > b,
-            // A parseable version beats an unparseable one; between two
-            // unparseable ones, lexicographic order is the only tiebreak there is.
-            (Some((_, None)), Some(_)) => true,
-            (Some((_, Some(_))), None) => false,
-            (Some((b, None)), None) => v > *b,
-        };
-        if wins {
-            best = Some((v, parsed));
-        }
-    }
-    best.map(|(v, _)| v.clone())
+    versions
+        .iter()
+        .min_by(|a, b| crate::services::version_order::VersionScheme::Maven.newest_first(a, b))
+        .cloned()
 }
 
 /// Maven's `<release>` names the newest *released* version, which excludes
@@ -340,6 +329,14 @@ mod tests {
             xml.contains("<latest>2.0.0-SNAPSHOT</latest>"),
             "latest may name a snapshot: {xml}"
         );
+    }
+
+    #[test]
+    fn the_pointers_are_picked_by_maven_order() {
+        let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert_eq!(highest(&v(&["1.9", "1.10"])).as_deref(), Some("1.10"));
+        assert_eq!(highest(&v(&["2.0", "2.0-M1"])).as_deref(), Some("2.0"));
+        assert_eq!(highest(&v(&["2.0", "2.0-sp1"])).as_deref(), Some("2.0-sp1"));
     }
 
     #[test]

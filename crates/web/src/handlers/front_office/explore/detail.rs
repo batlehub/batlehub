@@ -4,6 +4,7 @@ use super::{
     LocalRegistryService, PackageFilter, PackageStatus, Responder, Serialize, ToSchema,
 };
 use batlehub_config::schema::RegistryMode;
+use batlehub_core::services::version_order::VersionScheme;
 use batlehub_core::{
     entities::{absent_readme_state_for, Identity, ReadmeState, RegistryKind},
     services::{proxy::Freshness, ProxyService, SbomService},
@@ -532,6 +533,7 @@ pub async fn explore_package_detail(
         versions,
         &query,
         versions_per_page,
+        kind.map_or(VersionScheme::Generic, VersionScheme::of),
         hub_opening_commit(&hot, kind, registry, name).await,
     );
 
@@ -803,6 +805,7 @@ fn sort_and_page(
     mut versions: Vec<ExploreVersionDto>,
     query: &PackageDetailQuery,
     versions_per_page: u64,
+    scheme: VersionScheme,
     first: Option<String>,
 ) -> VersionPage {
     // Sort: stable versions first, then pre-release; within each group newest
@@ -825,7 +828,7 @@ fn sort_and_page(
     versions.sort_by(|a, b| {
         a.is_prerelease
             .cmp(&b.is_prerelease)
-            .then_with(|| super::newest_first(&a.version, &b.version))
+            .then_with(|| scheme.newest_first(&a.version, &b.version))
     });
     // Commits have no order: the one a ref names leads, so the page opens on it.
     if let Some(i) = first.and_then(|f| versions.iter().position(|v| v.version == f)) {

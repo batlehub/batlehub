@@ -3455,6 +3455,7 @@ SH
 # directory so nothing is shared with the developer's machine.
 
 phase_ansible() {
+  heavy_galaxy_down "closed world ansible" && return 0
   heavy_need uv "uv (https://docs.astral.sh/uv/)"
   local dir="$HEAVY_WORK/ansible" venv="$HEAVY_WORK/ansible-venv" out
   out="$(cw_out ansible)"

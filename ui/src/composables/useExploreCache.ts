@@ -39,9 +39,17 @@ const _upstream = new Map<string, CacheEntry<unknown>>();
 
 // `scope` is part of the key, not an afterthought: the same term searched over
 // names and over READMEs are two different questions with two different answers,
-// and a key that ignored it would serve whichever ran first to the other.
-function key(registry: string, page: number, sort: string, query: string, scope: string): string {
-  return `${registry}::${page}::${sort}::${query}::${scope}`;
+// and a key that ignored it would serve whichever ran first to the other. The
+// group filter (RFC 0059 §4.5) is, for the same reason.
+function key(
+  registry: string,
+  page: number,
+  sort: string,
+  query: string,
+  scope: string,
+  group: string,
+): string {
+  return `${registry}::${page}::${sort}::${query}::${scope}::${group}`;
 }
 
 /**
@@ -113,8 +121,9 @@ export function useExploreCache<T>() {
     sort: string,
     query: string,
     scope = "name",
+    group = "",
   ): T | undefined {
-    return read<T>(_store, key(registry, page, sort, query, scope));
+    return read<T>(_store, key(registry, page, sort, query, scope, group));
   }
 
   function set(
@@ -124,8 +133,9 @@ export function useExploreCache<T>() {
     query: string,
     data: T,
     scope = "name",
+    group = "",
   ): void {
-    _store.set(key(registry, page, sort, query, scope), {
+    _store.set(key(registry, page, sort, query, scope, group), {
       data,
       expiresAt: Date.now() + TTL_MS,
     });

@@ -314,6 +314,15 @@ pub struct ExploreFilter {
     /// (RFC 0007-bis §7.3). ANDed with `name_contains` when both are set, which
     /// no caller does.
     pub name_in: Vec<(String, String)>,
+    /// A group filter (RFC 0059 §4.5): only names starting with one of these
+    /// `registry/prefix` entries, the prefix being where that registry's format
+    /// keeps the group ([`crate::services::package_group::name_prefix`]).
+    ///
+    /// `None` is no filter. `Some` of an empty list matches nothing, which is
+    /// what a group asked of registries none of whose formats has groups must
+    /// answer: an empty filter that meant "everything" would hand back the
+    /// whole catalogue for a group that exists nowhere.
+    pub group_prefixes: Option<Vec<String>>,
     pub sort_by: ExploreSortBy,
     pub limit: u64,
     pub offset: u64,

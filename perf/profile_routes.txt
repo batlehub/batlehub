@@ -490,3 +490,16 @@ GET /proxy/{registry}/{repo}/info/refs	profiled
 GET /proxy/{registry}/{repo}/resolve/{rev}/{path}	profiled
 POST /proxy/{registry}/{repo}/git-upload-pack	profiled
 POST /proxy/{registry}/{repo}/git-receive-pack	skip: no arm yet
+GET /service/rest/v1/status	skip: no arm yet
+GET /service/rest/v1/status/writable	skip: no arm yet
+GET /service/rest/v1/repositories	skip: no arm yet
+GET /service/rest/v1/repositories/{name}	skip: no arm yet
+GET /service/rest/v1/components	skip: no arm yet
+POST /service/rest/v1/components	skip: no arm yet
+GET /service/rest/v1/components/{id}	skip: no arm yet
+DELETE /service/rest/v1/components/{id}	skip: no arm yet
+GET /service/rest/v1/assets	skip: no arm yet
+GET /service/rest/v1/assets/{id}	skip: no arm yet
+GET /service/rest/v1/search	skip: no arm yet
+GET /service/rest/v1/search/assets	skip: no arm yet
+GET /service/rest/v1/search/assets/download	skip: no arm yet

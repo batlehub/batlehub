@@ -201,13 +201,9 @@ impl LocalRegistryService {
         base_url: &str,
         identity: &Identity,
     ) -> Result<serde_json::Value, CoreError> {
-        self.check_read_access(registry, name, identity).await?;
-        self.check_prerelease_access(registry, version, identity)
-            .await?;
-        let versions = self.backend.get_versions(registry, name).await?;
-        let pkg = versions
-            .into_iter()
-            .find(|v| v.version == version)
+        let pkg = self
+            .version_document_row(registry, name, version, identity)
+            .await?
             .ok_or_else(|| {
                 CoreError::NotFound(format!(
                     "{}@{} not found in local registry '{}'",
@@ -277,6 +273,35 @@ impl LocalRegistryService {
                 Err(e)
             }
         }
+    }
+
+    /// The gate of a document about one version — npm's version object, Go's
+    /// `.info` and `.mod`, Terraform's provider download document — and its row.
+    ///
+    /// The artifact's own gates with `releases:read`, not
+    /// [`Self::check_read_access`]: that one authorises a *listing*, so a
+    /// caller holding `releases:list` on the package and `releases:read` on one
+    /// version (RFC 0017) was served these for every version, blocked ones
+    /// included, while the listing beside them showed only the one. Not
+    /// recorded as a denied download: no bytes were asked for.
+    pub(super) async fn version_document_row(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+        identity: &Identity,
+    ) -> Result<Option<PublishedPackage>, CoreError> {
+        super::validate_coordinate(name, version, None)?;
+        let mut code = None;
+        self.read_gates(
+            registry,
+            name,
+            version,
+            crate::entities::Action::ReleasesRead,
+            identity,
+            &mut code,
+        )
+        .await
     }
 
     /// The three gates [`Self::authorize_artifact_read`] applies, in the order a
@@ -1638,6 +1663,17 @@ impl LocalRegistryService {
             visible.push((name, versions));
         }
         Ok(RegistryVersions { hosted, visible })
+    }
+
+    /// Every version of `registry` this caller may see in a listing, as one
+    /// list: what the Nexus component listing pages over (RFC 0059 §4.3).
+    pub async fn visible_versions_in(
+        &self,
+        registry: &str,
+        identity: &Identity,
+    ) -> Result<Vec<PublishedPackage>, CoreError> {
+        let listing = self.visible_registry_versions(registry, identity).await?;
+        Ok(listing.visible.into_iter().flat_map(|(_, v)| v).collect())
     }
 
     /// `load_visible_versions`, turning an empty result into an error.

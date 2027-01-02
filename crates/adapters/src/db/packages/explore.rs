@@ -88,7 +88,9 @@ pub(super) fn map_access_event(r: &sqlx::postgres::PgRow) -> Result<AccessEvent,
         }),
         _ => None,
     };
+    let (action, action_raw) = str_to_action(r.get::<&str, _>("action"));
     Ok(AccessEvent {
+        action_raw,
         // Selected only where a reader returns it (`me/downloads`): a query
         // that leaves the column out reads as no code.
         reason_code: r.try_get::<Option<String>, _>("reason_code").ok().flatten(),
@@ -96,7 +98,7 @@ pub(super) fn map_access_event(r: &sqlx::postgres::PgRow) -> Result<AccessEvent,
         user_id: r.get("user_id"),
         user_role: str_to_role(r.get::<&str, _>("user_role"))?,
         package_id,
-        action: str_to_action(r.get::<&str, _>("action"))?,
+        action,
         result: match outcome.as_str() {
             "denied" => AccessResult::Denied {
                 reason: r
@@ -301,6 +303,13 @@ fn explore_sql(order: &str, visibility: &str) -> String {
             -- unambiguous even for a scoped package like `npm/@scope/pkg`.
             HAVING ($9::text[] IS NULL
                     OR (registry || '/' || package_name) = ANY($9::text[]))
+               -- The group filter (RFC 0059 §4.5): `registry/prefix` entries,
+               -- matched with `starts_with` rather than `LIKE` so a `_` or `%`
+               -- in a group is a character, not a wildcard. An empty array
+               -- matches nothing, deliberately.
+               AND ($11::text[] IS NULL
+                    OR EXISTS (SELECT 1 FROM unnest($11::text[]) AS g(prefix)
+                               WHERE starts_with(registry || '/' || package_name, g.prefix)))
         )
         SELECT
             agg.registry,
@@ -467,6 +476,7 @@ pub(super) async fn explore_packages_impl(
         .bind(filter.offset as i64)
         .bind(prepare_name_in_param(&filter.name_in))
         .bind(super::prepare_readable_param(&filter.readable))
+        .bind(&filter.group_prefixes)
         .fetch_all(pool)
         .await
         .db_err()?;
@@ -516,6 +526,10 @@ fn count_explore_sql(visibility: &str) -> String {
         -- step by `the_two_queries_apply_the_same_name_restriction`.
         WHERE ($7::text[] IS NULL
                OR (combined.registry || '/' || combined.package_name) = ANY($7::text[]))
+          AND ($9::text[] IS NULL
+               OR EXISTS (SELECT 1 FROM unnest($9::text[]) AS g(prefix)
+                          WHERE starts_with(combined.registry || '/' || combined.package_name,
+                                            g.prefix)))
         "#
     )
 }
@@ -537,6 +551,7 @@ pub(super) async fn count_explore_packages_impl(
         .bind(&groups)
         .bind(prepare_name_in_param(&filter.name_in))
         .bind(super::prepare_readable_param(&filter.readable))
+        .bind(&filter.group_prefixes)
         .fetch_one(pool)
         .await
         .db_err()?;

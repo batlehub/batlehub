@@ -15,6 +15,7 @@
 //! on its first resolve, to the same host, through the same client, with the
 //! same timeouts, TLS settings, upstream auth and SSRF guards.
 
+use crate::services::version_order::VersionScheme;
 use std::time::Duration;
 
 use crate::entities::{Identity, PackageId, RegistryKind, UpstreamDetailSupport};
@@ -140,7 +141,7 @@ impl ProxyService {
             return Ok(cached
                 .and_then(|doc| source.decode(kind, &doc))
                 .map(|detail| {
-                    let (detail, truncated) = capped(detail, &cfg);
+                    let (detail, truncated) = capped(detail, &cfg, VersionScheme::of(kind));
                     DiscoveryOutcome {
                         detail,
                         freshness: Freshness::Cached,
@@ -187,7 +188,7 @@ impl ProxyService {
             tracing::debug!(key = %key, "discovery: undecodable upstream document");
             return Ok(None);
         };
-        let (detail, truncated) = capped(detail, &cfg);
+        let (detail, truncated) = capped(detail, &cfg, VersionScheme::of(kind));
         Ok(Some(DiscoveryOutcome {
             detail,
             // Rung 1 when the entry was already there, rung 2 when this call
@@ -370,7 +371,8 @@ impl ProxyService {
         match prelude.client.list_versions(name).await {
             Ok(mut versions) => {
                 // `list_versions` is unordered; the listing reads oldest-first.
-                versions.sort_by(|a, b| crate::services::version_order::newest_first(b, a));
+                let scheme = VersionScheme::of_type(prelude.client.registry_type());
+                versions.sort_by(|a, b| scheme.newest_first(b, a));
                 let doc = crate::ports::VersionDocument::json(
                     serde_json::to_value(&versions).unwrap_or(serde_json::Value::Null),
                 );
@@ -524,6 +526,7 @@ fn document_kind(name: &str) -> DocumentKind {
 fn capped(
     mut detail: UpstreamDetail,
     cfg: &crate::services::hot_config::UpstreamDetailConfig,
+    scheme: VersionScheme,
 ) -> (UpstreamDetail, bool) {
     if detail.versions.len() <= cfg.max_versions {
         return (detail, false);
@@ -540,7 +543,7 @@ fn capped(
     detail.versions.sort_by(|a, b| {
         a.is_prerelease
             .cmp(&b.is_prerelease)
-            .then_with(|| crate::services::newest_first(&a.version, &b.version))
+            .then_with(|| scheme.newest_first(&a.version, &b.version))
     });
     detail.versions.truncate(cfg.max_versions);
     let kept: std::collections::HashSet<&str> =

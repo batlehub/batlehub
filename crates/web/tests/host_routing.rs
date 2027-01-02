@@ -34,22 +34,23 @@ use batlehub_web::{
 
 /// What the app under test should contain: which registries exist, which hosts
 /// point at them, and which peers may set `X-Forwarded-Host`.
-struct HostRoutedSpec<'a> {
+pub(crate) struct HostRoutedSpec<'a> {
     /// `(registry name, registry type)`.
-    registries: &'a [(&'a str, &'a str)],
+    pub(crate) registries: &'a [(&'a str, &'a str)],
     /// `(normalised host, registry name)`.
-    by_host: &'a [(&'a str, &'a str)],
+    pub(crate) by_host: &'a [(&'a str, &'a str)],
     /// `(registry name, advertised public URL)`.
-    public: &'a [(&'a str, &'a str)],
+    pub(crate) public: &'a [(&'a str, &'a str)],
     /// Registries with `path_routing = false`.
-    host_only: &'a [&'a str],
+    pub(crate) host_only: &'a [&'a str],
     /// `None` reproduces the legacy-permissive policy.
-    trusted_proxies: Option<&'a [&'a str]>,
+    pub(crate) trusted_proxies: Option<&'a [&'a str]>,
     /// `(registry name, requests per 60s window)`; empty means no rate limiting.
-    rate_limits: &'a [(&'a str, u32)],
+    pub(crate) rate_limits: &'a [(&'a str, u32)],
     /// Registries anonymous callers may see. All registries are always visible
     /// to authenticated users.
-    anonymous: &'a [&'a str],
+    pub(crate) anonymous: &'a [&'a str],
+    pub(crate) nexus: &'a [(&'a str, &'a str)],
 }
 
 impl Default for HostRoutedSpec<'_> {
@@ -62,6 +63,7 @@ impl Default for HostRoutedSpec<'_> {
             trusted_proxies: None,
             rate_limits: &[],
             anonymous: &[],
+            nexus: &[],
         }
     }
 }
@@ -81,13 +83,33 @@ fn host_map(spec: &HostRoutedSpec<'_>) -> RegistryHostMap {
             .map(|r| ((*r).to_owned(), true))
             .collect(),
     )
+    .with_nexus(
+        spec.nexus
+            .iter()
+            .map(|(name, registry)| {
+                let kind = spec
+                    .registries
+                    .iter()
+                    .find(|(r, _)| r == registry)
+                    .and_then(|(_, k)| k.parse().ok())
+                    .expect("a Nexus name names a registry of the spec");
+                (
+                    (*name).to_owned(),
+                    batlehub_web::NexusRoute {
+                        registry: (*registry).to_owned(),
+                        kind,
+                    },
+                )
+            })
+            .collect(),
+    )
 }
 
 /// A full in-process app for `spec`, wrapped in the host-routing middleware.
 ///
 /// All registries are in `Local` mode so the tests exercise the real handlers
 /// (publish, then read back) without an upstream.
-async fn make_host_routed_app(
+pub(crate) async fn make_host_routed_app(
     spec: HostRoutedSpec<'_>,
 ) -> impl actix_web::dev::Service<
     actix_http::Request,
@@ -121,6 +143,21 @@ async fn make_host_routed_app(
         })
         .collect();
 
+    let grants = spec
+        .registries
+        .iter()
+        .filter(|_| !spec.nexus.is_empty())
+        .map(|(name, kind)| {
+            let mut fixture = rbac_policy(repo_dyn.clone()).1;
+            if !spec.anonymous.contains(name) {
+                fixture
+                    .roles
+                    .remove(&batlehub_core::entities::Role::Anonymous);
+            }
+            let g = fixture_grants(name, kind, &RegistryMode::Local, &fixture);
+            ((*name).to_owned(), Arc::new(g))
+        })
+        .collect();
     let hot = new_hot_lock(HotConfig {
         // RFC 0015 §4.2's instance tier, wired exactly as production wires it:
         // `instance_node` is §10 rule 5's own translation, so the fixture's admin
@@ -133,6 +170,7 @@ async fn make_host_routed_app(
         )),
         registries,
         policies,
+        grants,
         ..Default::default()
     });
     let local_svc = make_local_svc(hot.clone(), storage.clone());
@@ -227,7 +265,7 @@ async fn make_host_routed_app(
 }
 
 /// The wire payload `npm publish` sends.
-fn npm_publish_payload(name: &str, version: &str) -> serde_json::Value {
+pub(crate) fn npm_publish_payload(name: &str, version: &str) -> serde_json::Value {
     let tarball = base64::engine::general_purpose::STANDARD.encode(b"fake-tarball-content");
     serde_json::json!({
         "name": name,
@@ -479,6 +517,7 @@ fn host_only_spec() -> HostRoutedSpec<'static> {
         trusted_proxies: None,
         rate_limits: &[],
         anonymous: &[],
+        nexus: &[],
     }
 }
 
@@ -581,7 +620,7 @@ async fn the_rate_limiter_keys_host_routed_requests_on_the_registry() {
 // ── Generated URLs are rooted at the ingress the client used (§5.3) ───────────
 
 /// Read a JSON body, or panic with the status when the request failed.
-async fn json_ok(
+pub(crate) async fn json_ok(
     resp: actix_web::dev::ServiceResponse<actix_web::body::EitherBody<actix_web::body::BoxBody>>,
 ) -> serde_json::Value {
     assert!(
@@ -836,7 +875,7 @@ async fn the_pypi_simple_index_is_rooted_at_the_ingress_used() {
 }
 
 /// A `twine upload`-style `multipart/form-data` body.
-fn pypi_publish_body(name: &str, version: &str) -> (Vec<u8>, String) {
+pub(crate) fn pypi_publish_body(name: &str, version: &str) -> (Vec<u8>, String) {
     let boundary = "pypiboundary";
     let mut body = Vec::new();
     for (field, value) in [

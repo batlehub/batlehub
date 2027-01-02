@@ -14,7 +14,7 @@ reference: true
 | Created     | 2026-09-10                                                    |
 | Supersedes  | —                                                             |
 | Complements | RFC 0018 — the worker's inner loop (§5.4, §6.3): what happens between a lease and a verdict, which 0018 left sequential, all-or-nothing and unshared |
-| Depends on  | RFC 0022 for the sandbox slot: a run's memory cost is `memory_limit_mb + max_extracted_mb` there, and this RFC sizes its pool from it |
+| Complements | RFC 0022 (Rejected 2026-12-27): the pool is sized from today's `[worker.sandbox]` keys, `memory_limit_mb + max_extracted_mb` per run (§15 q6) |
 | Touches     | `crates/core` (`ports/scanner.rs`, `ports/security.rs`, `entities/security.rs`, `services/scan_worker.rs`), `crates/adapters` (`db/security.rs`, a new `db/scan_results.rs`, `in_memory/security.rs`, `scanners/*`, three migrations), `crates/config` (`schema/security.rs`), `server` (`setup.rs`, `main.rs`), `helm/batlehub` (`values.yaml`, `templates/worker-hpa.yaml`), `tests/heavy` (`quarantine.sh`, a new `scan_load.sh`), `crates/adapters/tests` (a new `pg_scan_worker.rs`), docs (`operations/scan-worker.md`, `guide/configuration.md` and their French twins) |
 | Risk        | medium — §7 (a reused finding is believed for every coordinate with the same bytes for `reuse_ttl_secs`, and one worker holds several sandboxes) |
 

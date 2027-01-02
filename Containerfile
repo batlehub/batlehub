@@ -1,5 +1,5 @@
 # ── Build stage ───────────────────────────────────────────────────────────────
-FROM rust:1.100-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS chef
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS chef
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl libssl-dev make pkg-config \
@@ -60,7 +60,7 @@ FROM scratch AS cli
 COPY --from=cli-build /build/target/release/batlehub-cli /batlehub-cli
 
 # ── Frontend build stage ───────────────────────────────────────────────────────
-FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS ui-builder
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS ui-builder
 
 WORKDIR /ui
 # Corepack is no longer distributed with Node (removed in Node 25), so pnpm is
@@ -93,7 +93,11 @@ RUN mkdir /out && cp -L --parents /usr/lib/*-linux-gnu/libgcc_s.so.1 /out/
 # `base-nossl`, not `cc`: nothing links OpenSSL (TLS is rustls), and `cc` ships
 # libssl3, so every OpenSSL advisory failed the image gate for a library no
 # process loads (CVE-2026-84782, a DTLS-only flaw, on 2026-10-27).
-FROM gcr.io/distroless/base-nossl-debian12:latest@sha256:e35893f8ca1cabfbd60394af94899c20930c4615355adf97c5da660a51b61bca AS runtime
+# debian13, not debian12: the build stages stay on bookworm (a binary linked
+# against glibc 2.36 runs on 2.41, and libgcc_s keeps its ABI), but the
+# debian12 base went unrebuilt past glibc fixes (CVE-2026-136270, 2026-12).
+# The CA bundle is the system store rustls-platform-verifier reads.
+FROM gcr.io/distroless/base-nossl-debian13:latest@sha256:aab9cf53da97798026be648b5437aedac7ea65ef03cdc43b2a5f362e07f4f603 AS runtime
 
 COPY --from=libgcc   /out/                              /
 

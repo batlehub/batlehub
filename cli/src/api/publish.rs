@@ -503,7 +503,7 @@ impl BatleHubClient {
 
     /// Whether `url` is already stored, and with these bytes: `None` when it
     /// is not. A sidecar is compared whole; any other file by its `.sha1`.
-    async fn maven_stored(&self, url: &str, local: &[u8]) -> Result<Option<bool>> {
+    pub(crate) async fn maven_stored(&self, url: &str, local: &[u8]) -> Result<Option<bool>> {
         use sha1::{Digest, Sha1};
         let (probe, expected) = if url.ends_with(".sha1") || url.ends_with(".md5") {
             (

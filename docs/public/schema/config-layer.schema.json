@@ -514,6 +514,17 @@
       },
       "type": "object"
     },
+    "CompatConfig": {
+      "additionalProperties": false,
+      "description": "`[compat]`: the other products' URL shapes this instance answers.",
+      "properties": {
+        "nexus": {
+          "$ref": "#/$defs/NexusCompatConfig",
+          "description": "`[compat.nexus]`: Nexus Repository URLs (RFC 0059)."
+        }
+      },
+      "type": "object"
+    },
     "Condition": {
       "properties": {
         "claim": {
@@ -1513,6 +1524,18 @@
       },
       "type": "object"
     },
+    "NexusCompatConfig": {
+      "additionalProperties": false,
+      "description": "`[compat.nexus]`.\n\n```toml\n[compat.nexus]\nenabled = true   # reserves /repository/ on the main host\n```",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Serve `/repository/<name>/…` for the Nexus names registries declare.\nOff by default: on, the `/repository/` prefix of the main host belongs\nto this layer.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "NixSigningConfig": {
       "description": "Ed25519 narinfo signing key for a `nix` registry (RFC 0028 §4.1).\n\n```toml\n[registries.nix_signing]\nseed_hex = \"${NIX_SIGNING_SEED}\"   # 32-byte Ed25519 seed, hex-encoded\nkey_name = \"batlehub-nix-1\"        # optional; default: batlehub-{registry}-1\n```\n\n`key_name` is the half of a `trusted-public-keys` entry before the colon,\nand it is how Nix picks which key verifies a `Sig:`. It has to be stable\nacross restarts and unique among the caches a client trusts — hence a\ndefault carrying the registry name, and a `-1` suffix an operator bumps on\nrotation exactly as `cache.nixos.org-1` does.",
       "properties": {
@@ -2037,6 +2060,21 @@
       },
       "type": "object"
     },
+    "RegistryCompatConfig": {
+      "additionalProperties": false,
+      "description": "`[registries.compat]`.\n\n```toml\n[registries.compat]\nnexus = [\"npm-group\", \"npm-hosted\"]\n```",
+      "properties": {
+        "nexus": {
+          "default": [],
+          "description": "The Nexus repository names this registry answers under\n`/repository/<name>/`, matched exactly and case-sensitively. Several,\nbecause a Nexus hosted repository and its group often become one\nregistry.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "RegistryConfig": {
       "properties": {
         "api_reads": {
@@ -2074,6 +2112,10 @@
         "cargo_auth_required": {
           "description": "`cargo` only: force `\"auth-required\"` in the sparse index's\n`config.json` on or off, instead of deriving it.\n\nThe field tells cargo that \"this is a private registry that requires all\noperations to be authenticated including API requests, crate downloads\nand sparse index updates\" — and without it cargo sends **no credential\nat all** on a read, so a registry that refuses anonymous callers is\nsimply unusable rather than authenticated.\n\nLeft unset it is derived: `true` when an anonymous caller cannot read\nthis registry. The derivation reads the *registry* tier, so it is wrong\nin one direction — a registry that closes the tier and then re-opens one\npackage to `*` through a grant would be advertised as fully closed, and\ncargo would demand a token for the open package too. That is the case\nthis knob exists for.",
           "type": "boolean"
+        },
+        "compat": {
+          "$ref": "#/$defs/RegistryCompatConfig",
+          "description": "`[registries.compat]` — the other products' names this registry\nanswers under, today Nexus repository names (RFC 0059 §4.1)."
         },
         "console_fetch": {
           "default": true,
@@ -3983,6 +4025,10 @@
     "cache_coherence": {
       "$ref": "#/$defs/CacheCoherenceConfig",
       "description": "Optional periodic sweep for storage blobs no artifact-meta row points at.\nWhen absent or `enabled = false`, orphans are only collected when an\noperator asks for it."
+    },
+    "compat": {
+      "$ref": "#/$defs/CompatConfig",
+      "description": "`[compat]`: other products' URL shapes this instance answers, today\nNexus Repository's (RFC 0059). Absent means none."
     },
     "config_version": {
       "description": "Config schema version. Optional; absent is treated as\n[`CURRENT_CONFIG_VERSION`] so every existing config file keeps working\nunchanged. An explicit value newer than this binary supports is\nrejected at startup rather than silently misbehaving.",

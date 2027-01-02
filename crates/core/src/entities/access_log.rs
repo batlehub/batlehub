@@ -191,6 +191,12 @@ pub enum AccessAction {
     /// The audit lifecycle pseudonymised or expired rows (RFC 0036 §6.3); the
     /// counts are its detail.
     AuditLifecycleRun,
+    /// A stored action this version does not know, read from a row a newer
+    /// version wrote (RFC 0057 §15 q16); its text is in
+    /// [`AccessEvent::action_raw`]. Only a reader produces it: it is not in
+    /// [`Self::ALL`], so `from_wire` never returns it and the server never
+    /// writes it, and it is security class.
+    Other,
 }
 
 impl AccessAction {
@@ -318,6 +324,7 @@ impl AccessAction {
             Self::GdprErase => "gdpr_erase",
             Self::GdprExport => "gdpr_export",
             Self::AuditLifecycleRun => "audit_lifecycle_run",
+            Self::Other => "other",
         }
     }
 
@@ -494,9 +501,23 @@ pub struct AccessEvent {
     /// rows written before it existed and on every non-refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
+    /// The stored action text of an [`AccessAction::Other`] row, `None` on
+    /// every row whose action this version knows, so those serialise as
+    /// before (RFC 0057 §15 q16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_raw: Option<String>,
 }
 
 impl AccessEvent {
+    /// The action as stored: an [`AccessAction::Other`] row's own text, so a
+    /// timeline or a CSV export names the action a newer version wrote.
+    pub fn action_text(&self) -> &str {
+        match (self.action, &self.action_raw) {
+            (AccessAction::Other, Some(raw)) => raw,
+            (action, _) => action.as_str(),
+        }
+    }
+
     /// The refusal's stable code (RFC 0040 decision 39).
     pub fn with_reason_code(mut self, code: Option<String>) -> Self {
         self.reason_code = code;
@@ -515,6 +536,7 @@ impl AccessEvent {
         detail: Option<String>,
     ) -> Self {
         Self {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id,
@@ -536,6 +558,7 @@ impl AccessEvent {
         user_role: Role,
     ) -> Self {
         Self {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id,
@@ -563,6 +586,7 @@ impl AccessEvent {
         user_role: Role,
     ) -> Self {
         Self {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id,
@@ -601,6 +625,7 @@ impl AccessEvent {
         reason: String,
     ) -> Self {
         Self {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id,
@@ -637,6 +662,7 @@ impl AccessEvent {
         reason: String,
     ) -> Self {
         Self {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id,
@@ -659,6 +685,7 @@ impl AccessEvent {
         reason: String,
     ) -> Self {
         Self {
+            action_raw: None,
             reason_code: None,
             id: Uuid::new_v4(),
             user_id,
@@ -828,6 +855,35 @@ mod tests {
             AccessAction::from_wire("View-Metadata"),
             Some(AccessAction::ViewMetadata)
         );
+    }
+
+    /// RFC 0057 phase 0: `other` is what a reader produces for an action it
+    /// does not know. Never parsed, so `?action=other` stays a `400`, and
+    /// security class, so it is kept as long as a grant.
+    #[test]
+    fn other_is_read_only_and_security_class() {
+        assert!(!AccessAction::ALL.contains(&AccessAction::Other));
+        assert_eq!(AccessAction::from_wire("other"), None);
+        assert!(!AccessAction::Other.is_access_class());
+    }
+
+    /// A row with a known action serialises exactly as before: no
+    /// `action_raw` key, so every past seal still verifies.
+    #[test]
+    fn a_known_row_carries_no_action_raw() {
+        let json =
+            serde_json::to_value(AccessEvent::allowed_download(pkg(), None, Role::Anonymous))
+                .unwrap();
+        assert!(json.get("action_raw").is_none(), "{json}");
+    }
+
+    #[test]
+    fn action_text_names_an_other_row_by_its_stored_text() {
+        let mut e = AccessEvent::allowed_download(pkg(), None, Role::Anonymous);
+        assert_eq!(e.action_text(), "download");
+        e.action = AccessAction::Other;
+        e.action_raw = Some("publish".into());
+        assert_eq!(e.action_text(), "publish");
     }
 
     #[test]

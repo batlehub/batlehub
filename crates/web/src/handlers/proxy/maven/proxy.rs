@@ -203,6 +203,29 @@ pub async fn maven_put(
     mode_map: web::Data<RegistryModeMap>,
     notification_svc: web::Data<Option<Arc<NotificationService>>>,
 ) -> Result<impl Responder, AppError> {
+    publish_maven_put(
+        path,
+        identity,
+        payload,
+        local_svc,
+        map,
+        mode_map,
+        notification_svc,
+    )
+    .await
+}
+
+/// [`maven_put`]'s body, callable from another route (the Nexus upload, RFC 0059 §4.3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn publish_maven_put(
+    path: web::Path<(String, String)>,
+    identity: AuthIdentity,
+    payload: PublishBody,
+    local_svc: web::Data<Arc<LocalRegistryService>>,
+    map: web::Data<RegistryMap>,
+    mode_map: web::Data<RegistryModeMap>,
+    notification_svc: web::Data<Option<Arc<NotificationService>>>,
+) -> Result<impl Responder, AppError> {
     let (registry, maven_path) = path.into_inner();
     require_registry_type(
         &registry,

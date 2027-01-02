@@ -978,6 +978,13 @@ jobs:
           # quay.io/che-incubator/che-code with the runner's docker.
           - suite: vscode_patch
           - suite: che_code_patch
+          # nexus_compat: RFC 0059 — every format with a Nexus layout, driven by
+          # its real client configured with `/repository/<name>/` URLs only.
+          # Node, .NET and dnf are installed below; mvn, gem, go, apt, cargo
+          # and python3 are on the runner image; micromamba and a static PHP
+          # are downloaded by the suite. The proxy rows read the public
+          # upstreams.
+          - suite: nexus_compat
           # hybrid: npm and pip on a `mode = "hybrid"` registry over a served
           # directory; both clients are on the runner image.
           - suite: hybrid
@@ -1090,13 +1097,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
 
       # ── Per-ecosystem client setup ──────────────────────────────────────────
-      - name: Set up Node (npm / Open VSX / quarantine / upstream_audit / airgap / reload)
-        if: matrix.suite == 'npm' || matrix.suite == 'openvsx' || matrix.suite == 'quarantine' || matrix.suite == 'upstream_audit' || matrix.suite == 'airgap' || matrix.suite == 'hybrid' || matrix.suite == 'reload' || matrix.suite == 'client_setup'
+      - name: Set up Node (npm / Open VSX / quarantine / upstream_audit / airgap / reload / nexus_compat)
+        if: matrix.suite == 'npm' || matrix.suite == 'openvsx' || matrix.suite == 'quarantine' || matrix.suite == 'upstream_audit' || matrix.suite == 'airgap' || matrix.suite == 'hybrid' || matrix.suite == 'reload' || matrix.suite == 'client_setup' || matrix.suite == 'nexus_compat'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install the .NET SDK
-        if: matrix.suite == 'nuget' || matrix.suite == 'client_setup'
+        if: matrix.suite == 'nuget' || matrix.suite == 'client_setup' || matrix.suite == 'nexus_compat'
         run: |
           # Microsoft's own install script rather than a third-party action:
           # one URL, one channel, and no action SHA to keep pinned.
@@ -1138,7 +1145,7 @@ jobs:
           sudo install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
           uv --version
       - name: Install dnf
-        if: matrix.suite == 'pathproxy'
+        if: matrix.suite == 'pathproxy' || matrix.suite == 'nexus_compat'
         run: |
           # Ubuntu packages dnf; the suite refuses to run without it rather
           # than skip the rpm rows (HEAVY_PATHPROXY_SKIP_DNF=1 is the explicit

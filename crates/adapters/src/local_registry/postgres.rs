@@ -88,7 +88,11 @@ impl PostgresLocalRegistry {
 
     /// Insert the pending row; under `monotonic`, only after the per-package
     /// check, in the same transaction and lock.
-    async fn reserve(&self, pkg: PublishedPackage, monotonic: bool) -> Result<(), CoreError> {
+    async fn reserve(
+        &self,
+        pkg: PublishedPackage,
+        monotonic: Option<batlehub_core::services::version_order::VersionScheme>,
+    ) -> Result<(), CoreError> {
         // A spent coordinate is refused before anything is written. `uq_local_package`
         // would refuse it anyway once the tombstone row is in the way — this exists
         // so the caller is told *why*, rather than being told the version is
@@ -101,7 +105,7 @@ impl PostgresLocalRegistry {
         }
 
         let mut tx = self.pool.begin().await.db_err()?;
-        if monotonic {
+        if let Some(scheme) = monotonic {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))")
                 .bind(&pkg.registry)
                 .bind(&pkg.name)
@@ -120,6 +124,7 @@ impl PostgresLocalRegistry {
             .await
             .db_err()?;
             if let Some(refusal) = batlehub_core::services::version_order::monotonic_refusal(
+                scheme,
                 &pkg.name,
                 &pkg.version,
                 existing.iter().map(String::as_str),
@@ -190,14 +195,18 @@ impl LocalRegistryBackend for PostgresLocalRegistry {
     /// the caller can retry without hitting the unique constraint. A *tombstoned*
     /// row is not stale and is never removed: it refuses the publish outright.
     async fn publish(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
-        self.reserve(pkg, false).await
+        self.reserve(pkg, None).await
     }
 
     /// The check and the insert in one transaction, behind a per-package
     /// advisory lock: two publishes of `2.0.0` and `1.5.0` in flight together
     /// both passed a check that read only the published rows.
-    async fn publish_monotonic(&self, pkg: PublishedPackage) -> Result<(), CoreError> {
-        self.reserve(pkg, true).await
+    async fn publish_monotonic(
+        &self,
+        pkg: PublishedPackage,
+        scheme: batlehub_core::services::version_order::VersionScheme,
+    ) -> Result<(), CoreError> {
+        self.reserve(pkg, Some(scheme)).await
     }
 
     async fn commit_reservation(

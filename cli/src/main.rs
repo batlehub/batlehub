@@ -212,10 +212,16 @@ async fn run(cli: Cli, format: Format) -> Result<()> {
         Command::Server { cmd } => groups::run(Group::Server(cmd), &client, json).await?,
         Command::Cache { cmd } => groups::run(Group::Cache(cmd), &client, json).await?,
         Command::Import {
+            source: Some(cli::ImportSource::Nexus(args)),
+            ..
+        } => cli::import_nexus::run(args, &client, json).await?,
+        Command::Import {
+            source: None,
             registry,
             tag,
             repo,
         } => {
+            let registry = registry.ok_or_else(|| anyhow::anyhow!("import needs a registry"))?;
             groups::run(
                 Group::Import {
                     registry,

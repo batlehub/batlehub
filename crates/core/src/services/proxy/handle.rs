@@ -620,9 +620,18 @@ impl ProxyService {
     /// what a synthesised listing named — or nothing when listings are not
     /// synthesised, in which case the client saw no listing to compare with.
     async fn held_version_names(&self, registry: &str, name: &str) -> Vec<String> {
-        if !self.hot.read().await.air_gap.synthesises_listings() {
-            return Vec::new();
-        }
+        let scheme = {
+            let hot = self.hot.read().await;
+            if !hot.air_gap.synthesises_listings() {
+                return Vec::new();
+            }
+            hot.registries.get(registry).map_or(
+                crate::services::version_order::VersionScheme::Generic,
+                |client| {
+                    crate::services::version_order::VersionScheme::of_type(client.registry_type())
+                },
+            )
+        };
         let mut versions: Vec<String> = crate::services::listing_synthesis::held_versions(
             self.artifact_meta.as_ref(),
             self.cache.as_ref(),
@@ -633,7 +642,7 @@ impl ProxyService {
         .into_iter()
         .map(|h| h.version)
         .collect();
-        versions.sort_by(|a, b| crate::services::version_order::newest_first(a, b));
+        versions.sort_by(|a, b| scheme.newest_first(a, b));
         versions.dedup();
         versions
     }

@@ -410,40 +410,16 @@ export const sidebar = {
       text: "In the works",
       items: [
         {
-          text: "0015-bis — Organisations",
-          link: "/rfc/0015-bis-organisations",
-        },
-        {
           text: "0018-bis — Worker under load",
           link: "/rfc/0018-bis-the-worker-under-load-invocations-slots-and-results-by-content",
-        },
-        {
-          text: "0022 — Sandbox runtimes",
-          link: "/rfc/0022-sandbox-runtimes",
-        },
-        {
-          text: "0023 — che-code fork",
-          link: "/rfc/0023-che-code-fork",
         },
         {
           text: "0025 — Generic publish",
           link: "/rfc/0025-generic-local-mode",
         },
         {
-          text: "0027 — Homebrew",
-          link: "/rfc/0027-homebrew",
-        },
-        {
-          text: "0032 — NuGet v2",
-          link: "/rfc/0032-nuget-v2",
-        },
-        {
           text: "0033 — Authenticated JetBrains access",
           link: "/rfc/0033-authenticated-jetbrains-marketplace-access",
-        },
-        {
-          text: "0034 — full-ICU node",
-          link: "/rfc/0034-full-icu-node",
         },
         {
           text: "0041 — Test depth and gate scale",
@@ -544,6 +520,10 @@ export const sidebar = {
           link: "/rfc/0015-grants-on-the-resource-hierarchy",
         },
         {
+          text: "0015-bis — Organisations",
+          link: "/rfc/0015-bis-organisations",
+        },
+        {
           text: "0016 — Retention and tombstones",
           link: "/rfc/0016-retention-and-the-permanence-of-a-published-name",
         },
@@ -568,12 +548,24 @@ export const sidebar = {
           link: "/rfc/0021-forge-releases-into-registries",
         },
         {
+          text: "0022 — Sandbox runtimes",
+          link: "/rfc/0022-sandbox-runtimes",
+        },
+        {
+          text: "0023 — che-code fork",
+          link: "/rfc/0023-che-code-fork",
+        },
+        {
           text: "0024 — rustup dist",
           link: "/rfc/0024-rustup-dist",
         },
         {
           text: "0026 — Alpine apk",
           link: "/rfc/0026-alpine-apk",
+        },
+        {
+          text: "0027 — Homebrew",
+          link: "/rfc/0027-homebrew",
         },
         {
           text: "0028 — Nix binary cache",
@@ -590,6 +582,14 @@ export const sidebar = {
         {
           text: "0031 — Ansible Galaxy",
           link: "/rfc/0031-ansible-galaxy",
+        },
+        {
+          text: "0032 — NuGet v2",
+          link: "/rfc/0032-nuget-v2",
+        },
+        {
+          text: "0034 — full-ICU node",
+          link: "/rfc/0034-full-icu-node",
         },
         {
           text: "0035 — Devfile registries",
@@ -682,6 +682,10 @@ export const sidebar = {
         {
           text: "0058 — Hugging Face Hub",
           link: "/rfc/0058-huggingface-hub",
+        },
+        {
+          text: "0059 — Nexus compatibility",
+          link: "/rfc/0059-nexus-compatibility-layer",
         },
       ],
     },

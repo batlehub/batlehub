@@ -6,7 +6,7 @@ reference: true
 
 | Field       | Value                                                        |
 | ----------- | ------------------------------------------------------------ |
-| Status      | In review                                                     |
+| Status      | Rejected                                                      |
 | Short       | Sandbox runtimes                                              |
 | Settles     | Where a scanner's process runs — bwrap, an OCI container, a Kubernetes pod — behind one port, and what every runtime must prove |
 | Author      | Max Batleforc <maxleriche.60@gmail.com>                       |
@@ -16,6 +16,13 @@ reference: true
 | Depends on  | RFC 0018 (the worker role, the scanner port, `[worker.sandbox]`); RFC 0018-bis for how many runs one worker has in flight — its sandbox pool is sized from the per-run cost this RFC defines |
 | Touches     | `crates/core` (`ports/`, `entities/`, `services/scan_worker.rs`), `crates/adapters` (a new `sandbox/` module, `scanners/{subprocess,extract,postmortem,guarddog,trivy,yara}.rs`, `storage/s3/backend.rs`, `storage/router/mod.rs`), `crates/config` (`schema/security.rs`), `crates/sandbox` (new: `wire`, `agent`, its own `deny.toml`), `server` (`builders.rs`, `setup.rs`), `helm/batlehub` (`values.yaml`, new RBAC, NetworkPolicy and quota templates), `Containerfile.worker*`, four new `Containerfile.sandbox-*`, `.github/workflows` (`test.yaml`, `image-scan.yaml`, `build.yaml`, a new `sandbox-k8s.yaml`), `.tasks` (`test:sandbox-oci`, `test:sandbox-k8s`, `security`), `fuzz/` (two targets), `tests/heavy/quarantine.sh`, docs (`operations/scan-worker.md`, `guide/configuration.md`, `contributing/security-scanning.md` and their French twins) |
 | Risk        | high — §7 (on `kubernetes` the worker gains the power to create pods, and every runtime is the wall between hostile archives and nothing else) |
+
+> **Rejected (2026-12-27).** No deployment, issue or roadmap user asks for
+> the `oci` or `kubernetes` runtime (§15 q3), and phases 2–3 carry most of
+> the new dependencies and the one high-residual threat (T6). The `bwrap`
+> failure that motivated it is answered by a startup probe (§15 q2), which
+> is a fix, not a design. Reopen as a new RFC on the first deployment that
+> can neither run `bwrap` nor lift the host restriction.
 
 ---
 
