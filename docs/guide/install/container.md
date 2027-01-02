@@ -13,6 +13,17 @@ docker pull ghcr.io/batlehub/batlehub:<version>
 docker pull ghcr.io/batlehub/batlehub:1.7.0
 ```
 
+`next` is the head of `main`, rebuilt on every merge, and `next-<sha>` pins one
+of those builds. Only the ten newest `next-<sha>` are kept. They are signed
+like a release, by `pr-image.yaml` on `refs/heads/main`, but they are not
+releases: use them to try a change before it ships, never in production.
+
+```sh
+cosign verify ghcr.io/batlehub/batlehub:next \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/batlehub/batlehub/.github/workflows/pr-image.yaml@refs/heads/main
+```
+
 Run it:
 
 ```sh

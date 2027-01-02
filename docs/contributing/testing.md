@@ -1471,7 +1471,7 @@ a trigger (see the gate above).
 | `soak` | `soak.yaml` | both soak suites (§7-quater), about an hour | a streaming, caching or pooling path changed |
 | `profile` | `profile.yaml` | the CPU profile of every soak arm (`perf/scripts/profile.sh`), compared with the last `main` profile; report-only except for the route inventory | the request path or a per-request cost changed |
 | `breaking-point` | `breaking-point.yaml` | escalating load per backend until it breaks | a storage or cache backend, the request path, the pool or an allocator setting changed |
-| `image` | `pr-image.yaml` | `ghcr.io/<repo>:pr-<number>` (amd64 + arm64), Trivy-scanned, linked in a comment | someone has to run the branch outside CI |
+| `image` | `pr-image.yaml` | `ghcr.io/<repo>:pr-<number>` (amd64 + arm64), Trivy-scanned, linked in a comment, deleted when the pull request closes | someone has to run the branch outside CI |
 
 Each posts its result as one comment on the pull request, edited in place on
 a re-run. Add them **after** the push's `test.yaml` run is green: a red build

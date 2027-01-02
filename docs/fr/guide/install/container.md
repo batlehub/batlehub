@@ -1,6 +1,6 @@
 ---
 sourcePath: guide/install/container.md
-sourceHash: 7771d7b1953a4931
+sourceHash: 07b87bd4192b378b
 ---
 
 # Image de conteneur
@@ -17,6 +17,18 @@ docker pull ghcr.io/batlehub/batlehub:<version>
 
 # Ou toujours la dernière version taguée (pas :latest — en production, figez une version)
 docker pull ghcr.io/batlehub/batlehub:1.7.0
+```
+
+`next` est la tête de `main`, reconstruite à chaque merge, et `next-<sha>`
+fige l'un de ces builds. Seuls les dix `next-<sha>` les plus récents sont
+gardés. Ils sont signés comme une release, par `pr-image.yaml` sur
+`refs/heads/main`, mais n'en sont pas : ils servent à essayer un changement
+avant sa sortie, jamais en production.
+
+```sh
+cosign verify ghcr.io/batlehub/batlehub:next \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/batlehub/batlehub/.github/workflows/pr-image.yaml@refs/heads/main
 ```
 
 Pour la lancer :
