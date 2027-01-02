@@ -96,6 +96,13 @@ new spelling (`ci/tag~v1.2.3`); branch groups do not change.
 
 ### Added
 
+- **`next` images**: every push to `main` (a merge or a direct push) pushes
+  `ghcr.io/batlehub/batlehub:next` and `next-<sha>`. They are amd64 + arm64,
+  signed keyless with cosign, and Trivy-reported. Closing a pull request deletes
+  its `pr-<number>` image. A daily `ghcr-gc.yaml` job plans the cleanup of the
+  image packages by reachability. It keeps the releases, the ten newest
+  `next-<sha>` and open pull requests' images, with their per-arch manifests and
+  signatures. It is a dry run for now.
 - **`batlehub-cli import nexus`** (RFC 0059 phase 5): copies a Nexus hosted
   Maven, npm, PyPI, NuGet or RubyGems repository into a registry, as the
   caller, through the ordinary publish routes. Assets are checked against the

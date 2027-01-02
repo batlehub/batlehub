@@ -1,0 +1,49 @@
+name: GHCR cleanup
+# Deletes the image versions nothing kept points at (`.github/scripts/ghcr_gc.py`):
+# kept are the releases and any tag it does not know, `next`, the ten newest
+# `next-<sha>`, the `pr-<n>` of open pull requests, and everything those reach
+# (per-arch manifests, cosign signatures and attestations). Images only: the
+# chart and `buildcache` packages are not touched.
+#
+# A closed pull request's image is deleted at once by `pr-image.yaml`'s `cleanup`
+# job (`--pr`, for real); this scheduled run covers the rest.
+#
+# DRY RUN: the plan is printed and written to the run summary, nothing is
+# deleted. Once a plan has been reviewed, add `--delete` to the command and
+# `packages: write` to the permissions (the package's "Manage Actions access"
+# must give this repository Admin, or the DELETE is a 403).
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - .github/scripts/ghcr_gc.py
+      - .github/workflows/ghcr-gc.yaml
+permissions:
+  contents: read
+concurrency:
+  group: ghcr-gc
+  cancel-in-progress: false
+jobs:
+  gc:
+    name: GHCR cleanup (dry run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Plan the cleanup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I .github/scripts/ghcr_gc.py \
+            --org "${GITHUB_REPOSITORY_OWNER}" --repo "${GITHUB_REPOSITORY}" \
+            --package batlehub --package batlehub-worker --package batlehub-worker-guarddog \
+            --keep-next 10 --grace-hours 24
