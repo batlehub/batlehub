@@ -233,7 +233,7 @@ fn idea_version_tag(e: &RenderEntry) -> BytesStart<'static> {
 /// version.
 pub fn plugin_repository_xml(entries: &[RenderEntry]) -> Result<String, AppError> {
     let mut buf = Vec::new();
-    let mut w = Writer::new_with_indent(&mut buf, b' ', 2);
+    let mut w = Writer::new_with_indent(&mut buf, ' ', 2);
 
     w.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
         .map_err(xml_err)?;
@@ -282,7 +282,7 @@ pub fn plugin_repository_xml(entries: &[RenderEntry]) -> Result<String, AppError
 /// one `<plugin>` per plugin with a self-referencing download `url`.
 pub fn update_plugins_xml(entries: &[RenderEntry]) -> Result<String, AppError> {
     let mut buf = Vec::new();
-    let mut w = Writer::new_with_indent(&mut buf, b' ', 2);
+    let mut w = Writer::new_with_indent(&mut buf, ' ', 2);
 
     w.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
         .map_err(xml_err)?;

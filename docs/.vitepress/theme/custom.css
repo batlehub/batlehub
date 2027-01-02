@@ -788,15 +788,14 @@
   opacity: 1 !important;
 }
 
-/* A label is a <p> inside the SVG, so the Reading rule at the top of this file
-   reached it: 16px at line-height 1.7, after mermaid had sized the box for its
-   own 1.5. Two lines then needed 54px in a 48px box and the last one was cut.
-   A node label is data, not prose. Body (13px), not `inherit`: inherit took
-   mermaid's own 14px, off the Text Ramp, and 13 still fits a box sized for 14. */
-.vp-doc .mermaid :is(p, span, div) {
-  font-size: var(--t-body);
-  line-height: 1.5;
-  max-width: none;
+/* Mermaid 13 reads its theme from `--mermaid-*` custom properties, so the
+   rendition flip and the Flat-At-Rest Rule reach it by inheritance: its dark
+   theme drops a drop-shadow under every node and actor, and nothing in this
+   world casts a shadow at rest. Label size is not here: mermaid lays the boxes
+   out from it, so it is `themeVariables.fontSize` in `config.ts`. */
+.mermaid {
+  --mermaid-dropShadow: none;
+  --mermaid-arrowheadColor: var(--ink-dim);
 }
 
 .mermaid .node :is(rect, polygon, circle, ellipse, path),
@@ -836,7 +835,7 @@
 }
 
 .mermaid #arrowhead path,
-.mermaid :is(marker path, .arrowheadPath, .arrowMarkerPath) {
+.mermaid :is(marker path, .arrowheadPath, .arrowMarkerPath, polygon.arrowhead) {
   fill: var(--ink-dim) !important;
   stroke: var(--ink-dim) !important;
 }

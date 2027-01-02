@@ -57,7 +57,7 @@ serde_json = "1"
 # the fetch actually uses; `fuzz_repo_index_render` parses rendered rpm XML.
 url = "2"
 http = "1"
-quick-xml = "0.42"
+quick-xml = "0.43"
 # Only the re-encoding side of `fuzz_integrity_parse`; the versions are the
 # workspace's, so the lockfile resolves them to the crates core already uses.
 hex = "0.4"

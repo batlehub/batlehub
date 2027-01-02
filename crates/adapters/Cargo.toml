@@ -294,3 +294,8 @@ vuln-scan = ["db-postgres"]
 
 [lints]
 workspace = true
+
+# gix-transport is declared only for its reqwest + rustls client features; the
+# code reaches it through gix_protocol::transport, which machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["gix-transport"]
